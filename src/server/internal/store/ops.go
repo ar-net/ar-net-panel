@@ -1,0 +1,579 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// CompareVersions compares dotted numeric versions (semver core; pre-release ignored).
+func CompareVersions(a, b string) int {
+	pa, pb := splitVer(a), splitVer(b)
+	for i := 0; i < 3; i++ {
+		if pa[i] != pb[i] {
+			if pa[i] < pb[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
+}
+
+func splitVer(v string) [3]int {
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	if i := strings.IndexAny(v, "-+"); i >= 0 {
+		v = v[:i]
+	}
+	var out [3]int
+	if v == "" {
+		out[0] = -1
+		return out
+	}
+	for i, p := range strings.SplitN(v, ".", 3) {
+		n, _ := strconv.Atoi(p)
+		out[i] = n
+	}
+	return out
+}
+
+// Tenant row.
+type Tenant struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Slug string `json:"slug"`
+}
+
+// ListTenants returns tenants.
+func (s *Store) ListTenants(ctx context.Context) ([]Tenant, error) {
+	rows, err := s.DB.Query(ctx, `SELECT id::text, name, slug FROM tenants ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Tenant, error) {
+		var t Tenant
+		return t, r.Scan(&t.ID, &t.Name, &t.Slug)
+	})
+}
+
+// AgentRow for the agents list.
+type AgentRow struct {
+	ID            string     `json:"id"`
+	TenantID      string     `json:"tenant_id"`
+	Client        string     `json:"client"`
+	Hostname      string     `json:"hostname"`
+	OS            string     `json:"os"`
+	AgentVersion  string     `json:"agent_version"`
+	Status        string     `json:"status"`
+	Online        bool       `json:"online"`
+	LastHeartbeat *time.Time `json:"last_heartbeat"`
+	LastIP        string     `json:"last_ip"`
+	CertNotAfter  *time.Time `json:"cert_not_after"`
+	MissingKB     int        `json:"missing_kb"`
+	MinVersion    string     `json:"min_version"`
+	Outdated      bool       `json:"outdated"`
+}
+
+// ListAgents returns all agents with derived fields.
+func (s *Store) ListAgents(ctx context.Context) ([]AgentRow, error) {
+	rows, err := s.DB.Query(ctx, `SELECT g.id::text, COALESCE(g.tenant_id::text,''), COALESCE(t.name,'—'), g.hostname, g.os_version, g.agent_version, g.status::text,
+		COALESCE(g.status='active' AND g.last_heartbeat_at > now() - interval '3 minutes', false), g.last_heartbeat_at, COALESCE(host(g.last_ip),''), g.cert_not_after,
+		(SELECT count(*) FROM patch_status p WHERE p.agent_id=g.id AND NOT p.installed), COALESCE(pol.min_agent_version,'0.0.0')
+		FROM agents g LEFT JOIN tenants t ON t.id=g.tenant_id LEFT JOIN tenant_agent_policy pol ON pol.tenant_id=g.tenant_id
+		ORDER BY t.name, g.hostname`)
+	if err != nil {
+		return nil, err
+	}
+	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (AgentRow, error) {
+		var a AgentRow
+		return a, r.Scan(&a.ID, &a.TenantID, &a.Client, &a.Hostname, &a.OS, &a.AgentVersion, &a.Status, &a.Online, &a.LastHeartbeat, &a.LastIP, &a.CertNotAfter, &a.MissingKB, &a.MinVersion)
+	})
+	if err != nil {
+		return nil, err
+	}
+	latest := ""
+	for _, a := range list {
+		if CompareVersions(a.AgentVersion, latest) > 0 {
+			latest = a.AgentVersion
+		}
+	}
+	if rel, _ := s.LatestRelease(ctx); CompareVersions(rel, latest) > 0 {
+		latest = rel
+	}
+	for i := range list {
+		list[i].Outdated = list[i].Status != "revoked" && (CompareVersions(list[i].AgentVersion, latest) < 0 || CompareVersions(list[i].AgentVersion, list[i].MinVersion) < 0)
+	}
+	return list, nil
+}
+
+// LatestRelease returns the highest published release version.
+func (s *Store) LatestRelease(ctx context.Context) (string, error) {
+	rows, err := s.DB.Query(ctx, `SELECT version FROM agent_releases WHERE status='published'`)
+	if err != nil {
+		return "", err
+	}
+	vs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	best := ""
+	for _, v := range vs {
+		if CompareVersions(v, best) > 0 {
+			best = v
+		}
+	}
+	return best, err
+}
+
+// RevokeAgentTx marks an agent revoked, revokes all its certificates and cancels queued
+// commands. The agent API checks this on every request, so it is effective immediately.
+func RevokeAgentTx(ctx context.Context, tx pgx.Tx, id string, reason string) (string, error) {
+	var host string
+	err := tx.QueryRow(ctx, `UPDATE agents SET status='revoked', revoked_at=now(), revoke_reason=$2 WHERE id=$1 AND status<>'revoked' RETURNING hostname`, id, reason).Scan(&host)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE agent_certs SET revoked_at=now(), reason='revoked: '||$2 WHERE agent_id=$1 AND revoked_at IS NULL`, id, reason); err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE commands SET status='cancelled', finished_at=now() WHERE agent_id=$1 AND status IN ('queued','delivered','running')`, id); err != nil {
+		return "", err
+	}
+	return host, nil
+}
+
+// AgentDetail is the agent view with the latest inventory and certificate history.
+type AgentDetail struct {
+	ID            string           `json:"id"`
+	Client        string           `json:"client"`
+	Hostname      string           `json:"hostname"`
+	MachineGUID   string           `json:"machine_guid"`
+	OS            string           `json:"os"`
+	AgentVersion  string           `json:"agent_version"`
+	Status        string           `json:"status"`
+	EnrolledAt    *time.Time       `json:"enrolled_at"`
+	RevokedAt     *time.Time       `json:"revoked_at"`
+	RevokeReason  string           `json:"revoke_reason"`
+	LastHeartbeat *time.Time       `json:"last_heartbeat"`
+	LastIP        string           `json:"last_ip"`
+	UptimeSec     int64            `json:"uptime_sec"`
+	Modules       map[string]any   `json:"modules_status"`
+	Inventory     map[string]any   `json:"inventory"`
+	InventoryAt   *time.Time       `json:"inventory_at"`
+	Certs         []AgentCert      `json:"certs"`
+	Commands      []map[string]any `json:"commands"`
+}
+
+// AgentCert is one issued client certificate.
+type AgentCert struct {
+	Serial      string     `json:"serial"`
+	Fingerprint string     `json:"fingerprint"`
+	NotAfter    time.Time  `json:"not_after"`
+	RevokedAt   *time.Time `json:"revoked_at"`
+	Superseded  *time.Time `json:"superseded_at"`
+	Reason      string     `json:"reason"`
+	CreatedAt   time.Time  `json:"created_at"`
+}
+
+// GetAgentDetail loads one agent.
+func (s *Store) GetAgentDetail(ctx context.Context, id string) (*AgentDetail, error) {
+	d := &AgentDetail{}
+	err := s.DB.QueryRow(ctx, `SELECT g.id::text, COALESCE(t.name,'—'), g.hostname, g.machine_guid, g.os_version, g.agent_version, g.status::text, g.enrolled_at, g.revoked_at, g.revoke_reason,
+		g.last_heartbeat_at, COALESCE(host(g.last_ip),''), g.uptime_sec, g.modules_status FROM agents g LEFT JOIN tenants t ON t.id=g.tenant_id WHERE g.id=$1`, id).
+		Scan(&d.ID, &d.Client, &d.Hostname, &d.MachineGUID, &d.OS, &d.AgentVersion, &d.Status, &d.EnrolledAt, &d.RevokedAt, &d.RevokeReason, &d.LastHeartbeat, &d.LastIP, &d.UptimeSec, &d.Modules)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var at time.Time
+	if err := s.DB.QueryRow(ctx, `SELECT data, collected_at FROM agent_inventory WHERE agent_id=$1 ORDER BY collected_at DESC LIMIT 1`, id).Scan(&d.Inventory, &at); err == nil {
+		d.InventoryAt = &at
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	rows, err := s.DB.Query(ctx, `SELECT serial, fingerprint_sha256, not_after, revoked_at, superseded_at, reason, created_at FROM agent_certs WHERE agent_id=$1 ORDER BY created_at DESC LIMIT 10`, id)
+	if err != nil {
+		return nil, err
+	}
+	if d.Certs, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (AgentCert, error) {
+		var c AgentCert
+		return c, r.Scan(&c.Serial, &c.Fingerprint, &c.NotAfter, &c.RevokedAt, &c.Superseded, &c.Reason, &c.CreatedAt)
+	}); err != nil {
+		return nil, err
+	}
+	rows, err = s.DB.Query(ctx, `SELECT id::text, type, status, created_at, finished_at FROM commands WHERE agent_id=$1 ORDER BY created_at DESC LIMIT 10`, id)
+	if err != nil {
+		return nil, err
+	}
+	d.Commands, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (map[string]any, error) {
+		var cid, typ, st string
+		var created time.Time
+		var fin *time.Time
+		err := r.Scan(&cid, &typ, &st, &created, &fin)
+		return map[string]any{"id": cid, "type": typ, "status": st, "created_at": created, "finished_at": fin}, err
+	})
+	return d, err
+}
+
+// EnrollmentToken row (hash only).
+type EnrollmentToken struct {
+	ID          string     `json:"id"`
+	Tenant      string     `json:"tenant"`
+	Description string     `json:"description"`
+	ExpiresAt   time.Time  `json:"expires_at"`
+	UsedAt      *time.Time `json:"used_at"`
+	RevokedAt   *time.Time `json:"revoked_at"`
+	CreatedBy   string     `json:"created_by"`
+	CreatedAt   time.Time  `json:"created_at"`
+}
+
+// ListEnrollmentTokens returns recent tokens.
+func (s *Store) ListEnrollmentTokens(ctx context.Context) ([]EnrollmentToken, error) {
+	rows, err := s.DB.Query(ctx, `SELECT e.id::text, t.name, e.description, e.expires_at, e.used_at, e.revoked_at, COALESCE(u.email,'system'), e.created_at
+		FROM enrollment_tokens e JOIN tenants t ON t.id=e.tenant_id LEFT JOIN users u ON u.id=e.created_by ORDER BY e.created_at DESC LIMIT 50`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (EnrollmentToken, error) {
+		var e EnrollmentToken
+		return e, r.Scan(&e.ID, &e.Tenant, &e.Description, &e.ExpiresAt, &e.UsedAt, &e.RevokedAt, &e.CreatedBy, &e.CreatedAt)
+	})
+}
+
+// SecurityEvent row.
+type SecurityEvent struct {
+	ID          string    `json:"id"`
+	Host        string    `json:"host"`
+	Client      string    `json:"client"`
+	EventID     int       `json:"event_id"`
+	TimeCreated time.Time `json:"time_created"`
+	Account     string    `json:"account"`
+	SourceIP    string    `json:"source_ip"`
+	LogonType   *int      `json:"logon_type"`
+	Severity    string    `json:"severity"`
+}
+
+// EventFilter for ListSecurityEvents.
+type EventFilter struct {
+	EventID int
+	Host    string
+	Since   time.Time
+	Limit   int
+}
+
+// ListSecurityEvents queries events (parametrized).
+func (s *Store) ListSecurityEvents(ctx context.Context, f EventFilter) ([]SecurityEvent, int, error) {
+	if f.Limit <= 0 || f.Limit > 500 {
+		f.Limit = 200
+	}
+	where := `e.time_created >= $1 AND ($2 = 0 OR e.event_id = $2) AND ($3 = '' OR g.hostname ILIKE '%' || $3 || '%')`
+	var total int
+	if err := s.DB.QueryRow(ctx, `SELECT count(*) FROM security_events e JOIN agents g ON g.id=e.agent_id WHERE `+where, f.Since, f.EventID, f.Host).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := s.DB.Query(ctx, `SELECT e.id::text, g.hostname, COALESCE(t.name,'—'), e.event_id, e.time_created, e.account, COALESCE(host(e.source_ip),''), e.logon_type, e.severity
+		FROM security_events e JOIN agents g ON g.id=e.agent_id LEFT JOIN tenants t ON t.id=g.tenant_id WHERE `+where+` ORDER BY e.time_created DESC LIMIT $4`,
+		f.Since, f.EventID, f.Host, f.Limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (SecurityEvent, error) {
+		var e SecurityEvent
+		return e, r.Scan(&e.ID, &e.Host, &e.Client, &e.EventID, &e.TimeCreated, &e.Account, &e.SourceIP, &e.LogonType, &e.Severity)
+	})
+	return list, total, err
+}
+
+// EventStat aggregates counts per event id.
+type EventStat struct {
+	EventID int `json:"event_id"`
+	Count   int `json:"count"`
+}
+
+// EventStats returns counts per event id since t.
+func (s *Store) EventStats(ctx context.Context, since time.Time) ([]EventStat, error) {
+	rows, err := s.DB.Query(ctx, `SELECT event_id, count(*) FROM security_events WHERE time_created >= $1 GROUP BY event_id ORDER BY event_id`, since)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (EventStat, error) {
+		var e EventStat
+		return e, r.Scan(&e.EventID, &e.Count)
+	})
+}
+
+// TopSource is a top failed-logon source IP.
+type TopSource struct {
+	IP    string `json:"ip"`
+	Count int    `json:"count"`
+}
+
+// TopFailedSources returns most frequent 4625 sources.
+func (s *Store) TopFailedSources(ctx context.Context, since time.Time) ([]TopSource, error) {
+	rows, err := s.DB.Query(ctx, `SELECT host(source_ip), count(*) FROM security_events WHERE event_id=4625 AND source_ip IS NOT NULL AND time_created >= $1
+		GROUP BY source_ip ORDER BY count(*) DESC LIMIT 6`, since)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (TopSource, error) {
+		var t TopSource
+		return t, r.Scan(&t.IP, &t.Count)
+	})
+}
+
+// Alert row.
+type Alert struct {
+	ID        string     `json:"id"`
+	Kind      string     `json:"kind"`
+	Severity  string     `json:"severity"`
+	Title     string     `json:"title"`
+	Host      string     `json:"host"`
+	Status    string     `json:"status"`
+	AckBy     string     `json:"ack_by"`
+	CreatedAt time.Time  `json:"created_at"`
+	ClosedAt  *time.Time `json:"closed_at"`
+}
+
+// ListAlerts lists alerts by status ("" = all non-closed, "all").
+func (s *Store) ListAlerts(ctx context.Context, status string) ([]Alert, error) {
+	cond := `a.status <> 'closed'`
+	switch status {
+	case "all":
+		cond = `true`
+	case "open", "ack", "closed":
+		cond = `a.status = '` + status + `'`
+	}
+	rows, err := s.DB.Query(ctx, `SELECT a.id::text, a.kind, a.severity, a.title, COALESCE(g.hostname,'—'), a.status::text, COALESCE(u.email,''), a.created_at, a.closed_at
+		FROM alerts a LEFT JOIN agents g ON g.id=a.agent_id LEFT JOIN users u ON u.id=a.ack_by WHERE `+cond+` ORDER BY a.created_at DESC LIMIT 200`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Alert, error) {
+		var a Alert
+		return a, r.Scan(&a.ID, &a.Kind, &a.Severity, &a.Title, &a.Host, &a.Status, &a.AckBy, &a.CreatedAt, &a.ClosedAt)
+	})
+}
+
+// SetAlertStatusTx acks or closes an alert.
+func SetAlertStatusTx(ctx context.Context, tx pgx.Tx, id, status, userID string) error {
+	tag, err := tx.Exec(ctx, `UPDATE alerts SET status=$2::alert_status, ack_by=COALESCE(ack_by,$3::uuid), closed_at=CASE WHEN $2='closed' THEN now() ELSE closed_at END
+		WHERE id=$1 AND status<>'closed'`, id, status, userID)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
+// BackupJob row.
+type BackupJob struct {
+	ID            string     `json:"id"`
+	ExternalID    string     `json:"external_id"`
+	Name          string     `json:"name"`
+	Type          string     `json:"type"`
+	RPOMinutes    int        `json:"rpo_minutes"`
+	LastRunAt     *time.Time `json:"last_run_at"`
+	LastSuccessAt *time.Time `json:"last_success_at"`
+	LastStatus    string     `json:"last_status"`
+	DriftMinutes  int        `json:"drift_minutes"`
+	InRPO         bool       `json:"in_rpo"`
+}
+
+// ListBackupJobs lists jobs with RPO drift.
+func (s *Store) ListBackupJobs(ctx context.Context) ([]BackupJob, error) {
+	rows, err := s.DB.Query(ctx, `SELECT id::text, external_id, name, type, rpo_minutes, last_run_at, last_success_at, last_status,
+		COALESCE(EXTRACT(EPOCH FROM now()-last_success_at)::int/60, 999999), COALESCE(last_success_at > now() - make_interval(mins => rpo_minutes), false)
+		FROM backup_jobs ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (BackupJob, error) {
+		var j BackupJob
+		return j, r.Scan(&j.ID, &j.ExternalID, &j.Name, &j.Type, &j.RPOMinutes, &j.LastRunAt, &j.LastSuccessAt, &j.LastStatus, &j.DriftMinutes, &j.InRPO)
+	})
+}
+
+// NakivoConn is the connection config (secret never returned).
+type NakivoConn struct {
+	BaseURL        string     `json:"base_url"`
+	Username       string     `json:"username"`
+	SecretSet      bool       `json:"secret_set"`
+	TLSFingerprint string     `json:"tls_fingerprint"`
+	LastPollAt     *time.Time `json:"last_poll_at"`
+	LastError      string     `json:"last_error"`
+	UpdatedAt      *time.Time `json:"updated_at"`
+}
+
+// GetNakivo returns the default-tenant connection or nil.
+func (s *Store) GetNakivo(ctx context.Context) (*NakivoConn, error) {
+	var c NakivoConn
+	err := s.DB.QueryRow(ctx, `SELECT base_url, username, secret_enc IS NOT NULL, tls_fingerprint, last_poll_at, last_error, updated_at
+		FROM nakivo_connections WHERE tenant_id=(SELECT id FROM tenants WHERE slug='default')`).
+		Scan(&c.BaseURL, &c.Username, &c.SecretSet, &c.TLSFingerprint, &c.LastPollAt, &c.LastError, &c.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return &c, err
+}
+
+// UpsertNakivoTx stores connection; secretEnc nil keeps the existing secret.
+func UpsertNakivoTx(ctx context.Context, tx pgx.Tx, baseURL, user, fp string, secretEnc []byte, by string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO nakivo_connections (tenant_id, base_url, username, tls_fingerprint, secret_enc, updated_by)
+		VALUES ((SELECT id FROM tenants WHERE slug='default'), $1, $2, $3, $4, $5)
+		ON CONFLICT (tenant_id) DO UPDATE SET base_url=EXCLUDED.base_url, username=EXCLUDED.username, tls_fingerprint=EXCLUDED.tls_fingerprint,
+		secret_enc=COALESCE(EXCLUDED.secret_enc, nakivo_connections.secret_enc), updated_by=EXCLUDED.updated_by, updated_at=now(),
+		last_error='Konektor Nakivo zostanie uruchomiony w wersji F4 (TODO verify-nakivo-docs).'`, baseURL, user, fp, secretEnc, by)
+	return err
+}
+
+// Patch row.
+type Patch struct {
+	AgentID        string    `json:"agent_id"`
+	Host           string    `json:"host"`
+	Client         string    `json:"client"`
+	KB             string    `json:"kb"`
+	Title          string    `json:"title"`
+	Classification string    `json:"classification"`
+	Severity       string    `json:"severity"`
+	Installed      bool      `json:"installed"`
+	RebootRequired bool      `json:"reboot_required"`
+	DetectedAt     time.Time `json:"detected_at"`
+}
+
+// ListPatches lists patch status; missingOnly filters not installed.
+func (s *Store) ListPatches(ctx context.Context, missingOnly bool) ([]Patch, error) {
+	rows, err := s.DB.Query(ctx, `SELECT p.agent_id::text, g.hostname, COALESCE(t.name,'—'), p.kb, p.title, p.classification, p.severity, p.installed, p.reboot_required, p.detected_at
+		FROM patch_status p JOIN agents g ON g.id=p.agent_id LEFT JOIN tenants t ON t.id=g.tenant_id
+		WHERE (NOT $1 OR NOT p.installed) ORDER BY p.severity='Critical' DESC, g.hostname, p.kb LIMIT 1000`, missingOnly)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Patch, error) {
+		var p Patch
+		return p, r.Scan(&p.AgentID, &p.Host, &p.Client, &p.KB, &p.Title, &p.Classification, &p.Severity, &p.Installed, &p.RebootRequired, &p.DetectedAt)
+	})
+}
+
+// UpdatePlan row.
+type UpdatePlan struct {
+	ID          string     `json:"id"`
+	Mode        string     `json:"mode"`
+	Hosts       []string   `json:"hosts"`
+	KBFilter    string     `json:"kb_filter"`
+	WindowDate  string     `json:"window_date"`
+	WindowStart string     `json:"window_start"`
+	WindowEnd   string     `json:"window_end"`
+	AllowReboot bool       `json:"allow_reboot"`
+	Status      string     `json:"status"`
+	RequestedBy string     `json:"requested_by"`
+	ConfirmedBy string     `json:"confirmed_by"`
+	ConfirmedAt *time.Time `json:"confirmed_at"`
+	Note        string     `json:"note"`
+	CreatedAt   time.Time  `json:"created_at"`
+}
+
+// ListUpdatePlans returns plans.
+func (s *Store) ListUpdatePlans(ctx context.Context) ([]UpdatePlan, error) {
+	rows, err := s.DB.Query(ctx, `SELECT p.id::text, p.mode, ARRAY(SELECT hostname FROM agents WHERE id = ANY(p.agent_ids) ORDER BY hostname), p.kb_filter,
+		to_char(p.window_date,'YYYY-MM-DD'), to_char(p.window_start,'HH24:MI'), to_char(p.window_end,'HH24:MI'), p.allow_reboot, p.status,
+		ru.email, COALESCE(cu.email,''), p.confirmed_at, p.note, p.created_at
+		FROM update_plans p JOIN users ru ON ru.id=p.requested_by LEFT JOIN users cu ON cu.id=p.confirmed_by ORDER BY p.created_at DESC LIMIT 100`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (UpdatePlan, error) {
+		var p UpdatePlan
+		return p, r.Scan(&p.ID, &p.Mode, &p.Hosts, &p.KBFilter, &p.WindowDate, &p.WindowStart, &p.WindowEnd, &p.AllowReboot, &p.Status, &p.RequestedBy, &p.ConfirmedBy, &p.ConfirmedAt, &p.Note, &p.CreatedAt)
+	})
+}
+
+// RestorePlan row.
+type RestorePlan struct {
+	ID               string         `json:"id"`
+	JobID            string         `json:"job_id"`
+	JobName          string         `json:"job_name"`
+	RecoveryPointRef string         `json:"recovery_point_ref"`
+	Target           map[string]any `json:"target"`
+	WindowDate       string         `json:"window_date"`
+	WindowStart      string         `json:"window_start"`
+	WindowEnd        string         `json:"window_end"`
+	Justification    string         `json:"justification"`
+	Status           string         `json:"status"`
+	RequestedByID    string         `json:"requested_by_id"`
+	RequestedBy      string         `json:"requested_by"`
+	Approver1ID      string         `json:"approver1_id"`
+	Approver1        string         `json:"approver1"`
+	Approver2        string         `json:"approver2"`
+	RejectedBy       string         `json:"rejected_by"`
+	CreatedAt        time.Time      `json:"created_at"`
+}
+
+// ListRestorePlans returns restore plans.
+func (s *Store) ListRestorePlans(ctx context.Context) ([]RestorePlan, error) {
+	rows, err := s.DB.Query(ctx, `SELECT r.id::text, r.job_id::text, j.name, r.recovery_point_ref, r.target, to_char(r.window_date,'YYYY-MM-DD'),
+		to_char(r.window_start,'HH24:MI'), to_char(r.window_end,'HH24:MI'), r.justification, r.status, r.requested_by::text, ru.email,
+		COALESCE(r.approved_by_1::text,''), COALESCE(a1.email,''), COALESCE(a2.email,''), COALESCE(rj.email,''), r.created_at
+		FROM restore_plans r JOIN backup_jobs j ON j.id=r.job_id JOIN users ru ON ru.id=r.requested_by
+		LEFT JOIN users a1 ON a1.id=r.approved_by_1 LEFT JOIN users a2 ON a2.id=r.approved_by_2 LEFT JOIN users rj ON rj.id=r.rejected_by
+		ORDER BY r.created_at DESC LIMIT 100`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (RestorePlan, error) {
+		var p RestorePlan
+		return p, r.Scan(&p.ID, &p.JobID, &p.JobName, &p.RecoveryPointRef, &p.Target, &p.WindowDate, &p.WindowStart, &p.WindowEnd, &p.Justification, &p.Status,
+			&p.RequestedByID, &p.RequestedBy, &p.Approver1ID, &p.Approver1, &p.Approver2, &p.RejectedBy, &p.CreatedAt)
+	})
+}
+
+// Release row.
+type Release struct {
+	ID         string     `json:"id"`
+	Version    string     `json:"version"`
+	Channel    string     `json:"channel"`
+	Status     string     `json:"status"`
+	SHA256     string     `json:"sha256"`
+	Size       int64      `json:"size"`
+	ReleasedAt *time.Time `json:"released_at"`
+	Agents     int        `json:"agents"`
+}
+
+// ListReleases returns agent releases with agent counts.
+func (s *Store) ListReleases(ctx context.Context) ([]Release, error) {
+	rows, err := s.DB.Query(ctx, `SELECT r.id::text, r.version, r.channel, r.status, r.sha256, r.size, r.released_at,
+		(SELECT count(*) FROM agents g WHERE g.agent_version=r.version AND g.status<>'revoked') FROM agent_releases r ORDER BY r.created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Release, error) {
+		var x Release
+		return x, r.Scan(&x.ID, &x.Version, &x.Channel, &x.Status, &x.SHA256, &x.Size, &x.ReleasedAt, &x.Agents)
+	})
+}
+
+// Policy is tenant agent policy.
+type Policy struct {
+	TenantID        string `json:"tenant_id"`
+	Tenant          string `json:"tenant"`
+	MinAgentVersion string `json:"min_agent_version"`
+	Channel         string `json:"channel"`
+	AutoUpdate      bool   `json:"auto_update"`
+}
+
+// ListPolicies returns per-tenant policies.
+func (s *Store) ListPolicies(ctx context.Context) ([]Policy, error) {
+	rows, err := s.DB.Query(ctx, `SELECT t.id::text, t.name, COALESCE(p.min_agent_version,'0.0.0'), COALESCE(p.channel,'stable'), COALESCE(p.auto_update,false)
+		FROM tenants t LEFT JOIN tenant_agent_policy p ON p.tenant_id=t.id ORDER BY t.name`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Policy, error) {
+		var p Policy
+		return p, r.Scan(&p.TenantID, &p.Tenant, &p.MinAgentVersion, &p.Channel, &p.AutoUpdate)
+	})
+}

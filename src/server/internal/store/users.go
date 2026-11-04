@@ -1,0 +1,223 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// ErrNotFound is returned when a row does not exist.
+var ErrNotFound = errors.New("not found")
+
+// User is a panel operator account.
+type User struct {
+	ID                 string     `json:"id"`
+	Email              string     `json:"email"`
+	DisplayName        string     `json:"display_name"`
+	PasswordHash       string     `json:"-"`
+	Role               string     `json:"role"`
+	TOTPSecretEnc      []byte     `json:"-"`
+	TOTPEnabled        bool       `json:"totp_enabled"`
+	TOTPLastStep       int64      `json:"-"`
+	MustChangePassword bool       `json:"must_change_password"`
+	FailedAttempts     int        `json:"-"`
+	LockedUntil        *time.Time `json:"locked_until,omitempty"`
+	LastLoginAt        *time.Time `json:"last_login_at,omitempty"`
+	Disabled           bool       `json:"disabled"`
+	CreatedAt          time.Time  `json:"created_at"`
+}
+
+const userCols = `id::text, email, display_name, password_hash, role::text, totp_secret_enc, totp_enabled, totp_last_step,
+	must_change_password, failed_attempts, locked_until, last_login_at, disabled, created_at`
+
+func scanUser(row pgx.Row) (*User, error) {
+	var u User
+	err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &u.PasswordHash, &u.Role, &u.TOTPSecretEnc, &u.TOTPEnabled, &u.TOTPLastStep,
+		&u.MustChangePassword, &u.FailedAttempts, &u.LockedUntil, &u.LastLoginAt, &u.Disabled, &u.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &u, err
+}
+
+// UserByEmail looks up a user.
+func (s *Store) UserByEmail(ctx context.Context, email string) (*User, error) {
+	return scanUser(s.DB.QueryRow(ctx, `SELECT `+userCols+` FROM users WHERE email=$1`, email))
+}
+
+// UserByID looks up a user.
+func (s *Store) UserByID(ctx context.Context, id string) (*User, error) {
+	return scanUser(s.DB.QueryRow(ctx, `SELECT `+userCols+` FROM users WHERE id=$1`, id))
+}
+
+// ListUsers returns all users.
+func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
+	rows, err := s.DB.Query(ctx, `SELECT `+userCols+` FROM users ORDER BY created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *u)
+	}
+	return out, rows.Err()
+}
+
+// CountUsers returns number of users.
+func (s *Store) CountUsers(ctx context.Context) (int, error) {
+	var n int
+	err := s.DB.QueryRow(ctx, `SELECT count(*) FROM users`).Scan(&n)
+	return n, err
+}
+
+// CreateUserTx inserts a user (must_change_password=true, TOTP not enrolled).
+func CreateUserTx(ctx context.Context, tx pgx.Tx, email, name, role, hash string) (string, error) {
+	var id string
+	err := tx.QueryRow(ctx, `INSERT INTO users (email, display_name, role, password_hash, must_change_password)
+		VALUES ($1,$2,$3::user_role,$4,true) RETURNING id::text`, email, name, role, hash).Scan(&id)
+	return id, err
+}
+
+// RegisterFailure increments failed attempts and locks after `max` failures.
+func (s *Store) RegisterFailure(ctx context.Context, id string, max int, lockFor time.Duration) (locked bool, err error) {
+	err = s.DB.QueryRow(ctx, `UPDATE users SET failed_attempts = failed_attempts + 1,
+		locked_until = CASE WHEN failed_attempts + 1 >= $2 THEN now() + make_interval(secs => $3::float8) ELSE locked_until END
+		WHERE id=$1 RETURNING failed_attempts >= $2`, id, max, lockFor.Seconds()).Scan(&locked)
+	if locked {
+		_, err = s.DB.Exec(ctx, `UPDATE users SET failed_attempts=0 WHERE id=$1`, id)
+	}
+	return locked, err
+}
+
+// ResetFailures clears the failure counter.
+func (s *Store) ResetFailures(ctx context.Context, id string) error {
+	_, err := s.DB.Exec(ctx, `UPDATE users SET failed_attempts=0, locked_until=NULL WHERE id=$1`, id)
+	return err
+}
+
+// SetPendingTOTP stores an encrypted secret not yet confirmed.
+func (s *Store) SetPendingTOTP(ctx context.Context, id string, enc []byte) error {
+	_, err := s.DB.Exec(ctx, `UPDATE users SET totp_secret_enc=$2 WHERE id=$1 AND NOT totp_enabled`, id, enc)
+	return err
+}
+
+// MarkTOTPStep stores the last accepted TOTP step (replay protection); optionally enables TOTP.
+// Returns false if another request already used this step.
+func (s *Store) MarkTOTPStep(ctx context.Context, id string, step int64, enable bool) (bool, error) {
+	tag, err := s.DB.Exec(ctx, `UPDATE users SET totp_last_step=$2, totp_enabled = totp_enabled OR $3,
+		failed_attempts=0, locked_until=NULL, last_login_at=now() WHERE id=$1 AND totp_last_step < $2`, id, step, enable)
+	return tag.RowsAffected() == 1, err
+}
+
+// ReplaceRecoveryCodesTx sets new recovery code hashes.
+func ReplaceRecoveryCodesTx(ctx context.Context, tx pgx.Tx, userID string, hashes [][]byte) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM user_recovery_codes WHERE user_id=$1`, userID); err != nil {
+		return err
+	}
+	for _, h := range hashes {
+		if _, err := tx.Exec(ctx, `INSERT INTO user_recovery_codes (user_id, code_hash) VALUES ($1,$2)`, userID, h); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// UseRecoveryCode marks a code used; returns false if not found/used.
+func (s *Store) UseRecoveryCode(ctx context.Context, userID string, hash []byte) (bool, error) {
+	tag, err := s.DB.Exec(ctx, `UPDATE user_recovery_codes SET used_at=now() WHERE user_id=$1 AND code_hash=$2 AND used_at IS NULL`, userID, hash)
+	return tag.RowsAffected() == 1, err
+}
+
+// RemainingRecoveryCodes counts unused codes.
+func (s *Store) RemainingRecoveryCodes(ctx context.Context, userID string) (int, error) {
+	var n int
+	err := s.DB.QueryRow(ctx, `SELECT count(*) FROM user_recovery_codes WHERE user_id=$1 AND used_at IS NULL`, userID).Scan(&n)
+	return n, err
+}
+
+// SetPasswordTx updates password and clears must_change flag (or sets it for resets).
+func SetPasswordTx(ctx context.Context, tx pgx.Tx, id, hash string, mustChange bool) error {
+	_, err := tx.Exec(ctx, `UPDATE users SET password_hash=$2, must_change_password=$3, failed_attempts=0, locked_until=NULL WHERE id=$1`, id, hash, mustChange)
+	return err
+}
+
+// ResetMFATx disables TOTP so it must be re-enrolled on next login.
+func ResetMFATx(ctx context.Context, tx pgx.Tx, id string) error {
+	if _, err := tx.Exec(ctx, `UPDATE users SET totp_enabled=false, totp_secret_enc=NULL, totp_last_step=0 WHERE id=$1`, id); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM sessions WHERE user_id=$1`, id)
+	return err
+}
+
+// SetDisabledTx enables/disables a user and kills sessions.
+func SetDisabledTx(ctx context.Context, tx pgx.Tx, id string, disabled bool) error {
+	if _, err := tx.Exec(ctx, `UPDATE users SET disabled=$2 WHERE id=$1`, id, disabled); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM sessions WHERE user_id=$1`, id)
+	return err
+}
+
+// Session is a browser session.
+type Session struct {
+	ID          string
+	UserID      string
+	CSRFToken   string
+	ExpiresAt   time.Time
+	LastSeenAt  time.Time
+	CreatedAt   time.Time
+	MFAVerified bool
+}
+
+// CreateSession stores a session (only the token hash).
+func (s *Store) CreateSession(ctx context.Context, userID string, tokenHash []byte, csrf string, ip netip.Addr, ua string, expires time.Time, mfa bool) error {
+	var ipv any
+	if ip.IsValid() {
+		ipv = ip.String()
+	}
+	if len(ua) > 300 {
+		ua = ua[:300]
+	}
+	_, err := s.DB.Exec(ctx, `INSERT INTO sessions (user_id, token_hash, csrf_token, ip, user_agent, expires_at, mfa_verified)
+		VALUES ($1,$2,$3,$4,$5,$6,$7)`, userID, tokenHash, csrf, ipv, ua, expires, mfa)
+	return err
+}
+
+// SessionByToken returns a non-expired session.
+func (s *Store) SessionByToken(ctx context.Context, tokenHash []byte) (*Session, error) {
+	var se Session
+	err := s.DB.QueryRow(ctx, `SELECT id::text, user_id::text, csrf_token, expires_at, last_seen_at, created_at, mfa_verified
+		FROM sessions WHERE token_hash=$1 AND expires_at > now()`, tokenHash).
+		Scan(&se.ID, &se.UserID, &se.CSRFToken, &se.ExpiresAt, &se.LastSeenAt, &se.CreatedAt, &se.MFAVerified)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &se, err
+}
+
+// TouchSession updates last_seen_at.
+func (s *Store) TouchSession(ctx context.Context, id string) error {
+	_, err := s.DB.Exec(ctx, `UPDATE sessions SET last_seen_at=now() WHERE id=$1`, id)
+	return err
+}
+
+// DeleteSession removes a session.
+func (s *Store) DeleteSession(ctx context.Context, id string) error {
+	_, err := s.DB.Exec(ctx, `DELETE FROM sessions WHERE id=$1`, id)
+	return err
+}
+
+// PurgeExpiredSessions deletes old sessions.
+func (s *Store) PurgeExpiredSessions(ctx context.Context) error {
+	_, err := s.DB.Exec(ctx, `DELETE FROM sessions WHERE expires_at < now()`)
+	return err
+}

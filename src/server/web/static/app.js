@@ -1,0 +1,724 @@
+/* Ar-Net Control Panel SPA — vanilla JS, bez zależności i bez inline (CSP). */
+"use strict";
+(() => {
+  const app = document.getElementById("app");
+  const state = { me: null, csrf: "", route: "", demo: false };
+
+  // ---------- DOM helpers (textContent only — no HTML injection) ----------
+  function h(tag, attrs, ...kids) {
+    const el = document.createElementNS(tag.startsWith("svg:") ? "http://www.w3.org/2000/svg" : "http://www.w3.org/1999/xhtml", tag.replace(/^svg:/, ""));
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2), v);
+      else if (k === "class") el.setAttribute("class", v);
+      else el.setAttribute(k, v === true ? "" : String(v));
+    }
+    for (const kid of kids.flat()) {
+      if (kid === null || kid === undefined || kid === false) continue;
+      el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+    }
+    return el;
+  }
+  const mount = (...nodes) => { app.replaceChildren(...nodes); };
+  const fmtDate = (s) => s ? new Date(s).toLocaleString("pl-PL", { timeZone: "Europe/Warsaw" }) : "—";
+  const ago = (s) => {
+    if (!s) return "—";
+    const m = Math.round((Date.now() - new Date(s).getTime()) / 60000);
+    if (m < 1) return "przed chwilą"; if (m < 60) return m + " min temu";
+    const hh = Math.round(m / 60); if (hh < 48) return hh + " h temu";
+    return Math.round(hh / 24) + " dni temu";
+  };
+
+  // ---------- API ----------
+  class ApiError extends Error { constructor(status, code, msg) { super(msg); this.status = status; this.code = code; } }
+  async function api(method, path, body) {
+    const opts = { method, credentials: "same-origin", headers: { "Accept": "application/json" } };
+    if (body !== undefined) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
+    if (method !== "GET" && state.csrf) opts.headers["X-CSRF-Token"] = state.csrf;
+    const res = await fetch("/api/v1" + path, opts);
+    let data = null;
+    try { data = await res.json(); } catch (_) { /* empty */ }
+    if (!res.ok) {
+      const e = (data && data.error) || {};
+      if (res.status === 401 && path !== "/auth/login" && !path.startsWith("/auth/mfa")) { state.me = null; showLogin(e.message); }
+      throw new ApiError(res.status, e.code || "error", e.message || ("Błąd " + res.status));
+    }
+    return data;
+  }
+
+  // ---------- modal (TOTP re-auth etc.) ----------
+  const modal = document.getElementById("modal");
+  function ask(title, fields, okLabel) {
+    return new Promise((resolve) => {
+      document.getElementById("modal-title").textContent = title;
+      const body = document.getElementById("modal-body");
+      const inputs = {};
+      body.replaceChildren(...fields.map((f) => {
+        if (f.text) return h("p", { class: "muted" }, f.text);
+        const inp = f.options ? h("select", { id: "m-" + f.name }, f.options.map(([v, l]) => h("option", { value: v }, l)))
+          : h("input", { id: "m-" + f.name, type: f.type || "text", autocomplete: f.autocomplete || "off", inputmode: f.inputmode, maxlength: f.maxlength, placeholder: f.placeholder || "" });
+        inputs[f.name] = inp;
+        return h("div", {}, h("label", { for: "m-" + f.name }, f.label), inp);
+      }));
+      document.getElementById("modal-err").textContent = "";
+      document.getElementById("modal-ok").textContent = okLabel || "Potwierdź";
+      const form = document.getElementById("modal-form");
+      const cancel = document.getElementById("modal-cancel");
+      const done = (val) => { form.onsubmit = null; cancel.onclick = null; modal.close(); resolve(val); };
+      form.onsubmit = (ev) => { ev.preventDefault(); const out = {}; for (const [k, v] of Object.entries(inputs)) out[k] = v.value.trim(); done(out); };
+      cancel.onclick = () => done(null);
+      modal.addEventListener("cancel", () => resolve(null), { once: true });
+      modal.showModal();
+      const first = Object.values(inputs)[0]; if (first) first.focus();
+    });
+  }
+  const totpField = { name: "totp_code", label: "Kod TOTP z aplikacji uwierzytelniającej", inputmode: "numeric", maxlength: 6, autocomplete: "one-time-code", placeholder: "123456" };
+  function info(title, ...nodes) {
+    document.getElementById("modal-title").textContent = title;
+    document.getElementById("modal-body").replaceChildren(...nodes.filter((n) => n !== null && n !== undefined && n !== false));
+    document.getElementById("modal-err").textContent = "";
+    document.getElementById("modal-ok").textContent = "Zamknij";
+    document.getElementById("modal-cancel").classList.add("hidden");
+    const form = document.getElementById("modal-form");
+    form.onsubmit = (ev) => { ev.preventDefault(); modal.close(); document.getElementById("modal-cancel").classList.remove("hidden"); };
+    modal.showModal();
+  }
+
+  // ---------- auth flow ----------
+  function brand() { return h("div", { class: "brand" }, h("img", { src: "/favicon.svg", alt: "" }), "Ar-Net", h("small", {}, "Control Panel")); }
+
+  function showLogin(msg) {
+    const err = h("p", { class: "err", role: "alert" }, msg || "");
+    const email = h("input", { id: "email", type: "email", autocomplete: "username", required: true });
+    const pass = h("input", { id: "password", type: "password", autocomplete: "current-password", required: true });
+    const btn = h("button", { class: "btn primary", type: "submit" }, "Zaloguj");
+    const form = h("form", { class: "auth-card", onsubmit: async (ev) => {
+      ev.preventDefault(); err.textContent = ""; btn.disabled = true;
+      try {
+        const r = await api("POST", "/auth/login", { email: email.value, password: pass.value });
+        state.csrf = r.csrf;
+        r.mfa_enrolled ? showMFAVerify() : showMFASetup();
+      } catch (e) { err.textContent = e.message; } finally { btn.disabled = false; }
+    } },
+      brand(), h("h1", {}, "Logowanie"), h("p", { class: "muted" }, "Dostęp wyłącznie z adresów na liście dozwolonych. Wymagane hasło i kod TOTP."),
+      h("label", { for: "email" }, "E-mail"), email, h("label", { for: "password" }, "Hasło"), pass, err, btn,
+      h("p", { class: "muted mono" }, " · Ar-Net"));
+    mount(h("main", { class: "auth" }, form));
+    email.focus();
+  }
+
+  function showMFAVerify() {
+    const err = h("p", { class: "err", role: "alert" });
+    const code = h("input", { id: "code", inputmode: "numeric", autocomplete: "one-time-code", maxlength: 6, placeholder: "123456" });
+    const rec = h("input", { id: "rec", autocomplete: "off", placeholder: "xxxx-xxxx-xxxx" });
+    const recWrap = h("div", { class: "hidden" }, h("label", { for: "rec" }, "Kod zapasowy"), rec);
+    const toggle = h("a", { href: "#", onclick: (e) => { e.preventDefault(); recWrap.classList.toggle("hidden"); } }, "Nie masz dostępu do aplikacji? Użyj kodu zapasowego");
+    const btn = h("button", { class: "btn primary", type: "submit" }, "Potwierdź");
+    const form = h("form", { class: "auth-card", onsubmit: async (ev) => {
+      ev.preventDefault(); err.textContent = ""; btn.disabled = true;
+      try {
+        const body = rec.value.trim() && !recWrap.classList.contains("hidden") ? { recovery_code: rec.value.trim() } : { code: code.value.trim() };
+        const r = await api("POST", "/auth/mfa/verify", body);
+        state.csrf = r.csrf; await afterLogin();
+      } catch (e) { err.textContent = e.message; } finally { btn.disabled = false; }
+    } }, brand(), h("h1", {}, "Weryfikacja dwuetapowa"), h("p", { class: "muted" }, "Wpisz 6-cyfrowy kod z aplikacji uwierzytelniającej."),
+      h("label", { for: "code" }, "Kod TOTP"), code, recWrap, err, btn, h("p", {}, toggle));
+    mount(h("main", { class: "auth" }, form)); code.focus();
+  }
+
+  async function showMFASetup() {
+    let setup;
+    try { setup = await api("POST", "/auth/mfa/setup"); } catch (e) { showLogin(e.message); return; }
+    const err = h("p", { class: "err", role: "alert" });
+    const code = h("input", { id: "code", inputmode: "numeric", autocomplete: "one-time-code", maxlength: 6, placeholder: "123456" });
+    const btn = h("button", { class: "btn primary", type: "submit" }, "Włącz TOTP");
+    const form = h("form", { class: "auth-card", onsubmit: async (ev) => {
+      ev.preventDefault(); err.textContent = ""; btn.disabled = true;
+      try {
+        const r = await api("POST", "/auth/mfa/verify", { code: code.value.trim() });
+        state.csrf = r.csrf; showRecoveryCodes(r.recovery_codes || []);
+      } catch (e) { err.textContent = e.message; } finally { btn.disabled = false; }
+    } }, brand(), h("h1", {}, "Skonfiguruj TOTP"),
+      h("p", { class: "muted" }, "Konto wymaga uwierzytelniania dwuskładnikowego. Zeskanuj kod w aplikacji (np. Aegis, FreeOTP, Microsoft/Google Authenticator) i wpisz wygenerowany kod."),
+      h("img", { class: "qr", src: setup.qr_url + "?t=" + Date.now(), alt: "Kod QR konfiguracji TOTP" }),
+      h("label", {}, "Lub wpisz sekret ręcznie"), h("div", { class: "secret mono" }, setup.secret),
+      h("label", { for: "code" }, "Kod z aplikacji"), code, err, btn);
+    mount(h("main", { class: "auth" }, form)); code.focus();
+  }
+
+  function showRecoveryCodes(codes) {
+    const card = h("div", { class: "auth-card" }, brand(), h("h1", {}, "Kody zapasowe"),
+      h("p", { class: "muted" }, "Zapisz je w bezpiecznym miejscu (sejf haseł / wydruk w sejfie). Każdy działa jeden raz. Nie zostaną pokazane ponownie."),
+      h("div", { class: "codes mono" }, codes.map((c) => h("span", {}, c))),
+      h("button", { class: "btn primary", type: "button", onclick: () => afterLogin() }, "Zapisałem kody — dalej"));
+    mount(h("main", { class: "auth" }, card));
+  }
+
+  function showPasswordChange(forced) {
+    const err = h("p", { class: "err", role: "alert" });
+    const cur = h("input", { id: "cur", type: "password", autocomplete: "current-password" });
+    const n1 = h("input", { id: "n1", type: "password", autocomplete: "new-password" });
+    const n2 = h("input", { id: "n2", type: "password", autocomplete: "new-password" });
+    const btn = h("button", { class: "btn primary", type: "submit" }, "Ustaw hasło");
+    const form = h("form", { class: "auth-card", onsubmit: async (ev) => {
+      ev.preventDefault(); err.textContent = "";
+      if (n1.value !== n2.value) { err.textContent = "Hasła nie są identyczne."; return; }
+      btn.disabled = true;
+      try { await api("POST", "/auth/password", { current_password: cur.value, new_password: n1.value }); await afterLogin(); }
+      catch (e) { err.textContent = e.message; } finally { btn.disabled = false; }
+    } }, brand(), h("h1", {}, forced ? "Ustaw własne hasło" : "Zmiana hasła"),
+      h("p", { class: "muted" }, "Min. 12 znaków i 3 z 4 grup: małe, wielkie litery, cyfry, znaki specjalne."),
+      h("label", { for: "cur" }, forced ? "Hasło jednorazowe" : "Obecne hasło"), cur,
+      h("label", { for: "n1" }, "Nowe hasło"), n1, h("label", { for: "n2" }, "Powtórz nowe hasło"), n2, err, btn);
+    mount(h("main", { class: "auth" }, form)); cur.focus();
+  }
+
+  async function afterLogin() {
+    try { state.me = await api("GET", "/me"); } catch (e) { return; }
+    state.csrf = state.me.csrf; state.demo = state.me.demo;
+    if (state.me.must_change_password) { showPasswordChange(true); return; }
+    if (!location.hash || location.hash === "#") location.hash = "#/przeglad";
+    render();
+  }
+
+  // ---------- shell ----------
+  const NAV = [
+    ["przeglad", "Przegląd", null], ["agenci", "Agenci", null], ["zdarzenia", "Zdarzenia", null], ["kopie", "Kopie", null],
+    ["aktualizacje", "Aktualizacje", null], ["przywracanie", "Przywracanie", null], ["ustawienia", "Ustawienia", null],
+  ];
+
+  function shell(content) {
+    const me = state.me;
+    const route = state.route.split("/")[0];
+    const nav = h("nav", { class: "nav", "aria-label": "Nawigacja" }, NAV.map(([id, label, soon]) =>
+      h("a", { href: "#/" + id, class: route === id ? "active" : "", "aria-current": route === id ? "page" : null }, label, soon ? h("span", { class: "soon" }, soon) : null)));
+    const side = h("aside", { class: "side" }, brand(), nav,
+      h("div", { class: "side-foot" }, h("div", {}, "Okno serwisowe: 20:00–2:00 (Europe/Warsaw)"), h("div", { class: "mono" }, "v" + me.version)));
+    const logout = h("button", { class: "btn sm", onclick: async () => { try { await api("POST", "/auth/logout"); } catch (_) { /* ignore */ } state.me = null; location.hash = ""; showLogin("Wylogowano."); } }, "Wyloguj");
+    const top = h("div", { class: "top" },
+      h("div", {}, state.demo ? h("span", { class: "badge demo", title: "ARNET_DEMO_DATA=true — dane przykładowe" }, "TRYB DEMO") : null),
+      h("div", { class: "who" }, h("span", { class: "badge cyan" }, me.role), h("span", {}, me.display_name || me.email), logout));
+    mount(h("div", { class: "shell" }, side, h("main", { class: "main", id: "main" }, top, content)));
+  }
+
+  function render() {
+    if (!state.me) return;
+    state.route = (location.hash || "#/przeglad").replace(/^#\/?/, "") || "przeglad";
+    const r = state.route.split("/")[0];
+    const views = { przeglad: viewOverview, agenci: viewAgents, zdarzenia: viewEvents, kopie: viewBackups,
+      aktualizacje: viewUpdates, przywracanie: viewRestore, ustawienia: viewSettings };
+    (views[r] || viewOverview)();
+  }
+  window.addEventListener("hashchange", render);
+
+  // idle logout hint (server enforces 15 min idle anyway)
+  let idleTimer = null;
+  function resetIdle() {
+    clearTimeout(idleTimer);
+    if (!state.me) return;
+    idleTimer = setTimeout(() => { state.me = null; showLogin("Sesja wygasła z powodu bezczynności (15 min)."); }, (state.me.idle_timeout_sec || 900) * 1000);
+  }
+  ["click", "keydown"].forEach((ev) => document.addEventListener(ev, resetIdle, { passive: true }));
+
+  // ---------- views ----------
+  function kpi(label, value, sub, cls, barPct, barHot) {
+    const bar = barPct === undefined ? null : h("div", { class: "bar" + (barHot ? " hot" : "") }, h("i"));
+    if (bar) bar.firstChild.style.width = Math.max(0, Math.min(100, barPct)) + "%";
+    return h("div", { class: "card kpi " + (cls || "") }, h("div", { class: "label" }, label), h("div", { class: "value" }, value), h("div", { class: "sub" }, sub), bar);
+  }
+
+  function trendChart(trend) {
+    const W = 640, H = 180, pad = 26, n = trend.length || 1;
+    const max = Math.max(1, ...trend.map((t) => t.failed_logons), ...trend.map((t) => t.alerts * 10));
+    const svg = h("svg:svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Trend 7 dni: nieudane logowania i alerty" });
+    for (let i = 0; i <= 4; i++) { const y = pad + (H - 2 * pad) * i / 4; svg.append(h("svg:line", { class: "gl", x1: pad, x2: W - 6, y1: y, y2: y })); }
+    const bw = (W - pad - 10) / n;
+    trend.forEach((t, i) => {
+      const x = pad + i * bw + 6;
+      const h1 = (H - 2 * pad) * t.failed_logons / max, h2 = (H - 2 * pad) * (t.alerts * 10) / max;
+      svg.append(h("svg:rect", { class: "b1", x, y: H - pad - h1, width: bw / 2 - 6, height: Math.max(1, h1), rx: 3 }, h("svg:title", {}, `${t.day}: ${t.failed_logons} nieudanych logowań`)));
+      svg.append(h("svg:rect", { class: "b2", x: x + bw / 2 - 4, y: H - pad - h2, width: bw / 2 - 6, height: Math.max(1, h2), rx: 3 }, h("svg:title", {}, `${t.day}: ${t.alerts} alertów`)));
+      svg.append(h("svg:text", { x: x + bw / 2 - 8, y: H - 8, "text-anchor": "middle" }, t.day.slice(5)));
+    });
+    return svg;
+  }
+
+  function statusBadge(s, online) {
+    if (s === "active" && online === false) s = "offline";
+    const map = { active: ["ok", "online"], offline: ["hot", "offline"], pending: ["warn", "oczekuje"], revoked: ["", "odwołany"] };
+    const [c, l] = map[s] || ["", s];
+    return h("span", { class: "badge " + c }, h("span", { class: "dot " + c }), l);
+  }
+
+  function hostsTable(hosts) {
+    if (!hosts.length) return h("div", { class: "empty" }, "Brak zarejestrowanych agentów. Wygeneruj token rejestracji w zakładce Agenci i zainstaluj agenta Windows (Install-ArNetAgent.ps1 / MSI).");
+    return h("div", { class: "table-wrap" }, h("table", {},
+      h("thead", {}, h("tr", {}, ["Klient", "Host", "System", "Agent", "Heartbeat", "Status"].map((x) => h("th", {}, x)))),
+      h("tbody", {}, hosts.map((x) => h("tr", {}, h("td", {}, x.client), h("td", { class: "mono" }, x.hostname), h("td", {}, x.os || "—"),
+        h("td", { class: "mono" }, x.agent_version || "—", x.outdated ? h("span", { class: "badge warn sm-gap" }, "↑") : null), h("td", {}, ago(x.last_heartbeat)), h("td", {}, statusBadge(x.status, x.online)))))));
+  }
+
+  async function viewOverview() {
+    shell(h("div", { class: "boot" }, "Ładowanie przeglądu…"));
+    let o;
+    try { o = await api("GET", "/dashboard/overview"); } catch (e) { if (e.status !== 401) shell(errorCard(e)); return; }
+    const a = o.agents;
+    const slaTxt = o.backup.total ? `${o.backup.in_rpo}/${o.backup.total} jobów w RPO` : "brak jobów Nakivo (F4)";
+    const content = h("div", {},
+      h("div", { class: "top" }, h("div", {}, h("h1", {}, "Przegląd"), h("div", { class: "muted" }, "Stan na " + fmtDate(o.generated_at) + (o.demo ? " · dane przykładowe" : "")))),
+      h("div", { class: "kpis" },
+        kpi("Agenci online", `${a.online}/${a.total}`, a.total ? `${a.offline} offline · ${a.pending} oczekuje` : "brak agentów", a.offline ? "warn" : "ok", a.total ? a.online * 100 / a.total : 0),
+        kpi("Nieudane logowania 24 h", String(o.failed_logons_24h), "Security 4625 ze wszystkich hostów", o.failed_logons_24h > 50 ? "hot" : "ok"),
+        kpi("SLA kopii", o.backup.total ? o.backup.pct.toFixed(1) + "%" : "—", slaTxt, o.backup.total && o.backup.pct < 95 ? "warn" : "ok", o.backup.total ? o.backup.pct : 0),
+        kpi("Agenci do aktualizacji", String(o.agents_outdated), o.ota.latest_version ? "najnowszy: " + o.ota.latest_version : "OTA w wersji F2/F5", o.agents_outdated ? "warn" : "ok"),
+        kpi("Oczekujące patche", String(o.pending_patches), "brakujące KB (WUA)", o.pending_patches ? "warn" : "ok"),
+        kpi("Otwarte alerty", String(o.open_alerts), "wymagają reakcji", o.open_alerts ? "hot" : "ok")),
+      h("div", { class: "cols" },
+        h("section", { class: "card" }, h("h2", {}, "Trend 7 dni", h("span", { class: "legend" }, h("span", {}, h("i", { class: "l1" }), "nieudane logowania"), h("span", {}, h("i", { class: "l2" }), "alerty ×10"))), trendChart(o.trend)),
+        h("section", { class: "card" }, h("h2", {}, "Ostatnie alerty"),
+          o.recent_alerts.length ? h("ul", { class: "alerts" }, o.recent_alerts.map((al) => h("li", {}, h("span", { class: "badge " + al.severity }, al.severity),
+            h("div", {}, h("div", { class: "t" }, al.title), h("div", { class: "h mono" }, al.host)), h("span", { class: "muted" }, ago(al.created_at)))))
+            : h("div", { class: "empty" }, "Brak alertów. 👌"))),
+      h("section", { class: "card" }, h("h2", {}, "Hosty"), hostsTable(o.hosts)),
+      h("section", { class: "card mt", id: "ota" }, h("h2", {}, "Aktualizacje agentów (OTA)", h("span", { class: "badge info" }, "canary → staged → full · okno 20:00–2:00")),
+        h("div", { class: "ota" }, h("div", {}, h("b", {}, String(o.ota.up_to_date)), "aktualne"), h("div", {}, h("b", {}, String(o.ota.outdated)), "dostępna aktualizacja"),
+          h("div", {}, h("b", {}, String(o.ota.in_progress)), "w toku"), h("div", {}, h("b", {}, String(o.ota.failed)), "błąd / rollback")),
+        h("p", { class: "note" }, "Rollout agentów (podpis Ed25519 + Authenticode, potwierdzenie TOTP, auto-rollback) zostanie udostępniony w kolejnych wersjach (F2/F5).")));
+    shell(content);
+  }
+
+  // ---------- shared view helpers ----------
+  const can = (role) => ({ readonly: 1, operator: 2, admin: 3 }[state.me.role] || 0) >= ({ readonly: 1, operator: 2, admin: 3 }[role] || 9);
+  const EVENT_NAMES = { 4624: "Udane logowanie", 4625: "Nieudane logowanie", 4634: "Wylogowanie", 4648: "Logowanie jawnymi poświadczeniami", 4672: "Uprawnienia specjalne",
+    4720: "Utworzono konto", 4722: "Włączono konto", 4724: "Reset hasła", 4728: "Dodano do grupy globalnej", 4732: "Dodano do grupy lokalnej (admin)", 4740: "Blokada konta", 1102: "Wyczyszczono dziennik" };
+  const LOGON_TYPES = { 2: "interaktywne", 3: "sieciowe", 4: "wsadowe", 5: "usługa", 7: "odblokowanie", 10: "RDP", 11: "z pamięci podręcznej" };
+  const todayWarsaw = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Warsaw" }).format(new Date());
+  function table(headers, rows, emptyText) {
+    if (!rows.length) return h("div", { class: "empty" }, emptyText || "Brak danych.");
+    return h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, headers.map((x) => h("th", {}, x)))), h("tbody", {}, rows)));
+  }
+  function pageHead(title, sub, ...right) {
+    return h("div", { class: "top" }, h("div", {}, h("h1", {}, title), sub ? h("div", { class: "muted" }, sub) : null), h("div", { class: "row-actions" }, right));
+  }
+  function field(id, label, input) { input.id = id; return h("div", {}, h("label", { for: id }, label), input); }
+  const sel = (opts, val) => h("select", {}, opts.map(([v, l]) => h("option", { value: v, selected: String(v) === String(val) ? true : null }, l)));
+  const inp = (attrs) => h("input", attrs || {});
+  async function loadInto(fn) {
+    shell(h("div", { class: "boot" }, "Ładowanie…"));
+    try { await fn(); } catch (e) { if (e.status !== 401) shell(errorCard(e)); }
+  }
+  function sevBadge(sev) { const c = { critical: "critical", high: "high", warning: "warning", medium: "warn", info: "info", Critical: "critical", Important: "high", Moderate: "warn", Low: "info" }[sev] || ""; return h("span", { class: "badge " + c }, sev); }
+  function subTabs(base, tabs, active) { return h("div", { class: "tabs" }, tabs.map(([id, l]) => h("a", { href: "#/" + base + "/" + id, class: active === id ? "active" : "" }, l))); }
+  async function withTotp(title, text, fn, okLabel) {
+    const a = await ask(title, [{ text }, totpField], okLabel);
+    if (!a) return false;
+    try { await fn(a.totp_code); return true; } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); return false; }
+  }
+  async function act(fn) { try { await fn(); render(); } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); } }
+
+  // ---------- Agenci ----------
+  function viewAgents() {
+    return loadInto(async () => {
+      const r = await api("GET", "/agents");
+      const q = inp({ placeholder: "Szukaj hosta / klienta…", type: "search" });
+      const st = sel([["", "Wszystkie statusy"], ["online", "Online"], ["offline", "Offline"], ["pending", "Oczekujące"], ["revoked", "Odwołane"], ["outdated", "Do aktualizacji"]], "");
+      const box = h("div");
+      const draw = () => {
+        const term = q.value.toLowerCase(), f = st.value;
+        const list = r.agents.filter((a) => (!term || (a.hostname + " " + a.client).toLowerCase().includes(term)) &&
+          (!f || (f === "online" && a.online) || (f === "offline" && a.status === "active" && !a.online) || (f === "outdated" && a.outdated) || a.status === f));
+        box.replaceChildren(table(["Klient", "Host", "System", "Agent", "Heartbeat", "IP", "Brak. KB", "Status", ""], list.map((a) => h("tr", {},
+          h("td", {}, a.client), h("td", { class: "mono" }, h("a", { href: "#", title: "Szczegóły agenta", onclick: (ev) => { ev.preventDefault(); agentDetail(a.id); } }, a.hostname)), h("td", {}, a.os || "—"),
+          h("td", { class: "mono" }, a.agent_version || "—", " ", a.outdated ? h("span", { class: "badge warn", title: "min. " + a.min_version }, "do aktualizacji") : null),
+          h("td", {}, ago(a.last_heartbeat)), h("td", { class: "mono" }, a.last_ip || "—"), h("td", {}, String(a.missing_kb)), h("td", {}, statusBadge(a.status, a.online)),
+          h("td", {}, can("admin") && a.status !== "revoked" ? h("button", { class: "btn sm danger", onclick: () => withTotp("Odwołaj agenta", `Odwołanie ${a.hostname} — certyfikat zostanie unieważniony, agent przestanie wykonywać komendy.`,
+            (code) => api("POST", "/agents/" + encodeURIComponent(a.id) + "/revoke", { totp_code: code, reason: "panel" })).then((ok) => ok && render()) }, "Odwołaj") : null))),
+          "Brak agentów spełniających kryteria."));
+      };
+      q.addEventListener("input", draw); st.addEventListener("change", draw); draw();
+      const counts = { all: r.agents.length, on: r.agents.filter((a) => a.online).length, out: r.agents.filter((a) => a.outdated).length };
+      const parts = [pageHead("Agenci", `${counts.all} hostów · ${counts.on} online · ${counts.out} do aktualizacji`),
+        h("section", { class: "card" }, h("div", { class: "filters" }, q, st), box)];
+      if (can("admin")) parts.push(tokenCard(r));
+      parts.push(h("p", { class: "note" }, r.enrollment_enabled
+        ? "Agent Windows (.NET 8, usługa ArNetAgent): rejestracja jednorazowym tokenem (ważny maks. 24 h, przechowywany wyłącznie jako hash), potem wyłącznie mTLS na porcie 8443 — heartbeat co 60 s, inwentaryzacja. Brak 3 heartbeatów = offline + alert. Odwołanie działa od następnego żądania agenta."
+        : "Rejestracja agentów jest wyłączona — serwer nie ma skonfigurowanego CA agentów (ARNET_AGENT_CA_*). Uruchom ponownie install.sh."));
+      shell(h("div", { class: "stack" }, parts));
+    });
+  }
+  async function agentDetail(id) {
+    try {
+      const d = await api("GET", "/agents/" + encodeURIComponent(id));
+      const inv = d.inventory || {};
+      const kv = (k, v) => h("tr", {}, h("th", {}, k), h("td", { class: "mono" }, v === undefined || v === null || v === "" ? "—" : String(v)));
+      const up = d.uptime_sec ? `${Math.floor(d.uptime_sec / 86400)} d ${Math.floor((d.uptime_sec % 86400) / 3600)} h` : "—";
+      const mods = Object.entries(d.modules_status || {}).map(([k, v]) => `${k}: ${v}`).join(", ");
+      const invRows = Object.entries(inv).filter(([, v]) => typeof v !== "object").slice(0, 24).map(([k, v]) => kv(k, v));
+      info("Agent " + d.hostname,
+        h("table", { class: "kv" }, h("tbody", {}, kv("Klient", d.client), kv("Status", d.status + (d.revoke_reason ? " (" + d.revoke_reason + ")" : "")), kv("ID", d.id), kv("MachineGuid", d.machine_guid),
+          kv("System", d.os), kv("Wersja agenta", d.agent_version), kv("Zarejestrowany", d.enrolled_at ? fmtDate(d.enrolled_at) : "—"), kv("Heartbeat", d.last_heartbeat ? fmtDate(d.last_heartbeat) : "—"),
+          kv("IP", d.last_ip), kv("Uptime", up), kv("Moduły", mods))),
+        h("h3", {}, "Inwentaryzacja" + (d.inventory_at ? " (" + fmtDate(d.inventory_at) + ")" : "")),
+        invRows.length ? h("table", { class: "kv" }, h("tbody", {}, invRows)) : h("p", { class: "muted" }, "Brak danych inwentaryzacji."),
+        h("h3", {}, "Certyfikaty mTLS"),
+        table(["Serial", "Ważny do", "Status"], (d.certs || []).map((c) => h("tr", {}, h("td", { class: "mono", title: "SHA-256 " + c.fingerprint }, c.serial.slice(0, 16) + "…"), h("td", {}, fmtDate(c.not_after)),
+          h("td", {}, c.revoked_at ? h("span", { class: "badge" }, "odwołany") : c.superseded_at ? h("span", { class: "badge" }, "zastąpiony") : h("span", { class: "badge ok" }, "aktywny")))), "Brak certyfikatów (agent demo)."));
+    } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+  }
+  function tokenCard(r) {
+    const tenant = sel(r.tenants.map((t) => [t.id, t.name]), r.tenants[0] && r.tenants[0].id);
+    const desc = inp({ placeholder: "np. KANC-WS015 — nowy komputer" });
+    const ttl = sel([[24, "24 h"], [8, "8 h"], [1, "1 h"]], 24);
+    const form = h("form", { class: "form-row", onsubmit: async (ev) => {
+      ev.preventDefault();
+      const a = await ask("Nowy token rejestracji", [{ text: "Token zostanie pokazany tylko raz." }, totpField], "Generuj");
+      if (!a) return;
+      try {
+        const res = await api("POST", "/enrollment-tokens", { tenant_id: tenant.value, description: desc.value, ttl_hours: Number(ttl.value), totp_code: a.totp_code });
+        const srv = `https://${location.hostname.includes(":") ? "[" + location.hostname + "]" : location.hostname}:8443`;
+        const pin = r.agent_server_pin ? ` -ServerCaFile .\\caddy-local-root.crt -ServerPin ${r.agent_server_pin}` : "";
+        const msiPin = r.agent_server_pin ? ` SERVER_CA_FILE="C:\\Temp\\caddy-local-root.crt" SERVER_PIN=${r.agent_server_pin}` : "";
+        info("Token rejestracji agenta", h("p", {}, "Skopiuj teraz — nie zostanie wyświetlony ponownie. Ważny do " + fmtDate(res.expires_at) + "."), h("div", { class: "secret mono" }, res.token),
+          h("p", { class: "muted" }, "Instalacja agenta (PowerShell jako Administrator, w katalogu paczki ArNetAgent-win-x64):"),
+          h("div", { class: "secret mono" }, `powershell -ExecutionPolicy Bypass -File .\\Install-ArNetAgent.ps1 -ServerUrl ${srv} -EnrollToken ${res.token}${pin}`),
+          h("p", { class: "muted" }, "lub MSI (gdy zbudowany i podpisany):"),
+          h("div", { class: "secret mono" }, `msiexec /i ArNetAgent.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=${res.token}${msiPin}`),
+          r.agent_server_pin ? h("p", { class: "muted" }, "TLS „internal”: skopiuj na komputer plik /opt/arnet/caddy-local-root.crt z serwera panelu (CA certyfikatu serwera).") : null);
+        modal.addEventListener("close", () => render(), { once: true });
+      } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+    } }, field("tk-tenant", "Klient", tenant), field("tk-desc", "Opis", desc), field("tk-ttl", "Ważność", ttl), h("button", { class: "btn primary", type: "submit" }, "Generuj token"));
+    const st = (t) => t.revoked_at ? h("span", { class: "badge" }, "unieważniony") : t.used_at ? h("span", { class: "badge ok" }, "użyty") : new Date(t.expires_at) < new Date() ? h("span", { class: "badge" }, "wygasł") : h("span", { class: "badge warn" }, "aktywny");
+    return h("section", { class: "card" }, h("h2", {}, "Tokeny rejestracji agentów"), form,
+      table(["Utworzono", "Klient", "Opis", "Wygasa", "Utworzył", "Status", ""], (r.tokens || []).map((t) => h("tr", {}, h("td", {}, fmtDate(t.created_at)), h("td", {}, t.tenant), h("td", {}, t.description || "—"),
+        h("td", {}, fmtDate(t.expires_at)), h("td", { class: "muted" }, t.created_by), h("td", {}, st(t)),
+        h("td", {}, !t.revoked_at && !t.used_at && new Date(t.expires_at) > new Date() ? h("button", { class: "btn sm danger", onclick: () => withTotp("Unieważnij token", t.description || t.id,
+          (code) => api("POST", "/enrollment-tokens/" + t.id + "/revoke", { totp_code: code })).then((ok) => ok && render()) }, "Unieważnij") : null))), "Brak tokenów."));
+  }
+
+  // ---------- Zdarzenia ----------
+  const evState = { event_id: "", host: "", hours: "24", alerts: "" };
+  function viewEvents() {
+    return loadInto(async () => {
+      const qs = new URLSearchParams({ hours: evState.hours, event_id: evState.event_id || "0", host: evState.host });
+      const [ev, al] = await Promise.all([api("GET", "/security-events?" + qs), api("GET", "/alerts?status=" + (evState.alerts || ""))]);
+      const eid = sel([["", "Wszystkie zdarzenia"]].concat(Object.entries(EVENT_NAMES).map(([k, v]) => [k, k + " — " + v])), evState.event_id);
+      const host = inp({ type: "search", placeholder: "Host…", value: evState.host });
+      const hours = sel([["24", "24 h"], ["168", "7 dni"], ["720", "30 dni"]], evState.hours);
+      const filt = h("form", { class: "filters", onsubmit: (e) => { e.preventDefault(); Object.assign(evState, { event_id: eid.value, host: host.value.trim(), hours: hours.value }); render(); } },
+        eid, host, hours, h("button", { class: "btn", type: "submit" }, "Filtruj"));
+      const chips = h("div", { class: "chips" }, ev.stats.length ? ev.stats.map((s) => h("button", { class: "chip" + (String(s.event_id) === evState.event_id ? " active" : "") + ([1102, 4740, 4720, 4732].includes(s.event_id) ? " hot" : ""),
+        onclick: () => { evState.event_id = String(s.event_id) === evState.event_id ? "" : String(s.event_id); render(); } }, h("b", {}, String(s.count)), " ", s.event_id + " " + (EVENT_NAMES[s.event_id] || ""))) : h("span", { class: "muted" }, "Brak zdarzeń w okresie."));
+      const top = h("section", { class: "card" }, h("h2", {}, "Najczęstsze źródła nieudanych logowań"),
+        table(["Adres IP", "Liczba 4625"], ev.top_sources.map((t) => h("tr", {}, h("td", { class: "mono" }, t.ip), h("td", {}, String(t.count)))), "Brak nieudanych logowań."));
+      const alertTabs = h("div", { class: "tabs" }, [["", "Aktywne"], ["closed", "Zamknięte"], ["all", "Wszystkie"]].map(([v, l]) =>
+        h("a", { href: "#/zdarzenia", class: evState.alerts === v ? "active" : "", onclick: (e) => { e.preventDefault(); evState.alerts = v; render(); } }, l)));
+      const alerts = h("section", { class: "card" }, h("h2", {}, "Alerty", alertTabs),
+        table(["Czas", "Ważność", "Tytuł", "Host", "Status", "Potwierdził", ""], al.items.map((a) => h("tr", {}, h("td", {}, fmtDate(a.created_at)), h("td", {}, sevBadge(a.severity)),
+          h("td", {}, a.title), h("td", { class: "mono" }, a.host), h("td", {}, h("span", { class: "badge " + (a.status === "open" ? "hot" : a.status === "ack" ? "warn" : "") }, { open: "otwarty", ack: "potwierdzony", closed: "zamknięty" }[a.status])),
+          h("td", { class: "muted" }, a.ack_by || "—"),
+          h("td", {}, can("operator") && a.status !== "closed" ? h("span", {}, a.status === "open" ? h("button", { class: "btn sm", onclick: () => act(() => api("POST", "/alerts/" + a.id + "/ack", {})) }, "Potwierdź") : null, " ",
+            h("button", { class: "btn sm", onclick: () => act(() => api("POST", "/alerts/" + a.id + "/close", {})) }, "Zamknij")) : null))), "Brak alertów."));
+      const evTable = h("section", { class: "card" }, h("h2", {}, `Zdarzenia bezpieczeństwa (${ev.total}${ev.total > ev.items.length ? ", pokazano " + ev.items.length : ""})`), filt, chips,
+        h("div", { class: "scroll" }, table(["Czas", "Klient", "Host", "Zdarzenie", "Konto", "Źródło", "Typ logowania"], ev.items.map((e) => h("tr", {}, h("td", {}, fmtDate(e.time_created)), h("td", {}, e.client), h("td", { class: "mono" }, e.host),
+          h("td", {}, h("span", { class: "badge " + ([1102].includes(e.event_id) ? "critical" : [4740, 4720, 4732].includes(e.event_id) ? "high" : e.event_id === 4625 ? "warn" : "info") }, String(e.event_id)), " ", EVENT_NAMES[e.event_id] || ""),
+          h("td", { class: "mono" }, e.account || "—"), h("td", { class: "mono" }, e.source_ip || "—"), h("td", {}, e.logon_type ? (LOGON_TYPES[e.logon_type] || e.logon_type) + " (" + e.logon_type + ")" : "—"))),
+          "Brak zdarzeń dla wybranych filtrów. Telemetria Event Log pochodzi z agentów Windows (F2/F3).")));
+      shell(h("div", { class: "stack" }, pageHead("Zdarzenia bezpieczeństwa", "Security Event Log: 4624/4625/4740/4672/4720/4732/1102 · reguły: brute force, RDP spoza allowlist, czyszczenie logu"),
+        alerts, h("div", { class: "cols" }, evTable, top)));
+    });
+  }
+
+  // ---------- Kopie ----------
+  function fmtDur(min) { if (min >= 999999) return "nigdy"; if (min < 60) return min + " min"; if (min < 2880) return Math.round(min / 60) + " h"; return Math.round(min / 1440) + " dni"; }
+  function viewBackups() {
+    return loadInto(async () => {
+      const r = await api("GET", "/backups/jobs");
+      const pct = r.total ? (r.in_rpo * 100 / r.total) : 0;
+      const rows = r.jobs.map((j) => {
+        const ratio = Math.min(200, j.drift_minutes * 100 / Math.max(1, j.rpo_minutes));
+        const bar = h("div", { class: "bar" + (j.in_rpo ? "" : " hot") }, h("i")); bar.firstChild.style.width = Math.min(100, ratio / 2) + "%";
+        return h("tr", {}, h("td", {}, j.name), h("td", { class: "mono" }, j.type), h("td", {}, fmtDate(j.last_run_at)), h("td", {}, fmtDate(j.last_success_at)),
+          h("td", {}, h("span", { class: "badge " + (j.last_status === "successful" ? "ok" : "hot") }, j.last_status || "—")),
+          h("td", {}, fmtDur(j.drift_minutes) + " / RPO " + fmtDur(j.rpo_minutes), bar), h("td", {}, j.in_rpo ? h("span", { class: "badge ok" }, "w RPO") : h("span", { class: "badge hot" }, "przekroczone")));
+      });
+      const parts = [pageHead("Kopie zapasowe (Nakivo)", r.connector_status),
+        h("div", { class: "kpis" }, kpi("SLA kopii", r.total ? pct.toFixed(1) + "%" : "—", `${r.in_rpo}/${r.total} jobów w RPO`, pct < 95 && r.total ? "warn" : "ok", pct),
+          kpi("Joby", String(r.total), "monitorowane joby Nakivo", "ok"), kpi("Przekroczone RPO", String(r.total - r.in_rpo), "wymagają reakcji", r.total - r.in_rpo ? "hot" : "ok")),
+        h("section", { class: "card" }, h("h2", {}, "Joby i dryf RPO"), table(["Job", "Typ", "Ostatnie uruchomienie", "Ostatni sukces", "Status", "Dryf RPO", ""], rows,
+          "Brak jobów. Po konfiguracji połączenia z Nakivo Director (F4) joby pojawią się automatycznie."))];
+      parts.push(await nakivoCard(r.nakivo));
+      shell(h("div", { class: "stack" }, parts));
+    });
+  }
+  async function nakivoCard(conn) {
+    const c = conn || {};
+    const status = h("p", { class: "note" }, conn ? `Zapisano ${fmtDate(c.updated_at)} · hasło: ${c.secret_set ? "ustawione (write-only)" : "brak"} · ${c.last_error || ""}` : "Połączenie nieskonfigurowane.");
+    if (!can("admin")) return h("section", { class: "card" }, h("h2", {}, "Połączenie z Nakivo Director"), status, conn ? h("p", { class: "mono" }, c.base_url + " · " + c.username) : null);
+    const url = inp({ placeholder: "https://nakivo.firma.local:4443", value: c.base_url || "" });
+    const user = inp({ placeholder: "svc_arnet_ro", value: c.username || "", autocomplete: "off" });
+    const pass = inp({ type: "password", placeholder: c.secret_set ? "•••••• (pozostaw puste = bez zmian)" : "hasło konta serwisowego", autocomplete: "new-password" });
+    const fp = inp({ placeholder: "AA:BB:… (SHA-256 certyfikatu Director)", value: c.tls_fingerprint || "" });
+    const form = h("form", { class: "grid2", onsubmit: async (e) => {
+      e.preventDefault();
+      const ok = await withTotp("Zapis poświadczeń Nakivo", "Hasło zostanie zaszyfrowane (AES-256-GCM) i nigdy nie będzie zwracane przez API.",
+        (code) => api("PUT", "/settings/nakivo", { base_url: url.value.trim(), username: user.value.trim(), password: pass.value, tls_fingerprint: fp.value.trim(), totp_code: code }), "Zapisz");
+      if (ok) render();
+    } }, field("nk-url", "Adres Director (HTTPS)", url), field("nk-user", "Konto serwisowe (odczyt + restore)", user), field("nk-pass", "Hasło (write-only)", pass), field("nk-fp", "Odcisk TLS (pinning)", fp),
+      h("div", {}, h("button", { class: "btn primary", type: "submit" }, "Zapisz połączenie")));
+    return h("section", { class: "card" }, h("h2", {}, "Połączenie z Nakivo Director"), status, form);
+  }
+
+  // ---------- Aktualizacje ----------
+  function viewUpdates() {
+    const tab = state.route.split("/")[1] || "kb";
+    const tabs = subTabs("aktualizacje", [["kb", "Brakujące KB"], ["plany", "Plany aktualizacji"], ["ota", "Agenci (OTA)"]], tab);
+    return loadInto(async () => {
+      const body = tab === "plany" ? await updPlans() : tab === "ota" ? await updOTA() : await updKB();
+      shell(h("div", { class: "stack" }, pageHead("Aktualizacje", "Windows Update w oknie serwisowym 20:00–2:00 (Europe/Warsaw) · potwierdzenie TOTP"), tabs, body));
+    });
+  }
+  async function updKB() {
+    const r = await api("GET", "/patches?missing=1");
+    const byHost = {}; r.items.forEach((p) => { byHost[p.host] = (byHost[p.host] || 0) + 1; });
+    return h("div", { class: "stack" },
+      h("div", { class: "chips" }, Object.entries(byHost).map(([k, v]) => h("span", { class: "chip" }, h("b", {}, String(v)), " " + k))),
+      h("section", { class: "card" }, h("h2", {}, `Brakujące aktualizacje (${r.items.length})`, can("operator") ? h("a", { class: "btn sm primary", href: "#/aktualizacje/plany" }, "Zaplanuj instalację") : null),
+        table(["Klient", "Host", "KB", "Tytuł", "Klasyfikacja", "Ważność", "Restart", "Wykryto"], r.items.map((p) => h("tr", {}, h("td", {}, p.client), h("td", { class: "mono" }, p.host),
+          h("td", { class: "mono" }, p.kb), h("td", {}, p.title), h("td", {}, p.classification), h("td", {}, sevBadge(p.severity)), h("td", {}, p.reboot_required ? h("span", { class: "badge warn" }, "wymagany") : "—"),
+          h("td", { class: "muted" }, ago(p.detected_at)))), "Wszystkie hosty są aktualne (lub brak danych z agentów — skan WUA od wersji F2/F5).")));
+  }
+  async function updPlans() {
+    const [plans, ag] = await Promise.all([api("GET", "/updates/plans"), api("GET", "/agents")]);
+    const live = ag.agents.filter((a) => a.status !== "revoked");
+    const checks = live.map((a) => { const c = h("input", { type: "checkbox", value: a.id, class: "cb" }); return [c, h("label", { class: "check" }, c, ` ${a.hostname} `, h("span", { class: "muted" }, a.client + (a.missing_kb ? ` · ${a.missing_kb} KB` : "")))]; });
+    const mode = sel([["scan", "Skan (lista brakujących KB)"], ["dry_run", "Dry-run (symulacja + szacowany restart)"], ["install", "Instalacja"]], "dry_run");
+    const date = inp({ type: "date", value: todayWarsaw() });
+    const ws = inp({ type: "time", value: "20:00" }), we = inp({ type: "time", value: "02:00" });
+    const kb = inp({ placeholder: "opcjonalnie: KB5044284, KB5043050" });
+    const reboot = h("input", { type: "checkbox", id: "up-reboot" });
+    const note = inp({ placeholder: "np. zgłoszenie #1234" });
+    const err = h("p", { class: "err" });
+    const form = h("form", { class: "stack", onsubmit: async (e) => {
+      e.preventDefault(); err.textContent = "";
+      const ids = checks.filter(([c]) => c.checked).map(([c]) => c.value);
+      try {
+        await api("POST", "/updates/plans", { agent_ids: ids, mode: mode.value, window_date: date.value, window_start: ws.value, window_end: we.value, kb_filter: kb.value, allow_reboot: reboot.checked, note: note.value });
+        render();
+      } catch (ex) { err.textContent = ex.message; }
+    } }, h("div", { class: "hosts-pick" }, checks.map(([, l]) => l)),
+      h("div", { class: "grid4" }, field("up-mode", "Tryb", mode), field("up-date", "Data", date), field("up-ws", "Od", ws), field("up-we", "Do", we)),
+      h("div", { class: "grid2" }, field("up-kb", "Filtr KB", kb), field("up-note", "Notatka", note)),
+      h("label", { class: "check" }, reboot, " Zezwól na restart (tylko tryb instalacji, w oknie)"), err,
+      h("div", {}, h("button", { class: "btn primary", type: "submit" }, "Utwórz plan (wymaga potwierdzenia TOTP)")));
+    const stB = (s) => h("span", { class: "badge " + ({ pending_confirm: "warn", scheduled: "info", succeeded: "ok", failed: "hot", cancelled: "" }[s] || "") },
+      { pending_confirm: "czeka na potwierdzenie", scheduled: "zaplanowany", running: "w toku", succeeded: "sukces", failed: "błąd", cancelled: "anulowany" }[s] || s);
+    const rows = plans.items.map((p) => h("tr", {}, h("td", {}, fmtDate(p.created_at)), h("td", {}, { scan: "skan", dry_run: "dry-run", install: "instalacja" }[p.mode]),
+      h("td", { class: "mono" }, p.hosts.join(", ")), h("td", {}, `${p.window_date} ${p.window_start}–${p.window_end}`), h("td", {}, p.allow_reboot ? "tak" : "nie"),
+      h("td", { class: "muted" }, p.requested_by), h("td", {}, stB(p.status), p.confirmed_by ? h("div", { class: "muted" }, "✓ " + p.confirmed_by) : null),
+      h("td", {}, can("operator") && ["pending_confirm", "scheduled"].includes(p.status) ? h("span", {},
+        p.status === "pending_confirm" ? h("button", { class: "btn sm primary", onclick: () => withTotp("Potwierdź plan aktualizacji", `${p.mode} · ${p.hosts.length} host(ów) · ${p.window_date} ${p.window_start}–${p.window_end}`,
+          (code) => api("POST", "/updates/plans/" + p.id + "/confirm", { totp_code: code }), "Potwierdź").then((ok) => ok && render()) }, "Potwierdź") : null, " ",
+        h("button", { class: "btn sm danger", onclick: () => act(() => api("POST", "/updates/plans/" + p.id + "/cancel", {})) }, "Anuluj")) : null)));
+    return h("div", { class: "stack" },
+      can("operator") ? h("section", { class: "card" }, h("h2", {}, "Nowy plan aktualizacji"), live.length ? form : h("div", { class: "empty" }, "Brak agentów — plan wymaga co najmniej jednego hosta.")) : null,
+      h("section", { class: "card" }, h("h2", {}, "Plany"), table(["Utworzono", "Tryb", "Hosty", "Okno", "Restart", "Zlecił", "Status", ""], rows, "Brak planów.")),
+      h("p", { class: "note" }, "Wykonanie planów przez agenta (WUA: IUpdateSearcher / Downloader / Installer, podpisane komendy Ed25519) — wersje F2/F5. Panel już dziś wymusza okno serwisowe i potwierdzenie TOTP."));
+  }
+  async function updOTA() {
+    const r = await api("GET", "/agent-updates");
+    const matrix = table(["Klient", "Host", "Wersja", "Wymagana min.", "Status"], r.matrix.map((a) => h("tr", {}, h("td", {}, a.client), h("td", { class: "mono" }, a.hostname),
+      h("td", { class: "mono" }, a.agent_version || "—"), h("td", { class: "mono" }, a.min_version),
+      h("td", {}, a.status === "revoked" ? h("span", { class: "badge" }, "odwołany") : a.outdated ? h("span", { class: "badge warn" }, "dostępna aktualizacja → " + r.latest) : h("span", { class: "badge ok" }, "aktualny")))), "Brak agentów.");
+    const rel = table(["Wersja", "Kanał", "Status", "SHA-256", "Rozmiar", "Wydano", "Agentów"], r.releases.map((x) => h("tr", {}, h("td", { class: "mono" }, x.version), h("td", {}, h("span", { class: "badge " + (x.channel === "canary" ? "warn" : "info") }, x.channel)),
+      h("td", {}, x.status), h("td", { class: "mono muted", title: x.sha256 }, x.sha256 ? x.sha256.slice(0, 16) + "…" : "—"), h("td", {}, x.size ? (x.size / 1e6).toFixed(1) + " MB" : "—"), h("td", {}, fmtDate(x.released_at)), h("td", {}, String(x.agents)))),
+      "Brak release'ów agenta. Publikacja podpisanych pakietów (Ed25519 + Authenticode) — wersja F2/F5.");
+    const pol = table(["Klient", "Min. wersja agenta", "Kanał", ""], r.policies.map((p) => {
+      const v = inp({ value: p.min_agent_version, class: "narrow" }); const ch = sel([["stable", "stable"], ["canary", "canary"]], p.channel);
+      return h("tr", {}, h("td", {}, p.tenant), h("td", {}, can("admin") ? v : p.min_agent_version), h("td", {}, can("admin") ? ch : p.channel),
+        h("td", {}, can("admin") ? h("button", { class: "btn sm", onclick: () => withTotp("Polityka agentów", `${p.tenant}: min ${v.value}, kanał ${ch.value}`,
+          (code) => api("PUT", "/settings/agent-policy/" + p.tenant_id, { min_agent_version: v.value.trim(), channel: ch.value, totp_code: code }), "Zapisz").then((ok) => ok && render()) }, "Zapisz") : null));
+    }), "Brak klientów.");
+    return h("div", { class: "stack" }, h("section", { class: "card" }, h("h2", {}, "Macierz host × wersja", h("span", { class: "badge info" }, "najnowsza: " + (r.latest || "—"))), matrix),
+      h("div", { class: "cols" }, h("section", { class: "card" }, h("h2", {}, "Release'y agenta"), rel), h("section", { class: "card" }, h("h2", {}, "Polityka per klient"), pol)),
+      h("p", { class: "note" }, r.note));
+  }
+
+  // ---------- Przywracanie ----------
+  function viewRestore() {
+    return loadInto(async () => {
+      const r = await api("GET", "/restore/plans");
+      const job = sel(r.jobs.map((j) => [j.id, j.name + (j.last_success_at ? " (ost. sukces " + fmtDate(j.last_success_at) + ")" : "")]), r.jobs[0] && r.jobs[0].id);
+      const point = inp({ placeholder: "np. 2026-11-02 23:00 lub ID punktu z Nakivo" });
+      const tmode = sel([["alternate", "Lokalizacja alternatywna (zalecane do testów)"], ["original", "Lokalizacja oryginalna (nadpisanie!)"]], "alternate");
+      const thost = inp({ placeholder: "np. UG-SQL01-RESTORE" });
+      const date = inp({ type: "date", value: todayWarsaw() });
+      const ws = inp({ type: "time", value: "21:00" }), we = inp({ type: "time", value: "23:00" });
+      const just = h("textarea", { rows: 3, placeholder: "Powód, numer zgłoszenia, zakres (min. 10 znaków)" });
+      const err = h("p", { class: "err" });
+      const form = h("form", { class: "stack", onsubmit: async (e) => {
+        e.preventDefault(); err.textContent = "";
+        try {
+          await api("POST", "/restore/plans", { job_id: job.value, recovery_point_ref: point.value, target_mode: tmode.value, target_host: thost.value, window_date: date.value, window_start: ws.value, window_end: we.value, justification: just.value });
+          render();
+        } catch (ex) { err.textContent = ex.message; }
+      } }, h("div", { class: "grid2" }, field("rs-job", "1. Job kopii", job), field("rs-point", "2. Punkt przywracania", point)),
+        h("div", { class: "grid2" }, field("rs-tmode", "3. Cel", tmode), field("rs-thost", "Host docelowy", thost)),
+        h("div", { class: "grid4" }, field("rs-date", "4. Data", date), field("rs-ws", "Od", ws), field("rs-we", "Do", we), h("div")),
+        field("rs-just", "5. Uzasadnienie", just), err, h("div", {}, h("button", { class: "btn primary", type: "submit" }, "Wyślij do akceptacji (2 administratorów)")));
+      const stB = (s) => h("span", { class: "badge " + ({ pending_approval: "warn", approved: "ok", rejected: "hot", failed: "hot", succeeded: "ok" }[s] || "") },
+        { pending_approval: "czeka na akceptację", approved: "zatwierdzony", rejected: "odrzucony", running: "w toku", succeeded: "wykonany", failed: "błąd", cancelled: "anulowany" }[s] || s);
+      const rows = r.items.map((p) => {
+        const n = (p.approver1 ? 1 : 0) + (p.approver2 ? 1 : 0);
+        const mine = p.requested_by_id === state.me.id || p.approver1_id === state.me.id;
+        return h("tr", {}, h("td", {}, fmtDate(p.created_at)), h("td", {}, p.job_name), h("td", { class: "mono" }, p.recovery_point_ref),
+          h("td", {}, p.target.mode === "alternate" ? "alt.: " + p.target.host : h("span", { class: "badge hot" }, "oryginalna")), h("td", {}, `${p.window_date} ${p.window_start}–${p.window_end}`),
+          h("td", { class: "muted" }, p.requested_by, h("div", { class: "small" }, p.justification)), h("td", {}, stB(p.status), h("div", { class: "muted" }, `akceptacje ${n}/2`, p.approver1 ? " · " + p.approver1 : "", p.approver2 ? ", " + p.approver2 : "", p.rejected_by ? " · odrzucił " + p.rejected_by : "")),
+          h("td", {}, can("admin") && p.status === "pending_approval" ? h("span", {},
+            mine ? h("span", { class: "muted" }, "czeka na innego admina ") : h("button", { class: "btn sm primary", onclick: () => withTotp("Zatwierdź przywracanie", `${p.job_name} → ${p.target.mode === "alternate" ? p.target.host : "lokalizacja oryginalna"}, ${p.window_date} ${p.window_start}–${p.window_end}`,
+              (code) => api("POST", "/restore/plans/" + p.id + "/approve", { totp_code: code }), "Zatwierdź").then((ok) => ok && render()) }, "Zatwierdź"), " ",
+            h("button", { class: "btn sm danger", onclick: () => withTotp("Odrzuć plan przywracania", p.job_name, (code) => api("POST", "/restore/plans/" + p.id + "/reject", { totp_code: code }), "Odrzuć").then((ok) => ok && render()) }, "Odrzuć")) : null));
+      });
+      shell(h("div", { class: "stack" }, pageHead("Planer przywracania", "Job → punkt → cel → okno → uzasadnienie → akceptacja dwóch różnych administratorów (TOTP)"),
+        can("operator") ? h("section", { class: "card" }, h("h2", {}, "Nowy plan przywracania"), r.jobs.length ? form : h("div", { class: "empty" }, "Brak jobów kopii — skonfiguruj Nakivo w zakładce Kopie.")) : null,
+        h("section", { class: "card" }, h("h2", {}, "Plany przywracania"), table(["Utworzono", "Job", "Punkt", "Cel", "Okno", "Zlecił / uzasadnienie", "Status", ""], rows, "Brak planów.")),
+        h("p", { class: "note" }, "Zatwierdzony plan zostanie wykonany przez API Nakivo w wyznaczonym oknie — konektor w wersji F4/F5. Każdy krok trafia do audytu.")));
+    });
+  }
+
+  function errorCard(e) { return h("section", { class: "card" }, h("h2", {}, "Błąd"), h("p", { class: "err" }, e.message)); }
+
+  // ---------- settings ----------
+  const TABS = [["allowlist", "IP allowlist"], ["uzytkownicy", "Użytkownicy"], ["audyt", "Audyt"], ["konto", "Moje konto"], ["system", "System"]];
+  function viewSettings() {
+    const tab = state.route.split("/")[1] || (state.me.role === "admin" ? "allowlist" : "konto");
+    const tabs = h("div", { class: "tabs" }, TABS.filter(([id]) => state.me.role === "admin" || id === "konto")
+      .map(([id, l]) => h("a", { href: "#/ustawienia/" + id, class: tab === id ? "active" : "" }, l)));
+    const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
+    shell(h("div", {}, h("h1", {}, "Ustawienia"), tabs, body));
+    const fns = { allowlist: tabAllowlist, uzytkownicy: tabUsers, audyt: tabAudit, konto: tabAccount, system: tabSystem };
+    (fns[tab] || tabAccount)(body).catch((e) => body.replaceChildren(errorCard(e)));
+  }
+
+  async function tabAllowlist(body) {
+    const r = await api("GET", "/settings/ip-allowlist");
+    const err = h("p", { class: "err", role: "alert" });
+    const scope = h("select", { id: "al-scope" }, h("option", { value: "panel" }, "panel"), h("option", { value: "agent" }, "agent"));
+    const cidr = h("input", { id: "al-cidr", placeholder: "np. 203.0.113.10/32" });
+    const desc = h("input", { id: "al-desc", placeholder: "np. biuro Szczecin" });
+    const add = h("button", { class: "btn primary", type: "submit" }, "Dodaj");
+    const form = h("form", { class: "form-row", onsubmit: async (ev) => {
+      ev.preventDefault(); err.textContent = "";
+      const a = await ask("Potwierdź zmianę allowlist", [{ text: `Dodanie ${cidr.value} (${scope.value}).` }, totpField]);
+      if (!a) return;
+      try { await api("POST", "/settings/ip-allowlist", { scope: scope.value, cidr: cidr.value, description: desc.value, totp_code: a.totp_code }); viewSettings(); }
+      catch (e) { err.textContent = e.message; }
+    } }, h("div", {}, h("label", { for: "al-scope" }, "Zakres"), scope), h("div", {}, h("label", { for: "al-cidr" }, "CIDR / IP"), cidr),
+      h("div", {}, h("label", { for: "al-desc" }, "Opis"), desc), add);
+    const rows = r.items.map((it) => h("tr", {}, h("td", {}, h("span", { class: "badge info" }, it.scope)), h("td", { class: "mono" }, it.cidr), h("td", {}, it.description),
+      h("td", { class: "muted" }, it.created_by), h("td", { class: "muted" }, fmtDate(it.created_at)),
+      h("td", {}, h("button", { class: "btn sm danger", onclick: async () => {
+        const a = await ask("Usuń wpis allowlist", [{ text: `Usunięcie ${it.cidr} (${it.scope}). Zmiana działa w ciągu ~${r.cache_ttl_sec} s.` }, totpField], "Usuń");
+        if (!a) return;
+        try { await api("DELETE", "/settings/ip-allowlist/" + encodeURIComponent(it.id), { totp_code: a.totp_code }); viewSettings(); }
+        catch (e) { err.textContent = e.message; }
+      } }, "Usuń"))));
+    body.replaceChildren(
+      h("section", { class: "card" }, h("h2", {}, "Lista dozwolonych adresów IP", h("span", { class: "badge ok" }, "Twój adres: " + r.your_ip)),
+        h("p", { class: "note" }, "Fail-closed: pusta lista lub błąd bazy = brak dostępu. Zakres „panel” chroni panel WWW, „agent” — API agentów (8443). Każda zmiana wymaga kodu TOTP i trafia do audytu."),
+        h("p", { class: "note hot" }, "Warstwa zewnętrzna (Caddy / DOCKER-USER / nftables) ma własną listę z instalatora (.env → ARNET_ALLOWLIST_CIDRS). Nowy adres musi być dozwolony w obu warstwach."),
+        h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Zakres", "CIDR", "Opis", "Dodał", "Data", ""].map((x) => h("th", {}, x)))), h("tbody", {}, rows))),
+        r.items.length ? null : h("div", { class: "empty" }, "Lista pusta — panel jest zablokowany dla wszystkich adresów.")),
+      h("section", { class: "card" }, h("h2", {}, "Dodaj wpis"), form, err));
+  }
+
+  async function tabUsers(body) {
+    const r = await api("GET", "/users");
+    const err = h("p", { class: "err", role: "alert" });
+    const email = h("input", { id: "u-email", type: "email", placeholder: "jan.kowalski@firma.pl" });
+    const name = h("input", { id: "u-name", placeholder: "Jan Kowalski" });
+    const role = h("select", { id: "u-role" }, [["operator", "operator"], ["readonly", "tylko odczyt"], ["admin", "admin"]].map(([v, l]) => h("option", { value: v }, l)));
+    const form = h("form", { class: "form-row", onsubmit: async (ev) => {
+      ev.preventDefault(); err.textContent = "";
+      const a = await ask("Utwórz użytkownika", [{ text: `${email.value} (${role.value})` }, totpField], "Utwórz");
+      if (!a) return;
+      try {
+        const res = await api("POST", "/users", { email: email.value, display_name: name.value, role: role.value, totp_code: a.totp_code });
+        info("Hasło jednorazowe", h("p", {}, "Przekaż je użytkownikowi bezpiecznym kanałem. Przy pierwszym logowaniu skonfiguruje TOTP i ustawi własne hasło."), h("div", { class: "secret mono" }, res.one_time_password));
+        tabUsers(body);
+      } catch (e) { err.textContent = e.message; }
+    } }, h("div", {}, h("label", { for: "u-role" }, "Rola"), role), h("div", {}, h("label", { for: "u-email" }, "E-mail"), email),
+      h("div", {}, h("label", { for: "u-name" }, "Nazwa"), name), h("button", { class: "btn primary", type: "submit" }, "Utwórz"));
+    const act = (u, payload, label) => async () => {
+      const a = await ask(label, [{ text: u.email }, totpField]); if (!a) return;
+      try { await api("PATCH", "/users/" + encodeURIComponent(u.id), Object.assign({ totp_code: a.totp_code }, payload)); tabUsers(body); }
+      catch (e) { err.textContent = e.message; }
+    };
+    const rows = r.items.map((u) => h("tr", {}, h("td", {}, u.email), h("td", {}, u.display_name), h("td", {}, h("span", { class: "badge info" }, u.role)),
+      h("td", {}, u.totp_enabled ? h("span", { class: "badge ok" }, "TOTP") : h("span", { class: "badge warn" }, "brak")),
+      h("td", {}, u.disabled ? h("span", { class: "badge hot" }, "wyłączony") : "aktywny"), h("td", { class: "muted" }, fmtDate(u.last_login_at)),
+      h("td", {}, u.id === state.me.id ? h("span", { class: "muted" }, "to Ty") : h("span", {},
+        h("button", { class: "btn sm", onclick: act(u, { disabled: !u.disabled }, u.disabled ? "Włącz konto" : "Wyłącz konto") }, u.disabled ? "Włącz" : "Wyłącz"), " ",
+        h("button", { class: "btn sm danger", onclick: act(u, { reset_mfa: true }, "Reset TOTP") }, "Reset TOTP")))));
+    body.replaceChildren(
+      h("section", { class: "card" }, h("h2", {}, "Użytkownicy i role"),
+        h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["E-mail", "Nazwa", "Rola", "MFA", "Status", "Ostatnie logowanie", ""].map((x) => h("th", {}, x)))), h("tbody", {}, rows)))),
+      h("section", { class: "card" }, h("h2", {}, "Nowy użytkownik"), form, err));
+  }
+
+  async function tabAudit(body) {
+    const r = await api("GET", "/audit?limit=100");
+    const status = h("span", { class: "badge" }, "nie sprawdzono");
+    const verify = h("button", { class: "btn sm", onclick: async () => {
+      verify.disabled = true;
+      try { const v = await api("GET", "/audit/verify"); status.className = "badge " + (v.ok ? "ok" : "hot"); status.textContent = v.ok ? `łańcuch OK · ${v.count} wpisów` : `USZKODZONY przy seq ${v.broken_at}: ${v.error}`; }
+      catch (e) { status.textContent = e.message; } finally { verify.disabled = false; }
+    } }, "Weryfikuj łańcuch");
+    const exp = h("a", { class: "btn sm", href: "/api/v1/audit/export", download: "" }, "Eksport JSON");
+    const rows = r.items.map((e) => h("tr", {}, h("td", { class: "mono" }, String(e.seq)), h("td", {}, fmtDate(e.ts)), h("td", { class: "mono" }, e.action),
+      h("td", {}, h("span", { class: "badge " + (e.result === "ok" ? "ok" : "hot") }, e.result)), h("td", { class: "mono" }, e.ip || "—"),
+      h("td", { class: "mono" }, (e.actor_type === "user" ? "" : e.actor_type + ":") + (e.actor_id || "").slice(0, 8)),
+      h("td", { class: "mono muted" }, Object.keys(e.details || {}).length ? JSON.stringify(e.details).slice(0, 120) : ""), h("td", { class: "mono muted", title: e.hash }, e.hash.slice(0, 10) + "…")));
+    body.replaceChildren(h("section", { class: "card" }, h("h2", {}, "Dziennik audytu (append-only, hash chain)", h("span", {}, status, " ", verify, " ", exp)),
+      h("p", { class: "note" }, "hash = SHA-256(prev_hash ‖ canonical_json(wpis)). UPDATE/DELETE/TRUNCATE blokowane triggerem; rola aplikacji ma tylko INSERT/SELECT."),
+      h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["#", "Czas", "Akcja", "Wynik", "IP", "Aktor", "Szczegóły", "Hash"].map((x) => h("th", {}, x)))), h("tbody", {}, rows)))));
+  }
+
+  async function tabAccount(body) {
+    const me = state.me;
+    body.replaceChildren(h("section", { class: "card" }, h("h2", {}, "Moje konto"),
+      h("table", {}, h("tbody", {},
+        h("tr", {}, h("td", { class: "muted" }, "E-mail"), h("td", {}, me.email)), h("tr", {}, h("td", { class: "muted" }, "Rola"), h("td", {}, me.role)),
+        h("tr", {}, h("td", { class: "muted" }, "TOTP"), h("td", {}, me.totp_enabled ? "włączone" : "wyłączone")),
+        h("tr", {}, h("td", { class: "muted" }, "Pozostałe kody zapasowe"), h("td", {}, String(me.recovery_codes_left))),
+        h("tr", {}, h("td", { class: "muted" }, "Sesja wygasa"), h("td", {}, fmtDate(me.session_expires_at) + " (bezczynność: 15 min)")))),
+      h("p", {}, h("button", { class: "btn", onclick: () => showPasswordChange(false) }, "Zmień hasło"))));
+  }
+
+  async function tabSystem(body) {
+    const s = await api("GET", "/system/info");
+    const row = (k, v) => h("tr", {}, h("td", { class: "muted" }, k), h("td", { class: "mono" }, String(v)));
+    body.replaceChildren(h("section", { class: "card" }, h("h2", {}, "Informacje o systemie"), h("table", {}, h("tbody", {},
+      row("Wersja", s.version), row("Wersja schematu DB", s.schema_version), row("Tryb demo", s.demo ? "tak" : "nie"), row("Adres publiczny", s.public_url || "—"),
+      row("Sesja: bezczynność / maks.", `${s.session_idle_min} min / ${s.session_max_h} h`), row("Blokada konta", `po ${s.lockout_after} próbach na ${s.lockout_min} min`)))),
+      h("section", { class: "card" }, h("h2", {}, "Moduły w kolejnych wersjach"), h("ul", {},
+        ["F2 — agent Windows: enrollment, mTLS, heartbeat, inwentaryzacja (wdrożone; OTA — F5)", "F3 — telemetria Event Log i reguły anomalii", "F4 — integracja Nakivo", "F5 — Windows Update, restore 2-osobowy, rollout agentów", "F6/F7 — runbooki, UAT, mapowanie KRI/KSC"].map((x) => h("li", {}, x)))));
+  }
+
+  // ---------- boot ----------
+  (async () => {
+    try {
+      const me = await fetch("/api/v1/me", { credentials: "same-origin" });
+      if (me.status === 403) {
+        const d = await me.json().catch(() => ({}));
+        mount(h("main", { class: "auth" }, h("div", { class: "auth-card" }, brand(), h("h1", {}, "Brak dostępu"), h("p", { class: "err" }, (d.error && d.error.message) || "Dostęp zablokowany."))));
+        if (!(d.error && d.error.code === "password_change_required")) return;
+      }
+      if (me.ok || me.status === 403) { await afterLogin(); return; }
+      if (me.status === 401) {
+        const d = await me.json().catch(() => ({}));
+        if (d.error && d.error.code === "mfa_required") { showLogin("Dokończ logowanie."); return; }
+      }
+      showLogin();
+    } catch (_) { showLogin("Nie można połączyć się z serwerem."); }
+  })();
+})();

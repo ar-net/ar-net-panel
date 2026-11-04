@@ -1,0 +1,43 @@
+# Wariant natywny (opcjonalny, bez Dockera) — patrz INSTALL.md, Dodatek A.
+[Unit]
+Description=Ar-Net Control Panel server
+After=network-online.target postgresql.service
+Wants=network-online.target
+Requires=postgresql.service
+
+[Service]
+User=arnet
+Group=arnet
+EnvironmentFile=/etc/arnet/arnet.env
+ExecStart=/opt/arnet/bin/arnet-server serve
+LoadCredential=master-key:/etc/arnet/secrets/master.key
+LoadCredential=db-password:/etc/arnet/secrets/db_app_password
+LoadCredential=migrate-password:/etc/arnet/secrets/db_owner_password
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

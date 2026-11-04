@@ -1,0 +1,19 @@
+<!--
+  MSI agenta (WiX Toolset v5, SDK-style). Budowanie WYŁĄCZNIE na Windows:
+    dotnet build installer\ArNet.Agent.Installer.wixproj -c Release -p:PublishDir=..\dist\ArNetAgent-win-x64\
+  Wymaga wcześniejszego `dotnet publish` (scripts\build.ps1 robi oba kroki + podpis).
+-->
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <OutputName>ArNetAgent</OutputName>
+    <Platform>x64</Platform>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <ProductVersion Condition="'$(ProductVersion)' == ''">0.2.0</ProductVersion>
+    <PublishDir Condition="'$(PublishDir)' == ''">..\dist\ArNetAgent-win-x64\</PublishDir>
+    <DefineConstants>ProductVersion=$(ProductVersion);PublishDir=$(PublishDir)</DefineConstants>
+    <SuppressValidation>false</SuppressValidation>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,94 @@
+# Ar-Net Control Panel — Caddyfile (generowany przez install.sh z deploy/caddy/Caddyfile.tmpl).
+# Zewnętrzna warstwa allowlist (remote_ip). Druga warstwa: middleware aplikacji (fail-closed).
+{
+	__GLOBAL_OPTIONS__
+	servers {
+		protocols h1 h2
+	}
+	# :8443 obsługuje JEDNĄ witrynę (API agentów), więc wymuszanie SNI==Host nie chroni tu
+	# przed obejściem client_auth, a blokowałoby agentów łączących się po adresie IP (bez SNI).
+	servers :8443 {
+		protocols h1 h2
+		strict_sni_host insecure_off
+	}
+}
+
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		X-Frame-Options "DENY"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"
+		-Server
+	}
+}
+
+# Panel WWW (443)
+https://__SITE__ {
+	import security_headers
+	tls __TLS__ {
+		protocols tls1.3
+	}
+	@denied not remote_ip __PANEL_CIDRS__
+	respond @denied "Forbidden" 403
+
+	# healthz tylko z wnętrza kontenera
+	respond /healthz 404
+
+	request_body {
+		max_size 2MB
+	}
+	reverse_proxy server:8080 {
+		header_up X-Real-IP {remote_host}
+	}
+	log {
+		output stdout
+		format json
+	}
+}
+
+# API agentów (8443) — F2: mTLS.
+# client_auth verify_if_given: certyfikat klienta jest weryfikowany względem CA agentów, jeśli
+# zostanie przedstawiony. Bez certyfikatu dostępny jest wyłącznie POST /agent/v1/enroll
+# (jednorazowy token). Backend dodatkowo sprawdza odcisk certyfikatu w bazie przy KAŻDYM
+# żądaniu (revoke działa natychmiast) oraz allowlistę IP scope "agent".
+https://__SITE__:8443 {
+	# TLS 1.2+ (nie tylko 1.3): Windows Server 2019 / Windows 10 nie obsługują TLS 1.3 w SChannel.
+	tls __TLS__ {
+		protocols tls1.2 tls1.3
+		client_auth {
+			mode verify_if_given
+			trust_pool file /etc/arnet/pki/agent-ca.pem
+		}
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+	@denied not remote_ip __AGENT_CIDRS__
+	respond @denied "Forbidden" 403
+
+	# Bez certyfikatu klienta Caddy zwraca w placeholderze SHA-256 pustego ciągu (e3b0c442…).
+	@nocert {
+		not path /agent/v1/enroll
+		expression `{http.request.tls.client.fingerprint} in ["", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"]`
+	}
+	header @nocert Content-Type "application/json; charset=utf-8"
+	respond @nocert `{"error":{"code":"client_cert_required","message":"Wymagany certyfikat klienta (mTLS)."}}` 401
+
+	request_body {
+		max_size 10MB
+	}
+	reverse_proxy server:8081 {
+		header_up X-Real-IP {remote_host}
+		# Zawsze nadpisywane (klient nie może ich podrobić); backend ufa im tylko od adresu Caddy.
+		header_up X-Arnet-Client-Cert-Fingerprint "{http.request.tls.client.fingerprint}"
+		header_up X-Arnet-Client-Cert-Serial "{http.request.tls.client.serial}"
+	}
+	log {
+		output stdout
+		format json
+	}
+}

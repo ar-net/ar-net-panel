@@ -1,0 +1,36 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{04B5AB54-330B-4274-90F9-DCF7DA17D18C}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ArNet.Agent", "src\ArNet.Agent\ArNet.Agent.csproj", "{36A8F370-F702-4D01-B8A3-3CDCEDBD151E}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{2154DA32-A968-4EE3-AA9C-FAB4E1E2B2E8}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ArNet.Agent.Tests", "tests\ArNet.Agent.Tests\ArNet.Agent.Tests.csproj", "{4F80CA6C-4D6C-418B-B4F7-A6811A841FE4}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{36A8F370-F702-4D01-B8A3-3CDCEDBD151E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{36A8F370-F702-4D01-B8A3-3CDCEDBD151E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{36A8F370-F702-4D01-B8A3-3CDCEDBD151E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{36A8F370-F702-4D01-B8A3-3CDCEDBD151E}.Release|Any CPU.Build.0 = Release|Any CPU
+		{4F80CA6C-4D6C-418B-B4F7-A6811A841FE4}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{4F80CA6C-4D6C-418B-B4F7-A6811A841FE4}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{4F80CA6C-4D6C-418B-B4F7-A6811A841FE4}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{4F80CA6C-4D6C-418B-B4F7-A6811A841FE4}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{36A8F370-F702-4D01-B8A3-3CDCEDBD151E} = {04B5AB54-330B-4274-90F9-DCF7DA17D18C}
+		{4F80CA6C-4D6C-418B-B4F7-A6811A841FE4} = {2154DA32-A968-4EE3-AA9C-FAB4E1E2B2E8}
+	EndGlobalSection
+EndGlobal

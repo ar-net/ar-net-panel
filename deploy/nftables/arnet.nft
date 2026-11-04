@@ -1,0 +1,27 @@
+#!/usr/sbin/nft -f
+# Ar-Net — szablon nftables dla WARIANTU NATYWNEGO (bez Dockera).
+# !!! Przy Dockerze reguły 'input' NIE filtrują opublikowanych portów — użyj arnet-docker-user (DOCKER-USER).
+# !!! Przed włączeniem upewnij się, że Twój adres jest w admin_ssh — inaczej utracisz dostęp SSH.
+#     Bezpieczny test:  nft -c -f arnet.nft  &&  (nft -f arnet.nft; sleep 120; nft delete table inet arnet) &
+#     (jeśli po 2 min nadal masz SSH — zastosuj na stałe).
+table inet arnet {
+  set panel_allow  { type ipv4_addr; flags interval; elements = { 203.0.113.10, 198.51.100.0/24 } }
+  set agent_allow  { type ipv4_addr; flags interval; elements = { 192.0.2.0/24 } }
+  set admin_ssh    { type ipv4_addr; flags interval; elements = { 203.0.113.10 } }
+  set panel_allow6 { type ipv6_addr; flags interval; elements = { 2001:db8::/32 } }
+
+  chain input {
+    type filter hook input priority 0; policy drop;
+    iif lo accept
+    ct state established,related accept
+    ct state invalid drop
+    ip protocol icmp icmp type { echo-request, destination-unreachable, time-exceeded } limit rate 10/second accept
+    ip6 nexthdr icmpv6 accept
+    ip saddr @admin_ssh tcp dport 22 accept
+    ip saddr @panel_allow tcp dport 443 accept
+    ip6 saddr @panel_allow6 tcp dport 443 accept
+    ip saddr @agent_allow tcp dport 8443 accept
+    tcp dport 80 accept   # przekierowanie HTTPS / ACME HTTP-01
+    limit rate 10/minute log prefix "arnet-drop " level info
+  }
+}

@@ -1,0 +1,4 @@
+# Kontekst budowania obrazu: TYLKO źródła i binarka. Nigdy sekrety, .env, backupy.
+*
+!src/server/**
+!bin/arnet-server

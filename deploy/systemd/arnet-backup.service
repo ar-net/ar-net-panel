@@ -1,0 +1,9 @@
+[Unit]
+Description=Ar-Net Control Panel — szyfrowany backup
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/arnet/deploy/scripts/backup.sh
+Nice=10

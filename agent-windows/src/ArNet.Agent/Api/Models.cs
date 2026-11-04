@@ -1,0 +1,48 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace ArNet.Agent.Api;
+
+public sealed record EnrollRequest(string EnrollmentToken, string CsrPem, string Hostname, string MachineGuid, string OsVersion, string AgentVersion);
+
+public sealed record EnrollResponse(string AgentId, string TenantId, string CertPem, string CaChainPem, string CertSerial, DateTimeOffset CertNotAfter, int HeartbeatIntervalSec, string? ServerVersion);
+
+public sealed record HeartbeatRequest(string AgentVersion, long UptimeSec, Dictionary<string, string> ModulesStatus, string Hostname, string OsVersion);
+
+public sealed record HeartbeatResponse(string Status, string AgentId, DateTimeOffset ServerTime, int HeartbeatIntervalSec, int CommandsPending,
+    bool RenewRecommended, DateTimeOffset CertNotAfter, bool UpdateAvailable, string? MinAgentVersion);
+
+public sealed record InventoryRequest(DateTimeOffset CollectedAt, Dictionary<string, object?> Data);
+
+public sealed record AgentCommand(string Id, string Type, JsonElement Payload, string Nonce, DateTimeOffset NotBefore, DateTimeOffset ExpiresAt, string? Signature);
+
+public sealed record CommandsResponse(List<AgentCommand> Commands, int PollIntervalSec);
+
+public sealed record CommandResult(string Status, int ExitCode, string LogTail, Dictionary<string, object?>? Details);
+
+public sealed record RenewRequest(string CsrPem);
+
+public sealed record RenewResponse(string CertPem, string CaChainPem, string CertSerial, DateTimeOffset CertNotAfter);
+
+public sealed record ApiErrorBody(ApiErrorDetail? Error);
+public sealed record ApiErrorDetail(string Code, string Message);
+
+public static class ApiJson
+{
+    public static readonly JsonSerializerOptions Options = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        DefaultIgnoreCondition = JsonIgnoreCondition.Never,
+        PropertyNameCaseInsensitive = false,
+    };
+}
+
+/// <summary>Error returned by the panel ({"error":{"code","message"}}).</summary>
+public sealed class AgentApiException : Exception
+{
+    public int Status { get; }
+    public string Code { get; }
+    public AgentApiException(int status, string code, string message) : base($"HTTP {status} {code}: {message}") { Status = status; Code = code; }
+    public bool IsRevoked => Status == 403 && Code == "agent_revoked";
+    public bool NeedsReEnroll => Status == 401 && Code is "unknown_certificate" or "certificate_expired" or "client_cert_required";
+}

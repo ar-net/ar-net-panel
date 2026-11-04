@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# arnetctl — obsługa Ar-Net Control Panel (Docker Compose).
+set -euo pipefail
+ARNET_HOME="${ARNET_HOME:-/opt/arnet}"
+[[ $EUID -eq 0 ]] || { echo "Uruchom jako root (sudo arnetctl ...)" >&2; exit 1; }
+[[ -f "$ARNET_HOME/compose.yaml" ]] || { echo "Brak instalacji w $ARNET_HOME" >&2; exit 1; }
+dc() { docker compose --project-directory "$ARNET_HOME" -f "$ARNET_HOME/compose.yaml" --env-file "$ARNET_HOME/.env" "$@"; }
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  status)   dc ps; echo; dc exec -T server /arnet-server version ;;
+  logs)     dc logs --tail "${TAIL:-200}" -f "$@" ;;
+  start)    dc up -d ;;
+  stop)     dc stop ;;
+  restart)  dc restart "$@" ;;
+  admin|allowlist|audit|agent)
+            dc exec -T server /arnet-server "$cmd" "$@" ;;
+  agent-ca) openssl x509 -in "$ARNET_HOME/pki/agent-ca.pem" -noout -subject -enddate -fingerprint -sha256 ;;
+  server-pin)
+            # Odcisk SHA-256 klucza publicznego (SPKI) CA certyfikatu TLS serwera — parametr ServerPin agenta.
+            f="${1:-$ARNET_HOME/caddy-local-root.crt}"
+            [[ -f "$f" ]] || { echo "Brak $f (tryb acme: agent używa magazynu zaufania Windows, pin opcjonalny)" >&2; exit 1; }
+            openssl x509 -in "$f" -pubkey -noout | openssl pkey -pubin -outform der | sha256sum | cut -d' ' -f1 ;;
+  audit-verify) dc exec -T server /arnet-server audit verify ;;
+  backup)   "$ARNET_HOME/deploy/scripts/backup.sh" "$@" ;;
+  restore)  "$ARNET_HOME/deploy/scripts/restore.sh" "$@" ;;
+  firewall) /usr/local/sbin/arnet-docker-user "${1:-status}" ;;
+  psql)     dc exec db psql -U arnet_owner -d arnet ;;
+  help|*)
+    cat <<H
+arnetctl status | logs [server|caddy|db] | start | stop | restart [usługa]
+arnetctl admin create --email E [--role admin|operator|readonly]
+arnetctl admin reset-password --email E | admin reset-mfa --email E | admin unlock --email E | admin list
+arnetctl allowlist list | allowlist add --scope panel|agent --cidr CIDR [--desc OPIS]
+arnetctl agent token --tenant default [--ttl 24] [--desc OPIS]   (token rejestracji agenta)
+arnetctl agent list | agent revoke --id UUID [--reason TEKST]
+arnetctl agent-ca | server-pin [plik-CA]     (CA agentów / pin TLS serwera dla agentów)
+arnetctl audit-verify
+arnetctl backup | restore PLIK.enc
+arnetctl firewall status|apply|remove
+arnetctl psql      (konsola bazy — tylko do diagnostyki)
+H
+    ;;
+esac

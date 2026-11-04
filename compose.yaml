@@ -1,0 +1,115 @@
+# Ar-Net Control Panel — Docker Compose (ścieżka domyślna).
+# Zarządzane przez install.sh / arnetctl. Wartości z pliku .env (0600).
+name: arnet
+
+services:
+  db:
+    image: ${ARNET_DB_IMAGE:-postgres:16}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: arnet
+      POSTGRES_USER: arnet_owner
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_owner_password
+      ARNET_APP_PASSWORD_FILE: /run/secrets/db_app_password
+    secrets: [db_owner_password, db_app_password]
+    volumes:
+      - db_data:/var/lib/postgresql/data
+      - ./deploy/db-init:/docker-entrypoint-initdb.d:ro
+    networks: [backend]
+    security_opt: ["no-new-privileges:true"]
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U arnet_owner -d arnet -h 127.0.0.1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    logging: &logging
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+
+  server:
+    image: arnet/server:${ARNET_VERSION:-0.2.0}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        BUILD_MODE: ${ARNET_BUILD_MODE:-source}
+        VERSION: ${ARNET_VERSION:-0.2.0}
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      ARNET_LISTEN: "0.0.0.0:8080"
+      ARNET_AGENT_LISTEN: "0.0.0.0:8081"
+      ARNET_DB_DSN: "postgres://arnet_app@db:5432/arnet?sslmode=disable"
+      ARNET_DB_PASSWORD_FILE: /run/secrets/db_app_password
+      ARNET_MIGRATE_DSN: "postgres://arnet_owner@db:5432/arnet?sslmode=disable"
+      ARNET_MIGRATE_PASSWORD_FILE: /run/secrets/db_owner_password
+      ARNET_MASTER_KEY_FILE: /run/secrets/master_key
+      ARNET_AUTO_MIGRATE: "true"
+      # Nagłówek X-Real-IP akceptowany wyłącznie od kontenera Caddy (stały adres w sieci proxy).
+      ARNET_TRUSTED_PROXIES: "172.30.57.10/32"
+      ARNET_HEALTH_ALLOWED: "127.0.0.1/32"
+      ARNET_BOOTSTRAP_PANEL_CIDRS: ${ARNET_ALLOWLIST_CIDRS:?ustaw ARNET_ALLOWLIST_CIDRS w .env}
+      ARNET_BOOTSTRAP_AGENT_CIDRS: ${ARNET_AGENT_ALLOWLIST_CIDRS:-}
+      ARNET_PUBLIC_URL: "https://${ARNET_DOMAIN}"
+      ARNET_DEMO_DATA: ${ARNET_DEMO_DATA:-false}
+      # F2 — CA agentów (podpis CSR przy rejestracji / odnowieniu certyfikatu).
+      ARNET_AGENT_CA_CERT_FILE: /run/secrets/agent_ca_cert
+      ARNET_AGENT_CA_KEY_FILE: /run/secrets/agent_ca_key
+      ARNET_AGENT_SERVER_PIN: ${ARNET_AGENT_SERVER_PIN:-}
+      TZ: Europe/Warsaw
+    secrets: [db_owner_password, db_app_password, master_key, agent_ca_cert, agent_ca_key]
+    networks: [backend, proxy]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    pids_limit: 256
+    mem_limit: 512m
+    logging: *logging
+
+  caddy:
+    image: ${ARNET_CADDY_IMAGE:-caddy:2}
+    restart: unless-stopped
+    depends_on: [server]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "8443:8443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./tls:/etc/arnet/tls:ro
+      - ./pki:/etc/arnet/pki:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      edge: {}
+      proxy:
+        ipv4_address: 172.30.57.10
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
+
+networks:
+  edge: {}
+  proxy:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.57.0/24
+  backend:
+    internal: true
+
+volumes:
+  db_data: {}
+  caddy_data: {}
+  caddy_config: {}
+
+secrets:
+  db_owner_password: { file: ./secrets/db_owner_password }
+  db_app_password: { file: ./secrets/db_app_password }
+  master_key: { file: ./secrets/master_key }
+  agent_ca_key: { file: ./secrets/agent_ca.key }
+  agent_ca_cert: { file: ./pki/agent-ca.pem }

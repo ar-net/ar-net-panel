@@ -1,0 +1,14 @@
+Ar-Net Control Panel
+Copyright (c) 2026  (Ar-Net), Szczecin. Wszelkie prawa zastrzeżone.
+Oprogramowanie własnościowe — licencja na użytek  i jej klientów zgodnie z umową.
+
+Komponenty stron trzecich (licencje w src/server/vendor/** oraz poniżej):
+- Go standard library — BSD-3-Clause
+- github.com/go-chi/chi — MIT
+- github.com/jackc/pgx — MIT
+- github.com/pressly/goose — MIT
+- golang.org/x/crypto — BSD-3-Clause
+- rsc.io/qr — BSD-3-Clause
+- Fonty: Space Grotesk, Inter, JetBrains Mono — SIL Open Font License 1.1 (via @fontsource)
+- Obrazy Docker (pobierane przy instalacji): postgres:16 (PostgreSQL License), caddy:2 (Apache-2.0),
+  golang (BSD-3-Clause), gcr.io/distroless/static (Apache-2.0)

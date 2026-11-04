@@ -1,0 +1,955 @@
+// Package agentapi implements the agent-facing API (/agent/v1) — phase F2.
+//
+// Transport: mTLS on :8443 is terminated by Caddy (client_auth verify_if_given,
+// trust_pool = agent CA). Caddy forwards the SHA-256 fingerprint of the verified
+// client certificate in X-Arnet-Client-Cert-Fingerprint; the header is honoured only
+// from a trusted proxy address. When the backend itself terminates TLS (tests, native
+// deployments) the peer certificate from r.TLS is used instead.
+//
+// Every authenticated request looks the fingerprint up in agent_certs ⨝ agents, so a
+// revoked agent (or certificate) is rejected on its very next request (< 60 s, no cache).
+//
+// Endpoints (JSON, errors as {"error":{"code","message"}}):
+//
+//	POST /agent/v1/enroll              no client cert; one-time token + CSR → certificate
+//	POST /agent/v1/heartbeat           mTLS
+//	POST /agent/v1/inventory           mTLS
+//	GET  /agent/v1/commands            mTLS (queue; F5 adds Ed25519 signatures + executors)
+//	POST /agent/v1/commands/{id}/ack   mTLS
+//	POST /agent/v1/commands/{id}/result mTLS
+//	POST /agent/v1/telemetry           mTLS (gzip allowed, idempotent per batch_id)
+//	POST /agent/v1/renew               mTLS, CSR → new certificate
+//	GET  /agent/v1/update-check        mTLS, F2: always 204 (OTA rollout = F5)
+//	GET  /agent/v1/update/{id}/artifact, POST /agent/v1/update/{id}/result — F5 (404 / 501)
+package agentapi
+
+import (
+	"compress/gzip"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/ar-net/ar-net-panel/server/internal/audit"
+	"github.com/ar-net/ar-net-panel/server/internal/auth"
+	"github.com/ar-net/ar-net-panel/server/internal/ipallow"
+	"github.com/ar-net/ar-net-panel/server/internal/pki"
+)
+
+// Headers set by Caddy (overwritten on every request, never trusted from other peers).
+const (
+	HeaderFingerprint = "X-Arnet-Client-Cert-Fingerprint"
+	HeaderSerial      = "X-Arnet-Client-Cert-Serial"
+)
+
+// Protocol constants.
+const (
+	HeartbeatInterval = 60 * time.Second
+	OfflineAfter      = 3 * time.Minute // 3 missed heartbeats
+	RenewBefore       = 14 * 24 * time.Hour
+	MaxJSONBody       = 1 << 20 // 1 MiB (enroll, heartbeat, inventory, results)
+	MaxTelemetryBody  = 8 << 20 // 8 MiB decompressed
+	maxEventsPerBatch = 5000
+)
+
+// Handler serves /agent/v1.
+type Handler struct {
+	DB           *pgxpool.Pool
+	CA           *pki.CA // nil => enroll/renew return 503 pki_not_configured
+	Trusted      *ipallow.Matcher
+	Version      string
+	CertValidity time.Duration
+	Now          func() time.Time
+
+	enrollRL *auth.RateLimiter
+	agentRL  *auth.RateLimiter
+	denyRL   *auth.RateLimiter
+}
+
+// New creates the handler.
+func New(db *pgxpool.Pool, ca *pki.CA, trusted *ipallow.Matcher, version string) *Handler {
+	return &Handler{DB: db, CA: ca, Trusted: trusted, Version: version, CertValidity: pki.DefaultValidity, Now: time.Now,
+		enrollRL: auth.NewRateLimiter(10, time.Minute), agentRL: auth.NewRateLimiter(120, time.Minute), denyRL: auth.NewRateLimiter(1, time.Minute)}
+}
+
+// Mount registers the routes on r (r is already behind the agent IP allowlist).
+func (h *Handler) Mount(r chi.Router) {
+	r.Route("/agent/v1", func(r chi.Router) {
+		r.Use(noStore)
+		r.Post("/enroll", h.handleEnroll)
+		r.Group(func(r chi.Router) {
+			r.Use(h.authAgent)
+			r.Post("/heartbeat", h.handleHeartbeat)
+			r.Post("/inventory", h.handleInventory)
+			r.Get("/commands", h.handleCommands)
+			r.Post("/commands/{id}/ack", h.handleCommandAck)
+			r.Post("/commands/{id}/result", h.handleCommandResult)
+			r.Post("/telemetry", h.handleTelemetry)
+			r.Post("/renew", h.handleRenew)
+			r.Get("/update-check", h.handleUpdateCheck)
+			r.Get("/update/{id}/artifact", func(w http.ResponseWriter, r *http.Request) {
+				writeErr(w, 404, "no_active_plan", "Brak aktywnego planu aktualizacji dla tego agenta (OTA — faza F5).")
+			})
+			r.Post("/update/{id}/result", func(w http.ResponseWriter, r *http.Request) {
+				writeErr(w, 501, "not_implemented", "Raportowanie kroków OTA — faza F5.")
+			})
+		})
+		r.NotFound(func(w http.ResponseWriter, r *http.Request) { writeErr(w, 404, "not_found", "Nie znaleziono.") })
+	})
+}
+
+// ---------- identity ----------
+
+type agentCtx struct {
+	ID, TenantID, Hostname, Status string
+	CertNotAfter                   time.Time
+	Fingerprint                    string
+}
+
+type ctxKey struct{}
+
+func current(r *http.Request) *agentCtx { a, _ := r.Context().Value(ctxKey{}).(*agentCtx); return a }
+
+func directPeer(r *http.Request) netip.Addr {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	a, err := netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}
+	}
+	return a.Unmap()
+}
+
+// clientFingerprint returns the verified client-certificate fingerprint, or "".
+func (h *Handler) clientFingerprint(r *http.Request) string {
+	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+		return pki.Fingerprint(r.TLS.PeerCertificates[0].Raw)
+	}
+	if h.Trusted.Contains(directPeer(r)) {
+		return pki.NormalizeFingerprint(r.Header.Get(HeaderFingerprint))
+	}
+	return ""
+}
+
+func (h *Handler) authAgent(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ip := clientIP(r)
+		if !h.agentRL.Allow(ip) {
+			w.Header().Set("Retry-After", "60")
+			writeErr(w, 429, "rate_limited", "Zbyt wiele żądań.")
+			return
+		}
+		fp := h.clientFingerprint(r)
+		if fp == "" {
+			writeErr(w, 401, "client_cert_required", "Wymagany certyfikat klienta (mTLS).")
+			return
+		}
+		a := &agentCtx{Fingerprint: fp}
+		var certRevoked, agentRevokedAt *time.Time
+		err := h.DB.QueryRow(r.Context(), `SELECT a.id::text, COALESCE(a.tenant_id::text,''), a.hostname, a.status::text, c.not_after, c.revoked_at, a.revoked_at
+			FROM agent_certs c JOIN agents a ON a.id=c.agent_id WHERE c.fingerprint_sha256=$1`, fp).
+			Scan(&a.ID, &a.TenantID, &a.Hostname, &a.Status, &a.CertNotAfter, &certRevoked, &agentRevokedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			h.deny(r, "", "unknown_certificate")
+			writeErr(w, 401, "unknown_certificate", "Nieznany certyfikat agenta.")
+			return
+		}
+		if err != nil {
+			internalErr(w, r, err)
+			return
+		}
+		if a.Status == "revoked" || certRevoked != nil || agentRevokedAt != nil {
+			h.deny(r, a.ID, "agent_revoked")
+			writeErr(w, 403, "agent_revoked", "Agent został odwołany w panelu.")
+			return
+		}
+		if !h.Now().Before(a.CertNotAfter) {
+			writeErr(w, 401, "certificate_expired", "Certyfikat agenta wygasł — wymagana ponowna rejestracja.")
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, a)))
+	})
+}
+
+func (h *Handler) deny(r *http.Request, agentID, reason string) {
+	ip := clientIP(r)
+	slog.Warn("agent request denied", "reason", reason, "agent", agentID, "ip", ip, "path", r.URL.Path)
+	if !h.denyRL.Allow(reason + agentID + ip) {
+		return
+	}
+	h.audit(audit.Entry{ActorType: "agent", ActorID: agentID, IP: ip, Action: "agent.auth_denied", ObjectType: "agent", ObjectID: agentID, Result: "denied", Details: map[string]any{"reason": reason, "path": trunc(r.URL.Path, 120)}})
+}
+
+func (h *Handler) audit(e audit.Entry) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := (&audit.Logger{DB: h.DB}).Record(ctx, e); err != nil {
+		slog.Error("audit write failed", "action", e.Action, "err", err)
+	}
+}
+
+// ---------- enroll ----------
+
+var (
+	reHostname = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.\-_]{0,252}$`)
+	reVersion  = regexp.MustCompile(`^v?[0-9]{1,5}(\.[0-9]{1,5}){0,3}([-+][0-9A-Za-z.\-]{1,32})?$`)
+	reGUID     = regexp.MustCompile(`^[0-9A-Za-z{}\-]{0,64}$`)
+	reUUID     = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+)
+
+type enrollReq struct {
+	EnrollmentToken string `json:"enrollment_token"`
+	CSRPEM          string `json:"csr_pem"`
+	Hostname        string `json:"hostname"`
+	MachineGUID     string `json:"machine_guid"`
+	OSVersion       string `json:"os_version"`
+	AgentVersion    string `json:"agent_version"`
+}
+
+func cleanText(s string, max int) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(s))
+	if len([]rune(s)) > max {
+		s = string([]rune(s)[:max])
+	}
+	return s
+}
+
+type apiErr struct {
+	status    int
+	code, msg string
+}
+
+func (e apiErr) Error() string { return e.code }
+
+func (h *Handler) handleEnroll(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	if !h.enrollRL.Allow(ip) {
+		w.Header().Set("Retry-After", "60")
+		writeErr(w, 429, "rate_limited", "Zbyt wiele prób rejestracji.")
+		return
+	}
+	if h.CA == nil {
+		writeErr(w, 503, "pki_not_configured", "CA agentów nie jest skonfigurowane na serwerze (ARNET_AGENT_CA_*).")
+		return
+	}
+	var req enrollReq
+	if !decode(w, r, &req, MaxJSONBody) {
+		return
+	}
+	req.Hostname = strings.TrimSpace(req.Hostname)
+	req.AgentVersion = strings.TrimSpace(req.AgentVersion)
+	req.MachineGUID = strings.TrimSpace(req.MachineGUID)
+	switch {
+	case !strings.HasPrefix(req.EnrollmentToken, "arnet-enr-") || len(req.EnrollmentToken) > 128:
+		h.audit(audit.Entry{ActorType: "agent", IP: ip, Action: "agent.enroll", ObjectType: "agent", Result: "denied", Details: map[string]any{"reason": "malformed_token", "hostname": trunc(req.Hostname, 64)}})
+		writeErr(w, 401, "invalid_token", "Token rejestracji jest nieprawidłowy, wygasł lub został już użyty.")
+		return
+	case !reHostname.MatchString(req.Hostname):
+		writeErr(w, 400, "bad_hostname", "Nieprawidłowa nazwa hosta.")
+		return
+	case req.AgentVersion != "" && !reVersion.MatchString(req.AgentVersion):
+		writeErr(w, 400, "bad_version", "Nieprawidłowa wersja agenta.")
+		return
+	case !reGUID.MatchString(req.MachineGUID):
+		writeErr(w, 400, "bad_machine_guid", "Nieprawidłowy MachineGuid.")
+		return
+	}
+	csr, err := pki.ParseCSR([]byte(req.CSRPEM))
+	if err != nil {
+		writeErr(w, 400, "bad_csr", "Nieprawidłowy CSR (wymagany ECDSA P-256/P-384 lub RSA ≥ 2048, poprawny podpis).")
+		return
+	}
+	osv := cleanText(req.OSVersion, 200)
+	var agentID, tenantID string
+	var iss *pki.Issued
+	var superseded []string
+	err = pgx.BeginFunc(r.Context(), h.DB, func(tx pgx.Tx) error {
+		var tokID string
+		var exp time.Time
+		var used, revoked *time.Time
+		err := tx.QueryRow(r.Context(), `SELECT id::text, tenant_id::text, expires_at, used_at, revoked_at FROM enrollment_tokens WHERE token_hash=$1 FOR UPDATE`,
+			auth.HashToken(req.EnrollmentToken)).Scan(&tokID, &tenantID, &exp, &used, &revoked)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apiErr{401, "invalid_token", "unknown"}
+		}
+		if err != nil {
+			return err
+		}
+		switch {
+		case used != nil:
+			return apiErr{401, "invalid_token", "already_used"}
+		case revoked != nil:
+			return apiErr{401, "invalid_token", "revoked"}
+		case !h.Now().Before(exp):
+			return apiErr{401, "invalid_token", "expired"}
+		}
+		// Re-installation on the same machine: the previous registration is retired.
+		if req.MachineGUID != "" {
+			rows, err := tx.Query(r.Context(), `UPDATE agents SET status='revoked', revoked_at=now(), revoke_reason='superseded by re-enrollment'
+				WHERE tenant_id=$1 AND machine_guid=$2 AND status<>'revoked' AND enrolled_at IS NOT NULL RETURNING id::text`, tenantID, req.MachineGUID)
+			if err != nil {
+				return err
+			}
+			if superseded, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+				return err
+			}
+			if len(superseded) > 0 {
+				if _, err := tx.Exec(r.Context(), `UPDATE agent_certs SET revoked_at=now(), reason='superseded' WHERE agent_id = ANY($1::uuid[]) AND revoked_at IS NULL`, superseded); err != nil {
+					return err
+				}
+			}
+		}
+		if err := tx.QueryRow(r.Context(), `INSERT INTO agents (tenant_id, hostname, machine_guid, os_version, agent_version, status, enrolled_at, last_ip, enrollment_token_id)
+			VALUES ($1,$2,$3,$4,$5,'active',now(),$6,$7) RETURNING id::text`,
+			tenantID, req.Hostname, req.MachineGUID, osv, req.AgentVersion, nullIP(ip), tokID).Scan(&agentID); err != nil {
+			return err
+		}
+		if iss, err = h.CA.SignAgentCSR(csr, agentID, h.CertValidity); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(r.Context(), `INSERT INTO agent_certs (agent_id, serial, fingerprint_sha256, not_before, not_after, reason) VALUES ($1,$2,$3,$4,$5,'enroll')`,
+			agentID, iss.Serial, iss.Fingerprint, iss.NotBefore, iss.NotAfter); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(r.Context(), `UPDATE agents SET cert_serial=$2, cert_fingerprint=$3, cert_not_after=$4 WHERE id=$1`, agentID, iss.Serial, iss.Fingerprint, iss.NotAfter); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(r.Context(), `UPDATE enrollment_tokens SET used_at=now(), used_by_agent_id=$2 WHERE id=$1`, tokID, agentID); err != nil {
+			return err
+		}
+		return audit.RecordTx(r.Context(), tx, audit.Entry{ActorType: "agent", ActorID: agentID, IP: ip, Action: "agent.enroll", ObjectType: "agent", ObjectID: agentID, Result: "ok",
+			Details: map[string]any{"hostname": req.Hostname, "tenant_id": tenantID, "token_id": tokID, "cert_serial": iss.Serial, "cert_not_after": iss.NotAfter.Format(time.RFC3339), "agent_version": req.AgentVersion, "superseded": strings.Join(superseded, ",")}})
+	})
+	var ae apiErr
+	if errors.As(err, &ae) {
+		h.audit(audit.Entry{ActorType: "agent", IP: ip, Action: "agent.enroll", ObjectType: "agent", Result: "denied", Details: map[string]any{"reason": ae.msg, "hostname": trunc(req.Hostname, 64)}})
+		writeErr(w, ae.status, ae.code, "Token rejestracji jest nieprawidłowy, wygasł lub został już użyty.")
+		return
+	}
+	if err != nil {
+		internalErr(w, r, err)
+		return
+	}
+	slog.Info("agent enrolled", "agent", agentID, "hostname", req.Hostname, "ip", ip)
+	writeJSON(w, 201, map[string]any{
+		"agent_id":               agentID,
+		"tenant_id":              tenantID,
+		"cert_pem":               string(iss.CertPEM),
+		"ca_chain_pem":           string(h.CA.CertPEM),
+		"cert_serial":            iss.Serial,
+		"cert_not_after":         iss.NotAfter,
+		"server_sign_pubkey":     nil, // Ed25519 command-signing key — F5
+		"heartbeat_interval_sec": int(HeartbeatInterval / time.Second),
+		"server_version":         h.Version,
+	})
+}
+
+// ---------- heartbeat ----------
+
+func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
+	a := current(r)
+	var req struct {
+		AgentVersion  string            `json:"agent_version"`
+		UptimeSec     int64             `json:"uptime_sec"`
+		ModulesStatus map[string]string `json:"modules_status"`
+		Hostname      string            `json:"hostname"`
+		OSVersion     string            `json:"os_version"`
+	}
+	if !decode(w, r, &req, 64<<10) {
+		return
+	}
+	if req.AgentVersion != "" && !reVersion.MatchString(req.AgentVersion) {
+		writeErr(w, 400, "bad_version", "Nieprawidłowa wersja agenta.")
+		return
+	}
+	if req.Hostname != "" && !reHostname.MatchString(req.Hostname) {
+		writeErr(w, 400, "bad_hostname", "Nieprawidłowa nazwa hosta.")
+		return
+	}
+	mods := map[string]string{}
+	for k, v := range req.ModulesStatus {
+		if len(mods) >= 32 {
+			break
+		}
+		mods[cleanText(k, 40)] = cleanText(v, 120)
+	}
+	if req.UptimeSec < 0 {
+		req.UptimeSec = 0
+	}
+	ip := clientIP(r)
+	var prevStatus, minVer string
+	var pending int
+	err := pgx.BeginFunc(r.Context(), h.DB, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(r.Context(), `SELECT status::text FROM agents WHERE id=$1 FOR UPDATE`, a.ID).Scan(&prevStatus); err != nil {
+			return err
+		}
+		if prevStatus == "revoked" {
+			return apiErr{403, "agent_revoked", "revoked"}
+		}
+		if _, err := tx.Exec(r.Context(), `UPDATE agents SET last_heartbeat_at=now(), last_ip=$2, status='active',
+			agent_version=COALESCE(NULLIF($3,''), agent_version), uptime_sec=$4, modules_status=$5,
+			hostname=COALESCE(NULLIF($6,''), hostname), os_version=COALESCE(NULLIF($7,''), os_version) WHERE id=$1`,
+			a.ID, nullIP(ip), req.AgentVersion, req.UptimeSec, mods, req.Hostname, cleanText(req.OSVersion, 200)); err != nil {
+			return err
+		}
+		if prevStatus == "offline" {
+			if _, err := tx.Exec(r.Context(), `UPDATE alerts SET status='closed', closed_at=now() WHERE agent_id=$1 AND kind='agent_offline' AND status<>'closed'`, a.ID); err != nil {
+				return err
+			}
+			if err := audit.RecordTx(r.Context(), tx, audit.Entry{ActorType: "agent", ActorID: a.ID, IP: ip, Action: "agent.online", ObjectType: "agent", ObjectID: a.ID, Result: "ok", Details: map[string]any{"hostname": a.Hostname}}); err != nil {
+				return err
+			}
+		}
+		if err := tx.QueryRow(r.Context(), `SELECT count(*) FROM commands WHERE agent_id=$1 AND status='queued' AND expires_at>now()`, a.ID).Scan(&pending); err != nil {
+			return err
+		}
+		return tx.QueryRow(r.Context(), `SELECT COALESCE((SELECT min_agent_version FROM tenant_agent_policy WHERE tenant_id=$1::uuid),'0.0.0')`, nullStr(a.TenantID)).Scan(&minVer)
+	})
+	var ae apiErr
+	if errors.As(err, &ae) {
+		writeErr(w, ae.status, ae.code, "Agent został odwołany w panelu.")
+		return
+	}
+	if err != nil {
+		internalErr(w, r, err)
+		return
+	}
+	now := h.Now()
+	writeJSON(w, 200, map[string]any{
+		"status":                 "active",
+		"agent_id":               a.ID,
+		"server_time":            now.UTC(),
+		"server_version":         h.Version,
+		"heartbeat_interval_sec": int(HeartbeatInterval / time.Second),
+		"commands_pending":       pending,
+		"renew_recommended":      a.CertNotAfter.Sub(now) < RenewBefore,
+		"cert_not_after":         a.CertNotAfter,
+		"update_available":       false, // OTA rollout — F5
+		"min_agent_version":      minVer,
+	})
+}
+
+// ---------- inventory ----------
+
+func (h *Handler) handleInventory(w http.ResponseWriter, r *http.Request) {
+	a := current(r)
+	var req struct {
+		CollectedAt *time.Time     `json:"collected_at"`
+		Data        map[string]any `json:"data"`
+	}
+	if !decode(w, r, &req, MaxJSONBody) {
+		return
+	}
+	if len(req.Data) == 0 {
+		writeErr(w, 400, "empty_inventory", "Brak danych inwentaryzacji.")
+		return
+	}
+	if err := h.storeInventory(r.Context(), a, req.CollectedAt, req.Data); err != nil {
+		internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (h *Handler) storeInventory(ctx context.Context, a *agentCtx, at *time.Time, data map[string]any) error {
+	t := h.Now()
+	if at != nil && at.Before(t.Add(5*time.Minute)) && at.After(t.Add(-7*24*time.Hour)) {
+		t = *at
+	}
+	str := func(k string, max int) string {
+		if v, ok := data[k].(string); ok {
+			return cleanText(v, max)
+		}
+		return ""
+	}
+	host := str("hostname", 253)
+	if !reHostname.MatchString(host) {
+		host = ""
+	}
+	ver := str("agent_version", 40)
+	if !reVersion.MatchString(ver) {
+		ver = ""
+	}
+	guid := str("machine_guid", 64)
+	if !reGUID.MatchString(guid) {
+		guid = ""
+	}
+	return pgx.BeginFunc(ctx, h.DB, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO agent_inventory (agent_id, collected_at, data) VALUES ($1,$2,$3)`, a.ID, t, data); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE agents SET hostname=COALESCE(NULLIF($2,''),hostname), os_version=COALESCE(NULLIF($3,''),os_version),
+			agent_version=COALESCE(NULLIF($4,''),agent_version), machine_guid=COALESCE(NULLIF($5,''),machine_guid) WHERE id=$1`,
+			a.ID, host, str("os_version", 200), ver, guid); err != nil {
+			return err
+		}
+		// keep the 20 most recent snapshots per agent
+		_, err := tx.Exec(ctx, `DELETE FROM agent_inventory WHERE agent_id=$1 AND id NOT IN (SELECT id FROM agent_inventory WHERE agent_id=$1 ORDER BY collected_at DESC LIMIT 20)`, a.ID)
+		return err
+	})
+}
+
+// ---------- commands ----------
+
+func (h *Handler) handleCommands(w http.ResponseWriter, r *http.Request) {
+	a := current(r)
+	type cmd struct {
+		ID        string          `json:"id"`
+		Type      string          `json:"type"`
+		Payload   json.RawMessage `json:"payload"`
+		Nonce     string          `json:"nonce"`
+		NotBefore time.Time       `json:"not_before"`
+		ExpiresAt time.Time       `json:"expires_at"`
+		Signature *string         `json:"signature"`
+	}
+	var list []cmd
+	err := pgx.BeginFunc(r.Context(), h.DB, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(r.Context(), `UPDATE commands SET status='expired', finished_at=now() WHERE agent_id=$1 AND status IN ('queued','delivered') AND expires_at<=now()`, a.ID); err != nil {
+			return err
+		}
+		rows, err := tx.Query(r.Context(), `UPDATE commands SET status='delivered', delivered_at=now()
+			WHERE id IN (SELECT id FROM commands WHERE agent_id=$1 AND status='queued' AND not_before<=now() AND expires_at>now() ORDER BY created_at LIMIT 20 FOR UPDATE SKIP LOCKED)
+			RETURNING id::text, type, payload, nonce, not_before, expires_at, signature`, a.ID)
+		if err != nil {
+			return err
+		}
+		list, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (cmd, error) {
+			var c cmd
+			var sig []byte
+			err := row.Scan(&c.ID, &c.Type, &c.Payload, &c.Nonce, &c.NotBefore, &c.ExpiresAt, &sig)
+			if len(sig) > 0 {
+				s := base64.StdEncoding.EncodeToString(sig)
+				c.Signature = &s
+			}
+			return c, err
+		})
+		return err
+	})
+	if err != nil {
+		internalErr(w, r, err)
+		return
+	}
+	if list == nil {
+		list = []cmd{}
+	}
+	writeJSON(w, 200, map[string]any{"commands": list, "poll_interval_sec": 60})
+}
+
+func (h *Handler) handleCommandAck(w http.ResponseWriter, r *http.Request) {
+	a := current(r)
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono komendy.")
+		return
+	}
+	tag, err := h.DB.Exec(r.Context(), `UPDATE commands SET status='running' WHERE id=$1 AND agent_id=$2 AND status='delivered'`, id, a.ID)
+	if err != nil {
+		internalErr(w, r, err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeErr(w, 409, "bad_state", "Komenda nie oczekuje na potwierdzenie.")
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (h *Handler) handleCommandResult(w http.ResponseWriter, r *http.Request) {
+	a := current(r)
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono komendy.")
+		return
+	}
+	var req struct {
+		Status   string         `json:"status"`
+		ExitCode int            `json:"exit_code"`
+		LogTail  string         `json:"log_tail"`
+		Details  map[string]any `json:"details"`
+	}
+	if !decode(w, r, &req, MaxJSONBody) {
+		return
+	}
+	if req.Status != "succeeded" && req.Status != "failed" {
+		writeErr(w, 400, "bad_status", "Status musi być succeeded lub failed.")
+		return
+	}
+	res := map[string]any{"exit_code": req.ExitCode, "log_tail": cleanTextKeepNL(req.LogTail, 8000), "details": req.Details}
+	var typ string
+	err := pgx.BeginFunc(r.Context(), h.DB, func(tx pgx.Tx) error {
+		err := tx.QueryRow(r.Context(), `UPDATE commands SET status=$3, finished_at=now(), result=$4 WHERE id=$1 AND agent_id=$2 AND status IN ('delivered','running') RETURNING type`,
+			id, a.ID, req.Status, res).Scan(&typ)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apiErr{409, "bad_state", ""}
+		}
+		if err != nil {
+			return err
+		}
+		return audit.RecordTx(r.Context(), tx, audit.Entry{ActorType: "agent", ActorID: a.ID, IP: clientIP(r), Action: "command.result", ObjectType: "command", ObjectID: id, Result: map[bool]string{true: "ok", false: "error"}[req.Status == "succeeded"],
+			Details: map[string]any{"type": typ, "status": req.Status, "exit_code": req.ExitCode}})
+	})
+	var ae apiErr
+	if errors.As(err, &ae) {
+		writeErr(w, 409, "bad_state", "Komenda nie jest w trakcie wykonywania.")
+		return
+	}
+	if err != nil {
+		internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func cleanTextKeepNL(s string, max int) string {
+	s = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' {
+			return r
+		}
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+	if len(s) > max {
+		s = s[len(s)-max:]
+	}
+	return s
+}
+
+// ---------- telemetry (basic F2 ingest; rules/alerts = F3) ----------
+
+type secEvent struct {
+	EventID     int            `json:"event_id"`
+	TimeCreated time.Time      `json:"time_created"`
+	Account     string         `json:"account"`
+	SourceIP    string         `json:"source_ip"`
+	LogonType   *int           `json:"logon_type"`
+	Severity    string         `json:"severity"`
+	Raw         map[string]any `json:"raw"`
+}
+
+type sysError struct {
+	LogName     string    `json:"log_name"`
+	Provider    string    `json:"provider"`
+	EventID     int       `json:"event_id"`
+	Level       string    `json:"level"`
+	Message     string    `json:"message"`
+	TimeCreated time.Time `json:"time_created"`
+}
+
+type patch struct {
+	KB             string `json:"kb"`
+	Title          string `json:"title"`
+	Classification string `json:"classification"`
+	Severity       string `json:"severity"`
+	Installed      bool   `json:"installed"`
+	RebootRequired bool   `json:"reboot_required"`
+}
+
+var reBatch = regexp.MustCompile(`^[A-Za-z0-9._:\-]{8,80}$`)
+var reKB = regexp.MustCompile(`^KB[0-9]{5,9}$`)
+var severities = map[string]bool{"info": true, "low": true, "medium": true, "high": true, "critical": true}
+
+func (h *Handler) handleTelemetry(w http.ResponseWriter, r *http.Request) {
+	a := current(r)
+	body := http.MaxBytesReader(w, r.Body, MaxTelemetryBody)
+	var rd io.Reader = body
+	if strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip") {
+		gz, err := gzip.NewReader(body)
+		if err != nil {
+			writeErr(w, 400, "bad_gzip", "Nieprawidłowe dane gzip.")
+			return
+		}
+		defer gz.Close()
+		rd = io.LimitReader(gz, MaxTelemetryBody+1)
+	}
+	var req struct {
+		BatchID        string         `json:"batch_id"`
+		Inventory      map[string]any `json:"inventory"`
+		SecurityEvents []secEvent     `json:"security_events"`
+		SystemErrors   []sysError     `json:"system_errors"`
+		Patches        *[]patch       `json:"patches"`
+	}
+	dec := json.NewDecoder(rd)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			writeErr(w, 413, "body_too_large", "Zbyt duża paczka telemetrii.")
+			return
+		}
+		writeErr(w, 400, "bad_request", "Nieprawidłowe dane telemetrii.")
+		return
+	}
+	if !reBatch.MatchString(req.BatchID) {
+		writeErr(w, 400, "bad_batch_id", "Wymagany batch_id (8–80 znaków [A-Za-z0-9._:-]).")
+		return
+	}
+	if len(req.SecurityEvents) > maxEventsPerBatch || len(req.SystemErrors) > maxEventsPerBatch || (req.Patches != nil && len(*req.Patches) > 2000) {
+		writeErr(w, 413, "batch_too_large", "Zbyt wiele rekordów w paczce.")
+		return
+	}
+	now := h.Now()
+	counts := map[string]int{"security_events": 0, "system_errors": 0, "patches": 0, "skipped": 0}
+	duplicate := false
+	err := pgx.BeginFunc(r.Context(), h.DB, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(r.Context(), `INSERT INTO telemetry_batches (agent_id, batch_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, a.ID, req.BatchID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			duplicate = true
+			return nil
+		}
+		b := &pgx.Batch{}
+		for _, e := range req.SecurityEvents {
+			if e.EventID <= 0 || e.EventID > 65535 || e.TimeCreated.IsZero() || e.TimeCreated.After(now.Add(10*time.Minute)) {
+				counts["skipped"]++
+				continue
+			}
+			sev := strings.ToLower(e.Severity)
+			if !severities[sev] {
+				sev = "info"
+			}
+			var src any
+			if ip, err := netip.ParseAddr(strings.TrimSpace(e.SourceIP)); err == nil {
+				src = ip.String()
+			}
+			raw := e.Raw
+			if raw == nil {
+				raw = map[string]any{}
+			}
+			b.Queue(`INSERT INTO security_events (agent_id, event_id, time_created, account, source_ip, logon_type, raw, severity) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+				a.ID, e.EventID, e.TimeCreated, cleanText(e.Account, 256), src, e.LogonType, raw, sev)
+			counts["security_events"]++
+		}
+		for _, e := range req.SystemErrors {
+			if e.TimeCreated.IsZero() {
+				counts["skipped"]++
+				continue
+			}
+			b.Queue(`INSERT INTO system_errors (agent_id, log_name, provider, event_id, level, message, time_created) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+				a.ID, cleanText(e.LogName, 64), cleanText(e.Provider, 128), e.EventID, cleanText(e.Level, 16), cleanTextKeepNL(e.Message, 4000), e.TimeCreated)
+			counts["system_errors"]++
+		}
+		if req.Patches != nil { // full snapshot semantics: replaces the agent's patch list
+			b.Queue(`DELETE FROM patch_status WHERE agent_id=$1`, a.ID)
+			for _, p := range *req.Patches {
+				kb := strings.ToUpper(strings.TrimSpace(p.KB))
+				if !reKB.MatchString(kb) {
+					counts["skipped"]++
+					continue
+				}
+				b.Queue(`INSERT INTO patch_status (agent_id, kb, title, classification, severity, installed, reboot_required) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+					a.ID, kb, cleanText(p.Title, 300), cleanText(p.Classification, 64), cleanText(p.Severity, 32), p.Installed, p.RebootRequired)
+				counts["patches"]++
+			}
+		}
+		if b.Len() > 0 {
+			if err := tx.SendBatch(r.Context(), b).Close(); err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec(r.Context(), `UPDATE telemetry_batches SET counts=$3 WHERE agent_id=$1 AND batch_id=$2`, a.ID, req.BatchID, counts)
+		return err
+	})
+	if err != nil {
+		internalErr(w, r, err)
+		return
+	}
+	if !duplicate && len(req.Inventory) > 0 {
+		if err := h.storeInventory(r.Context(), a, nil, req.Inventory); err != nil {
+			internalErr(w, r, err)
+			return
+		}
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "duplicate": duplicate, "accepted": counts})
+}
+
+// ---------- renew ----------
+
+func (h *Handler) handleRenew(w http.ResponseWriter, r *http.Request) {
+	a := current(r)
+	if h.CA == nil {
+		writeErr(w, 503, "pki_not_configured", "CA agentów nie jest skonfigurowane.")
+		return
+	}
+	var req struct {
+		CSRPEM string `json:"csr_pem"`
+	}
+	if !decode(w, r, &req, 64<<10) {
+		return
+	}
+	csr, err := pki.ParseCSR([]byte(req.CSRPEM))
+	if err != nil {
+		writeErr(w, 400, "bad_csr", "Nieprawidłowy CSR.")
+		return
+	}
+	iss, err := h.CA.SignAgentCSR(csr, a.ID, h.CertValidity)
+	if err != nil {
+		internalErr(w, r, err)
+		return
+	}
+	err = pgx.BeginFunc(r.Context(), h.DB, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(r.Context(), `INSERT INTO agent_certs (agent_id, serial, fingerprint_sha256, not_before, not_after, reason) VALUES ($1,$2,$3,$4,$5,'renew')`,
+			a.ID, iss.Serial, iss.Fingerprint, iss.NotBefore, iss.NotAfter); err != nil {
+			return err
+		}
+		// The previous certificate stays valid until it expires (or is revoked) so that an
+		// interrupted renewal never locks the agent out; it is only marked as superseded.
+		if _, err := tx.Exec(r.Context(), `UPDATE agent_certs SET superseded_at=now() WHERE fingerprint_sha256=$1`, a.Fingerprint); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(r.Context(), `UPDATE agents SET cert_serial=$2, cert_fingerprint=$3, cert_not_after=$4 WHERE id=$1`, a.ID, iss.Serial, iss.Fingerprint, iss.NotAfter); err != nil {
+			return err
+		}
+		return audit.RecordTx(r.Context(), tx, audit.Entry{ActorType: "agent", ActorID: a.ID, IP: clientIP(r), Action: "agent.cert_renew", ObjectType: "agent", ObjectID: a.ID, Result: "ok",
+			Details: map[string]any{"cert_serial": iss.Serial, "cert_not_after": iss.NotAfter.Format(time.RFC3339)}})
+	})
+	if err != nil {
+		internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"cert_pem": string(iss.CertPEM), "ca_chain_pem": string(h.CA.CertPEM), "cert_serial": iss.Serial, "cert_not_after": iss.NotAfter})
+}
+
+// ---------- OTA (F2 skeleton) ----------
+
+func (h *Handler) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	// TODO(F5): return a signed manifest when the agent is covered by a confirmed
+	// agent_update_plans entry (status scheduled|running) — see internal/agentupdate.
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---------- background: offline detection ----------
+
+// SweepOffline marks enrolled agents without a heartbeat for OfflineAfter as offline and
+// opens one 'agent_offline' alert per agent. Demo agents (enrolled_at IS NULL) are skipped.
+func SweepOffline(ctx context.Context, db *pgxpool.Pool) (int, error) {
+	n := 0
+	err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `UPDATE agents SET status='offline'
+			WHERE status='active' AND enrolled_at IS NOT NULL AND COALESCE(last_heartbeat_at, enrolled_at) < now() - $1::interval
+			RETURNING id::text, COALESCE(tenant_id::text,''), hostname`, fmt.Sprintf("%d seconds", int(OfflineAfter/time.Second)))
+		if err != nil {
+			return err
+		}
+		type off struct{ id, tenant, host string }
+		list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (off, error) {
+			var o off
+			return o, r.Scan(&o.id, &o.tenant, &o.host)
+		})
+		if err != nil {
+			return err
+		}
+		for _, o := range list {
+			if _, err := tx.Exec(ctx, `INSERT INTO alerts (tenant_id, agent_id, kind, severity, title, details)
+				SELECT NULLIF($2,'')::uuid, $1::uuid, 'agent_offline', 'warning', 'Agent offline: ' || $3, jsonb_build_object('reason','3 brakujące heartbeaty')
+				WHERE NOT EXISTS (SELECT 1 FROM alerts WHERE agent_id=$1::uuid AND kind='agent_offline' AND status<>'closed')`, o.id, o.tenant, o.host); err != nil {
+				return err
+			}
+			if err := audit.RecordTx(ctx, tx, audit.Entry{ActorType: "system", ActorID: "agent-monitor", Action: "agent.offline", ObjectType: "agent", ObjectID: o.id, Result: "ok", Details: map[string]any{"hostname": o.host}}); err != nil {
+				return err
+			}
+		}
+		n = len(list)
+		return nil
+	})
+	return n, err
+}
+
+// ---------- helpers ----------
+
+func clientIP(r *http.Request) string {
+	ip := ipallow.FromContext(r.Context())
+	if !ip.IsValid() {
+		return ""
+	}
+	return ip.String()
+}
+
+func nullIP(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func nullStr(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func trunc(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+func noStore(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code, "message": msg}})
+}
+
+func internalErr(w http.ResponseWriter, r *http.Request, err error) {
+	slog.Error("agent api internal error", "path", r.URL.Path, "err", err)
+	writeErr(w, 500, "internal", "Błąd wewnętrzny serwera.")
+}
+
+func decode(w http.ResponseWriter, r *http.Request, v any, max int64) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, max)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			writeErr(w, 413, "body_too_large", "Zbyt duże żądanie.")
+			return false
+		}
+		writeErr(w, 400, "bad_request", "Nieprawidłowe dane wejściowe.")
+		return false
+	}
+	if dec.More() {
+		writeErr(w, 400, "bad_request", "Nieprawidłowe dane wejściowe.")
+		return false
+	}
+	return true
+}

@@ -1,0 +1,14 @@
+[Unit]
+Description=Ar-Net Control Panel — filtr DOCKER-USER (allowlist 443/8443)
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/arnet-docker-user apply
+ExecStop=/usr/local/sbin/arnet-docker-user remove
+
+[Install]
+WantedBy=multi-user.target docker.service

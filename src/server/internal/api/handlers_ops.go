@@ -1,0 +1,704 @@
+package api
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/ar-net/ar-net-panel/server/internal/audit"
+	"github.com/ar-net/ar-net-panel/server/internal/auth"
+	"github.com/ar-net/ar-net-panel/server/internal/store"
+)
+
+// ---------- helpers ----------
+
+var reHHMM = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
+var reDate = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+var reUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+var reVersion = regexp.MustCompile(`^\d{1,3}\.\d{1,3}\.\d{1,4}$`)
+
+func minutesOf(hhmm string) int {
+	h, _ := strconv.Atoi(hhmm[:2])
+	m, _ := strconv.Atoi(hhmm[3:])
+	return h*60 + m
+}
+
+// MaintenanceStart/End define the service window (Europe/Warsaw), crossing midnight.
+const (
+	MaintenanceStart = "20:00"
+	MaintenanceEnd   = "02:00"
+)
+
+// WindowInside reports whether [start,end] lies within the maintenance window 20:00–02:00
+// (handles crossing midnight; start == end is invalid).
+func WindowInside(start, end string) bool {
+	if !reHHMM.MatchString(start) || !reHHMM.MatchString(end) || start == end {
+		return false
+	}
+	norm := func(m int) int { // map to minutes since 20:00 (0..1439)
+		return ((m - minutesOf(MaintenanceStart)) + 1440) % 1440
+	}
+	ws, we := norm(minutesOf(start)), norm(minutesOf(end))
+	limit := norm(minutesOf(MaintenanceEnd)) // 360
+	return ws < we && we <= limit
+}
+
+func validDate(d string, now time.Time) bool {
+	if !reDate.MatchString(d) {
+		return false
+	}
+	t, err := time.ParseInLocation("2006-01-02", d, warsaw())
+	if err != nil {
+		return false
+	}
+	today := now.In(warsaw()).Truncate(24 * time.Hour)
+	return !t.Before(today.AddDate(0, 0, -1)) && t.Before(now.AddDate(0, 3, 0))
+}
+
+func warsaw() *time.Location {
+	if l, err := time.LoadLocation("Europe/Warsaw"); err == nil {
+		return l
+	}
+	return time.FixedZone("CET", 3600)
+}
+
+func (s *Server) txAudit(r *http.Request, fn func(tx pgx.Tx) (audit.Entry, error)) error {
+	return pgx.BeginFunc(r.Context(), s.Store.DB, func(tx pgx.Tx) error {
+		e, err := fn(tx)
+		if err != nil {
+			return err
+		}
+		c := current(r)
+		e.ActorType, e.ActorID, e.IP = "user", c.User.ID, clientIP(r)
+		if e.Result == "" {
+			e.Result = "ok"
+		}
+		return audit.RecordTx(r.Context(), tx, e)
+	})
+}
+
+func (s *Server) txErr(w http.ResponseWriter, r *http.Request, err error) {
+	var ue userErr
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeErr(w, 404, "not_found", "Nie znaleziono.")
+	case errors.As(err, &ue):
+		writeErr(w, ue.status, ue.code, ue.msg)
+	default:
+		s.internalErr(w, r, err)
+	}
+}
+
+type userErr struct {
+	status    int
+	code, msg string
+}
+
+func (e userErr) Error() string { return e.msg }
+
+// ---------- agents & enrollment ----------
+
+func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
+	agents, err := s.Store.ListAgents(r.Context())
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	tenants, err := s.Store.ListTenants(r.Context())
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	resp := map[string]any{"agents": nz(agents), "tenants": nz(tenants), "demo": s.Cfg.DemoData,
+		"enrollment_enabled": s.CA != nil, "agent_server_pin": s.Cfg.AgentServerPin, "public_url": s.Cfg.PublicURL}
+	if auth.HasRole(current(r).User.Role, auth.RoleAdmin) {
+		tokens, err := s.Store.ListEnrollmentTokens(r.Context())
+		if err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		resp["tokens"] = nz(tokens)
+	}
+	writeJSON(w, 200, resp)
+}
+
+func nz[T any](v []T) []T {
+	if v == nil {
+		return []T{}
+	}
+	return v
+}
+
+func (s *Server) handleTokenCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TenantID    string `json:"tenant_id"`
+		Description string `json:"description"`
+		TTLHours    int    `json:"ttl_hours"`
+		TOTPCode    string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !reUUID.MatchString(req.TenantID) {
+		writeErr(w, 400, "bad_tenant", "Wybierz klienta.")
+		return
+	}
+	if req.TTLHours <= 0 || req.TTLHours > 24 {
+		req.TTLHours = 24
+	}
+	desc := strings.TrimSpace(req.Description)
+	if len([]rune(desc)) > 200 {
+		writeErr(w, 400, "bad_description", "Opis jest za długi.")
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	token := "arnet-enr-" + auth.RandomToken(24)
+	exp := s.now().Add(time.Duration(req.TTLHours) * time.Hour)
+	var id string
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		err := tx.QueryRow(r.Context(), `INSERT INTO enrollment_tokens (tenant_id, token_hash, description, expires_at, created_by) VALUES ($1,$2,$3,$4,$5) RETURNING id::text`,
+			req.TenantID, auth.HashToken(token), desc, exp, current(r).User.ID).Scan(&id)
+		return audit.Entry{Action: "enrollment_token.create", ObjectType: "enrollment_token", ObjectID: id, Details: map[string]any{"tenant_id": req.TenantID, "ttl_hours": req.TTLHours}}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"id": id, "token": token, "expires_at": exp})
+}
+
+func (s *Server) handleTokenRevoke(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		tag, err := tx.Exec(r.Context(), `UPDATE enrollment_tokens SET revoked_at=now() WHERE id=$1 AND revoked_at IS NULL AND used_at IS NULL`, id)
+		if err == nil && tag.RowsAffected() == 0 {
+			err = store.ErrNotFound
+		}
+		return audit.Entry{Action: "enrollment_token.revoke", ObjectType: "enrollment_token", ObjectID: id}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleAgentDetail(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	d, err := s.Store.GetAgentDetail(r.Context(), id)
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, d)
+}
+
+func (s *Server) handleAgentRevoke(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+		Reason   string `json:"reason"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		host, err := store.RevokeAgentTx(r.Context(), tx, id, trunc(strings.TrimSpace(req.Reason), 200))
+		return audit.Entry{Action: "agent.revoke", ObjectType: "agent", ObjectID: id, Details: map[string]any{"hostname": host, "reason": trunc(req.Reason, 200)}}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// ---------- security events & alerts ----------
+
+func (s *Server) handleSecurityEvents(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	hours, _ := strconv.Atoi(q.Get("hours"))
+	if hours <= 0 || hours > 24*90 {
+		hours = 24
+	}
+	eid, _ := strconv.Atoi(q.Get("event_id"))
+	host := strings.TrimSpace(q.Get("host"))
+	if len(host) > 64 {
+		host = host[:64]
+	}
+	since := s.now().Add(-time.Duration(hours) * time.Hour)
+	items, total, err := s.Store.ListSecurityEvents(r.Context(), store.EventFilter{EventID: eid, Host: host, Since: since, Limit: 200})
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	stats, err := s.Store.EventStats(r.Context(), since)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	top, err := s.Store.TopFailedSources(r.Context(), since)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": nz(items), "total": total, "stats": nz(stats), "top_sources": nz(top), "since": since})
+}
+
+func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
+	list, err := s.Store.ListAlerts(r.Context(), r.URL.Query().Get("status"))
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": nz(list)})
+}
+
+func (s *Server) handleAlertStatus(status string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := chi.URLParam(r, "id")
+		if !reUUID.MatchString(id) {
+			writeErr(w, 404, "not_found", "Nie znaleziono.")
+			return
+		}
+		err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+			err := store.SetAlertStatusTx(r.Context(), tx, id, status, current(r).User.ID)
+			return audit.Entry{Action: "alert." + status, ObjectType: "alert", ObjectID: id}, err
+		})
+		if err != nil {
+			s.txErr(w, r, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	}
+}
+
+// ---------- backups / Nakivo ----------
+
+func (s *Server) handleBackupJobs(w http.ResponseWriter, r *http.Request) {
+	jobs, err := s.Store.ListBackupJobs(r.Context())
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	conn, err := s.Store.GetNakivo(r.Context())
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	in := 0
+	for _, j := range jobs {
+		if j.InRPO {
+			in++
+		}
+	}
+	writeJSON(w, 200, map[string]any{"jobs": nz(jobs), "in_rpo": in, "total": len(jobs), "nakivo": conn, "connector_status": "Konektor Nakivo: wersja F4 (TODO verify-nakivo-docs) — dane jobów pochodzą z bazy panelu."})
+}
+
+func (s *Server) handleNakivoGet(w http.ResponseWriter, r *http.Request) {
+	conn, err := s.Store.GetNakivo(r.Context())
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"connection": conn})
+}
+
+var reFingerprint = regexp.MustCompile(`^([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$`)
+
+func (s *Server) handleNakivoPut(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		BaseURL        string `json:"base_url"`
+		Username       string `json:"username"`
+		Password       string `json:"password"`
+		TLSFingerprint string `json:"tls_fingerprint"`
+		TOTPCode       string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	u, err := url.Parse(strings.TrimSpace(req.BaseURL))
+	if err != nil || u.Scheme != "https" || u.Host == "" || len(req.BaseURL) > 300 {
+		writeErr(w, 400, "bad_url", "Adres Director musi mieć postać https://host:port (tylko HTTPS).")
+		return
+	}
+	user := strings.TrimSpace(req.Username)
+	if user == "" || len(user) > 128 {
+		writeErr(w, 400, "bad_username", "Podaj nazwę konta serwisowego Nakivo.")
+		return
+	}
+	fp := strings.ToUpper(strings.TrimSpace(req.TLSFingerprint))
+	if fp != "" && !reFingerprint.MatchString(fp) {
+		writeErr(w, 400, "bad_fingerprint", "Odcisk TLS: SHA-256 w formacie AA:BB:…(32 bajty).")
+		return
+	}
+	if len(req.Password) > 256 {
+		writeErr(w, 400, "bad_password", "Hasło jest za długie.")
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	var enc []byte
+	if req.Password != "" {
+		if enc, err = s.Box.Seal([]byte(req.Password), []byte("nakivo:default")); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+	}
+	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		err := store.UpsertNakivoTx(r.Context(), tx, u.String(), user, fp, enc, current(r).User.ID)
+		return audit.Entry{Action: "nakivo.connection_update", ObjectType: "nakivo_connection", ObjectID: "default",
+			Details: map[string]any{"base_url": u.String(), "username": user, "secret_changed": enc != nil, "tls_fingerprint_set": fp != ""}}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// ---------- Windows Update ----------
+
+func (s *Server) handlePatches(w http.ResponseWriter, r *http.Request) {
+	list, err := s.Store.ListPatches(r.Context(), r.URL.Query().Get("missing") != "0")
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": nz(list)})
+}
+
+func (s *Server) handleUpdatePlans(w http.ResponseWriter, r *http.Request) {
+	list, err := s.Store.ListUpdatePlans(r.Context())
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": nz(list), "window": map[string]string{"start": MaintenanceStart, "end": MaintenanceEnd, "tz": "Europe/Warsaw"}})
+}
+
+func (s *Server) handleUpdatePlanCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		AgentIDs    []string `json:"agent_ids"`
+		Mode        string   `json:"mode"`
+		KBFilter    string   `json:"kb_filter"`
+		WindowDate  string   `json:"window_date"`
+		WindowStart string   `json:"window_start"`
+		WindowEnd   string   `json:"window_end"`
+		AllowReboot bool     `json:"allow_reboot"`
+		Note        string   `json:"note"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.Mode != "scan" && req.Mode != "dry_run" && req.Mode != "install" {
+		writeErr(w, 400, "bad_mode", "Tryb: scan, dry_run lub install.")
+		return
+	}
+	if len(req.AgentIDs) == 0 || len(req.AgentIDs) > 500 {
+		writeErr(w, 400, "bad_agents", "Wybierz co najmniej jednego agenta.")
+		return
+	}
+	for _, id := range req.AgentIDs {
+		if !reUUID.MatchString(id) {
+			writeErr(w, 400, "bad_agents", "Nieprawidłowy identyfikator agenta.")
+			return
+		}
+	}
+	if !validDate(req.WindowDate, s.now()) {
+		writeErr(w, 400, "bad_date", "Nieprawidłowa data okna (dziś lub później, maks. 3 miesiące).")
+		return
+	}
+	if !WindowInside(req.WindowStart, req.WindowEnd) {
+		writeErr(w, 400, "outside_window", "Okno musi mieścić się w oknie serwisowym 20:00–02:00 (Europe/Warsaw).")
+		return
+	}
+	if req.Mode != "install" {
+		req.AllowReboot = false
+	}
+	kb := strings.TrimSpace(req.KBFilter)
+	if len(kb) > 300 || !regexp.MustCompile(`^[A-Za-z0-9, ]*$`).MatchString(kb) {
+		writeErr(w, 400, "bad_kb", "Filtr KB: lista numerów KB oddzielonych przecinkami.")
+		return
+	}
+	var id string
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var n int
+		if err := tx.QueryRow(r.Context(), `SELECT count(*) FROM agents WHERE id = ANY($1::uuid[]) AND status <> 'revoked'`, req.AgentIDs).Scan(&n); err != nil {
+			return audit.Entry{}, err
+		}
+		if n != len(req.AgentIDs) {
+			return audit.Entry{}, userErr{400, "bad_agents", "Część agentów nie istnieje lub jest odwołana."}
+		}
+		err := tx.QueryRow(r.Context(), `INSERT INTO update_plans (mode, agent_ids, kb_filter, window_date, window_start, window_end, allow_reboot, requested_by, note)
+			VALUES ($1,$2::uuid[],$3,$4::date,$5::time,$6::time,$7,$8,$9) RETURNING id::text`,
+			req.Mode, req.AgentIDs, kb, req.WindowDate, req.WindowStart, req.WindowEnd, req.AllowReboot, current(r).User.ID, trunc(strings.TrimSpace(req.Note), 500)).Scan(&id)
+		return audit.Entry{Action: "update_plan.create", ObjectType: "update_plan", ObjectID: id,
+			Details: map[string]any{"mode": req.Mode, "agents": len(req.AgentIDs), "window": req.WindowDate + " " + req.WindowStart + "-" + req.WindowEnd, "allow_reboot": req.AllowReboot}}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]string{"id": id, "status": "pending_confirm"})
+}
+
+func (s *Server) handleUpdatePlanAction(action string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := chi.URLParam(r, "id")
+		var req struct {
+			TOTPCode string `json:"totp_code"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		if !reUUID.MatchString(id) {
+			writeErr(w, 404, "not_found", "Nie znaleziono planu.")
+			return
+		}
+		if action == "confirm" && !s.reauth(w, r, req.TOTPCode) {
+			return
+		}
+		err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+			var q string
+			if action == "confirm" {
+				q = `UPDATE update_plans SET status='scheduled', confirmed_by=$2, confirmed_at=now() WHERE id=$1 AND status='pending_confirm'`
+			} else {
+				q = `UPDATE update_plans SET status='cancelled' WHERE id=$1 AND status IN ('pending_confirm','scheduled') AND $2::uuid IS NOT NULL`
+			}
+			tag, err := tx.Exec(r.Context(), q, id, current(r).User.ID)
+			if err == nil && tag.RowsAffected() == 0 {
+				err = userErr{409, "bad_state", "Plan nie jest w stanie pozwalającym na tę operację."}
+			}
+			return audit.Entry{Action: "update_plan." + action, ObjectType: "update_plan", ObjectID: id}, err
+		})
+		if err != nil {
+			s.txErr(w, r, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	}
+}
+
+// ---------- agent OTA ----------
+
+func (s *Server) handleAgentUpdates(w http.ResponseWriter, r *http.Request) {
+	rel, err := s.Store.ListReleases(r.Context())
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	pol, err := s.Store.ListPolicies(r.Context())
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	agents, err := s.Store.ListAgents(r.Context())
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	latest, _ := s.Store.LatestRelease(r.Context())
+	writeJSON(w, 200, map[string]any{"releases": nz(rel), "policies": nz(pol), "matrix": nz(agents), "latest": latest,
+		"note": "Publikacja release'ów i rollout OTA (canary → staged → full) — wersje F2/F5. Polityka min_agent_version działa już dziś (oznaczanie agentów do aktualizacji)."})
+}
+
+func (s *Server) handlePolicyPut(w http.ResponseWriter, r *http.Request) {
+	tenant := chi.URLParam(r, "tenant")
+	var req struct {
+		MinAgentVersion string `json:"min_agent_version"`
+		Channel         string `json:"channel"`
+		TOTPCode        string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !reUUID.MatchString(tenant) {
+		writeErr(w, 404, "not_found", "Nie znaleziono klienta.")
+		return
+	}
+	if !reVersion.MatchString(req.MinAgentVersion) {
+		writeErr(w, 400, "bad_version", "Wersja w formacie X.Y.Z.")
+		return
+	}
+	if req.Channel != "stable" && req.Channel != "canary" {
+		writeErr(w, 400, "bad_channel", "Kanał: stable lub canary.")
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		tag, err := tx.Exec(r.Context(), `INSERT INTO tenant_agent_policy (tenant_id, min_agent_version, channel) SELECT id, $2, $3 FROM tenants WHERE id=$1
+			ON CONFLICT (tenant_id) DO UPDATE SET min_agent_version=EXCLUDED.min_agent_version, channel=EXCLUDED.channel`, tenant, req.MinAgentVersion, req.Channel)
+		if err == nil && tag.RowsAffected() == 0 {
+			err = store.ErrNotFound
+		}
+		return audit.Entry{Action: "agent_policy.update", ObjectType: "tenant", ObjectID: tenant, Details: map[string]any{"min_agent_version": req.MinAgentVersion, "channel": req.Channel}}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// ---------- restore ----------
+
+func (s *Server) handleRestorePlans(w http.ResponseWriter, r *http.Request) {
+	list, err := s.Store.ListRestorePlans(r.Context())
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	jobs, err := s.Store.ListBackupJobs(r.Context())
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": nz(list), "jobs": nz(jobs), "required_approvals": 2})
+}
+
+func (s *Server) handleRestoreCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		JobID            string `json:"job_id"`
+		RecoveryPointRef string `json:"recovery_point_ref"`
+		TargetMode       string `json:"target_mode"`
+		TargetHost       string `json:"target_host"`
+		WindowDate       string `json:"window_date"`
+		WindowStart      string `json:"window_start"`
+		WindowEnd        string `json:"window_end"`
+		Justification    string `json:"justification"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !reUUID.MatchString(req.JobID) {
+		writeErr(w, 400, "bad_job", "Wybierz job kopii.")
+		return
+	}
+	rp := strings.TrimSpace(req.RecoveryPointRef)
+	if rp == "" || len(rp) > 200 {
+		writeErr(w, 400, "bad_point", "Podaj punkt przywracania (np. data/godzina lub identyfikator z Nakivo).")
+		return
+	}
+	if req.TargetMode != "original" && req.TargetMode != "alternate" {
+		writeErr(w, 400, "bad_target", "Cel: original lub alternate.")
+		return
+	}
+	th := strings.TrimSpace(req.TargetHost)
+	if req.TargetMode == "alternate" && (th == "" || len(th) > 128) {
+		writeErr(w, 400, "bad_target", "Podaj host docelowy dla przywracania alternatywnego.")
+		return
+	}
+	if !validDate(req.WindowDate, s.now()) || !WindowInside(req.WindowStart, req.WindowEnd) {
+		writeErr(w, 400, "outside_window", "Okno musi mieścić się w 20:00–02:00 (Europe/Warsaw), data od dziś.")
+		return
+	}
+	just := strings.TrimSpace(req.Justification)
+	if len([]rune(just)) < 10 || len([]rune(just)) > 1000 {
+		writeErr(w, 400, "bad_justification", "Uzasadnienie: 10–1000 znaków (np. numer zgłoszenia, powód).")
+		return
+	}
+	var id string
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		err := tx.QueryRow(r.Context(), `INSERT INTO restore_plans (job_id, recovery_point_ref, target, window_date, window_start, window_end, justification, requested_by)
+			VALUES ($1,$2,$3,$4::date,$5::time,$6::time,$7,$8) RETURNING id::text`,
+			req.JobID, rp, map[string]any{"mode": req.TargetMode, "host": th}, req.WindowDate, req.WindowStart, req.WindowEnd, just, current(r).User.ID).Scan(&id)
+		if err != nil && strings.Contains(err.Error(), "foreign key") {
+			return audit.Entry{}, userErr{400, "bad_job", "Job nie istnieje."}
+		}
+		return audit.Entry{Action: "restore_plan.create", ObjectType: "restore_plan", ObjectID: id,
+			Details: map[string]any{"job_id": req.JobID, "point": rp, "target": req.TargetMode, "window": req.WindowDate + " " + req.WindowStart + "-" + req.WindowEnd}}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]string{"id": id, "status": "pending_approval"})
+}
+
+func (s *Server) handleRestoreDecision(approve bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := chi.URLParam(r, "id")
+		var req struct {
+			TOTPCode string `json:"totp_code"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		if !reUUID.MatchString(id) {
+			writeErr(w, 404, "not_found", "Nie znaleziono planu.")
+			return
+		}
+		if !s.reauth(w, r, req.TOTPCode) {
+			return
+		}
+		me := current(r).User.ID
+		var newStatus string
+		err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+			var status, requester, a1 string
+			err := tx.QueryRow(r.Context(), `SELECT status, requested_by::text, COALESCE(approved_by_1::text,'') FROM restore_plans WHERE id=$1 FOR UPDATE`, id).Scan(&status, &requester, &a1)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return audit.Entry{}, store.ErrNotFound
+			} else if err != nil {
+				return audit.Entry{}, err
+			}
+			if status != "pending_approval" {
+				return audit.Entry{}, userErr{409, "bad_state", "Plan nie oczekuje na decyzję."}
+			}
+			if !approve {
+				newStatus = "rejected"
+				_, err = tx.Exec(r.Context(), `UPDATE restore_plans SET status='rejected', rejected_by=$2 WHERE id=$1`, id, me)
+				return audit.Entry{Action: "restore_plan.reject", ObjectType: "restore_plan", ObjectID: id}, err
+			}
+			if requester == me {
+				return audit.Entry{}, userErr{403, "four_eyes", "Zasada dwóch par oczu: nie możesz zatwierdzić własnego planu."}
+			}
+			if a1 == me {
+				return audit.Entry{}, userErr{403, "four_eyes", "Już zatwierdziłeś ten plan — wymagany drugi, inny administrator."}
+			}
+			if a1 == "" {
+				newStatus = "pending_approval"
+				_, err = tx.Exec(r.Context(), `UPDATE restore_plans SET approved_by_1=$2 WHERE id=$1`, id, me)
+			} else {
+				newStatus = "approved"
+				_, err = tx.Exec(r.Context(), `UPDATE restore_plans SET approved_by_2=$2, status='approved' WHERE id=$1`, id, me)
+			}
+			return audit.Entry{Action: "restore_plan.approve", ObjectType: "restore_plan", ObjectID: id, Details: map[string]any{"stage": map[bool]int{true: 1, false: 2}[a1 == ""], "status": newStatus}}, err
+		})
+		if err != nil {
+			s.txErr(w, r, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "status": newStatus, "note": fmt.Sprintf("Wykonanie przez API Nakivo w oknie — wersja F4/F5 (%s).", "TODO verify-nakivo-docs")})
+	}
+}

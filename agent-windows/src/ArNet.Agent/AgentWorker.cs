@@ -1,0 +1,197 @@
+using ArNet.Agent.Api;
+using ArNet.Agent.Configuration;
+using ArNet.Agent.Inventory;
+using ArNet.Agent.Security;
+
+namespace ArNet.Agent;
+
+/// <summary>
+/// Main loop: enrollment (one-time token) → mTLS heartbeat every 60 s (±10 s jitter) → command pull →
+/// inventory at start-up and every 6 h → certificate renewal 14 days before expiry.
+/// A revoked agent stops all activity until it is re-installed with a new enrollment token.
+/// </summary>
+public sealed class AgentWorker : BackgroundService
+{
+    private readonly AgentOptions _o;
+    private readonly StateStore _states;
+    private readonly IClientCertificateStore _certs;
+    private readonly AgentApiClientFactory _factory;
+    private readonly ILogger<AgentWorker> _log;
+    private AgentApiClient? _client;
+    private AgentState _state = new();
+
+    public AgentWorker(AgentOptions o, StateStore states, IClientCertificateStore certs, AgentApiClientFactory factory, ILogger<AgentWorker> log)
+    { _o = o; _states = states; _certs = certs; _factory = factory; _log = log; }
+
+    protected override async Task ExecuteAsync(CancellationToken ct)
+    {
+        _log.LogInformation("Ar-Net Agent {Version} start. {Config}", AgentInfo.Version, _o.Describe());
+        var errs = _o.Validate(requireToken: false);
+        if (errs.Count > 0)
+        {
+            foreach (var e in errs) _log.LogError("Błąd konfiguracji: {Err}", e);
+            _log.LogError("Agent nie wystartuje bez poprawnej konfiguracji (agent.json / rejestr HKLM\\{Path}).", AgentOptions.RegistryPath);
+            return;
+        }
+        _state = _states.Load();
+        var backoff = TimeSpan.FromSeconds(5);
+        var nextInventory = DateTimeOffset.MinValue;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                if (!await EnsureEnrolledAsync(ct)) { await Task.Delay(TimeSpan.FromMinutes(15), ct); continue; }
+                _client ??= CreateClient();
+
+                var hb = await _client.HeartbeatAsync(new HeartbeatRequest(AgentInfo.Version, InventoryCollector.UptimeSec(),
+                    new() { ["heartbeat"] = "ok", ["inventory"] = "ok", ["commands"] = "pull", ["telemetry"] = "f3" },
+                    InventoryCollector.Hostname(), InventoryCollector.OsVersion()), ct);
+                backoff = TimeSpan.FromSeconds(5);
+
+                if (DateTimeOffset.UtcNow >= nextInventory)
+                {
+                    await SendInventoryAsync(ct);
+                    nextInventory = DateTimeOffset.UtcNow + _o.InventoryInterval;
+                }
+                if (hb.CommandsPending > 0) await ProcessCommandsAsync(ct);
+                if (hb.RenewRecommended) await RenewAsync(ct);
+
+                var interval = TimeSpan.FromSeconds(Math.Clamp(hb.HeartbeatIntervalSec, 15, 3600));
+                if (_o.HeartbeatInterval < interval) interval = _o.HeartbeatInterval; // dev override
+                var jitter = interval.TotalSeconds >= 30 ? TimeSpan.FromSeconds(Random.Shared.Next(-10, 11)) : TimeSpan.Zero;
+                await Task.Delay(interval + jitter, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+            catch (AgentApiException ex) when (ex.IsRevoked)
+            {
+                _log.LogCritical("Agent został ODWOŁANY w panelu — zatrzymuję wszystkie operacje. Ponowna rejestracja wymaga nowego tokenu (reinstalacja).");
+                _state.Revoked = true; _state.RevokedAt = DateTimeOffset.UtcNow; _states.Save(_state);
+                ResetClient();
+            }
+            catch (AgentApiException ex) when (ex.NeedsReEnroll)
+            {
+                _log.LogError("Serwer odrzucił certyfikat agenta ({Code}). Wymagana ponowna rejestracja.", ex.Code);
+                ResetClient();
+                _state.CertThumbprint = null; _states.Save(_state);
+                await Task.Delay(backoff, ct); backoff = Next(backoff);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or AgentApiException or IOException)
+            {
+                _log.LogWarning("Brak połączenia z panelem ({Msg}{Inner}). Ponowię za {Sec} s.", ex.Message, ex.InnerException != null ? " → " + ex.InnerException.Message : "", (int)backoff.TotalSeconds);
+                ResetClient();
+                await Task.Delay(backoff, ct); backoff = Next(backoff);
+            }
+            catch (Exception ex)
+            {
+                _log.LogError(ex, "Nieoczekiwany błąd agenta.");
+                ResetClient();
+                await Task.Delay(backoff, ct); backoff = Next(backoff);
+            }
+        }
+        ResetClient();
+    }
+
+    private static TimeSpan Next(TimeSpan b) => TimeSpan.FromSeconds(Math.Min(b.TotalSeconds * 2, 300));
+
+    private void ResetClient() { _client?.Dispose(); _client = null; }
+
+    private AgentApiClient CreateClient()
+    {
+        var cert = _certs.Load(_state.CertThumbprint!, _state.KeyName!)
+                   ?? throw new AgentApiException(401, "unknown_certificate", "Brak certyfikatu klienta w magazynie");
+        return _factory.WithCertificate(cert);
+    }
+
+    /// <returns>true when the agent has a usable identity.</returns>
+    private async Task<bool> EnsureEnrolledAsync(CancellationToken ct)
+    {
+        var sameServer = string.Equals(_state.ServerUrl, _o.ServerUrl!.ToString(), StringComparison.OrdinalIgnoreCase);
+        // A token in the config means the administrator wants a (re-)enrollment; otherwise keep the identity.
+        if (_state.IsEnrolled && !_state.Revoked && sameServer && string.IsNullOrEmpty(_o.EnrollToken)) return true;
+        if (string.IsNullOrEmpty(_o.EnrollToken))
+        {
+            if (_state.Revoked) _log.LogWarning("Agent odwołany — oczekuję na reinstalację z nowym tokenem rejestracji.");
+            else _log.LogError("Agent nie jest zarejestrowany i nie ma tokenu rejestracji (ENROLL_TOKEN).");
+            return false;
+        }
+        var host = InventoryCollector.Hostname();
+        _log.LogInformation("Rejestracja agenta {Host} w {Server}…", host, _o.ServerUrl);
+        var pending = _certs.CreateKeyAndCsr(host);
+        EnrollResponse r;
+        try
+        {
+            using var anon = _factory.Anonymous();
+            r = await anon.EnrollAsync(new EnrollRequest(_o.EnrollToken!, pending.CsrPem, host, InventoryCollector.MachineGuid(), InventoryCollector.OsVersion(), AgentInfo.Version), ct);
+        }
+        catch (AgentApiException ex) when (ex.Status is 400 or 401)
+        {
+            _certs.Remove(null, pending.KeyName);
+            _log.LogError("Rejestracja odrzucona: {Code} — {Msg}. Wygeneruj nowy token w panelu (Agenci → Tokeny rejestracji).", ex.Code, ex.Message);
+            _o.ForgetEnrollToken();
+            return false;
+        }
+        catch
+        {
+            _certs.Remove(null, pending.KeyName);
+            throw;
+        }
+        var thumb = _certs.Install(pending, r.CertPem, r.CaChainPem);
+        var old = (_state.CertThumbprint, _state.KeyName);
+        _state = new AgentState
+        {
+            AgentId = r.AgentId, TenantId = r.TenantId, ServerUrl = _o.ServerUrl.ToString(), CertThumbprint = thumb, CertSerial = r.CertSerial,
+            CertNotAfter = r.CertNotAfter, KeyName = pending.KeyName, EnrolledAt = DateTimeOffset.UtcNow,
+        };
+        _states.Save(_state);
+        _o.ForgetEnrollToken();
+        if (old.KeyName != null && old.KeyName != pending.KeyName) _certs.Remove(old.CertThumbprint, old.KeyName);
+        _log.LogInformation("Zarejestrowano: agent_id={Id}, certyfikat ważny do {NotAfter:u}.", r.AgentId, r.CertNotAfter);
+        ResetClient();
+        return true;
+    }
+
+    private async Task SendInventoryAsync(CancellationToken ct)
+    {
+        await _client!.InventoryAsync(new InventoryRequest(DateTimeOffset.UtcNow, InventoryCollector.Collect()), ct);
+        _state.LastInventoryAt = DateTimeOffset.UtcNow; _states.Save(_state);
+        _log.LogInformation("Wysłano inwentaryzację.");
+    }
+
+    private async Task ProcessCommandsAsync(CancellationToken ct)
+    {
+        var resp = await _client!.CommandsAsync(ct);
+        foreach (var c in resp.Commands)
+        {
+            if (c.ExpiresAt <= DateTimeOffset.UtcNow) continue;
+            // TODO(F5): verify Ed25519 signature (server_sign_pubkey), nonce cache, maintenance window.
+            switch (c.Type)
+            {
+                case "collect_inventory":
+                    await _client.AckAsync(c.Id, ct);
+                    await SendInventoryAsync(ct);
+                    await _client.ResultAsync(c.Id, new CommandResult("succeeded", 0, "inventory sent", null), ct);
+                    break;
+                default:
+                    _log.LogWarning("Komenda {Type} nieobsługiwana w agencie {Version} (faza F5).", c.Type, AgentInfo.Version);
+                    await _client.ResultAsync(c.Id, new CommandResult("failed", 2, $"unsupported command type '{c.Type}' in agent {AgentInfo.Version}", null), ct);
+                    break;
+            }
+        }
+    }
+
+    private async Task RenewAsync(CancellationToken ct)
+    {
+        _log.LogInformation("Odnawiam certyfikat agenta (wygasa {NotAfter:u}).", _state.CertNotAfter);
+        var pending = _certs.CreateKeyAndCsr(InventoryCollector.Hostname());
+        RenewResponse r;
+        try { r = await _client!.RenewAsync(new RenewRequest(pending.CsrPem), ct); }
+        catch { _certs.Remove(null, pending.KeyName); throw; }
+        var thumb = _certs.Install(pending, r.CertPem, r.CaChainPem);
+        var old = (_state.CertThumbprint, _state.KeyName);
+        _state.CertThumbprint = thumb; _state.KeyName = pending.KeyName; _state.CertSerial = r.CertSerial; _state.CertNotAfter = r.CertNotAfter;
+        _states.Save(_state);
+        ResetClient();
+        _certs.Remove(old.CertThumbprint, old.KeyName);
+        _log.LogInformation("Certyfikat odnowiony, ważny do {NotAfter:u}.", r.CertNotAfter);
+    }
+}

@@ -1,0 +1,315 @@
+// Package api implements the panel HTTP API (/api/v1), static SPA and agent API stub.
+package api
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"net/netip"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+
+	"github.com/ar-net/ar-net-panel/server/internal/agentapi"
+	"github.com/ar-net/ar-net-panel/server/internal/audit"
+	"github.com/ar-net/ar-net-panel/server/internal/auth"
+	"github.com/ar-net/ar-net-panel/server/internal/config"
+	"github.com/ar-net/ar-net-panel/server/internal/ipallow"
+	"github.com/ar-net/ar-net-panel/server/internal/pki"
+	"github.com/ar-net/ar-net-panel/server/internal/secretbox"
+	"github.com/ar-net/ar-net-panel/server/internal/store"
+)
+
+// Security/session constants.
+const (
+	SessionIdle        = 15 * time.Minute
+	SessionAbsolute    = 8 * time.Hour
+	PreMFASessionTTL   = 5 * time.Minute
+	MaxFailedAttempts  = 5
+	LockoutDuration    = 15 * time.Minute
+	MaxBodyBytes       = 1 << 20
+	AllowlistCacheTTL  = 30 * time.Second
+	RecoveryCodesCount = 10
+)
+
+// Server holds dependencies.
+type Server struct {
+	Cfg        *config.Config
+	Store      *store.Store
+	Audit      *audit.Logger
+	Box        *secretbox.Box
+	Version    string
+	Static     fs.FS
+	PanelGuard *ipallow.Guard
+	AgentGuard *ipallow.Guard
+	Agents     *agentapi.Handler
+	CA         *pki.CA
+	trusted    *ipallow.Matcher
+	health     *ipallow.Matcher
+	loginRL    *auth.RateLimiter
+	apiRL      *auth.RateLimiter
+	denyLogRL  *auth.RateLimiter
+	now        func() time.Time
+}
+
+// New wires the server.
+func New(cfg *config.Config, st *store.Store, box *secretbox.Box, static fs.FS, version string) *Server {
+	s := &Server{
+		Cfg: cfg, Store: st, Audit: &audit.Logger{DB: st.DB}, Box: box, Static: static, Version: version,
+		trusted:   ipallow.NewMatcher(cfg.TrustedProxies),
+		health:    ipallow.NewMatcher(cfg.HealthAllowedFrom),
+		loginRL:   auth.NewRateLimiter(5, time.Minute),
+		apiRL:     auth.NewRateLimiter(600, time.Minute),
+		denyLogRL: auth.NewRateLimiter(1, time.Minute),
+		now:       time.Now,
+	}
+	s.Agents = agentapi.New(st.DB, nil, s.trusted, version)
+	s.PanelGuard = ipallow.NewGuard(func(ctx context.Context) ([]netip.Prefix, error) { return st.AllowPrefixes(ctx, "panel") }, AllowlistCacheTTL, s.trusted)
+	s.AgentGuard = ipallow.NewGuard(func(ctx context.Context) ([]netip.Prefix, error) { return st.AllowPrefixes(ctx, "agent") }, AllowlistCacheTTL, s.trusted)
+	s.PanelGuard.OnDeny = s.logDeny("panel")
+	s.AgentGuard.OnDeny = s.logDeny("agent")
+	return s
+}
+
+func (s *Server) logDeny(scope string) func(r *http.Request, ip netip.Addr, reason string) {
+	return func(r *http.Request, ip netip.Addr, reason string) {
+		slog.Warn("ip denied", "scope", scope, "ip", ip.String(), "reason", reason, "path", r.URL.Path)
+		if !s.denyLogRL.Allow(scope + ip.String()) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = s.Audit.Record(ctx, audit.Entry{ActorType: "system", ActorID: "ipallow", IP: ip.String(), Action: "ip_allowlist.denied",
+			ObjectType: "scope", ObjectID: scope, Result: "denied", Details: map[string]any{"reason": reason, "path": trunc(r.URL.Path, 200)}})
+	}
+}
+
+func trunc(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+// PanelHandler returns the main (panel) handler.
+func (s *Server) PanelHandler() http.Handler {
+	r := chi.NewRouter()
+	r.Use(middleware.Recoverer)
+	r.Use(s.securityHeaders)
+	r.Get("/healthz", s.handleHealth)
+	r.Group(func(r chi.Router) {
+		r.Use(s.PanelGuard.Middleware)
+		r.Use(s.rateLimitAPI)
+		r.Route("/api/v1", func(r chi.Router) {
+			r.Use(noStore)
+			r.Post("/auth/login", s.handleLogin)
+			r.Group(func(r chi.Router) {
+				r.Use(s.withSession(false))
+				r.Use(s.csrf)
+				r.Post("/auth/logout", s.handleLogout)
+				r.Post("/auth/mfa/setup", s.handleMFASetup)
+				r.Get("/auth/mfa/qr.png", s.handleMFAQR)
+				r.Post("/auth/mfa/verify", s.handleMFAVerify)
+			})
+			r.Group(func(r chi.Router) {
+				r.Use(s.withSession(true))
+				r.Use(s.csrf)
+				r.Get("/me", s.handleMe)
+				r.Post("/auth/password", s.handlePassword)
+				r.Group(func(r chi.Router) {
+					r.Use(s.passwordGate)
+					r.Get("/dashboard/overview", s.handleOverview)
+					r.Get("/agents", s.handleAgents)
+					r.Get("/agents/{id}", s.handleAgentDetail)
+					r.Get("/security-events", s.handleSecurityEvents)
+					r.Get("/alerts", s.handleAlerts)
+					r.Get("/backups/jobs", s.handleBackupJobs)
+					r.Get("/patches", s.handlePatches)
+					r.Get("/updates/plans", s.handleUpdatePlans)
+					r.Get("/agent-updates", s.handleAgentUpdates)
+					r.Get("/restore/plans", s.handleRestorePlans)
+					r.Group(func(r chi.Router) {
+						r.Use(requireRole(auth.RoleOperator))
+						r.Post("/alerts/{id}/ack", s.handleAlertStatus("ack"))
+						r.Post("/alerts/{id}/close", s.handleAlertStatus("closed"))
+						r.Post("/updates/plans", s.handleUpdatePlanCreate)
+						r.Post("/updates/plans/{id}/confirm", s.handleUpdatePlanAction("confirm"))
+						r.Post("/updates/plans/{id}/cancel", s.handleUpdatePlanAction("cancel"))
+						r.Post("/restore/plans", s.handleRestoreCreate)
+					})
+					r.Group(func(r chi.Router) {
+						r.Use(requireRole(auth.RoleAdmin))
+						r.Get("/settings/ip-allowlist", s.handleAllowList)
+						r.Post("/enrollment-tokens", s.handleTokenCreate)
+						r.Post("/enrollment-tokens/{id}/revoke", s.handleTokenRevoke)
+						r.Post("/agents/{id}/revoke", s.handleAgentRevoke)
+						r.Get("/settings/nakivo", s.handleNakivoGet)
+						r.Put("/settings/nakivo", s.handleNakivoPut)
+						r.Put("/settings/agent-policy/{tenant}", s.handlePolicyPut)
+						r.Post("/restore/plans/{id}/approve", s.handleRestoreDecision(true))
+						r.Post("/restore/plans/{id}/reject", s.handleRestoreDecision(false))
+						r.Post("/settings/ip-allowlist", s.handleAllowAdd)
+						r.Delete("/settings/ip-allowlist/{id}", s.handleAllowDelete)
+						r.Get("/users", s.handleUsers)
+						r.Post("/users", s.handleUserCreate)
+						r.Patch("/users/{id}", s.handleUserPatch)
+						r.Get("/audit", s.handleAuditList)
+						r.Get("/audit/verify", s.handleAuditVerify)
+						r.Get("/audit/export", s.handleAuditExport)
+						r.Get("/system/info", s.handleSystemInfo)
+					})
+				})
+			})
+			r.NotFound(func(w http.ResponseWriter, r *http.Request) { writeErr(w, 404, "not_found", "Nie znaleziono.") })
+		})
+		r.Handle("/*", s.spa())
+	})
+	return r
+}
+
+// AgentHandler serves the agent API (/agent/v1, phase F2): agent-scope IP allowlist,
+// mTLS terminated by Caddy on :8443 (client cert fingerprint forwarded by the trusted proxy).
+func (s *Server) AgentHandler() http.Handler {
+	r := chi.NewRouter()
+	r.Use(middleware.Recoverer)
+	r.Get("/healthz", s.handleHealth)
+	r.Group(func(r chi.Router) {
+		r.Use(s.AgentGuard.Middleware)
+		s.Agents.Mount(r)
+		r.NotFound(func(w http.ResponseWriter, r *http.Request) { writeErr(w, 404, "not_found", "Nie znaleziono.") })
+	})
+	return r
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	peer := ipallow.ClientIP(r, ipallow.NewMatcher(nil)) // direct peer only, never forwarded headers
+	if !s.health.Contains(peer) || r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Real-IP") != "" {
+		writeErr(w, 404, "not_found", "Nie znaleziono.")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	if err := s.Store.DB.Ping(ctx); err != nil {
+		writeJSON(w, 503, map[string]any{"status": "degraded", "db": "down"})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"status": "ok", "db": "ok", "version": s.Version})
+}
+
+func noStore(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		if !s.Cfg.CookieInsecure {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) rateLimitAPI(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ip := ipallow.FromContext(r.Context())
+		if !s.apiRL.Allow(ip.String()) {
+			w.Header().Set("Retry-After", "60")
+			writeErr(w, http.StatusTooManyRequests, "rate_limited", "Zbyt wiele żądań. Spróbuj za chwilę.")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ---------- helpers ----------
+
+type apiError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, map[string]apiError{"error": {Code: code, Message: msg}})
+}
+
+func (s *Server) internalErr(w http.ResponseWriter, r *http.Request, err error) {
+	slog.Error("internal error", "path", r.URL.Path, "err", err)
+	writeErr(w, 500, "internal", "Błąd wewnętrzny serwera.")
+}
+
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, MaxBodyBytes)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			writeErr(w, http.StatusRequestEntityTooLarge, "body_too_large", "Zbyt duże żądanie.")
+			return false
+		}
+		writeErr(w, 400, "bad_request", "Nieprawidłowe dane wejściowe.")
+		return false
+	}
+	if dec.More() {
+		writeErr(w, 400, "bad_request", "Nieprawidłowe dane wejściowe.")
+		return false
+	}
+	_, _ = io.Copy(io.Discard, r.Body)
+	return true
+}
+
+func (s *Server) recoveryHash(userID, code string) []byte {
+	m := hmac.New(sha256.New, s.Cfg.MasterKey)
+	m.Write([]byte("arnet-recovery-v1|" + userID + "|" + auth.NormalizeRecoveryCode(code)))
+	return m.Sum(nil)
+}
+
+func clientIP(r *http.Request) string {
+	ip := ipallow.FromContext(r.Context())
+	if !ip.IsValid() {
+		return ""
+	}
+	return ip.String()
+}
+
+func (s *Server) audit(r *http.Request, actorID, action, objType, objID, result string, details map[string]any) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.Audit.Record(ctx, audit.Entry{ActorType: "user", ActorID: actorID, IP: clientIP(r), Action: action,
+		ObjectType: objType, ObjectID: objID, Result: result, Details: details}); err != nil {
+		slog.Error("audit write failed", "action", action, "err", err)
+	}
+}
+
+func normEmail(e string) string { return strings.ToLower(strings.TrimSpace(e)) }
+
+// SetCA enables agent enrollment/renewal with the given CA.
+func (s *Server) SetCA(ca *pki.CA) {
+	s.CA = ca
+	s.Agents.CA = ca
+}

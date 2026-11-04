@@ -1,0 +1,145 @@
+package store
+
+import (
+	"context"
+	"time"
+)
+
+// Overview is the dashboard KPI payload.
+type Overview struct {
+	Demo            bool         `json:"demo"`
+	GeneratedAt     time.Time    `json:"generated_at"`
+	Agents          AgentCounts  `json:"agents"`
+	FailedLogons24h int          `json:"failed_logons_24h"`
+	Backup          BackupSLA    `json:"backup"`
+	AgentsOutdated  int          `json:"agents_outdated"`
+	PendingPatches  int          `json:"pending_patches"`
+	OpenAlerts      int          `json:"open_alerts"`
+	RecentAlerts    []AlertRow   `json:"recent_alerts"`
+	Trend           []TrendPoint `json:"trend"`
+	OTA             OTASummary   `json:"ota"`
+	Hosts           []AgentRow   `json:"hosts"`
+}
+
+// AgentCounts by status.
+type AgentCounts struct {
+	Total   int `json:"total"`
+	Online  int `json:"online"`
+	Offline int `json:"offline"`
+	Pending int `json:"pending"`
+	Revoked int `json:"revoked"`
+}
+
+// BackupSLA = jobs within RPO.
+type BackupSLA struct {
+	Total int     `json:"total"`
+	InRPO int     `json:"in_rpo"`
+	Pct   float64 `json:"pct"`
+}
+
+// AlertRow for recent alerts list.
+type AlertRow struct {
+	ID        string    `json:"id"`
+	Severity  string    `json:"severity"`
+	Title     string    `json:"title"`
+	Host      string    `json:"host"`
+	Status    string    `json:"status"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// TrendPoint per day.
+type TrendPoint struct {
+	Day          string `json:"day"`
+	FailedLogons int    `json:"failed_logons"`
+	Alerts       int    `json:"alerts"`
+}
+
+// OTASummary of agent versions.
+type OTASummary struct {
+	LatestVersion string `json:"latest_version"`
+	UpToDate      int    `json:"up_to_date"`
+	Outdated      int    `json:"outdated"`
+	InProgress    int    `json:"in_progress"`
+	Failed        int    `json:"failed"`
+}
+
+// RealOverview computes KPIs from the database (empty until agents/Nakivo exist).
+func (s *Store) RealOverview(ctx context.Context) (*Overview, error) {
+	o := &Overview{GeneratedAt: time.Now().UTC(), RecentAlerts: []AlertRow{}, Trend: []TrendPoint{}, Hosts: []AgentRow{}}
+	err := s.DB.QueryRow(ctx, `SELECT
+		count(*),
+		count(*) FILTER (WHERE status='active' AND last_heartbeat_at > now() - interval '3 minutes'),
+		count(*) FILTER (WHERE status='offline' OR (status='active' AND (last_heartbeat_at IS NULL OR last_heartbeat_at <= now() - interval '3 minutes'))),
+		count(*) FILTER (WHERE status='pending'),
+		count(*) FILTER (WHERE status='revoked')
+		FROM agents`).Scan(&o.Agents.Total, &o.Agents.Online, &o.Agents.Offline, &o.Agents.Pending, &o.Agents.Revoked)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.DB.QueryRow(ctx, `SELECT count(*) FROM security_events WHERE event_id=4625 AND time_created > now() - interval '24 hours'`).Scan(&o.FailedLogons24h); err != nil {
+		return nil, err
+	}
+	if err := s.DB.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE last_success_at > now() - make_interval(mins => rpo_minutes)) FROM backup_jobs`).Scan(&o.Backup.Total, &o.Backup.InRPO); err != nil {
+		return nil, err
+	}
+	if o.Backup.Total > 0 {
+		o.Backup.Pct = float64(o.Backup.InRPO) * 100 / float64(o.Backup.Total)
+	}
+	if err := s.DB.QueryRow(ctx, `SELECT count(*) FROM patch_status WHERE NOT installed`).Scan(&o.PendingPatches); err != nil {
+		return nil, err
+	}
+	if err := s.DB.QueryRow(ctx, `SELECT count(*) FROM alerts WHERE status <> 'closed'`).Scan(&o.OpenAlerts); err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.Query(ctx, `SELECT a.id::text, a.severity, a.title, COALESCE(g.hostname,'—'), a.status::text, a.created_at
+		FROM alerts a LEFT JOIN agents g ON g.id=a.agent_id ORDER BY a.created_at DESC LIMIT 8`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var a AlertRow
+		if err := rows.Scan(&a.ID, &a.Severity, &a.Title, &a.Host, &a.Status, &a.CreatedAt); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		o.RecentAlerts = append(o.RecentAlerts, a)
+	}
+	rows.Close()
+	rows, err = s.DB.Query(ctx, `SELECT to_char(d, 'YYYY-MM-DD'),
+		(SELECT count(*) FROM security_events WHERE event_id=4625 AND time_created >= d AND time_created < d + interval '1 day'),
+		(SELECT count(*) FROM alerts WHERE created_at >= d AND created_at < d + interval '1 day')
+		FROM generate_series(date_trunc('day', now()) - interval '6 days', date_trunc('day', now()), interval '1 day') d`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var p TrendPoint
+		if err := rows.Scan(&p.Day, &p.FailedLogons, &p.Alerts); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		o.Trend = append(o.Trend, p)
+	}
+	rows.Close()
+	agents, err := s.ListAgents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	o.Hosts = agents
+	o.OTA.LatestVersion, _ = s.LatestRelease(ctx)
+	for _, a := range agents {
+		if CompareVersions(a.AgentVersion, o.OTA.LatestVersion) > 0 {
+			o.OTA.LatestVersion = a.AgentVersion
+		}
+		if a.Status == "revoked" {
+			continue
+		}
+		if a.Outdated {
+			o.AgentsOutdated++
+			o.OTA.Outdated++
+		} else {
+			o.OTA.UpToDate++
+		}
+	}
+	return o, nil
+}

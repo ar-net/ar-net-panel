@@ -1,0 +1,364 @@
+package api
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/ar-net/ar-net-panel/server/internal/audit"
+	"github.com/ar-net/ar-net-panel/server/internal/auth"
+	"github.com/ar-net/ar-net-panel/server/internal/ipallow"
+	"github.com/ar-net/ar-net-panel/server/internal/store"
+)
+
+func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
+	o, err := s.Store.RealOverview(r.Context())
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	o.Demo = s.Cfg.DemoData
+	writeJSON(w, 200, o)
+}
+
+func (s *Server) handleAllowList(w http.ResponseWriter, r *http.Request) {
+	list, err := s.Store.ListAllow(r.Context())
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": list, "your_ip": clientIP(r), "cache_ttl_sec": int(AllowlistCacheTTL.Seconds())})
+}
+
+// ValidateAllowPrefix rejects overly broad rules (allowlist must never be open to the world).
+func ValidateAllowPrefix(p netip.Prefix) error {
+	if p.Addr().Is4() && p.Bits() < 8 {
+		return fmt.Errorf("zakres %s jest zbyt szeroki (minimum /8 dla IPv4)", p)
+	}
+	if p.Addr().Is6() && p.Bits() < 16 {
+		return fmt.Errorf("zakres %s jest zbyt szeroki (minimum /16 dla IPv6)", p)
+	}
+	return nil
+}
+
+func (s *Server) handleAllowAdd(w http.ResponseWriter, r *http.Request) {
+	c := current(r)
+	var req struct {
+		Scope       string `json:"scope"`
+		CIDR        string `json:"cidr"`
+		Description string `json:"description"`
+		TOTPCode    string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.Scope != "panel" && req.Scope != "agent" {
+		writeErr(w, 400, "bad_scope", "Zakres musi być 'panel' lub 'agent'.")
+		return
+	}
+	p, err := ipallow.ParseCIDR(req.CIDR)
+	if err == nil {
+		err = ValidateAllowPrefix(p)
+	}
+	if err != nil {
+		writeErr(w, 400, "bad_cidr", err.Error())
+		return
+	}
+	desc := strings.TrimSpace(req.Description)
+	if len([]rune(desc)) > 200 {
+		writeErr(w, 400, "bad_description", "Opis może mieć maksymalnie 200 znaków.")
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		s.audit(r, c.User.ID, "ip_allowlist.add", "ip_allowlist", p.String(), "denied", map[string]any{"reason": "reauth_failed", "scope": req.Scope})
+		return
+	}
+	var id string
+	err = pgx.BeginFunc(r.Context(), s.Store.DB, func(tx pgx.Tx) error {
+		var err error
+		if id, err = store.AddAllowTx(r.Context(), tx, req.Scope, p, desc, c.User.ID); err != nil {
+			return err
+		}
+		return audit.RecordTx(r.Context(), tx, audit.Entry{ActorType: "user", ActorID: c.User.ID, IP: clientIP(r), Action: "ip_allowlist.add",
+			ObjectType: "ip_allowlist", ObjectID: id, Result: "ok", Details: map[string]any{"scope": req.Scope, "cidr": p.String(), "description": desc}})
+	})
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	s.PanelGuard.Invalidate()
+	s.AgentGuard.Invalidate()
+	writeJSON(w, 201, map[string]string{"id": id, "cidr": p.String()})
+}
+
+var errLockout = errors.New("lockout")
+
+func (s *Server) handleAllowDelete(w http.ResponseWriter, r *http.Request) {
+	c := current(r)
+	id := chi.URLParam(r, "id")
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		s.audit(r, c.User.ID, "ip_allowlist.delete", "ip_allowlist", id, "denied", map[string]any{"reason": "reauth_failed"})
+		return
+	}
+	me := ipallow.FromContext(r.Context())
+	var deleted *store.AllowEntry
+	err := pgx.BeginFunc(r.Context(), s.Store.DB, func(tx pgx.Tx) error {
+		e, err := store.GetAllowTx(r.Context(), tx, id)
+		if err != nil {
+			return err
+		}
+		if err := store.DeleteAllowTx(r.Context(), tx, id); err != nil {
+			return err
+		}
+		if e.Scope == "panel" {
+			rest, err := store.AllowPrefixesTx(r.Context(), tx, "panel")
+			if err != nil {
+				return err
+			}
+			if !ipallow.NewMatcher(rest).Contains(me) {
+				return errLockout
+			}
+		}
+		deleted = e
+		return audit.RecordTx(r.Context(), tx, audit.Entry{ActorType: "user", ActorID: c.User.ID, IP: clientIP(r), Action: "ip_allowlist.delete",
+			ObjectType: "ip_allowlist", ObjectID: id, Result: "ok", Details: map[string]any{"scope": e.Scope, "cidr": e.CIDR}})
+	})
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeErr(w, 404, "not_found", "Nie znaleziono wpisu.")
+		return
+	case errors.Is(err, errLockout):
+		s.audit(r, c.User.ID, "ip_allowlist.delete", "ip_allowlist", id, "denied", map[string]any{"reason": "would_lock_out_requester"})
+		writeErr(w, 409, "would_lock_out", "Usunięcie tego wpisu odcięłoby Twój bieżący adres IP ("+me.String()+"). Dodaj najpierw inny wpis obejmujący ten adres.")
+		return
+	case err != nil:
+		s.internalErr(w, r, err)
+		return
+	}
+	s.PanelGuard.Invalidate()
+	s.AgentGuard.Invalidate()
+	writeJSON(w, 200, map[string]any{"ok": true, "cidr": deleted.CIDR})
+}
+
+func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
+	users, err := s.Store.ListUsers(r.Context())
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	if users == nil {
+		users = []store.User{}
+	}
+	writeJSON(w, 200, map[string]any{"items": users})
+}
+
+func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
+	c := current(r)
+	var req struct {
+		Email       string `json:"email"`
+		DisplayName string `json:"display_name"`
+		Role        string `json:"role"`
+		TOTPCode    string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	email := normEmail(req.Email)
+	if !validEmail(email) {
+		writeErr(w, 400, "bad_email", "Nieprawidłowy adres e-mail.")
+		return
+	}
+	if !auth.ValidRole(req.Role) {
+		writeErr(w, 400, "bad_role", "Nieprawidłowa rola.")
+		return
+	}
+	name := strings.TrimSpace(req.DisplayName)
+	if len([]rune(name)) > 100 {
+		writeErr(w, 400, "bad_name", "Nazwa jest za długa.")
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	pw := auth.GeneratePassword(20)
+	hash, err := auth.HashPassword(pw)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	var id string
+	err = pgx.BeginFunc(r.Context(), s.Store.DB, func(tx pgx.Tx) error {
+		var err error
+		if id, err = store.CreateUserTx(r.Context(), tx, email, name, req.Role, hash); err != nil {
+			return err
+		}
+		return audit.RecordTx(r.Context(), tx, audit.Entry{ActorType: "user", ActorID: c.User.ID, IP: clientIP(r), Action: "user.create",
+			ObjectType: "user", ObjectID: id, Result: "ok", Details: map[string]any{"email": email, "role": req.Role}})
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "users_email_key") {
+			writeErr(w, 409, "exists", "Użytkownik o tym adresie już istnieje.")
+			return
+		}
+		s.internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]string{"id": id, "email": email, "one_time_password": pw})
+}
+
+func (s *Server) handleUserPatch(w http.ResponseWriter, r *http.Request) {
+	c := current(r)
+	id := chi.URLParam(r, "id")
+	var req struct {
+		Disabled *bool  `json:"disabled"`
+		ResetMFA bool   `json:"reset_mfa"`
+		TOTPCode string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if id == c.User.ID {
+		writeErr(w, 400, "self_change", "Nie możesz wyłączyć ani zresetować MFA własnego konta z panelu.")
+		return
+	}
+	if req.Disabled == nil && !req.ResetMFA {
+		writeErr(w, 400, "bad_request", "Brak zmian.")
+		return
+	}
+	target, err := s.Store.UserByID(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, 404, "not_found", "Nie znaleziono użytkownika.")
+		return
+	} else if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	err = pgx.BeginFunc(r.Context(), s.Store.DB, func(tx pgx.Tx) error {
+		details := map[string]any{"email": target.Email}
+		if req.Disabled != nil {
+			if err := store.SetDisabledTx(r.Context(), tx, id, *req.Disabled); err != nil {
+				return err
+			}
+			details["disabled"] = *req.Disabled
+		}
+		if req.ResetMFA {
+			if err := store.ResetMFATx(r.Context(), tx, id); err != nil {
+				return err
+			}
+			details["reset_mfa"] = true
+		}
+		return audit.RecordTx(r.Context(), tx, audit.Entry{ActorType: "user", ActorID: c.User.ID, IP: clientIP(r), Action: "user.update",
+			ObjectType: "user", ObjectID: id, Result: "ok", Details: details})
+	})
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func validEmail(e string) bool {
+	if len(e) < 3 || len(e) > 254 || strings.ContainsAny(e, " \t\r\n<>\"") {
+		return false
+	}
+	at := strings.LastIndex(e, "@")
+	return at > 0 && at < len(e)-1 && strings.Contains(e[at:], ".")
+}
+
+func (s *Server) handleAuditList(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+	items, err := s.Audit.List(r.Context(), limit, before)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	type row struct {
+		Seq        int64          `json:"seq"`
+		TS         time.Time      `json:"ts"`
+		ActorType  string         `json:"actor_type"`
+		ActorID    string         `json:"actor_id"`
+		IP         string         `json:"ip"`
+		Action     string         `json:"action"`
+		ObjectType string         `json:"object_type"`
+		ObjectID   string         `json:"object_id"`
+		Result     string         `json:"result"`
+		Details    map[string]any `json:"details"`
+		Hash       string         `json:"hash"`
+	}
+	out := make([]row, 0, len(items))
+	for _, e := range items {
+		out = append(out, row{e.Seq, e.TS, e.ActorType, e.ActorID, e.IP, e.Action, e.ObjectType, e.ObjectID, e.Result, e.Details, fmt.Sprintf("%x", e.Hash)})
+	}
+	writeJSON(w, 200, map[string]any{"items": out})
+}
+
+func (s *Server) handleAuditVerify(w http.ResponseWriter, r *http.Request) {
+	res, err := s.Audit.VerifyAll(r.Context())
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	c := current(r)
+	s.audit(r, c.User.ID, "audit.verify", "audit_log", "", map[bool]string{true: "ok", false: "error"}[res.OK], map[string]any{"count": res.Count})
+	writeJSON(w, 200, res)
+}
+
+func (s *Server) handleAuditExport(w http.ResponseWriter, r *http.Request) {
+	c := current(r)
+	res, err := s.Audit.VerifyAll(r.Context())
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	var all []audit.Entry
+	var before int64
+	for {
+		batch, err := s.Audit.List(r.Context(), 500, before)
+		if err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		if len(batch) == 0 {
+			break
+		}
+		all = append(all, batch...)
+		before = batch[len(batch)-1].Seq
+		if len(all) > 200000 {
+			break
+		}
+	}
+	s.audit(r, c.User.ID, "audit.export", "audit_log", "", "ok", map[string]any{"count": len(all)})
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="arnet-audit-%s.json"`, s.now().UTC().Format("20060102-150405")))
+	writeJSON(w, 200, map[string]any{"exported_at": s.now().UTC(), "verify": res, "hash_algorithm": "sha256(prev_hash || canonical_json(entry))", "entries": all})
+}
+
+func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
+	v, _ := s.Store.SchemaVersion(r.Context())
+	writeJSON(w, 200, map[string]any{"version": s.Version, "schema_version": v, "demo": s.Cfg.DemoData, "public_url": s.Cfg.PublicURL,
+		"session_idle_min": SessionIdle.Minutes(), "session_max_h": SessionAbsolute.Hours(), "lockout_after": MaxFailedAttempts, "lockout_min": LockoutDuration.Minutes(),
+		"agent_enrollment": s.CA != nil, "agent_ca_not_after": caNotAfter(s)})
+}
+
+func caNotAfter(s *Server) any {
+	if s.CA == nil {
+		return nil
+	}
+	return s.CA.Cert.NotAfter
+}
