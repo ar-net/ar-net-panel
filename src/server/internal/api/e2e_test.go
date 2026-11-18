@@ -439,13 +439,17 @@ func TestOperationsFlow(t *testing.T) {
 	if raw, _ := json.Marshal(b); code != 200 || strings.Contains(string(raw), "S3cret") || !strings.Contains(string(raw), `"secret_set":true`) {
 		t.Fatalf("nakivo secret leaked or missing: %s", raw)
 	}
-	// update plan: outside window rejected, inside accepted, confirm needs TOTP
+	// update plan: dowolne poprawne okno (także dzienne) akceptowane; złe okno odrzucane
 	day := clock.In(warsaw()).Format("2006-01-02")
 	live := []string{}
 	_ = agents
 	live = append(live, newAgent(1), newAgent(2))
-	if code, _ := op.do("POST", "/api/v1/updates/plans", map[string]any{"agent_ids": live, "mode": "install", "window_date": day, "window_start": "14:00", "window_end": "16:00"}, nil); code != 400 {
-		t.Fatal("install outside window accepted")
+	if code, _ := op.do("POST", "/api/v1/updates/plans", map[string]any{"agent_ids": live, "mode": "install", "window_date": day, "window_start": "14:00", "window_end": "14:00"}, nil); code != 400 {
+		t.Fatal("install with zero-length window accepted")
+	}
+	code, b = op.do("POST", "/api/v1/updates/plans", map[string]any{"agent_ids": live, "mode": "install", "window_date": day, "window_start": "14:00", "window_end": "16:00", "allow_reboot": true}, nil)
+	if code != 201 {
+		t.Fatalf("daytime plan %d %v", code, b)
 	}
 	code, b = op.do("POST", "/api/v1/updates/plans", map[string]any{"agent_ids": live, "mode": "install", "window_date": day, "window_start": "22:00", "window_end": "01:30", "allow_reboot": true}, nil)
 	if code != 201 {
@@ -496,13 +500,27 @@ func TestOperationsFlow(t *testing.T) {
 	}
 }
 
-func TestWindowInside(t *testing.T) {
-	cases := map[[2]string]bool{{"20:00", "02:00"}: true, {"22:00", "01:30"}: true, {"20:30", "21:00"}: true, {"00:00", "02:00"}: true,
-		{"19:59", "21:00"}: false, {"23:00", "02:01"}: false, {"01:00", "00:30"}: false, {"14:00", "16:00"}: false, {"21:00", "21:00"}: false, {"25:00", "26:00"}: false}
-	for c, want := range cases {
-		if got := WindowInside(c[0], c[1]); got != want {
-			t.Errorf("%v => %v want %v", c, got, want)
+func TestValidServiceWindow(t *testing.T) {
+	ok := map[[2]string]bool{
+		{"20:00", "02:00"}: true, {"22:00", "01:30"}: true, {"14:00", "16:00"}: true,
+		{"09:00", "11:30"}: true, {"23:00", "01:00"}: true, {"00:00", "02:00"}: true,
+	}
+	bad := map[[2]string]bool{
+		{"21:00", "21:00"}: false, {"25:00", "26:00"}: false, {"08:00", "21:00"}: false, // >12h
+	}
+	for c, want := range ok {
+		if got := ValidServiceWindow(c[0], c[1]); got != want {
+			t.Errorf("ValidServiceWindow %v => %v want %v", c, got, want)
 		}
+	}
+	for c, want := range bad {
+		if got := ValidServiceWindow(c[0], c[1]); got != want {
+			t.Errorf("ValidServiceWindow %v => %v want %v", c, got, want)
+		}
+	}
+	// historyczny helper nocny nadal ogranicza do 20:00–02:00
+	if !WindowInside("22:00", "01:30") || WindowInside("14:00", "16:00") {
+		t.Error("WindowInside night helper")
 	}
 	now := time.Now()
 	if !validDate(now.In(warsaw()).Format("2006-01-02"), now) || validDate("2020-01-01", now) || validDate("bad", now) {

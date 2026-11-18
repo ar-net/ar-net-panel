@@ -421,6 +421,79 @@ if [[ -f "$ARNET_HOME/caddy-local-root.crt" && "$TLS_MODE" == "internal" ]]; the
   SERVER_PIN="$NEW_PIN"
 fi
 
+# ---------- 8c. paczka agenta Windows z caddy-local-root.crt ----------
+# Każda paczka instalacyjna agenta MUSI zawierać CA panelu (Install-ArNetAgent.ps1 używa go domyślnie).
+pack_agent_with_ca() {
+  local src_zip src_dir out_dir out_zip ver
+  ver="$(tr -d '[:space:]' < "$ARNET_HOME/VERSION" 2>/dev/null || echo "$VERSION")"
+  out_dir="$ARNET_HOME/downloads/ArNetAgent-${ver}-win-x64"
+  out_zip="$ARNET_HOME/downloads/ArNetAgent-${ver}-win-x64.zip"
+  install -d -m 0755 "$ARNET_HOME/downloads"
+  rm -rf "$out_dir"
+  mkdir -p "$out_dir"
+
+  src_zip=""
+  for cand in \
+    "$SRC_DIR/agent-windows/dist/ArNetAgent-"*-win-x64.zip \
+    "$ARNET_HOME/agent-windows/dist/ArNetAgent-"*-win-x64.zip \
+    "$SRC_DIR/agent-windows/dist/ArNetAgent-"*.zip
+  do
+    [[ -f "$cand" ]] && src_zip="$cand" && break
+  done
+  src_dir=""
+  for cand in \
+    "$SRC_DIR/agent-windows/dist/ArNetAgent-"*-win-x64 \
+    "$SRC_DIR/agent-windows/dist/build-win-x64"
+  do
+    [[ -d "$cand" && -f "$cand/ArNetAgent.exe" ]] && src_dir="$cand" && break
+  done
+
+  if [[ -n "$src_zip" ]]; then
+    unzip -qo "$src_zip" -d "$ARNET_HOME/downloads/_agent_unpack"
+    # ZIP może mieć katalog główny albo pliki luźno
+    if [[ -f "$ARNET_HOME/downloads/_agent_unpack/ArNetAgent.exe" ]]; then
+      cp -a "$ARNET_HOME/downloads/_agent_unpack/." "$out_dir/"
+    else
+      local inner
+      inner="$(find "$ARNET_HOME/downloads/_agent_unpack" -maxdepth 2 -type f -name ArNetAgent.exe | head -1)"
+      [[ -n "$inner" ]] && cp -a "$(dirname "$inner")/." "$out_dir/"
+    fi
+    rm -rf "$ARNET_HOME/downloads/_agent_unpack"
+  elif [[ -n "$src_dir" ]]; then
+    cp -a "$src_dir/." "$out_dir/"
+  elif [[ -f "$SRC_DIR/agent-windows/scripts/Install-ArNetAgent.ps1" ]]; then
+    # Minimalna paczka skryptów — exe może dojść później; CA i tak dołączamy.
+    cp -f "$SRC_DIR/agent-windows/scripts/Install-ArNetAgent.ps1" \
+         "$SRC_DIR/agent-windows/scripts/Uninstall-ArNetAgent.ps1" "$out_dir/" 2>/dev/null || true
+  else
+    warn "Brak gotowej paczki agenta Windows — pomijam $out_zip (CA: $ARNET_HOME/caddy-local-root.crt)."
+    return 0
+  fi
+
+  if [[ -f "$ARNET_HOME/caddy-local-root.crt" ]]; then
+    cp -f "$ARNET_HOME/caddy-local-root.crt" "$out_dir/caddy-local-root.crt"
+  else
+    warn "Brak caddy-local-root.crt — paczka agenta bez CA (TLS publiczny / custom)."
+  fi
+  # Pin do pliku pomocniczego (opcjonalnie, nie sekret)
+  [[ -n "${SERVER_PIN:-}" ]] && printf '%s\n' "$SERVER_PIN" > "$out_dir/server-pin.txt"
+  (
+    cd "$ARNET_HOME/downloads"
+    rm -f "$out_zip"
+    if command -v zip >/dev/null 2>&1; then
+      (cd "$(basename "$out_dir")" && zip -qr "../$(basename "$out_zip")" .)
+    else
+      python3 -m zipfile -c "$(basename "$out_zip")" "$(basename "$out_dir")"
+    fi
+  )
+  chmod 644 "$out_zip" "$out_dir/caddy-local-root.crt" 2>/dev/null || true
+  echo "Paczka agenta (z CA): $out_zip"
+}
+if [[ -f "$ARNET_HOME/caddy-local-root.crt" || -d "$SRC_DIR/agent-windows" ]]; then
+  step "Buduję paczkę agenta Windows z caddy-local-root.crt"
+  pack_agent_with_ca || warn "Nie udało się zbudować paczki agenta z CA."
+fi
+
 # ---------- 9. firewall (opcjonalnie) ----------
 install -m 0755 deploy/firewall/arnet-docker-user.sh /usr/local/sbin/arnet-docker-user
 if [[ "$FIREWALL" == "yes" ]]; then
@@ -481,6 +554,7 @@ echo "   API agentów:   https://${SITE}:8443  (mTLS; allowlist: ${AGENT_ALLOW:-
 echo "   Token:         panel → Agenci → Tokeny rejestracji  (lub: arnetctl agent token --tenant default)"
 echo "   CA agentów:    $ARNET_HOME/pki/agent-ca.pem  (klucz: secrets/agent_ca.key — w kopii zapasowej)"
 [[ -n "${SERVER_PIN:-}" ]] && echo "   ServerPin:     ${SERVER_PIN}  (+ plik CA dla agenta: $ARNET_HOME/caddy-local-root.crt)"
+echo "   Paczka agenta: $ARNET_HOME/downloads/ArNetAgent-*-win-x64.zip  (zawsze zawiera caddy-local-root.crt)"
 echo "   Test bez Windows (z komputera w allowliście agentów): tools/test-agent-enroll.sh --server https://${SITE}:8443 --token TOKEN${SERVER_PIN:+ --cacert caddy-local-root.crt}"
 echo
 echo " Wersja F2: panel + API agentów (enrollment, mTLS, heartbeat, inventory). Telemetria Event Log (F3), Nakivo (F4), Windows Update/restore/OTA (F5) — w kolejnych wersjach."

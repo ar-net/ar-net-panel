@@ -58,8 +58,13 @@ services:
       ARNET_AGENT_CA_CERT_FILE: /run/secrets/agent_ca_cert
       ARNET_AGENT_CA_KEY_FILE: /run/secrets/agent_ca_key
       ARNET_AGENT_SERVER_PIN: ${ARNET_AGENT_SERVER_PIN:-}
+      ARNET_AGENT_DIST_DIR: /opt/arnet/downloads
+      ARNET_CADDY_ROOT_CRT: /opt/arnet/caddy-local-root.crt
       TZ: Europe/Warsaw
     secrets: [db_owner_password, db_app_password, master_key, agent_ca_cert, agent_ca_key]
+    volumes:
+      - ./downloads:/opt/arnet/downloads:ro
+      - ./caddy-local-root.crt:/opt/arnet/caddy-local-root.crt:ro
     networks: [backend, proxy]
     read_only: true
     cap_drop: [ALL]

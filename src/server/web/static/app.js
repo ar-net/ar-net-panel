@@ -193,7 +193,7 @@
     const nav = h("nav", { class: "nav", "aria-label": "Nawigacja" }, NAV.map(([id, label, soon]) =>
       h("a", { href: "#/" + id, class: route === id ? "active" : "", "aria-current": route === id ? "page" : null }, label, soon ? h("span", { class: "soon" }, soon) : null)));
     const side = h("aside", { class: "side" }, brand(), nav,
-      h("div", { class: "side-foot" }, h("div", {}, "Okno serwisowe: 20:00–2:00 (Europe/Warsaw)"), h("div", { class: "mono" }, "v" + me.version)));
+      h("div", { class: "side-foot" }, h("div", {}, "Okno serwisowe: wybierane w planie (domyślnie 20:00–2:00)"), h("div", { class: "mono" }, "v" + me.version)));
     const logout = h("button", { class: "btn sm", onclick: async () => { try { await api("POST", "/auth/logout"); } catch (_) { /* ignore */ } state.me = null; location.hash = ""; showLogin("Wylogowano."); } }, "Wyloguj");
     const top = h("div", { class: "top" },
       h("div", {}, state.demo ? h("span", { class: "badge demo", title: "ARNET_DEMO_DATA=true — dane przykładowe" }, "TRYB DEMO") : null),
@@ -280,7 +280,7 @@
             h("div", {}, h("div", { class: "t" }, al.title), h("div", { class: "h mono" }, al.host)), h("span", { class: "muted" }, ago(al.created_at)))))
             : h("div", { class: "empty" }, "Brak alertów. 👌"))),
       h("section", { class: "card" }, h("h2", {}, "Hosty"), hostsTable(o.hosts)),
-      h("section", { class: "card mt", id: "ota" }, h("h2", {}, "Aktualizacje agentów (OTA)", h("span", { class: "badge info" }, "canary → staged → full · okno 20:00–2:00")),
+      h("section", { class: "card mt", id: "ota" }, h("h2", {}, "Aktualizacje agentów (OTA)", h("span", { class: "badge info" }, "canary → staged → full · okno w planie")),
         h("div", { class: "ota" }, h("div", {}, h("b", {}, String(o.ota.up_to_date)), "aktualne"), h("div", {}, h("b", {}, String(o.ota.outdated)), "dostępna aktualizacja"),
           h("div", {}, h("b", {}, String(o.ota.in_progress)), "w toku"), h("div", {}, h("b", {}, String(o.ota.failed)), "błąd / rollback")),
         h("p", { class: "note" }, "Rollout agentów (podpis Ed25519 + Authenticode, potwierdzenie TOTP, auto-rollback) zostanie udostępniony w kolejnych wersjach (F2/F5).")));
@@ -293,6 +293,14 @@
     4720: "Utworzono konto", 4722: "Włączono konto", 4724: "Reset hasła", 4728: "Dodano do grupy globalnej", 4732: "Dodano do grupy lokalnej (admin)", 4740: "Blokada konta", 1102: "Wyczyszczono dziennik" };
   const LOGON_TYPES = { 2: "interaktywne", 3: "sieciowe", 4: "wsadowe", 5: "usługa", 7: "odblokowanie", 10: "RDP", 11: "z pamięci podręcznej" };
   const todayWarsaw = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Warsaw" }).format(new Date());
+  const timeWarsaw = (d = new Date()) => new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Warsaw", hour: "2-digit", minute: "2-digit", hour12: false }).format(d);
+  /** Wypełnia datę/od/do oknem „teraz → +hours godzin” (Europe/Warsaw). */
+  function setWindowNow(dateEl, startEl, endEl, hours = 2) {
+    const now = new Date();
+    dateEl.value = todayWarsaw();
+    startEl.value = timeWarsaw(now);
+    endEl.value = timeWarsaw(new Date(now.getTime() + hours * 3600 * 1000));
+  }
   function table(headers, rows, emptyText) {
     if (!rows.length) return h("div", { class: "empty" }, emptyText || "Brak danych.");
     return h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, headers.map((x) => h("th", {}, x)))), h("tbody", {}, rows)));
@@ -337,14 +345,35 @@
       };
       q.addEventListener("input", draw); st.addEventListener("change", draw); draw();
       const counts = { all: r.agents.length, on: r.agents.filter((a) => a.online).length, out: r.agents.filter((a) => a.outdated).length };
-      const parts = [pageHead("Agenci", `${counts.all} hostów · ${counts.on} online · ${counts.out} do aktualizacji`),
+      const parts = [pageHead("Agenci", `${counts.all} hostów · ${counts.on} online · ${counts.out} do aktualizacji`,
+        h("a", { class: "btn primary", href: "/api/v1/agent-packages/latest", download: true }, "Pobierz agenta (ZIP)")),
+        await agentDownloadCard(),
         h("section", { class: "card" }, h("div", { class: "filters" }, q, st), box)];
       if (can("admin")) parts.push(tokenCard(r));
       parts.push(h("p", { class: "note" }, r.enrollment_enabled
-        ? "Agent Windows (.NET 8, usługa ArNetAgent): rejestracja jednorazowym tokenem (ważny maks. 24 h, przechowywany wyłącznie jako hash), potem wyłącznie mTLS na porcie 8443 — heartbeat co 60 s, inwentaryzacja. Brak 3 heartbeatów = offline + alert. Odwołanie działa od następnego żądania agenta."
+        ? "Agent Windows (.NET 8, usługa ArNetAgent): pobierz ZIP (zawiera caddy-local-root.crt), wygeneruj token, zainstaluj skryptem. Potem wyłącznie mTLS :8443 — heartbeat co 60 s. Brak 3 heartbeatów = offline + alert."
         : "Rejestracja agentów jest wyłączona — serwer nie ma skonfigurowanego CA agentów (ARNET_AGENT_CA_*). Uruchom ponownie install.sh."));
       shell(h("div", { class: "stack" }, parts));
     });
+  }
+  async function agentDownloadCard() {
+    let pkg = { items: [], ca_available: false, server_pin: "", note: "" };
+    try { pkg = await api("GET", "/agent-packages"); } catch (_) { /* brak paczki / endpointu */ }
+    const latest = (pkg.items || [])[0];
+    const sizeMB = latest ? (latest.size / 1e6).toFixed(1) + " MB" : "—";
+    const pin = pkg.server_pin || (latest && latest.server_pin) || "";
+    return h("section", { class: "card" },
+      h("h2", {}, "Pobieranie agenta Windows"),
+      latest
+        ? h("div", { class: "stack" },
+            h("p", {}, "Paczka ", h("b", { class: "mono" }, latest.name), " · ", sizeMB,
+              " · zawiera ", h("code", {}, "Install-ArNetAgent.ps1"), " oraz ", h("code", {}, "caddy-local-root.crt"), "."),
+            h("div", { class: "row-actions" },
+              h("a", { class: "btn primary", href: "/api/v1/agent-packages/latest" }, "Pobierz ZIP"),
+              pkg.ca_available ? h("a", { class: "btn", href: "/api/v1/agent-packages/caddy-local-root.crt" }, "Pobierz tylko CA") : null),
+            pin ? h("p", { class: "muted mono" }, "ServerPin: " + pin) : null,
+            h("p", { class: "note" }, "Po pobraniu: rozpakuj → PowerShell jako Administrator → Install-ArNetAgent.ps1 z tokenem z sekcji poniżej (CA jest już w paczce)."))
+        : h("div", { class: "empty" }, "Brak paczki na serwerze (/opt/arnet/downloads). Uruchom ponownie install.sh albo skopiuj ArNetAgent-*-win-x64.zip."));
   }
   async function agentDetail(id) {
     try {
@@ -383,7 +412,7 @@
           h("div", { class: "secret mono" }, `powershell -ExecutionPolicy Bypass -File .\\Install-ArNetAgent.ps1 -ServerUrl ${srv} -EnrollToken ${res.token}${pin}`),
           h("p", { class: "muted" }, "lub MSI (gdy zbudowany i podpisany):"),
           h("div", { class: "secret mono" }, `msiexec /i ArNetAgent.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=${res.token}${msiPin}`),
-          r.agent_server_pin ? h("p", { class: "muted" }, "TLS „internal”: skopiuj na komputer plik /opt/arnet/caddy-local-root.crt z serwera panelu (CA certyfikatu serwera).") : null);
+          r.agent_server_pin ? h("p", { class: "muted" }, "TLS „internal”: CA jest w pobranej paczce ZIP (albo: ", h("a", { href: "/api/v1/agent-packages/caddy-local-root.crt" }, "pobierz caddy-local-root.crt"), ").") : null);
         modal.addEventListener("close", () => render(), { once: true });
       } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
     } }, field("tk-tenant", "Klient", tenant), field("tk-desc", "Opis", desc), field("tk-ttl", "Ważność", ttl), h("button", { class: "btn primary", type: "submit" }, "Generuj token"));
@@ -474,7 +503,7 @@
     const tabs = subTabs("aktualizacje", [["kb", "Brakujące KB"], ["plany", "Plany aktualizacji"], ["ota", "Agenci (OTA)"]], tab);
     return loadInto(async () => {
       const body = tab === "plany" ? await updPlans() : tab === "ota" ? await updOTA() : await updKB();
-      shell(h("div", { class: "stack" }, pageHead("Aktualizacje", "Windows Update w oknie serwisowym 20:00–2:00 (Europe/Warsaw) · potwierdzenie TOTP"), tabs, body));
+      shell(h("div", { class: "stack" }, pageHead("Aktualizacje", "Windows Update w wybranym oknie serwisowym (Europe/Warsaw, maks. 12 h) · potwierdzenie TOTP"), tabs, body));
     });
   }
   async function updKB() {
@@ -507,6 +536,9 @@
       } catch (ex) { err.textContent = ex.message; }
     } }, h("div", { class: "hosts-pick" }, checks.map(([, l]) => l)),
       h("div", { class: "grid4" }, field("up-mode", "Tryb", mode), field("up-date", "Data", date), field("up-ws", "Od", ws), field("up-we", "Do", we)),
+      h("div", { class: "row-actions" },
+        h("button", { type: "button", class: "btn sm", onclick: () => setWindowNow(date, ws, we, 2), title: "Ustaw datę/godzinę na teraz (Europe/Warsaw) + 2 h" }, "Okno: teraz (+2 h)"),
+        h("button", { type: "button", class: "btn sm", onclick: () => { date.value = todayWarsaw(); ws.value = "20:00"; we.value = "02:00"; }, title: "Domyślne okno nocne" }, "Okno: 20:00–02:00")),
       h("div", { class: "grid2" }, field("up-kb", "Filtr KB", kb), field("up-note", "Notatka", note)),
       h("label", { class: "check" }, reboot, " Zezwól na restart (tylko tryb instalacji, w oknie)"), err,
       h("div", {}, h("button", { class: "btn primary", type: "submit" }, "Utwórz plan (wymaga potwierdzenia TOTP)")));
@@ -522,7 +554,7 @@
     return h("div", { class: "stack" },
       can("operator") ? h("section", { class: "card" }, h("h2", {}, "Nowy plan aktualizacji"), live.length ? form : h("div", { class: "empty" }, "Brak agentów — plan wymaga co najmniej jednego hosta.")) : null,
       h("section", { class: "card" }, h("h2", {}, "Plany"), table(["Utworzono", "Tryb", "Hosty", "Okno", "Restart", "Zlecił", "Status", ""], rows, "Brak planów.")),
-      h("p", { class: "note" }, "Wykonanie planów przez agenta (WUA: IUpdateSearcher / Downloader / Installer, podpisane komendy Ed25519) — wersje F2/F5. Panel już dziś wymusza okno serwisowe i potwierdzenie TOTP."));
+      h("p", { class: "note" }, "Okno serwisowe wybierasz dowolnie (maks. 12 h, Europe/Warsaw) — także „teraz”. Wykonanie przez agenta (WUA + podpis Ed25519) wymaga potwierdzenia TOTP."));
   }
   async function updOTA() {
     const r = await api("GET", "/agent-updates");
@@ -564,6 +596,9 @@
       } }, h("div", { class: "grid2" }, field("rs-job", "1. Job kopii", job), field("rs-point", "2. Punkt przywracania", point)),
         h("div", { class: "grid2" }, field("rs-tmode", "3. Cel", tmode), field("rs-thost", "Host docelowy", thost)),
         h("div", { class: "grid4" }, field("rs-date", "4. Data", date), field("rs-ws", "Od", ws), field("rs-we", "Do", we), h("div")),
+        h("div", { class: "row-actions" },
+          h("button", { type: "button", class: "btn sm", onclick: () => setWindowNow(date, ws, we, 2) }, "Okno: teraz (+2 h)"),
+          h("button", { type: "button", class: "btn sm", onclick: () => { date.value = todayWarsaw(); ws.value = "20:00"; we.value = "02:00"; } }, "Okno: 20:00–02:00")),
         field("rs-just", "5. Uzasadnienie", just), err, h("div", {}, h("button", { class: "btn primary", type: "submit" }, "Wyślij do akceptacji (2 administratorów)")));
       const stB = (s) => h("span", { class: "badge " + ({ pending_approval: "warn", approved: "ok", rejected: "hot", failed: "hot", succeeded: "ok" }[s] || "") },
         { pending_approval: "czeka na akceptację", approved: "zatwierdzony", rejected: "odrzucony", running: "w toku", succeeded: "wykonany", failed: "błąd", cancelled: "anulowany" }[s] || s);

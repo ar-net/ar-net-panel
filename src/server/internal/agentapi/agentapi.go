@@ -937,7 +937,8 @@ func internalErr(w http.ResponseWriter, r *http.Request, err error) {
 func decode(w http.ResponseWriter, r *http.Request, v any, max int64) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, max)
 	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
+	// Nie DisallowUnknownFields: agent 0.4.x może wysyłać pola nowsze niż panel 0.2.x
+	// (heartbeat/inventory/telemetry) — nieznane pola są ignorowane.
 	if err := dec.Decode(v); err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {

@@ -11,16 +11,15 @@ reakcja na odwołanie (zatrzymanie pracy). Logi: *Podgląd zdarzeń → Dziennik
 ## Instalacja (PowerShell, bez MSI) — zalecana w F2
 
 1. Panel → **Agenci → Generuj token** (TOTP). Token `arnet-enr-…` jest jednorazowy i ważny ≤ 24 h.
-2. Skopiuj na komputer rozpakowany `dist/ArNetAgent-0.2.0-win-x64.zip` (oraz `caddy-local-root.crt`, jeśli panel używa `--tls internal`).
+2. Skopiuj na komputer rozpakowany `ArNetAgent-*-win-x64.zip` z panelu (`/opt/arnet/downloads/` albo `agent-windows/dist/`). **Paczka zawsze zawiera `caddy-local-root.crt`.**
 3. PowerShell **jako Administrator**:
 
 ```powershell
 cd C:\Temp\ArNetAgent-0.2.0-win-x64
-# publiczny certyfikat panelu (acme/custom):
-powershell -ExecutionPolicy Bypass -File .\Install-ArNetAgent.ps1 -ServerUrl https://panel.firma.pl:8443 -EnrollToken arnet-enr-XXXX
-# TLS internal (Caddy) — CA serwera + pin (wypisany na końcu install.sh lub: sudo arnetctl server-pin):
-powershell -ExecutionPolicy Bypass -File .\Install-ArNetAgent.ps1 -ServerUrl https://10.0.0.5:8443 -EnrollToken arnet-enr-XXXX `
-    -ServerCaFile .\caddy-local-root.crt -ServerPin 375e0cfc…
+# CA jest już w paczce — Install-ArNetAgent.ps1 używa .\caddy-local-root.crt domyślnie.
+# Pin: koniec install.sh panelu albo: sudo arnetctl server-pin
+powershell -ExecutionPolicy Bypass -File .\Install-ArNetAgent.ps1 -ServerUrl https://panel.kolbaskowo.local:8443 -EnrollToken arnet-enr-XXXX -ServerPin 375e0cfc…
+# TLS publiczny (bez pliku CA z paczki): -ServerCaFile ''
 ```
 
 Skrypt: kopiuje exe do `C:\Program Files\ArNet\Agent`, tworzy `C:\ProgramData\ArNet\Agent` (ACL: SYSTEM + Administratorzy),

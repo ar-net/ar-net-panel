@@ -13,6 +13,19 @@ dotnet publish src/ArNet.Agent/ArNet.Agent.csproj -c Release -r win-x64 --self-c
   -p:DebugType=none -p:ContinuousIntegrationBuild=true -o "$OUT"
 cp scripts/Install-ArNetAgent.ps1 scripts/Uninstall-ArNetAgent.ps1 "$OUT/"
 cp README.md "$OUT/README-agent.md"
-(cd "$OUT" && sha256sum ArNetAgent.exe *.ps1 > SHA256SUMS)
+# CA Caddy (TLS internal) — zawsze w paczce jako caddy-local-root.crt
+CA_SRC="${ARNET_CADDY_ROOT_CRT:-}"
+if [[ -z "$CA_SRC" || ! -f "$CA_SRC" ]]; then
+  for cand in ./caddy-local-root.crt ./dist/caddy-local-root.crt; do
+    [[ -f "$cand" ]] && CA_SRC="$cand" && break
+  done
+fi
+[[ -n "$CA_SRC" && -f "$CA_SRC" ]] || {
+  echo "BŁĄD: brak caddy-local-root.crt — ustaw ARNET_CADDY_ROOT_CRT albo umieść plik w agent-windows/ lub agent-windows/dist/" >&2
+  exit 1
+}
+cp -f "$CA_SRC" "$OUT/caddy-local-root.crt"
+echo "Dołączono CA serwera: $CA_SRC → $OUT/caddy-local-root.crt"
+(cd "$OUT" && sha256sum ArNetAgent.exe *.ps1 caddy-local-root.crt > SHA256SUMS)
 (cd dist && rm -f "ArNetAgent-${VER}-win-x64.zip" && python3 -m zipfile -c "ArNetAgent-${VER}-win-x64.zip" "ArNetAgent-${VER}-win-x64")
 echo "OK: $OUT  (exe NIEPODPISANY — podpis Authenticode: scripts/build.ps1 -SignThumbprint … na Windows)"

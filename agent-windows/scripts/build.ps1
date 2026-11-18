@@ -13,6 +13,8 @@
 param(
   [string]$SignThumbprint,
   [string]$TimestampUrl = 'http://timestamp.digicert.com',
+  # CA Caddy (TLS internal) — zawsze kopiowane do paczki jako caddy-local-root.crt
+  [string]$CaddyRootCrt = $(if ($env:ARNET_CADDY_ROOT_CRT) { $env:ARNET_CADDY_ROOT_CRT } else { '' }),
   [switch]$Msi
 )
 $ErrorActionPreference = 'Stop'
@@ -40,6 +42,17 @@ function Sign($file) {
 Sign "$out\ArNetAgent.exe"
 Copy-Item scripts\Install-ArNetAgent.ps1, scripts\Uninstall-ArNetAgent.ps1 $out
 Copy-Item README.md "$out\README-agent.md"
+
+$caCandidates = @(
+  $CaddyRootCrt,
+  (Join-Path (Get-Location) 'caddy-local-root.crt'),
+  (Join-Path (Get-Location) 'dist\caddy-local-root.crt')
+) | Where-Object { $_ -and (Test-Path $_) }
+if (-not $caCandidates) {
+  throw "Brak caddy-local-root.crt — podaj -CaddyRootCrt / ARNET_CADDY_ROOT_CRT albo umieść plik w agent-windows\ lub agent-windows\dist\ (wymagany w każdej paczce instalacyjnej)."
+}
+Copy-Item -Force $caCandidates[0] (Join-Path $out 'caddy-local-root.crt')
+Write-Host "Dołączono CA serwera: $($caCandidates[0]) → $out\caddy-local-root.crt"
 
 if ($Msi) {
   dotnet build installer\ArNet.Agent.Installer.wixproj -c Release -p:ProductVersion=$ver -p:PublishDir="$((Resolve-Path $out).Path)\"

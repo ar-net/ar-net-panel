@@ -25,7 +25,8 @@
 param(
   [Parameter(Mandatory = $true)][string]$ServerUrl,
   [string]$EnrollToken,
-  [string]$ServerCaFile,
+  # Domyślnie CA z paczki instalacyjnej (obok skryptu). Plik jest wymagany w paczce dla TLS internal.
+  [string]$ServerCaFile = (Join-Path $PSScriptRoot 'caddy-local-root.crt'),
   [string]$ServerPin,
   [string]$SourceExe = (Join-Path $PSScriptRoot 'ArNetAgent.exe'),
   [string]$InstallDir = (Join-Path $env:ProgramFiles 'ArNet\Agent'),
@@ -45,7 +46,12 @@ $uri = $null
 if (-not [Uri]::TryCreate($ServerUrl.TrimEnd('/'), 'Absolute', [ref]$uri) -or $uri.Scheme -ne 'https') { Fail 'ServerUrl musi mieć postać https://HOST:8443' }
 if ($EnrollToken -and -not $EnrollToken.StartsWith('arnet-enr-')) { Fail 'EnrollToken musi zaczynać się od arnet-enr-' }
 if (-not (Test-Path $SourceExe)) { Fail "Nie znaleziono $SourceExe" }
-if ($ServerCaFile -and -not (Test-Path $ServerCaFile)) { Fail "Nie znaleziono pliku CA serwera: $ServerCaFile" }
+# Pusta wartość = świadomie bez CA (TLS publiczny / magazyn systemowy). Inaczej plik musi istnieć w paczce.
+if ($PSBoundParameters.ContainsKey('ServerCaFile') -and [string]::IsNullOrWhiteSpace($ServerCaFile)) {
+  $ServerCaFile = $null
+} elseif ($ServerCaFile -and -not (Test-Path $ServerCaFile)) {
+  Fail "Nie znaleziono pliku CA serwera: $ServerCaFile (paczka musi zawierać caddy-local-root.crt obok Install-ArNetAgent.ps1, albo podaj -ServerCaFile '' dla TLS publicznego)."
+}
 
 $sig = Get-AuthenticodeSignature $SourceExe
 if ($sig.Status -ne 'Valid') {

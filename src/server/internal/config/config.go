@@ -36,6 +36,10 @@ type Config struct {
 	AgentCAKeyFile  string
 	// SHA-256 pin(s) of the server TLS chain on :8443 shown in the panel install hint (optional).
 	AgentServerPin string
+	// Katalog z paczkami agenta Windows (ZIP + opcjonalnie caddy-local-root.crt) do pobrania z panelu.
+	AgentDistDir string
+	// Ścieżka CA Caddy (TLS internal) serwowana jako osobny plik przy instalacji agenta.
+	CaddyRootCrt string
 }
 
 func env(k, def string) string {
@@ -138,6 +142,8 @@ func Load(needMasterKey bool) (*Config, error) {
 		return nil, fmt.Errorf("config: set both ARNET_AGENT_CA_CERT_FILE and ARNET_AGENT_CA_KEY_FILE (or neither)")
 	}
 	c.AgentServerPin = strings.ToLower(env("ARNET_AGENT_SERVER_PIN", ""))
+	c.AgentDistDir = env("ARNET_AGENT_DIST_DIR", "/opt/arnet/downloads")
+	c.CaddyRootCrt = env("ARNET_CADDY_ROOT_CRT", "/opt/arnet/caddy-local-root.crt")
 	if needMasterKey {
 		mk, err := secret("ARNET_MASTER_KEY", "master-key")
 		if err != nil {

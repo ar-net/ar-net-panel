@@ -31,16 +31,28 @@ func minutesOf(hhmm string) int {
 	return h*60 + m
 }
 
-// MaintenanceStart/End define the service window (Europe/Warsaw), crossing midnight.
+// MaintenanceStart/End — domyślne (sugerowane) okno nocne Europe/Warsaw; plany mogą
+// używać dowolnego okna w ramach ValidServiceWindow (max 12 h, może przekraczać północ).
 const (
 	MaintenanceStart = "20:00"
 	MaintenanceEnd   = "02:00"
+	MaxWindowMinutes = 12 * 60
 )
 
-// WindowInside reports whether [start,end] lies within the maintenance window 20:00–02:00
-// (handles crossing midnight; start == end is invalid).
-func WindowInside(start, end string) bool {
+// ValidServiceWindow reports whether [start,end] is a usable service window
+// (valid HH:MM, start≠end, duration 1..MaxWindowMinutes; may cross midnight).
+func ValidServiceWindow(start, end string) bool {
 	if !reHHMM.MatchString(start) || !reHHMM.MatchString(end) || start == end {
+		return false
+	}
+	s, e := minutesOf(start), minutesOf(end)
+	dur := (e - s + 1440) % 1440
+	return dur > 0 && dur <= MaxWindowMinutes
+}
+
+// WindowInside keeps the historical night-window helper (20:00–02:00) for tests/compat.
+func WindowInside(start, end string) bool {
+	if !ValidServiceWindow(start, end) {
 		return false
 	}
 	norm := func(m int) int { // map to minutes since 20:00 (0..1439)
@@ -437,8 +449,8 @@ func (s *Server) handleUpdatePlanCreate(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 400, "bad_date", "Nieprawidłowa data okna (dziś lub później, maks. 3 miesiące).")
 		return
 	}
-	if !WindowInside(req.WindowStart, req.WindowEnd) {
-		writeErr(w, 400, "outside_window", "Okno musi mieścić się w oknie serwisowym 20:00–02:00 (Europe/Warsaw).")
+	if !ValidServiceWindow(req.WindowStart, req.WindowEnd) {
+		writeErr(w, 400, "outside_window", "Podaj poprawne okno serwisowe (HH:MM–HH:MM, start≠koniec, maks. 12 h; Europe/Warsaw).")
 		return
 	}
 	if req.Mode != "install" {
@@ -619,8 +631,12 @@ func (s *Server) handleRestoreCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad_target", "Podaj host docelowy dla przywracania alternatywnego.")
 		return
 	}
-	if !validDate(req.WindowDate, s.now()) || !WindowInside(req.WindowStart, req.WindowEnd) {
-		writeErr(w, 400, "outside_window", "Okno musi mieścić się w 20:00–02:00 (Europe/Warsaw), data od dziś.")
+	if !validDate(req.WindowDate, s.now()) {
+		writeErr(w, 400, "bad_date", "Nieprawidłowa data okna (dziś lub później, maks. 3 miesiące).")
+		return
+	}
+	if !ValidServiceWindow(req.WindowStart, req.WindowEnd) {
+		writeErr(w, 400, "outside_window", "Podaj poprawne okno serwisowe (HH:MM–HH:MM, start≠koniec, maks. 12 h; Europe/Warsaw).")
 		return
 	}
 	just := strings.TrimSpace(req.Justification)
