@@ -6,6 +6,8 @@ using ArNet.Agent.Api;
 using ArNet.Agent.Configuration;
 using ArNet.Agent.Inventory;
 using ArNet.Agent.Security;
+using ArNet.Agent.Telemetry;
+using ArNet.Agent.Update;
 using Xunit;
 
 namespace ArNet.Agent.Tests;
@@ -81,5 +83,40 @@ public class AgentTests
         Assert.False(new ServerCertificateValidator(ca2, Array.Empty<string>()).Validate(null, leaf, null, SslPolicyErrors.RemoteCertificateChainErrors));
         // without a CA file, chain errors are never ignored
         Assert.False(new ServerCertificateValidator(null, new[] { pin }).Validate(null, leaf, null, SslPolicyErrors.RemoteCertificateChainErrors));
+    }
+
+    [Theory]
+    [InlineData(4625, "medium")]
+    [InlineData(4740, "high")]
+    [InlineData(4624, "info")]
+    public void SecuritySeverityMapping(int id, string sev) => Assert.Equal(sev, SecurityLogCollector.SeverityFor(id));
+
+    [Fact]
+    public void ExtractKbFromTitle()
+    {
+        Assert.Equal("KB5034439", PatchCollector.ExtractKb("2024-01 Cumulative Update for Windows 11 (KB5034439)"));
+        Assert.Null(PatchCollector.ExtractKb("Definition Update for Windows Defender"));
+    }
+
+    [Theory]
+    [InlineData("0.4.1", "0.4.2", -1)]
+    [InlineData("0.4.2", "0.4.2", 0)]
+    [InlineData("0.5.0", "0.4.2", 1)]
+    public void SelfUpdateVersionCompare(string a, string b, int want) => Assert.Equal(want, Math.Sign(SelfUpdater.CompareVersion(a, b)));
+
+    [Fact]
+    public void SimulatedSecurityEventsFile()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "arnet-sim-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(path, """{"security_events":[{"event_id":4625,"time_created":"2026-11-18T12:00:00Z","account":"STRAZ\\admin","source_ip":"192.168.2.10","logon_type":10,"severity":"medium"}]}""");
+        try
+        {
+            var (sec, _) = SecurityLogCollector.FromSimulatedFile(path);
+            Assert.Single(sec);
+            Assert.Equal(4625, sec[0].EventId);
+            Assert.Equal("STRAZ\\admin", sec[0].Account);
+            Assert.Equal(10, sec[0].LogonType);
+        }
+        finally { File.Delete(path); }
     }
 }

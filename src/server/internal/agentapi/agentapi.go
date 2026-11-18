@@ -44,10 +44,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/ar-net/ar-net-panel/server/internal/agentpkg"
 	"github.com/ar-net/ar-net-panel/server/internal/audit"
 	"github.com/ar-net/ar-net-panel/server/internal/auth"
 	"github.com/ar-net/ar-net-panel/server/internal/ipallow"
 	"github.com/ar-net/ar-net-panel/server/internal/pki"
+	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
 
 // Headers set by Caddy (overwritten on every request, never trusted from other peers).
@@ -72,6 +74,7 @@ type Handler struct {
 	CA           *pki.CA // nil => enroll/renew return 503 pki_not_configured
 	Trusted      *ipallow.Matcher
 	Version      string
+	DistDir      string // Windows agent ZIP packages (self_update / package download)
 	CertValidity time.Duration
 	Now          func() time.Time
 
@@ -101,6 +104,8 @@ func (h *Handler) Mount(r chi.Router) {
 			r.Post("/telemetry", h.handleTelemetry)
 			r.Post("/renew", h.handleRenew)
 			r.Get("/update-check", h.handleUpdateCheck)
+			r.Get("/package", h.handlePackageMeta)
+			r.Get("/package/download", h.handlePackageDownload)
 			r.Get("/update/{id}/artifact", func(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, 404, "no_active_plan", "Brak aktywnego planu aktualizacji dla tego agenta (OTA — faza F5).")
 			})
@@ -436,6 +441,10 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := h.Now()
+	updateAvail := false
+	if pkg, _ := agentpkg.Latest(h.distDir()); pkg != nil && store.CompareVersions(req.AgentVersion, pkg.Version) < 0 {
+		updateAvail = true
+	}
 	writeJSON(w, 200, map[string]any{
 		"status":                 "active",
 		"agent_id":               a.ID,
@@ -445,7 +454,7 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		"commands_pending":       pending,
 		"renew_recommended":      a.CertNotAfter.Sub(now) < RenewBefore,
 		"cert_not_after":         a.CertNotAfter,
-		"update_available":       false, // OTA rollout — F5
+		"update_available":       updateAvail,
 		"min_agent_version":      minVer,
 	})
 }
@@ -834,13 +843,81 @@ func (h *Handler) handleRenew(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"cert_pem": string(iss.CertPEM), "ca_chain_pem": string(h.CA.CertPEM), "cert_serial": iss.Serial, "cert_not_after": iss.NotAfter})
 }
 
-// ---------- OTA (F2 skeleton) ----------
+// ---------- OTA / self_update package ----------
+
+func (h *Handler) distDir() string {
+	if h.DistDir != "" {
+		return h.DistDir
+	}
+	return "/opt/arnet/downloads"
+}
+
+func (h *Handler) handlePackageMeta(w http.ResponseWriter, r *http.Request) {
+	pkg, err := agentpkg.Latest(h.distDir())
+	if err != nil {
+		internalErr(w, r, err)
+		return
+	}
+	if pkg == nil {
+		writeErr(w, 404, "not_found", "Brak paczki agenta na serwerze.")
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"name":          pkg.Name,
+		"version":       pkg.Version,
+		"size":          pkg.Size,
+		"sha256":        pkg.SHA256,
+		"download_path": "/agent/v1/package/download",
+	})
+}
+
+func (h *Handler) handlePackageDownload(w http.ResponseWriter, r *http.Request) {
+	a := current(r)
+	pkg, err := agentpkg.Latest(h.distDir())
+	if err != nil {
+		internalErr(w, r, err)
+		return
+	}
+	if pkg == nil {
+		writeErr(w, 404, "not_found", "Brak paczki agenta na serwerze.")
+		return
+	}
+	_ = pgx.BeginFunc(r.Context(), h.DB, func(tx pgx.Tx) error {
+		return audit.RecordTx(r.Context(), tx, audit.Entry{
+			ActorType: "agent", ActorID: a.ID, IP: clientIP(r),
+			Action: "agent.package_download", ObjectType: "agent_package", ObjectID: pkg.Name, Result: "ok",
+			Details: map[string]any{"version": pkg.Version, "sha256": pkg.SHA256, "size": pkg.Size},
+		})
+	})
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+pkg.Name+`"`)
+	w.Header().Set("X-ArNet-Package-SHA256", pkg.SHA256)
+	w.Header().Set("X-ArNet-Package-Version", pkg.Version)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeFile(w, r, pkg.Path)
+}
 
 func (h *Handler) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
-	// TODO(F5): return a signed manifest when the agent is covered by a confirmed
-	// agent_update_plans entry (status scheduled|running) — see internal/agentupdate.
+	cur := strings.TrimSpace(r.URL.Query().Get("version"))
+	pkg, err := agentpkg.Latest(h.distDir())
+	if err != nil {
+		internalErr(w, r, err)
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusNoContent)
+	if pkg == nil || cur == "" || store.CompareVersions(cur, pkg.Version) >= 0 {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"update_available": true,
+		"version":          pkg.Version,
+		"name":             pkg.Name,
+		"size":             pkg.Size,
+		"sha256":           pkg.SHA256,
+		"download_path":    "/agent/v1/package/download",
+	})
 }
 
 // ---------- background: offline detection ----------

@@ -40,7 +40,12 @@ function Sign($file) {
   if ($LASTEXITCODE) { throw "Weryfikacja podpisu $file nie powiodła się." }
 }
 Sign "$out\ArNetAgent.exe"
-Copy-Item scripts\Install-ArNetAgent.ps1, scripts\Uninstall-ArNetAgent.ps1 $out
+# PowerShell 5.1 needs UTF-8 BOM for .ps1 scripts in the package.
+$utf8Bom = New-Object System.Text.UTF8Encoding $true
+foreach ($name in @('Install-ArNetAgent.ps1', 'Uninstall-ArNetAgent.ps1')) {
+  $text = [IO.File]::ReadAllText((Join-Path 'scripts' $name))
+  [IO.File]::WriteAllText((Join-Path $out $name), $text, $utf8Bom)
+}
 Copy-Item README.md "$out\README-agent.md"
 
 $caCandidates = @(

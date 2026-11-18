@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/ar-net/ar-net-panel/server/internal/agentpkg"
 	"github.com/ar-net/ar-net-panel/server/internal/audit"
 	"github.com/ar-net/ar-net-panel/server/internal/auth"
 	"github.com/ar-net/ar-net-panel/server/internal/store"
@@ -250,6 +252,90 @@ func (s *Server) handleAgentRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// handleAgentSelfUpdate queues a self_update command so the agent downloads the latest
+// ZIP from /agent/v1/package/download (mTLS) and replaces its binary.
+func (s *Server) handleAgentSelfUpdate(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+		Force    bool   `json:"force"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	pkg, err := agentpkg.Latest(s.agentDistDir())
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	if pkg == nil {
+		writeErr(w, 404, "no_package", "Brak paczki agenta w /opt/arnet/downloads — najpierw wgraj ArNetAgent-*-win-x64.zip.")
+		return
+	}
+	var host, ver, status string
+	var online bool
+	err = s.Store.DB.QueryRow(r.Context(), `SELECT hostname, COALESCE(agent_version,''), status::text,
+		(last_heartbeat_at IS NOT NULL AND last_heartbeat_at > now() - interval '3 minutes')
+		FROM agents WHERE id=$1`, id).Scan(&host, &ver, &status, &online)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	if status == "revoked" {
+		writeErr(w, 409, "revoked", "Agent jest odwołany — nie można zlecić aktualizacji.")
+		return
+	}
+	if !req.Force && store.CompareVersions(ver, pkg.Version) >= 0 {
+		writeErr(w, 409, "already_current", "Agent ma już wersję "+ver+" (≥ "+pkg.Version+"). Użyj force, aby wymusić ponowną instalację.")
+		return
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"target_version": pkg.Version,
+		"package_name":   pkg.Name,
+		"sha256":         pkg.SHA256,
+		"size":           pkg.Size,
+		"download_path":  "/agent/v1/package/download",
+		"force":          req.Force,
+	})
+	var cmdID string
+	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		// cancel previous queued self_update for this agent
+		if _, err := tx.Exec(r.Context(), `UPDATE commands SET status='cancelled', finished_at=now()
+			WHERE agent_id=$1 AND type='self_update' AND status IN ('queued','delivered')`, id); err != nil {
+			return audit.Entry{}, err
+		}
+		nonce := auth.RandomToken(24)
+		err := tx.QueryRow(r.Context(), `INSERT INTO commands (agent_id, type, payload, nonce, expires_at, requested_by, approved_by)
+			VALUES ($1,'self_update',$2::jsonb,$3, now()+interval '2 hours', $4::uuid, $4::uuid) RETURNING id::text`,
+			id, payload, nonce, current(r).User.ID).Scan(&cmdID)
+		return audit.Entry{
+			Action: "agent.self_update", ObjectType: "agent", ObjectID: id,
+			Details: map[string]any{"hostname": host, "from": ver, "to": pkg.Version, "command_id": cmdID, "sha256": pkg.SHA256, "force": req.Force},
+		}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok": true, "command_id": cmdID, "hostname": host,
+		"from_version": ver, "target_version": pkg.Version,
+		"package": pkg.Name, "online": online,
+		"note": "Komenda self_update w kolejce — agent pobierze paczkę po mTLS przy następnym cyklu (≤ ~60 s gdy online).",
+	})
 }
 
 // ---------- security events & alerts ----------

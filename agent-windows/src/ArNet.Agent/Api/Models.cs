@@ -24,6 +24,8 @@ public sealed record RenewRequest(string CsrPem);
 
 public sealed record RenewResponse(string CertPem, string CaChainPem, string CertSerial, DateTimeOffset CertNotAfter);
 
+public sealed record TelemetryResponse(bool Ok, bool Duplicate, Dictionary<string, int>? Accepted);
+
 public sealed record ApiErrorBody(ApiErrorDetail? Error);
 public sealed record ApiErrorDetail(string Code, string Message);
 

@@ -339,8 +339,15 @@
           h("td", {}, a.client), h("td", { class: "mono" }, h("a", { href: "#", title: "Szczegóły agenta", onclick: (ev) => { ev.preventDefault(); agentDetail(a.id); } }, a.hostname)), h("td", {}, a.os || "—"),
           h("td", { class: "mono" }, a.agent_version || "—", " ", a.outdated ? h("span", { class: "badge warn", title: "min. " + a.min_version }, "do aktualizacji") : null),
           h("td", {}, ago(a.last_heartbeat)), h("td", { class: "mono" }, a.last_ip || "—"), h("td", {}, String(a.missing_kb)), h("td", {}, statusBadge(a.status, a.online)),
-          h("td", {}, can("admin") && a.status !== "revoked" ? h("button", { class: "btn sm danger", onclick: () => withTotp("Odwołaj agenta", `Odwołanie ${a.hostname} — certyfikat zostanie unieważniony, agent przestanie wykonywać komendy.`,
-            (code) => api("POST", "/agents/" + encodeURIComponent(a.id) + "/revoke", { totp_code: code, reason: "panel" })).then((ok) => ok && render()) }, "Odwołaj") : null))),
+          h("td", {}, can("admin") && a.status !== "revoked" ? h("span", { class: "row-actions" },
+            h("button", { class: "btn sm", title: "Zleć self_update — agent pobierze najnowszy ZIP po mTLS", onclick: () => withTotp("Aktualizuj agenta",
+              `Wysłanie komendy self_update do ${a.hostname} (obecnie ${a.agent_version || "?"} → najnowsza paczka z /opt/arnet/downloads). Agent musi obsługiwać self_update (wersja ≥ 0.4.2).`,
+              async (code) => {
+                const res = await api("POST", "/agents/" + encodeURIComponent(a.id) + "/update", { totp_code: code });
+                info("Aktualizacja zlecona", h("p", {}, `${res.hostname}: ${res.from_version || "?"} → ${res.target_version}`), h("p", { class: "muted" }, res.note || ""));
+              }).then((ok) => ok && setTimeout(render, 500)) }, "Aktualizuj"),
+            h("button", { class: "btn sm danger", onclick: () => withTotp("Odwołaj agenta", `Odwołanie ${a.hostname} — certyfikat zostanie unieważniony, agent przestanie wykonywać komendy.`,
+            (code) => api("POST", "/agents/" + encodeURIComponent(a.id) + "/revoke", { totp_code: code, reason: "panel" })).then((ok) => ok && render()) }, "Odwołaj")) : null))),
           "Brak agentów spełniających kryteria."));
       };
       q.addEventListener("input", draw); st.addEventListener("change", draw); draw();

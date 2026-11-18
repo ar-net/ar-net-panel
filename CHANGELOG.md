@@ -1,5 +1,22 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.4.2 — Zdalna aktualizacja agenta (self_update) (2026-11-18)
+
+### Serwer
+- `POST /api/v1/agents/{id}/update` (admin + TOTP) → kolejka komendy `self_update` z SHA-256 najnowszej paczki.
+- Agent API: `GET /agent/v1/package`, `GET /agent/v1/package/download` (mTLS); `update-check` zwraca meta gdy jest nowsza wersja.
+- Migracja `00004_self_update.sql` (typ komendy `self_update`).
+
+### Agent Windows 0.4.2
+- Obsługa `self_update` + helper `--apply-update` (stop usługi → kopia exe → start).
+
+## 0.4.1 — Agent F3 telemetry (2026-11-18)
+
+### Agent Windows
+- Kolektor Security Event Log (4624/4625/4740/4672/4720/4732/1102) + System/Application Error/Critical, bookmark w `telemetry-cursors.json`, pierwsze uruchomienie: ostatnie 48 h.
+- Skan WUA (pending KB) → `POST /agent/v1/telemetry` (panel: zdarzenia bezpieczeństwa + `missing_kb`).
+- `modules_status.telemetry=ok`; wersja agenta **0.4.1**.
+
 ## 0.2.0 — F2: agent Windows + mTLS (2026-11-03)
 
 ### Serwer (Go)
@@ -38,8 +55,8 @@
   projekt MSI WiX v5 (`installer/`), testy xUnit.
 
 ### Nadal poza zakresem (TODO)
-- F3: kolektor Security Event Log w agencie (bookmark, reguły anomalii) — serwer już przyjmuje `security_events` w `/telemetry`.
-- F4: Nakivo live API. F5: podpisane komendy Ed25519, WUA scan/install, restore, OTA (manifest Ed25519, ArNet.Updater, rollout, rollback).
+- F3 (częściowo w 0.4.1): reguły anomalii / alerty brute-force po stronie serwera z telemetrii na żywo.
+- F4: Nakivo live API. F5: podpisane komendy Ed25519, WUA install, restore, OTA (manifest Ed25519, ArNet.Updater, rollout, rollback).
 - Authenticode: build w paczce niepodpisany; MSI nie był budowany (WiX wymaga Windows).
 
 ## 0.1.0 — F1: fundament (2026-11-03)

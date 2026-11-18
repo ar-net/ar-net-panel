@@ -91,5 +91,7 @@ dist/                      gotowy build win-x64 (niepodpisany)
 
 ## TODO (kolejne fazy)
 F3: kolektor Security Event Log (4624/4625/4740/4672/4720/4732/1102, bookmark) → `/telemetry`.
-F5: weryfikacja podpisów Ed25519 komend + nonce + okno serwisowe, WUA (scan/install), OTA z `ArNet.Updater` (rollback n-1),
+F3 (0.4.1+): telemetria — Security Event Log (4624/4625/4740/4672/4720/4732/1102) + System/Application Error/Critical, bookmark, skan WUA (pending KB → panel).
+F3/OTA light (0.4.2+): komenda `self_update` z panelu — agent pobiera ZIP po mTLS (`/agent/v1/package/download`), weryfikuje SHA-256, podmienia exe (`--apply-update`).
+F5: weryfikacja podpisów Ed25519 komend + nonce + okno serwisowe, WUA install, pełne OTA z rollback n-1,
 rozdział uprawnień (virtual account + uprzywilejowany updater).

@@ -2,12 +2,14 @@ using ArNet.Agent.Api;
 using ArNet.Agent.Configuration;
 using ArNet.Agent.Inventory;
 using ArNet.Agent.Security;
+using ArNet.Agent.Telemetry;
+using ArNet.Agent.Update;
 
 namespace ArNet.Agent;
 
 /// <summary>
 /// Main loop: enrollment (one-time token) → mTLS heartbeat every 60 s (±10 s jitter) → command pull →
-/// inventory at start-up and every 6 h → certificate renewal 14 days before expiry.
+/// inventory at start-up and every 6 h → telemetry (Security Event Log + WUA) → certificate renewal 14 days before expiry.
 /// A revoked agent stops all activity until it is re-installed with a new enrollment token.
 /// </summary>
 public sealed class AgentWorker : BackgroundService
@@ -16,12 +18,13 @@ public sealed class AgentWorker : BackgroundService
     private readonly StateStore _states;
     private readonly IClientCertificateStore _certs;
     private readonly AgentApiClientFactory _factory;
+    private readonly TelemetryService _telemetry;
     private readonly ILogger<AgentWorker> _log;
     private AgentApiClient? _client;
     private AgentState _state = new();
 
-    public AgentWorker(AgentOptions o, StateStore states, IClientCertificateStore certs, AgentApiClientFactory factory, ILogger<AgentWorker> log)
-    { _o = o; _states = states; _certs = certs; _factory = factory; _log = log; }
+    public AgentWorker(AgentOptions o, StateStore states, IClientCertificateStore certs, AgentApiClientFactory factory, TelemetryService telemetry, ILogger<AgentWorker> log)
+    { _o = o; _states = states; _certs = certs; _factory = factory; _telemetry = telemetry; _log = log; }
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
@@ -44,7 +47,7 @@ public sealed class AgentWorker : BackgroundService
                 _client ??= CreateClient();
 
                 var hb = await _client.HeartbeatAsync(new HeartbeatRequest(AgentInfo.Version, InventoryCollector.UptimeSec(),
-                    new() { ["heartbeat"] = "ok", ["inventory"] = "ok", ["commands"] = "pull", ["telemetry"] = "f3" },
+                    new() { ["heartbeat"] = "ok", ["inventory"] = "ok", ["commands"] = "pull", ["telemetry"] = "ok", ["patches"] = "ok" },
                     InventoryCollector.Hostname(), InventoryCollector.OsVersion()), ct);
                 backoff = TimeSpan.FromSeconds(5);
 
@@ -52,6 +55,12 @@ public sealed class AgentWorker : BackgroundService
                 {
                     await SendInventoryAsync(ct);
                     nextInventory = DateTimeOffset.UtcNow + _o.InventoryInterval;
+                }
+                if (_telemetry.Due)
+                {
+                    try { await _telemetry.RunOnceAsync(_client, ct); }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    { _log.LogWarning(ex, "Telemetria nieudana — ponowię w następnym cyklu."); _telemetry.ScheduleSoon(); }
                 }
                 if (hb.CommandsPending > 0) await ProcessCommandsAsync(ct);
                 if (hb.RenewRecommended) await RenewAsync(ct);
@@ -171,8 +180,13 @@ public sealed class AgentWorker : BackgroundService
                     await SendInventoryAsync(ct);
                     await _client.ResultAsync(c.Id, new CommandResult("succeeded", 0, "inventory sent", null), ct);
                     break;
+                case "self_update":
+                    await _client.AckAsync(c.Id, ct);
+                    var (ok, msg) = await SelfUpdater.RunAsync(_client, c.Payload, _o, _log, ct);
+                    await _client.ResultAsync(c.Id, new CommandResult(ok ? "succeeded" : "failed", ok ? 0 : 1, msg, new Dictionary<string, object?> { ["agent_version"] = AgentInfo.Version }), ct);
+                    break;
                 default:
-                    _log.LogWarning("Komenda {Type} nieobsługiwana w agencie {Version} (faza F5).", c.Type, AgentInfo.Version);
+                    _log.LogWarning("Komenda {Type} nieobsługiwana w agencie {Version}.", c.Type, AgentInfo.Version);
                     await _client.ResultAsync(c.Id, new CommandResult("failed", 2, $"unsupported command type '{c.Type}' in agent {AgentInfo.Version}", null), ct);
                     break;
             }

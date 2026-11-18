@@ -22,6 +22,12 @@ public sealed class AgentOptions
     public bool UseTpm { get; set; } = true;
     public TimeSpan HeartbeatInterval { get; set; } = TimeSpan.FromSeconds(60);
     public TimeSpan InventoryInterval { get; set; } = TimeSpan.FromHours(6);
+    public TimeSpan TelemetryInterval { get; set; } = TimeSpan.FromMinutes(5);
+    public TimeSpan PatchScanInterval { get; set; } = TimeSpan.FromHours(6);
+    /// <summary>Dev: JSON file with security_events instead of Event Log.</summary>
+    public string? SimulatedEventsFile { get; set; }
+    /// <summary>Dev: skip WUA COM and send empty patch snapshot.</summary>
+    public bool WuMock { get; set; }
 
     public string ConfigFile => Path.Combine(DataDir, "agent.json");
 
@@ -67,6 +73,11 @@ public sealed class AgentOptions
         var tpm = pick("ARNET_AGENT_USE_TPM", "UseTpm", "use_tpm");
         if (tpm != null) o.UseTpm = !(tpm is "0" or "false" or "False" or "no");
         if (int.TryParse(env("ARNET_AGENT_HEARTBEAT_SEC"), out var hb) && hb >= 5) o.HeartbeatInterval = TimeSpan.FromSeconds(hb);
+        if (int.TryParse(env("ARNET_AGENT_TELEMETRY_SEC"), out var tel) && tel >= 30) o.TelemetryInterval = TimeSpan.FromSeconds(tel);
+        if (int.TryParse(env("ARNET_AGENT_PATCH_SCAN_SEC"), out var ps) && ps >= 300) o.PatchScanInterval = TimeSpan.FromSeconds(ps);
+        o.SimulatedEventsFile = env("ARNET_AGENT_SIMULATED_EVENTS");
+        var wuMock = env("ARNET_AGENT_WU_MOCK");
+        o.WuMock = wuMock is "1" or "true" or "True" or "yes";
         return o;
     }
 

@@ -72,6 +72,9 @@ func New(cfg *config.Config, st *store.Store, box *secretbox.Box, static fs.FS, 
 		now:       time.Now,
 	}
 	s.Agents = agentapi.New(st.DB, nil, s.trusted, version)
+	if cfg != nil {
+		s.Agents.DistDir = cfg.AgentDistDir
+	}
 	s.PanelGuard = ipallow.NewGuard(func(ctx context.Context) ([]netip.Prefix, error) { return st.AllowPrefixes(ctx, "panel") }, AllowlistCacheTTL, s.trusted)
 	s.AgentGuard = ipallow.NewGuard(func(ctx context.Context) ([]netip.Prefix, error) { return st.AllowPrefixes(ctx, "agent") }, AllowlistCacheTTL, s.trusted)
 	s.PanelGuard.OnDeny = s.logDeny("panel")
@@ -153,6 +156,7 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/enrollment-tokens", s.handleTokenCreate)
 						r.Post("/enrollment-tokens/{id}/revoke", s.handleTokenRevoke)
 						r.Post("/agents/{id}/revoke", s.handleAgentRevoke)
+						r.Post("/agents/{id}/update", s.handleAgentSelfUpdate)
 						r.Get("/settings/nakivo", s.handleNakivoGet)
 						r.Put("/settings/nakivo", s.handleNakivoPut)
 						r.Put("/settings/agent-policy/{tenant}", s.handlePolicyPut)

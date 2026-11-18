@@ -2,6 +2,8 @@ using ArNet.Agent;
 using ArNet.Agent.Api;
 using ArNet.Agent.Configuration;
 using ArNet.Agent.Security;
+using ArNet.Agent.Telemetry;
+using ArNet.Agent.Update;
 
 // Ar-Net Agent — Windows Service (.NET 8). Outbound-only: the agent never opens a listening port.
 // Developer mode on Linux/macOS: same code path, keys stored as 0600 PEM files instead of CNG/TPM.
@@ -10,6 +12,8 @@ if (args.Contains("--version"))
     Console.WriteLine($"ArNetAgent {AgentInfo.Version}");
     return 0;
 }
+if (args.Length >= 2 && args[0] == SelfUpdater.ApplyArg)
+    return SelfUpdater.ApplyUpdate(args[1]);
 
 var builder = Host.CreateApplicationBuilder(args);
 builder.Services.AddWindowsService(o => o.ServiceName = AgentInfo.ServiceName);
@@ -23,6 +27,8 @@ builder.Services.AddSingleton<IClientCertificateStore>(sp =>
         ? new WindowsCertificateStore(options, sp.GetRequiredService<ILogger<WindowsCertificateStore>>())
         : new FileCertificateStore(options));
 builder.Services.AddSingleton<AgentApiClientFactory>();
+builder.Services.AddSingleton<BookmarkStore>();
+builder.Services.AddSingleton<TelemetryService>();
 builder.Services.AddHostedService<AgentWorker>();
 
 if (args.Contains("--check-config"))

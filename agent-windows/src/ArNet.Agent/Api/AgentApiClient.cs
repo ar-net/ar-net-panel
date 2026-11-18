@@ -4,6 +4,7 @@ using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using ArNet.Agent.Configuration;
 using ArNet.Agent.Security;
+using ArNet.Agent.Telemetry;
 
 namespace ArNet.Agent.Api;
 
@@ -43,6 +44,39 @@ public sealed class AgentApiClient : IDisposable
     public Task<RenewResponse> RenewAsync(RenewRequest r, CancellationToken ct) => PostAsync<RenewResponse>("agent/v1/renew", r, ct);
     public Task AckAsync(string id, CancellationToken ct) => PostAsync<Dictionary<string, object>>($"agent/v1/commands/{Uri.EscapeDataString(id)}/ack", new { }, ct);
     public Task ResultAsync(string id, CommandResult r, CancellationToken ct) => PostAsync<Dictionary<string, object>>($"agent/v1/commands/{Uri.EscapeDataString(id)}/result", r, ct);
+    public Task<TelemetryResponse> TelemetryAsync(TelemetryBatch batch, CancellationToken ct) =>
+        PostAsync<TelemetryResponse>("agent/v1/telemetry", new
+        {
+            batch_id = batch.BatchId,
+            security_events = batch.SecurityEvents.Select(e => new
+            {
+                event_id = e.EventId,
+                time_created = e.TimeCreated.UtcDateTime,
+                account = e.Account,
+                source_ip = e.SourceIp,
+                logon_type = e.LogonType,
+                severity = e.Severity,
+                raw = e.Raw,
+            }),
+            system_errors = batch.SystemErrors.Select(e => new
+            {
+                log_name = e.LogName,
+                provider = e.Provider,
+                event_id = e.EventId,
+                level = e.Level,
+                message = e.Message,
+                time_created = e.TimeCreated.UtcDateTime,
+            }),
+            patches = batch.Patches?.Select(p => new
+            {
+                kb = p.Kb,
+                title = p.Title,
+                classification = p.Classification,
+                severity = p.Severity,
+                installed = p.Installed,
+                reboot_required = p.RebootRequired,
+            }),
+        }, ct);
 
     public async Task<CommandsResponse> CommandsAsync(CancellationToken ct)
     {
@@ -51,13 +85,26 @@ public sealed class AgentApiClient : IDisposable
         return (await resp.Content.ReadFromJsonAsync<CommandsResponse>(ApiJson.Options, ct).ConfigureAwait(false))!;
     }
 
-    /// <summary>OTA skeleton: true when the server offers an update (F2 server: always 204 = false).</summary>
+    /// <summary>Returns true when the server advertises a newer package than <see cref="AgentInfo.Version"/>.</summary>
     public async Task<bool> UpdateCheckAsync(CancellationToken ct)
     {
         using var resp = await _http.GetAsync($"agent/v1/update-check?version={Uri.EscapeDataString(AgentInfo.Version)}", ct).ConfigureAwait(false);
         if (resp.StatusCode == HttpStatusCode.NoContent) return false;
         await EnsureOk(resp, ct).ConfigureAwait(false);
-        return true; // TODO(F5): parse + verify Ed25519 manifest, hand over to ArNet.Updater
+        return true;
+    }
+
+    /// <summary>Streams a package (or any mTLS GET) to a local file.</summary>
+    public async Task DownloadToFileAsync(string relativePath, string destPath, CancellationToken ct)
+    {
+        using var resp = await _http.GetAsync(relativePath, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        await EnsureOk(resp, ct).ConfigureAwait(false);
+        var tmp = destPath + ".partial";
+        await using (var fs = File.Create(tmp))
+        {
+            await resp.Content.CopyToAsync(fs, ct).ConfigureAwait(false);
+        }
+        File.Move(tmp, destPath, overwrite: true);
     }
 
     private async Task<T> PostAsync<T>(string path, object body, CancellationToken ct)

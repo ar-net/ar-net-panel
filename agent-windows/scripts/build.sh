@@ -11,7 +11,14 @@ rm -rf "$OUT"
 dotnet publish src/ArNet.Agent/ArNet.Agent.csproj -c Release -r win-x64 --self-contained true \
   -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true \
   -p:DebugType=none -p:ContinuousIntegrationBuild=true -o "$OUT"
-cp scripts/Install-ArNetAgent.ps1 scripts/Uninstall-ArNetAgent.ps1 "$OUT/"
+# PowerShell 5.1 needs UTF-8 BOM for .ps1; write explicitly so Linux packaging does not strip it.
+for name in Install-ArNetAgent.ps1 Uninstall-ArNetAgent.ps1; do
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c "from pathlib import Path; p=Path('scripts')/'$name'; d=p.read_bytes(); d=d[3:] if d.startswith(b'\\xef\\xbb\\xbf') else d; Path('$OUT').mkdir(parents=True, exist_ok=True); (Path('$OUT')/'$name').write_bytes(b'\\xef\\xbb\\xbf'+d)"
+  else
+    cp "scripts/$name" "$OUT/"
+  fi
+done
 cp README.md "$OUT/README-agent.md"
 # CA Caddy (TLS internal) — zawsze w paczce jako caddy-local-root.crt
 CA_SRC="${ARNET_CADDY_ROOT_CRT:-}"
@@ -27,5 +34,5 @@ fi
 cp -f "$CA_SRC" "$OUT/caddy-local-root.crt"
 echo "Dołączono CA serwera: $CA_SRC → $OUT/caddy-local-root.crt"
 (cd "$OUT" && sha256sum ArNetAgent.exe *.ps1 caddy-local-root.crt > SHA256SUMS)
-(cd dist && rm -f "ArNetAgent-${VER}-win-x64.zip" && python3 -m zipfile -c "ArNetAgent-${VER}-win-x64.zip" "ArNetAgent-${VER}-win-x64")
+(cd dist && rm -f "ArNetAgent-${VER}-win-x64.zip" && (command -v zip >/dev/null && zip -r "ArNetAgent-${VER}-win-x64.zip" "ArNetAgent-${VER}-win-x64" || python3 -m zipfile -c "ArNetAgent-${VER}-win-x64.zip" "ArNetAgent-${VER}-win-x64"))
 echo "OK: $OUT  (exe NIEPODPISANY — podpis Authenticode: scripts/build.ps1 -SignThumbprint … na Windows)"
