@@ -322,10 +322,11 @@
             h("div", {}, h("div", { class: "t" }, al.title), h("div", { class: "h mono" }, al.host)), h("span", { class: "muted" }, ago(al.created_at)))))
             : h("div", { class: "empty" }, "Brak alertów."))),
       h("section", { class: "card" }, h("h2", {}, "Hosty"), hostsTable(o.hosts)),
-      h("section", { class: "card mt", id: "ota" }, h("h2", {}, "Aktualizacje agentów (OTA)", h("span", { class: "badge info" }, "canary → staged → full")),
+      h("section", { class: "card mt", id: "ota" }, h("h2", {}, "Aktualizacje agentów (OTA)", h("span", { class: "badge info" }, "canary → staged → full"),
+          o.agents_outdated && can("admin") ? h("a", { class: "btn sm primary", href: "#/aktualizacje/ota" }, "Aktualizuj z panelu") : null),
         h("div", { class: "ota" }, h("div", {}, h("b", {}, String(o.ota.up_to_date)), "aktualne"), h("div", {}, h("b", {}, String(o.ota.outdated)), "dostępna aktualizacja"),
           h("div", {}, h("b", {}, String(o.ota.in_progress)), "w toku"), h("div", {}, h("b", {}, String(o.ota.failed)), "błąd / rollback")),
-        h("p", { class: "note" }, "Rollout z podpisanymi komendami ECDSA i ZIP.sig — zakładka Aktualizacje → Agenci (OTA).")));
+        h("p", { class: "note" }, "Z panelu: Agenci → „Aktualizuj wymagających” albo Aktualizacje → Agenci (OTA). Podpisane self_update + ZIP.sig.")));
     shell(content);
   }
 
@@ -398,21 +399,33 @@
                 render();
               } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
             } }, "Oddział"),
-            h("button", { class: "btn sm", title: "Zleć self_update — agent pobierze najnowszy ZIP po mTLS", onclick: () => withTotp("Aktualizuj agenta",
-              `Wysłanie komendy self_update do ${a.hostname} (obecnie ${a.agent_version || "?"} → najnowsza paczka z /opt/arnet/downloads). Wymagany agent ≥ 0.4.3, lokalny klucz wydawcy i podpis ZIP.sig. Starsze agenty wymagają ręcznej migracji.`,
+            a.outdated ? h("button", { class: "btn sm primary", title: "Zleć self_update — agent pobierze najnowszy ZIP po mTLS", onclick: () => withTotp("Aktualizuj agenta",
+              `Wysłanie komendy self_update do ${a.hostname} (obecnie ${a.agent_version || "?"} → ${r.latest_package || "najnowsza paczka"}). Wymagany agent ≥ 0.4.3 i podpis ZIP.sig.`,
               async (code) => {
                 const res = await api("POST", "/agents/" + encodeURIComponent(a.id) + "/update", { totp_code: code });
                 info("Aktualizacja zlecona", h("p", {}, `${res.hostname}: ${res.from_version || "?"} → ${res.target_version}`), h("p", { class: "muted" }, res.note || ""));
-              }).then((ok) => ok && setTimeout(render, 500)) }, "Aktualizuj"),
+              }).then((ok) => ok && setTimeout(render, 500)) }, "Aktualizuj") : null,
             h("button", { class: "btn sm danger", onclick: () => withTotp("Odwołaj agenta", `Odwołanie ${a.hostname} — certyfikat zostanie unieważniony, agent przestanie wykonywać komendy.`,
             (code) => api("POST", "/agents/" + encodeURIComponent(a.id) + "/revoke", { totp_code: code, reason: "panel" })).then((ok) => ok && render()) }, "Odwołaj")) : null))),
           "Brak agentów spełniających kryteria."));
       };
       q.addEventListener("input", draw); st.addEventListener("change", draw); draw();
       const counts = { all: r.agents.length, on: r.agents.filter((a) => a.online).length, out: r.agents.filter((a) => a.outdated).length };
-      const parts = [pageHead("Agenci", `${counts.all} hostów · ${counts.on} online · ${counts.out} do aktualizacji`,
+      const updateOutdated = can("admin") && counts.out ? h("button", { class: "btn primary", onclick: () => withTotp("Aktualizuj wymagających",
+        `Zleć self_update dla ${counts.out} agent(ów) poniżej paczki ${r.latest_package || "—"}. Hosty < 0.4.3 zostaną pominięte (ręczna migracja MSI).`,
+        async (code) => {
+          const res = await api("POST", "/agents/update-outdated", { totp_code: code });
+          const qn = (res.queued || []).length, sk = (res.skipped || []).length;
+          info("Aktualizacja agentów",
+            h("p", {}, `Cel: ${res.target_version || "—"} · zlecono: ${qn} · pominięto: ${sk}`),
+            qn ? h("ul", {}, res.queued.map((x) => h("li", { class: "mono" }, `${x.hostname}: ${x.from_version} → ${x.target_version}`))) : null,
+            sk ? h("p", { class: "muted" }, "Pominięte: " + res.skipped.map((x) => `${x.hostname} (${x.reason})`).join("; ")) : null,
+            h("p", { class: "muted" }, res.note || ""));
+        }).then((ok) => ok && setTimeout(render, 800)) }, `Aktualizuj wymagających (${counts.out})`) : null;
+      const parts = [pageHead("Agenci", `${counts.all} hostów · ${counts.on} online · ${counts.out} do aktualizacji` + (r.latest_package ? ` · paczka ${r.latest_package}` : ""),
         can("admin") ? h("span", { class: "row-actions" },
-          h("a", { class: "btn primary", href: "/api/v1/agent-packages/latest", download: true }, "Pobierz ZIP"),
+          updateOutdated,
+          h("a", { class: "btn", href: "/api/v1/agent-packages/latest", download: true }, "Pobierz ZIP"),
           h("a", { class: "btn", href: "/api/v1/agent-packages/latest.msi", download: true }, "Pobierz MSI")) : null)];
       if (can("admin")) parts.push(await agentDownloadCard());
       parts.push(h("section", { class: "card" }, h("div", { class: "filters" }, q, st), box));
@@ -579,10 +592,12 @@ Get-Service ArNetAgent
   // ---------- Sieć ----------
   function viewNetwork() {
     return loadInto(async () => {
-      const [sites, devices, alerts] = await Promise.all([
+      const [sites, devices, alerts, agentsRes, discovery] = await Promise.all([
         api("GET", "/network/sites"),
         api("GET", "/network/devices"),
         api("GET", "/network/alerts"),
+        api("GET", "/agents").catch(() => ({ agents: [] })),
+        api("GET", "/network/discovery").catch(() => ({ agents_with_agent: [], hosts_without_agent: [] })),
       ]);
       const siteList = sites.sites || [];
       const selected = state.route.split("/")[1] || (siteList[0] && siteList[0].id) || "";
@@ -591,6 +606,41 @@ Get-Service ArNetAgent
         try { map = await api("GET", "/network/sites/" + selected + "/map"); } catch (_) { /* ignore */ }
       }
       const layout = (map.layout && typeof map.layout === "object") ? map.layout : {};
+      const ipInCidrs = (ip, cidrs) => {
+        if (!ip || !(cidrs || []).length) return false;
+        const parts = ip.split(".").map(Number);
+        if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return false;
+        const ipn = ((parts[0] << 24) >>> 0) + (parts[1] << 16) + (parts[2] << 8) + parts[3];
+        return cidrs.some((c) => {
+          const m = String(c || "").trim().match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)\/(\d+)$/);
+          if (!m) return false;
+          const bits = Number(m[5]);
+          if (bits < 0 || bits > 32) return false;
+          const base = ((Number(m[1]) << 24) >>> 0) + (Number(m[2]) << 16) + (Number(m[3]) << 8) + Number(m[4]);
+          const mask = bits === 0 ? 0 : (0xFFFFFFFF << (32 - bits)) >>> 0;
+          return (ipn & mask) === (base & mask);
+        });
+      };
+      const agentsLive = (agentsRes.agents || []).filter((a) => a.status !== "revoked");
+      const agentOptsFor = (cidrs) => {
+        const ranked = agentsLive.slice().sort((a, b) => {
+          const ain = ipInCidrs(a.last_ip, cidrs) ? 0 : 1;
+          const bin = ipInCidrs(b.last_ip, cidrs) ? 0 : 1;
+          if (ain !== bin) return ain - bin;
+          if (!!b.online !== !!a.online) return b.online ? 1 : -1;
+          return (a.hostname || "").localeCompare(b.hostname || "", "pl");
+        });
+        return ranked.map((a) => {
+          const inNet = ipInCidrs(a.last_ip, cidrs);
+          return [a.id, `${a.hostname || a.id.slice(0, 8)} (${a.last_ip || "brak IP"})${inNet ? " · w CIDR" : ""}${a.online ? " · online" : ""}`];
+        });
+      };
+      const agentOpts = [["", "— bez sondy"]].concat(agentOptsFor([]));
+      const probeLabel = (id) => {
+        if (!id) return "—";
+        const a = agentsLive.find((x) => x.id === id);
+        return a ? (a.hostname || id.slice(0, 8)) : id.slice(0, 8);
+      };
       const create = can("admin") ? h("button", { class: "btn primary", onclick: async () => {
         let clients = { clients: [], branches: [] };
         try { clients = await api("GET", "/clients"); } catch (_) { /* ignore */ }
@@ -599,15 +649,16 @@ Get-Service ArNetAgent
         const fields = [
           { name: "name", label: "Nazwa", placeholder: "Biuro / VLAN 20" },
           { name: "cidrs", label: "CIDR (przecinki)", placeholder: "192.168.10.0/24" },
-          { name: "probe_agent_id", label: "UUID agenta-sondy (opcjonalnie)" },
+          { name: "probe_agent_id", label: "Agent-sonda (host z tej sieci)", options: agentOpts },
         ];
         if (tenantOpts.length) fields.unshift({ name: "tenant_id", label: "Klient", options: tenantOpts }, { name: "branch_id", label: "Oddział", options: branchOpts });
         fields.push(totpField);
         const a = await ask("Nowa lokalizacja sieci", fields, "Utwórz");
         if (!a) return;
         try {
+          const cidrs = (a.cidrs || "").split(",").map((x) => x.trim()).filter(Boolean);
           await api("POST", "/network/sites", {
-            name: a.name, cidrs: (a.cidrs || "").split(",").map((x) => x.trim()).filter(Boolean),
+            name: a.name, cidrs,
             probe_agent_id: a.probe_agent_id || "", tenant_id: a.tenant_id || "", branch_id: a.branch_id || "", totp_code: a.totp_code,
           });
           render();
@@ -628,41 +679,118 @@ Get-Service ArNetAgent
       const siteRows = siteList.map((s) => h("tr", { class: s.id === selected ? "active-row" : "" },
         h("td", {}, h("a", { href: "#/siec/" + s.id }, s.name)), h("td", {}, s.branch || "—"), h("td", { class: "mono" }, (s.cidrs || []).join(", ") || "—"),
         h("td", {}, String(s.device_count)), h("td", {}, String(s.open_alerts)),
+        h("td", {}, s.probe_agent_id
+          ? h("span", { class: "mono", title: s.probe_agent_id }, probeLabel(s.probe_agent_id))
+          : h("span", { class: "badge warn" }, "brak")),
         h("td", {}, s.enabled ? h("span", { class: "badge ok" }, "aktywna") : h("span", { class: "badge" }, "wył.")),
-        h("td", {}, can("operator") ? h("button", { class: "btn sm", onclick: () => withTotp("Uruchom sondę sieci", s.name, (code) =>
-          api("POST", "/network/sites/" + s.id + "/probe", { totp_code: code }).then((ok) => ok && info("Sonda", h("p", {}, "Komenda network_probe w kolejce — wyniki pojawią się po cyklu agenta (~60 s).")))) }, "Sonda") : null)));
+        h("td", {}, h("span", { class: "row-actions" },
+          can("admin") ? h("button", { class: "btn sm", onclick: async () => {
+            const opts = [["", "— bez sondy"]].concat(agentOptsFor(s.cidrs || []));
+            const a = await ask("Edytuj lokalizację " + s.name, [
+              { name: "name", label: "Nazwa", value: s.name },
+              { name: "cidrs", label: "CIDR (przecinki)", value: (s.cidrs || []).join(", ") },
+              { name: "probe_agent_id", label: "Agent-sonda", options: opts, value: s.probe_agent_id || "" },
+              totpField,
+            ], "Zapisz");
+            if (!a) return;
+            try {
+              await api("PATCH", "/network/sites/" + s.id, {
+                name: a.name,
+                cidrs: (a.cidrs || "").split(",").map((x) => x.trim()).filter(Boolean),
+                probe_agent_id: a.probe_agent_id || "",
+                totp_code: a.totp_code,
+              });
+              render();
+            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+          } }, "Edytuj") : null,
+          can("operator") ? h("button", { class: "btn sm" + (s.probe_agent_id ? "" : " primary"), onclick: async () => {
+            const opts = agentOptsFor(s.cidrs || []);
+            if (!opts.length) {
+              info("Brak agentów", h("p", {}, "Nie ma zarejestrowanego agenta do roli sondy. Zainstaluj agenta na hoście w tej sieci (np. brama / serwer), potem uruchom Sondę ponownie."));
+              return;
+            }
+            const preferred = s.probe_agent_id || (opts.find(([, l]) => l.includes("· w CIDR")) || opts[0])[0];
+            const fields = [
+              { text: s.probe_agent_id
+                ? `${s.name}: sonda sprawdzi gateway i pierwsze hosty z CIDR (~60 s).`
+                : `${s.name}: wybierz agenta z tej sieci — zostanie zapisany jako sonda lokalizacji.` },
+              { name: "probe_agent_id", label: "Agent-sonda", options: opts, value: preferred },
+              totpField,
+            ];
+            const a = await ask("Uruchom sondę sieci", fields, "Uruchom");
+            if (!a) return;
+            try {
+              const res = await api("POST", "/network/sites/" + s.id + "/probe", {
+                totp_code: a.totp_code,
+                probe_agent_id: a.probe_agent_id || "",
+                persist: true,
+              });
+              info("Sonda", h("p", {}, `Komenda network_probe w kolejce (${res.targets || "?"} celów) — wyniki po cyklu agenta (~60 s).`));
+              render();
+            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+          } }, "Sonda") : null))));
       const mapNodes = {};
+      const mapDevs = map.devices || [];
       const mapBox = h("div", { class: "net-map" },
-        (map.devices || []).map((d, i) => {
-          const saved = layout[d.id] || {};
-          const x = saved.x != null ? saved.x : (8 + (i % 8) * 12);
-          const y = saved.y != null ? saved.y : (12 + Math.floor(i / 8) * 18);
-          mapNodes[d.id] = { x, y };
-          return h("div", {
-            class: "net-node",
-            style: `left:${x}%;top:${y}%`,
-            draggable: can("admin"),
-            ondragend: can("admin") ? (ev) => {
-              const box = ev.currentTarget.parentElement.getBoundingClientRect();
-              const nx = Math.max(2, Math.min(98, ((ev.clientX - box.left) / box.width) * 100));
-              const ny = Math.max(4, Math.min(96, ((ev.clientY - box.top) / box.height) * 100));
-              mapNodes[d.id] = { x: Math.round(nx * 10) / 10, y: Math.round(ny * 10) / 10 };
-              ev.currentTarget.style.left = mapNodes[d.id].x + "%";
-              ev.currentTarget.style.top = mapNodes[d.id].y + "%";
-            } : null,
-          },
-            h("div", { class: "net-dot " + (d.status === "up" ? "ok" : d.status === "down" ? "hot" : "") }),
-            h("div", { class: "mono net-label" }, d.hostname || d.ip));
-        }));
+        mapDevs.length
+          ? mapDevs.map((d, i) => {
+            const saved = layout[d.id] || {};
+            const x = saved.x != null ? saved.x : (8 + (i % 8) * 12);
+            const y = saved.y != null ? saved.y : (12 + Math.floor(i / 8) * 18);
+            mapNodes[d.id] = { x, y };
+            return h("div", {
+              class: "net-node" + (d.has_agent ? " has-agent" : ""),
+              title: (d.hostname || d.ip) + (d.has_agent ? " (agent)" : " (bez agenta)"),
+              style: `left:${x}%;top:${y}%`,
+              draggable: can("admin"),
+              ondragend: can("admin") ? (ev) => {
+                const box = ev.currentTarget.parentElement.getBoundingClientRect();
+                const nx = Math.max(2, Math.min(98, ((ev.clientX - box.left) / box.width) * 100));
+                const ny = Math.max(4, Math.min(96, ((ev.clientY - box.top) / box.height) * 100));
+                mapNodes[d.id] = { x: Math.round(nx * 10) / 10, y: Math.round(ny * 10) / 10 };
+                ev.currentTarget.style.left = mapNodes[d.id].x + "%";
+                ev.currentTarget.style.top = mapNodes[d.id].y + "%";
+              } : null,
+            },
+              h("div", { class: "net-dot " + (d.status === "up" ? "ok" : d.status === "down" ? "hot" : "") + (d.has_agent ? " agent" : "") }),
+              h("div", { class: "mono net-label" }, d.hostname || d.ip));
+          })
+          : h("div", { class: "net-map-empty" },
+              h("p", {}, "Mapa jest pusta — brak urządzeń w tej lokalizacji."),
+              h("p", { class: "muted" }, "Dodaj lokalizację z CIDR (automatycznie pojawia się gateway .1), uruchom ", h("b", {}, "Sondę"), " z przypisanym agentem albo ", h("b", {}, "Dodaj urządzenie"), " ręcznie.")));
       const saveMap = can("admin") && selected ? h("button", { class: "btn sm", onclick: () => withTotp("Zapisz układ mapy", selected, (code) =>
         api("PUT", "/network/sites/" + selected + "/map", { nodes: mapNodes, totp_code: code }).then((ok) => ok && info("Mapa", h("p", {}, "Układ zapisany.")))) }, "Zapisz układ mapy") : null;
+      const discAgents = discovery.agents_with_agent || [];
+      const discMissing = (discovery.hosts_without_agent || []).filter((d) => !selected || d.site_id === selected);
+      const host = location.hostname.includes(":") ? "[" + location.hostname + "]" : location.hostname;
+      const srv = `https://${host}:8443`;
       shell(h("div", {},
         h("div", { class: "page-head" }, h("h1", {}, "Sieć"), h("div", { class: "row-actions" }, addDev, create)),
-        h("section", { class: "card" }, h("h2", {}, "Lokalizacje"), table(["Nazwa", "Oddział", "CIDR", "Urządzenia", "Alerty", "Status", ""], siteRows, "Brak lokalizacji — dodaj pierwszą.")),
-        h("section", { class: "card mt" }, h("h2", {}, "Mapa", saveMap), mapBox, h("p", { class: "note" }, "Przeciągnij węzły (admin) i zapisz układ. Status pochodzi z ostatniej sondy.")),
+        h("section", { class: "card" }, h("h2", {}, "Lokalizacje"), table(["Nazwa", "Oddział", "CIDR", "Urządzenia", "Alerty", "Sonda", "Status", ""], siteRows, "Brak lokalizacji — dodaj pierwszą.")),
+        h("section", { class: "card mt" }, h("h2", {}, "Mapa", saveMap), mapBox, h("p", { class: "note" }, "Przeciągnij węzły (admin) i zapisz układ. Zielona obwódka = host z agentem. Status z ostatniej sondy.")),
+        h("section", { class: "card mt" }, h("h2", {}, "Discovery — agenci vs hosty bez agenta"),
+          h("p", { class: "muted" }, "Porównanie agentów zapisanych w panelu z hostami odkrytymi w lokalizacjach (sonda / ręczne IP). Na hostach bez agenta zainstaluj MSI z zakładki Agenci."),
+          h("div", { class: "cols" },
+            h("div", {},
+              h("h3", {}, `Agenci zainstalowani (${discAgents.length})`),
+              table(["Host", "IP", "Status", "Wersja"], discAgents.map((a) => h("tr", {},
+                h("td", {}, a.hostname || "—"), h("td", { class: "mono" }, a.last_ip || "—"),
+                h("td", {}, a.online ? h("span", { class: "badge ok" }, "online") : h("span", { class: "badge" }, a.status || "offline")),
+                h("td", { class: "mono" }, a.agent_version || "—"))), "Brak agentów.")),
+            h("div", {},
+              h("h3", {}, `Hosty bez agenta (${discMissing.length})`),
+              table(["IP", "Host", "Lokalizacja", "Status", ""], discMissing.map((d) => h("tr", {},
+                h("td", { class: "mono" }, d.ip), h("td", {}, d.hostname || "—"), h("td", {}, d.site || "—"),
+                h("td", {}, h("span", { class: "badge warn" }, d.status || "unknown")),
+                h("td", {}, can("admin") ? h("a", { class: "btn sm", href: "#/agenci", title: "Pobierz MSI i zainstaluj na tym IP" }, "Instaluj") : null))),
+                "Brak hostów bez agenta (uruchom Sondę albo dodaj urządzenia)."))),
+          h("div", { class: "secret mono" },
+`# Przyklad instalacji na hoscie bez agenta (Administrator):
+msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr-XXXX`)),
         h("section", { class: "card mt" }, h("h2", {}, "Urządzenia"),
-          table(["IP", "Host", "Typ", "Status", "Ostatnio"], (devices.devices || []).filter((d) => !selected || d.site_id === selected).map((d) => h("tr", {},
+          table(["IP", "Host", "Typ", "Agent", "Status", "Ostatnio"], (devices.devices || []).filter((d) => !selected || d.site_id === selected).map((d) => h("tr", {},
             h("td", { class: "mono" }, d.ip), h("td", {}, d.hostname || "—"), h("td", {}, d.device_type),
+            h("td", {}, d.has_agent ? h("span", { class: "badge ok" }, "tak") : h("span", { class: "badge warn" }, "nie")),
             h("td", {}, h("span", { class: "badge " + (d.status === "up" ? "ok" : d.status === "down" ? "hot" : "warn") }, d.status)), h("td", {}, fmtDate(d.last_seen_at)))), "Brak urządzeń.")),
         h("section", { class: "card mt" }, h("h2", {}, "Alerty sieci"),
           table(["Czas", "Ważność", "Tytuł", "Status", ""], (alerts.alerts || []).map((a) => h("tr", {},
@@ -676,9 +804,21 @@ Get-Service ArNetAgent
   function viewEvents() {
     return loadInto(async () => {
       const qs = new URLSearchParams({ hours: evState.hours, event_id: evState.event_id || "0", host: evState.host });
-      const [ev, al] = await Promise.all([api("GET", "/security-events?" + qs), api("GET", "/alerts?status=" + (evState.alerts || ""))]);
+      const [ev, al, agentsRes] = await Promise.all([
+        api("GET", "/security-events?" + qs),
+        api("GET", "/alerts?status=" + (evState.alerts || "")),
+        api("GET", "/agents").catch(() => ({ agents: [] })),
+      ]);
       const eid = sel([["", "Wszystkie zdarzenia"]].concat(Object.entries(EVENT_NAMES).map(([k, v]) => [k, k + " — " + v])), evState.event_id);
-      const host = inp({ type: "search", placeholder: "Host…", value: evState.host });
+      const fromAgents = (agentsRes.agents || []).map((a) => a.hostname).filter(Boolean);
+      const fromEvents = (ev.items || []).map((e) => e.host).filter(Boolean);
+      const fromAlerts = (al.items || []).map((a) => a.host).filter(Boolean);
+      const hostNames = [...new Set(fromAgents.concat(fromEvents, fromAlerts))].sort((a, b) => a.localeCompare(b, "pl"));
+      const hostOpts = [["", "Wszystkie hosty"]].concat(hostNames.map((n) => [n, n]));
+      // Keep current filter even if not in the known list (typed / offline hosts).
+      if (evState.host && !hostNames.includes(evState.host)) hostOpts.push([evState.host, evState.host + " (filtr)"]);
+      const host = sel(hostOpts, evState.host);
+      host.setAttribute("aria-label", "Host");
       const hours = sel([["24", "24 h"], ["168", "7 dni"], ["720", "30 dni"]], evState.hours);
       const filt = h("form", { class: "filters", onsubmit: (e) => { e.preventDefault(); Object.assign(evState, { event_id: eid.value, host: host.value.trim(), hours: hours.value }); render(); } },
         eid, host, hours, h("button", { class: "btn", type: "submit" }, "Filtruj"));
@@ -850,9 +990,28 @@ Get-Service ArNetAgent
   }
   async function updOTA() {
     const [r, ro] = await Promise.all([api("GET", "/agent-updates"), api("GET", "/agent-rollouts")]);
-    const matrix = table(["Klient", "Host", "Wersja", "Wymagana min.", "Status"], r.matrix.map((a) => h("tr", {}, h("td", {}, a.client), h("td", { class: "mono" }, a.hostname),
+    const outdated = (r.matrix || []).filter((a) => a.outdated && a.status !== "revoked");
+    const target = r.package_latest || r.latest || "—";
+    const updateOne = (a) => withTotp("Aktualizuj agenta",
+      `${a.hostname}: ${a.agent_version || "?"} → ${target}. Wymagany agent ≥ 0.4.3 i ZIP.sig.`,
+      async (code) => {
+        const res = await api("POST", "/agents/" + encodeURIComponent(a.id) + "/update", { totp_code: code });
+        info("Aktualizacja zlecona", h("p", {}, `${res.hostname}: ${res.from_version || "?"} → ${res.target_version}`), h("p", { class: "muted" }, res.note || ""));
+      }).then((ok) => ok && setTimeout(render, 500));
+    const updateAll = can("admin") && outdated.length ? h("button", { class: "btn primary", onclick: () => withTotp("Aktualizuj wymagających",
+      `Zleć self_update dla ${outdated.length} agent(ów) → ${target}. Hosty < 0.4.3 zostaną pominięte.`,
+      async (code) => {
+        const res = await api("POST", "/agents/update-outdated", { totp_code: code });
+        const qn = (res.queued || []).length, sk = (res.skipped || []).length;
+        info("Aktualizacja agentów",
+          h("p", {}, `Cel: ${res.target_version || "—"} · zlecono: ${qn} · pominięto: ${sk}`),
+          qn ? h("ul", {}, res.queued.map((x) => h("li", { class: "mono" }, `${x.hostname}: ${x.from_version} → ${x.target_version}`))) : null,
+          sk ? h("p", { class: "muted" }, "Pominięte: " + res.skipped.map((x) => `${x.hostname} (${x.reason})`).join("; ")) : null);
+      }).then((ok) => ok && setTimeout(render, 800)) }, `Aktualizuj wymagających (${outdated.length})`) : null;
+    const matrix = table(["Klient", "Host", "Wersja", "Wymagana min.", "Status", ""], r.matrix.map((a) => h("tr", {}, h("td", {}, a.client), h("td", { class: "mono" }, a.hostname),
       h("td", { class: "mono" }, a.agent_version || "—"), h("td", { class: "mono" }, a.min_version),
-      h("td", {}, a.status === "revoked" ? h("span", { class: "badge" }, "odwołany") : a.outdated ? h("span", { class: "badge warn" }, "dostępna aktualizacja → " + r.latest) : h("span", { class: "badge ok" }, "aktualny")))), "Brak agentów.");
+      h("td", {}, a.status === "revoked" ? h("span", { class: "badge" }, "odwołany") : a.outdated ? h("span", { class: "badge warn" }, "dostępna aktualizacja → " + target) : h("span", { class: "badge ok" }, "aktualny")),
+      h("td", {}, can("admin") && a.outdated && a.status !== "revoked" ? h("button", { class: "btn sm primary", onclick: () => updateOne(a) }, "Aktualizuj") : null))), "Brak agentów.");
     const rel = table(["Wersja", "Kanał", "Status", "SHA-256", "Rozmiar", "Wydano", "Agentów"], r.releases.map((x) => h("tr", {}, h("td", { class: "mono" }, x.version), h("td", {}, h("span", { class: "badge " + (x.channel === "canary" ? "warn" : "info") }, x.channel)),
       h("td", {}, x.status), h("td", { class: "mono muted", title: x.sha256 }, x.sha256 ? x.sha256.slice(0, 16) + "…" : "—"), h("td", {}, x.size ? (x.size / 1e6).toFixed(1) + " MB" : "—"), h("td", {}, fmtDate(x.released_at)), h("td", {}, String(x.agents)))),
       "Brak release'ów agenta. Wymagany ZIP + ZIP.sig (ECDSA wydawcy).");
@@ -863,7 +1022,7 @@ Get-Service ArNetAgent
           (code) => api("PUT", "/settings/agent-policy/" + p.tenant_id, { min_agent_version: v.value.trim(), channel: ch.value, totp_code: code }), "Zapisz").then((ok) => ok && render()) }, "Zapisz") : null));
     }), "Brak klientów.");
     const published = (r.releases || []).filter((x) => x.status === "published");
-    const rollCreate = can("admin") && published[0] ? h("button", { class: "btn primary", onclick: () => withTotp("Rollout canary", published[0].version,
+    const rollCreate = can("admin") && published[0] ? h("button", { class: "btn", onclick: () => withTotp("Rollout canary", published[0].version,
       (code) => api("POST", "/agent-rollouts", { release_id: published[0].id, stage: "canary", start: true, totp_code: code }), "Start canary").then((ok) => ok && render()) }, "Start canary " + published[0].version) : null;
     const rolls = table(["Wersja", "Etap", "%", "Status", "Fail", "Poprzednia", ""], (ro.rollouts || []).map((x) => h("tr", {},
       h("td", { class: "mono" }, x.version), h("td", {}, x.stage), h("td", {}, String(x.target_percent)), h("td", {}, x.status),
@@ -876,8 +1035,10 @@ Get-Service ArNetAgent
         x.status === "running" || x.status === "paused" ? h("button", { class: "btn sm danger", onclick: () => withTotp("Rollback OTA", x.version,
           (code) => api("POST", "/agent-rollouts/" + x.id + "/rollback", { totp_code: code }), "Rollback").then((ok) => ok && render()) }, "Rollback") : null) : null))),
       "Brak rolloutów.");
-    return h("div", { class: "stack" }, h("section", { class: "card" }, h("h2", {}, "Macierz host × wersja", h("span", { class: "badge info" }, "najnowsza: " + (r.latest || "—"))), matrix),
-      h("section", { class: "card" }, h("h2", {}, "Rollout OTA", rollCreate), rolls),
+    return h("div", { class: "stack" },
+      h("section", { class: "card" }, h("h2", {}, "Macierz host × wersja", h("span", { class: "badge info" }, "paczka: " + target), updateAll), matrix,
+        h("p", { class: "note" }, "Przycisk „Aktualizuj” zleca podpisaną komendę self_update — agent pobiera ZIP po mTLS w następnym cyklu (~60 s gdy online).")),
+      h("section", { class: "card" }, h("h2", {}, "Rollout OTA (canary → staged → full)", rollCreate), rolls),
       h("div", { class: "cols" }, h("section", { class: "card" }, h("h2", {}, "Release'y agenta"), rel), h("section", { class: "card" }, h("h2", {}, "Polityka per klient"), pol)),
       h("p", { class: "note" }, r.note));
   }

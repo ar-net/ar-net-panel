@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -16,6 +18,21 @@ import (
 
 func (s *Server) handleNetworkSites(w http.ResponseWriter, r *http.Request) {
 	tid, bid := tenantScope(current(r).User)
+	// Backfill seed devices for empty sites (e.g. created before auto-seed).
+	seedRows, err := s.Store.DB.Query(r.Context(), `
+		SELECT s.id::text, s.cidrs FROM network_sites s
+		WHERE ($1 = '' OR s.tenant_id = $1::uuid) AND ($2 = '' OR s.branch_id = $2::uuid)
+		  AND NOT EXISTS (SELECT 1 FROM network_devices d WHERE d.site_id=s.id)`, tid, bid)
+	if err == nil {
+		for seedRows.Next() {
+			var id string
+			var cidrs []string
+			if seedRows.Scan(&id, &cidrs) == nil {
+				_ = s.seedSiteDevices(r.Context(), id, cidrs)
+			}
+		}
+		seedRows.Close()
+	}
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT s.id::text, s.name, s.cidrs, s.probe_agent_id::text, s.enabled, s.created_at,
 			COALESCE(s.tenant_id::text,''), COALESCE(s.branch_id::text,''), COALESCE(b.name,''),
@@ -98,14 +115,93 @@ func (s *Server) handleNetworkSiteCreate(w http.ResponseWriter, r *http.Request)
 		}
 		err := tx.QueryRow(r.Context(), `INSERT INTO network_sites (tenant_id, branch_id, name, cidrs, probe_agent_id)
 			VALUES ($1::uuid,$2::uuid,$3,$4,$5::uuid) RETURNING id::text`, tenant, branch, req.Name, req.CIDRs, probe).Scan(&id)
+		if err != nil {
+			return audit.Entry{}, err
+		}
+		if err := seedSiteDevicesTx(r.Context(), tx, id, req.CIDRs); err != nil {
+			return audit.Entry{}, err
+		}
 		return audit.Entry{Action: "network.site_create", ObjectType: "network_site", ObjectID: id,
-			Details: map[string]any{"name": req.Name, "tenant_id": tenant, "branch_id": req.BranchID}}, err
+			Details: map[string]any{"name": req.Name, "tenant_id": tenant, "branch_id": req.BranchID}}, nil
 	})
 	if err != nil {
 		s.txErr(w, r, err)
 		return
 	}
 	writeJSON(w, 201, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) handleNetworkSiteUpdate(w http.ResponseWriter, r *http.Request) {
+	siteID := chi.URLParam(r, "id")
+	var req struct {
+		Name         *string  `json:"name"`
+		CIDRs        []string `json:"cidrs"`
+		ProbeAgentID *string  `json:"probe_agent_id"`
+		Enabled      *bool    `json:"enabled"`
+		TOTPCode     string   `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !reUUID.MatchString(siteID) {
+		writeErr(w, 404, "not_found", "Nie znaleziono lokalizacji.")
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var name string
+		var cidrs []string
+		var probe *string
+		var enabled bool
+		if err := tx.QueryRow(r.Context(), `SELECT name, cidrs, probe_agent_id::text, enabled FROM network_sites WHERE id=$1::uuid`, siteID).
+			Scan(&name, &cidrs, &probe, &enabled); err != nil {
+			if err == pgx.ErrNoRows {
+				return audit.Entry{}, userErr{404, "not_found", "Nie znaleziono lokalizacji."}
+			}
+			return audit.Entry{}, err
+		}
+		if req.Name != nil {
+			name = cleanText(*req.Name, 120)
+			if name == "" {
+				return audit.Entry{}, userErr{400, "bad_name", "Nazwa lokalizacji jest wymagana."}
+			}
+		}
+		if req.CIDRs != nil {
+			cidrs = req.CIDRs
+		}
+		var probeArg any
+		if req.ProbeAgentID != nil {
+			p := strings.TrimSpace(*req.ProbeAgentID)
+			if p == "" {
+				probeArg = nil
+			} else if reUUID.MatchString(p) {
+				probeArg = p
+			} else {
+				return audit.Entry{}, userErr{400, "bad_probe", "Nieprawidłowy agent-sonda."}
+			}
+		} else if probe != nil && *probe != "" {
+			probeArg = *probe
+		}
+		if req.Enabled != nil {
+			enabled = *req.Enabled
+		}
+		if _, err := tx.Exec(r.Context(), `UPDATE network_sites SET name=$2, cidrs=$3, probe_agent_id=$4::uuid, enabled=$5 WHERE id=$1::uuid`,
+			siteID, name, cidrs, probeArg, enabled); err != nil {
+			return audit.Entry{}, err
+		}
+		if err := seedSiteDevicesTx(r.Context(), tx, siteID, cidrs); err != nil {
+			return audit.Entry{}, err
+		}
+		return audit.Entry{Action: "network.site_update", ObjectType: "network_site", ObjectID: siteID,
+			Details: map[string]any{"name": name, "cidrs": cidrs}}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleNetworkDevices(w http.ResponseWriter, r *http.Request) {
@@ -144,7 +240,133 @@ func (s *Server) handleNetworkDevices(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []map[string]any{}
 	}
+	s.annotateDevicesWithAgents(r, list)
 	writeJSON(w, 200, map[string]any{"devices": list})
+}
+
+// handleNetworkDiscovery returns enrolled agents vs discovered hosts without an agent (Axence-style gap list).
+func (s *Server) handleNetworkDiscovery(w http.ResponseWriter, r *http.Request) {
+	siteID := strings.TrimSpace(r.URL.Query().Get("site_id"))
+	tid, bid := tenantScope(current(r).User)
+	agents, err := s.Store.ListAgents(r.Context(), tid, bid)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	q := `
+		SELECT d.id::text, d.site_id::text, host(d.ip), d.hostname, d.status, s.name, s.cidrs
+		FROM network_devices d JOIN network_sites s ON s.id=d.site_id
+		WHERE ($1 = '' OR s.tenant_id = $1::uuid) AND ($2 = '' OR s.branch_id = $2::uuid)`
+	args := []any{tid, bid}
+	if reUUID.MatchString(siteID) {
+		args = append(args, siteID)
+		q += fmt.Sprintf(` AND d.site_id=$%d::uuid`, len(args))
+	}
+	q += ` ORDER BY d.ip LIMIT 1000`
+	rows, err := s.Store.DB.Query(r.Context(), q, args...)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+
+	type agentHit struct {
+		ID, Hostname, LastIP, Status string
+		Online                       bool
+	}
+	byIP := map[string]agentHit{}
+	byHost := map[string]agentHit{}
+	var withAgent []map[string]any
+	for _, a := range agents {
+		if a.Status == "revoked" {
+			continue
+		}
+		hit := agentHit{ID: a.ID, Hostname: a.Hostname, LastIP: a.LastIP, Status: a.Status, Online: a.Online}
+		if a.LastIP != "" {
+			byIP[a.LastIP] = hit
+		}
+		if a.Hostname != "" {
+			byHost[strings.ToLower(a.Hostname)] = hit
+		}
+		withAgent = append(withAgent, map[string]any{
+			"agent_id": a.ID, "hostname": a.Hostname, "last_ip": a.LastIP,
+			"status": a.Status, "online": a.Online, "agent_version": a.AgentVersion, "client": a.Client,
+		})
+	}
+	var without []map[string]any
+	var matched int
+	for rows.Next() {
+		var id, site, ip, host, st, siteName string
+		var cidrs []string
+		if err := rows.Scan(&id, &site, &ip, &host, &st, &siteName, &cidrs); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		_, ok := byIP[ip]
+		if !ok && host != "" {
+			_, ok = byHost[strings.ToLower(host)]
+		}
+		if ok {
+			matched++
+			continue
+		}
+		without = append(without, map[string]any{
+			"device_id": id, "site_id": site, "site": siteName, "ip": ip, "hostname": host,
+			"status": st, "cidrs": cidrs,
+		})
+	}
+	if withAgent == nil {
+		withAgent = []map[string]any{}
+	}
+	if without == nil {
+		without = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{
+		"agents_with_agent":   withAgent,
+		"hosts_without_agent": without,
+		"matched_devices":     matched,
+		"note":                "Hosts without agent come from network_devices (manual add or probe). Install MSI/ZIP on those IPs.",
+	})
+}
+
+func (s *Server) annotateDevicesWithAgents(r *http.Request, devices []map[string]any) {
+	tid, bid := tenantScope(current(r).User)
+	agents, err := s.Store.ListAgents(r.Context(), tid, bid)
+	if err != nil {
+		return
+	}
+	byIP := map[string]store.AgentRow{}
+	byHost := map[string]store.AgentRow{}
+	for _, a := range agents {
+		if a.Status == "revoked" {
+			continue
+		}
+		if a.LastIP != "" {
+			byIP[a.LastIP] = a
+		}
+		if a.Hostname != "" {
+			byHost[strings.ToLower(a.Hostname)] = a
+		}
+	}
+	for _, d := range devices {
+		ip, _ := d["ip"].(string)
+		host, _ := d["hostname"].(string)
+		if a, ok := byIP[ip]; ok {
+			d["has_agent"] = true
+			d["agent_id"] = a.ID
+			d["agent_online"] = a.Online
+			continue
+		}
+		if host != "" {
+			if a, ok := byHost[strings.ToLower(host)]; ok {
+				d["has_agent"] = true
+				d["agent_id"] = a.ID
+				d["agent_online"] = a.Online
+				continue
+			}
+		}
+		d["has_agent"] = false
+	}
 }
 
 func (s *Server) handleNetworkMap(w http.ResponseWriter, r *http.Request) {
@@ -170,6 +392,11 @@ func (s *Server) handleNetworkMap(w http.ResponseWriter, r *http.Request) {
 		s.internalErr(w, r, err)
 		return
 	}
+	// Backfill gateway/seed hosts for sites created before auto-seed existed.
+	var cidrs []string
+	_ = s.Store.DB.QueryRow(r.Context(), `SELECT cidrs FROM network_sites WHERE id=$1::uuid`, siteID).Scan(&cidrs)
+	_ = s.seedSiteDevices(r.Context(), siteID, cidrs)
+
 	devs, err := s.Store.DB.Query(r.Context(), `
 		SELECT id::text, host(ip), hostname, status FROM network_devices WHERE site_id=$1::uuid`, siteID)
 	if err != nil {
@@ -186,13 +413,19 @@ func (s *Server) handleNetworkMap(w http.ResponseWriter, r *http.Request) {
 		}
 		devices = append(devices, map[string]any{"id": id, "ip": ip, "hostname": host, "status": st})
 	}
+	if devices == nil {
+		devices = []map[string]any{}
+	}
+	s.annotateDevicesWithAgents(r, devices)
 	writeJSON(w, 200, map[string]any{"site_id": siteID, "layout": nodes, "devices": devices})
 }
 
 func (s *Server) handleNetworkProbeRun(w http.ResponseWriter, r *http.Request) {
 	siteID := chi.URLParam(r, "id")
 	var req struct {
-		TOTPCode string `json:"totp_code"`
+		TOTPCode     string `json:"totp_code"`
+		ProbeAgentID string `json:"probe_agent_id"` // assign/override when site has none (or replace)
+		Persist      *bool  `json:"persist"`        // default true — save probe on site
 	}
 	if !decode(w, r, &req) {
 		return
@@ -204,17 +437,51 @@ func (s *Server) handleNetworkProbeRun(w http.ResponseWriter, r *http.Request) {
 	if !s.reauth(w, r, req.TOTPCode) {
 		return
 	}
-	var probeID string
+	var probeID *string
 	var cidrs []string
 	err := s.Store.DB.QueryRow(r.Context(), `SELECT probe_agent_id::text, cidrs FROM network_sites WHERE id=$1::uuid`, siteID).Scan(&probeID, &cidrs)
-	if err == pgx.ErrNoRows || probeID == "" {
-		writeErr(w, 409, "no_probe", "Lokalizacja nie ma przypisanego agenta-sondy.")
+	if err == pgx.ErrNoRows {
+		writeErr(w, 404, "not_found", "Nie znaleziono lokalizacji.")
 		return
 	}
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
 	}
+	chosen := strings.TrimSpace(req.ProbeAgentID)
+	if chosen == "" && probeID != nil {
+		chosen = strings.TrimSpace(*probeID)
+	}
+	if !reUUID.MatchString(chosen) {
+		writeErr(w, 409, "no_probe", "Wybierz agenta-sondę (host z tej sieci z zainstalowanym agentem) i uruchom ponownie.")
+		return
+	}
+	// Verify agent exists and is not revoked.
+	var st string
+	err = s.Store.DB.QueryRow(r.Context(), `SELECT status::text FROM agents WHERE id=$1::uuid`, chosen).Scan(&st)
+	if err == pgx.ErrNoRows {
+		writeErr(w, 400, "bad_probe", "Wybrany agent-sonda nie istnieje.")
+		return
+	}
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	if st == "revoked" {
+		writeErr(w, 409, "revoked", "Wybrany agent-sonda jest odwołany.")
+		return
+	}
+	persist := true
+	if req.Persist != nil {
+		persist = *req.Persist
+	}
+	if persist && (probeID == nil || *probeID != chosen) {
+		if _, err := s.Store.DB.Exec(r.Context(), `UPDATE network_sites SET probe_agent_id=$2::uuid WHERE id=$1::uuid`, siteID, chosen); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+	}
+	probeIDVal := chosen
 	// Build targets from known devices + ICMP defaults for site (devices already discovered).
 	drows, err := s.Store.DB.Query(r.Context(), `SELECT host(ip) FROM network_devices WHERE site_id=$1::uuid LIMIT 200`, siteID)
 	if err != nil {
@@ -233,16 +500,26 @@ func (s *Server) handleNetworkProbeRun(w http.ResponseWriter, r *http.Request) {
 		targets = append(targets, map[string]any{"host": ip, "kind": "tcp_port", "port": 445})
 	}
 	if len(targets) == 0 {
-		// Seed .1 gateway guess from the first IPv4 CIDR so the first probe discovers something.
+		_ = s.seedSiteDevices(r.Context(), siteID, cidrs)
+		// Limited signed target list from CIDR (gateway + first usable hosts). Not a free-form sweep.
+		seen := map[string]bool{}
 		for _, c := range cidrs {
-			host := gatewayGuess(c)
-			if host == "" {
-				continue
+			for _, host := range cidrSeedHosts(c, 32) {
+				if seen[host] {
+					continue
+				}
+				seen[host] = true
+				targets = append(targets, map[string]any{"host": host, "kind": "icmp"})
+				if host == gatewayGuess(c) {
+					targets = append(targets, map[string]any{"host": host, "kind": "tcp_port", "port": 443})
+					targets = append(targets, map[string]any{"host": host, "kind": "snmp", "community": "public"})
+				} else {
+					targets = append(targets, map[string]any{"host": host, "kind": "tcp_port", "port": 445})
+				}
 			}
-			targets = append(targets, map[string]any{"host": host, "kind": "icmp"})
-			targets = append(targets, map[string]any{"host": host, "kind": "tcp_port", "port": 443})
-			targets = append(targets, map[string]any{"host": host, "kind": "snmp", "community": "public"})
-			break
+			if len(seen) > 0 {
+				break
+			}
 		}
 	}
 	if len(targets) == 0 {
@@ -253,15 +530,16 @@ func (s *Server) handleNetworkProbeRun(w http.ResponseWriter, r *http.Request) {
 	var cmdID string
 	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		var err error
-		cmdID, err = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, probeID, "network_probe",
+		cmdID, err = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, probeIDVal, "network_probe",
 			map[string]any{"site_id": siteID, "cidrs": cidrs, "targets": targets}, 30*time.Minute, &uid, &uid)
-		return audit.Entry{Action: "network.probe_run", ObjectType: "network_site", ObjectID: siteID, Details: map[string]any{"command_id": cmdID, "targets": len(targets)}}, err
+		return audit.Entry{Action: "network.probe_run", ObjectType: "network_site", ObjectID: siteID,
+			Details: map[string]any{"command_id": cmdID, "targets": len(targets), "probe_agent_id": probeIDVal}}, err
 	})
 	if err != nil {
 		s.txErr(w, r, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "command_id": cmdID, "targets": len(targets)})
+	writeJSON(w, 200, map[string]any{"ok": true, "command_id": cmdID, "targets": len(targets), "probe_agent_id": probeIDVal})
 }
 
 func (s *Server) handleNetworkDeviceCreate(w http.ResponseWriter, r *http.Request) {
@@ -375,6 +653,53 @@ func (s *Server) handleNetworkAlerts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"alerts": list})
 }
 
+// seedSiteDevices inserts gateway (+ a few early hosts) when the site has no devices yet.
+func (s *Server) seedSiteDevices(ctx context.Context, siteID string, cidrs []string) error {
+	var n int
+	if err := s.Store.DB.QueryRow(ctx, `SELECT count(*) FROM network_devices WHERE site_id=$1::uuid`, siteID).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	hosts := cidrSeedHosts(firstCIDR(cidrs), 8)
+	gw := gatewayGuess(firstCIDR(cidrs))
+	for _, host := range hosts {
+		hn, dtype := "", "host"
+		if host == gw {
+			hn, dtype = "gateway", "router"
+		}
+		if _, err := s.Store.DB.Exec(ctx, `
+			INSERT INTO network_devices (site_id, ip, hostname, device_type, status)
+			VALUES ($1::uuid,$2::inet,$3,$4,'unknown')
+			ON CONFLICT (site_id, ip) DO NOTHING`, siteID, host, hn, dtype); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func seedSiteDevicesTx(ctx context.Context, tx pgx.Tx, siteID string, cidrs []string) error {
+	hosts := cidrSeedHosts(firstCIDR(cidrs), 8)
+	if len(hosts) == 0 {
+		return nil
+	}
+	gw := gatewayGuess(firstCIDR(cidrs))
+	for _, host := range hosts {
+		hn, dtype := "", "host"
+		if host == gw {
+			hn, dtype = "gateway", "router"
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO network_devices (site_id, ip, hostname, device_type, status)
+			VALUES ($1::uuid,$2::inet,$3,$4,'unknown')
+			ON CONFLICT (site_id, ip) DO NOTHING`, siteID, host, hn, dtype); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func cleanText(s string, max int) string {
 	s = trimSpace(s)
 	if len(s) > max {
@@ -393,25 +718,92 @@ func trimSpace(s string) string {
 	return s
 }
 
+func firstCIDR(cidrs []string) string {
+	for _, c := range cidrs {
+		if trimSpace(c) != "" {
+			return trimSpace(c)
+		}
+	}
+	return ""
+}
+
 // gatewayGuess returns network+1 for a simple dotted IPv4 CIDR (e.g. 192.168.10.0/24 → 192.168.10.1).
 func gatewayGuess(cidr string) string {
+	hosts := cidrSeedHosts(cidr, 1)
+	if len(hosts) == 0 {
+		return ""
+	}
+	return hosts[0]
+}
+
+// cidrSeedHosts returns up to maxHosts usable IPv4 addresses from a CIDR (network+1 …), capped for signed probes.
+func cidrSeedHosts(cidr string, maxHosts int) []string {
 	cidr = trimSpace(cidr)
-	slash := -1
-	for i := 0; i < len(cidr); i++ {
-		if cidr[i] == '/' {
-			slash = i
+	if cidr == "" || maxHosts <= 0 {
+		return nil
+	}
+	_, ipnet, err := net.ParseCIDR(cidr)
+	if err != nil {
+		// Fallback for bare "a.b.c.0/24" already handled by ParseCIDR; try gateway-only guess.
+		slash := strings.IndexByte(cidr, '/')
+		if slash <= 0 {
+			return nil
+		}
+		ip := net.ParseIP(cidr[:slash])
+		if ip == nil || ip.To4() == nil {
+			return nil
+		}
+		v4 := ip.To4()
+		v4[3] = 1
+		return []string{v4.String()}
+	}
+	ones, bits := ipnet.Mask.Size()
+	if bits != 32 || ones < 16 {
+		// Refuse huge ranges; only seed gateway for wide nets.
+		ip := ipnet.IP.To4()
+		if ip == nil {
+			return nil
+		}
+		gw := make(net.IP, len(ip))
+		copy(gw, ip)
+		gw[3] = 1
+		if ipnet.Contains(gw) {
+			return []string{gw.String()}
+		}
+		return nil
+	}
+	start := ipnet.IP.Mask(ipnet.Mask).To4()
+	if start == nil {
+		return nil
+	}
+	ip := make(net.IP, len(start))
+	copy(ip, start)
+	var out []string
+	for ; ipnet.Contains(ip); incIP(ip) {
+		v4 := ip.To4()
+		if v4 == nil {
+			break
+		}
+		// Skip network and broadcast for typical /24+.
+		if ones >= 24 {
+			last := v4[3]
+			if last == 0 || last == 255 {
+				continue
+			}
+		}
+		out = append(out, v4.String())
+		if len(out) >= maxHosts {
 			break
 		}
 	}
-	if slash <= 0 {
-		return ""
+	return out
+}
+
+func incIP(ip net.IP) {
+	for j := len(ip) - 1; j >= 0; j-- {
+		ip[j]++
+		if ip[j] > 0 {
+			break
+		}
 	}
-	ip := cidr[:slash]
-	parts := [4]int{}
-	n, err := fmt.Sscanf(ip, "%d.%d.%d.%d", &parts[0], &parts[1], &parts[2], &parts[3])
-	if err != nil || n != 4 {
-		return ""
-	}
-	parts[3] = 1
-	return fmt.Sprintf("%d.%d.%d.%d", parts[0], parts[1], parts[2], parts[3])
 }

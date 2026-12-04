@@ -129,6 +129,7 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		s.internalErr(w, r, err)
 		return
 	}
+	pkgLatest := s.annotateOutdatedFromPackage(agents)
 	var tenants []store.Tenant
 	if tid != "" {
 		all, err := s.Store.ListTenants(r.Context())
@@ -150,6 +151,7 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	resp := map[string]any{"agents": nz(agents), "tenants": nz(tenants), "demo": s.Cfg.DemoData,
+		"latest_package": pkgLatest,
 		"enrollment_enabled": s.CA != nil && !isClientUser(c.User), "agent_server_pin": s.Cfg.AgentServerPin, "public_url": s.Cfg.PublicURL}
 	if auth.HasRole(c.User.Role, auth.RoleAdmin) {
 		tokens, err := s.Store.ListEnrollmentTokens(r.Context())
@@ -277,6 +279,106 @@ func (s *Server) handleAgentRevoke(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
+type selfUpdateQueued struct {
+	CommandID      string `json:"command_id"`
+	Hostname       string `json:"hostname"`
+	FromVersion    string `json:"from_version"`
+	TargetVersion  string `json:"target_version"`
+	Package        string `json:"package"`
+	Online         bool   `json:"online"`
+}
+
+// loadLatestSignedPackage returns the newest ZIP under AgentDistDir with a valid .sig.
+func (s *Server) loadLatestSignedPackage() (*agentpkg.Info, string, error) {
+	pkg, err := agentpkg.Latest(s.agentDistDir())
+	if err != nil {
+		return nil, "", err
+	}
+	if pkg == nil {
+		return nil, "", userErr{404, "no_package", "Brak paczki agenta w /opt/arnet/downloads — najpierw wgraj ArNetAgent-*-win-x64.zip."}
+	}
+	if !agentpkg.SupportsSignedUpdates(pkg.Version) {
+		return nil, "", userErr{409, "unsafe_package_version", "Paczka musi zawierać agenta w wersji co najmniej 0.4.3."}
+	}
+	sig, err := agentpkg.Signature(pkg.Path)
+	if err != nil {
+		return nil, "", userErr{409, "missing_package_signature", "Brak poprawnego pliku podpisu ZIP.sig obok paczki."}
+	}
+	return pkg, sig, nil
+}
+
+// annotateOutdatedFromPackage marks agents older than the on-disk ZIP as outdated.
+func (s *Server) annotateOutdatedFromPackage(agents []store.AgentRow) string {
+	pkg, err := agentpkg.Latest(s.agentDistDir())
+	if err != nil || pkg == nil || pkg.Version == "" {
+		return ""
+	}
+	for i := range agents {
+		if agents[i].Status == "revoked" {
+			continue
+		}
+		if store.CompareVersions(agents[i].AgentVersion, pkg.Version) < 0 {
+			agents[i].Outdated = true
+		}
+	}
+	return pkg.Version
+}
+
+func (s *Server) queueAgentSelfUpdate(r *http.Request, agentID string, force bool, pkg *agentpkg.Info, signature string) (selfUpdateQueued, error) {
+	var out selfUpdateQueued
+	var host, ver, status string
+	var online bool
+	err := s.Store.DB.QueryRow(r.Context(), `SELECT hostname, COALESCE(agent_version,''), status::text,
+		(last_heartbeat_at IS NOT NULL AND last_heartbeat_at > now() - interval '3 minutes')
+		FROM agents WHERE id=$1`, agentID).Scan(&host, &ver, &status, &online)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, userErr{404, "not_found", "Nie znaleziono agenta."}
+	}
+	if err != nil {
+		return out, err
+	}
+	if status == "revoked" {
+		return out, userErr{409, "revoked", "Agent jest odwołany — nie można zlecić aktualizacji."}
+	}
+	if !agentpkg.SupportsSignedUpdates(ver) {
+		return out, userErr{409, "manual_migration_required", "Agent wymaga ręcznej migracji z zaufanego źródła do wersji co najmniej 0.4.3."}
+	}
+	if !force && store.CompareVersions(ver, pkg.Version) >= 0 {
+		return out, userErr{409, "already_current", "Agent ma już wersję " + ver + " (≥ " + pkg.Version + "). Użyj force, aby wymusić ponowną instalację."}
+	}
+	payload := map[string]any{
+		"target_version":    pkg.Version,
+		"package_name":      pkg.Name,
+		"sha256":            pkg.SHA256,
+		"package_signature": signature,
+		"size":              pkg.Size,
+		"download_path":     "/agent/v1/package/download",
+		"force":             force,
+	}
+	uid := current(r).User.ID
+	var cmdID string
+	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		if _, err := tx.Exec(r.Context(), `UPDATE commands SET status='cancelled', finished_at=now()
+			WHERE agent_id=$1 AND type='self_update' AND status IN ('queued','delivered')`, agentID); err != nil {
+			return audit.Entry{}, err
+		}
+		var err error
+		cmdID, err = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, agentID, "self_update", payload, 2*time.Hour, &uid, &uid)
+		return audit.Entry{
+			Action: "agent.self_update", ObjectType: "agent", ObjectID: agentID,
+			Details: map[string]any{"hostname": host, "from": ver, "to": pkg.Version, "command_id": cmdID, "sha256": pkg.SHA256, "force": force},
+		}, err
+	})
+	if err != nil {
+		return out, err
+	}
+	out = selfUpdateQueued{
+		CommandID: cmdID, Hostname: host, FromVersion: ver,
+		TargetVersion: pkg.Version, Package: pkg.Name, Online: online,
+	}
+	return out, nil
+}
+
 // handleAgentSelfUpdate queues a self_update command so the agent downloads the latest
 // ZIP from /agent/v1/package/download (mTLS) and replaces its binary.
 func (s *Server) handleAgentSelfUpdate(w http.ResponseWriter, r *http.Request) {
@@ -295,82 +397,84 @@ func (s *Server) handleAgentSelfUpdate(w http.ResponseWriter, r *http.Request) {
 	if !s.reauth(w, r, req.TOTPCode) {
 		return
 	}
-	pkg, err := agentpkg.Latest(s.agentDistDir())
+	pkg, sig, err := s.loadLatestSignedPackage()
 	if err != nil {
-		s.internalErr(w, r, err)
+		s.txErr(w, r, err)
 		return
 	}
-	if pkg == nil {
-		writeErr(w, 404, "no_package", "Brak paczki agenta w /opt/arnet/downloads — najpierw wgraj ArNetAgent-*-win-x64.zip.")
-		return
-	}
-	var host, ver, status string
-	var online bool
-	err = s.Store.DB.QueryRow(r.Context(), `SELECT hostname, COALESCE(agent_version,''), status::text,
-		(last_heartbeat_at IS NOT NULL AND last_heartbeat_at > now() - interval '3 minutes')
-		FROM agents WHERE id=$1`, id).Scan(&host, &ver, &status, &online)
-	if errors.Is(err, pgx.ErrNoRows) {
-		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
-		return
-	}
-	if err != nil {
-		s.internalErr(w, r, err)
-		return
-	}
-	if status == "revoked" {
-		writeErr(w, 409, "revoked", "Agent jest odwołany — nie można zlecić aktualizacji.")
-		return
-	}
-	if !agentpkg.SupportsSignedUpdates(ver) {
-		writeErr(w, 409, "manual_migration_required", "Agent wymaga ręcznej migracji z zaufanego źródła do wersji co najmniej 0.4.3.")
-		return
-	}
-	if !agentpkg.SupportsSignedUpdates(pkg.Version) {
-		writeErr(w, 409, "unsafe_package_version", "Paczka musi zawierać agenta w wersji co najmniej 0.4.3.")
-		return
-	}
-	signature, err := agentpkg.Signature(pkg.Path)
-	if err != nil {
-		writeErr(w, 409, "missing_package_signature", "Brak poprawnego pliku podpisu ZIP.sig obok paczki.")
-		return
-	}
-	if !req.Force && store.CompareVersions(ver, pkg.Version) >= 0 {
-		writeErr(w, 409, "already_current", "Agent ma już wersję "+ver+" (≥ "+pkg.Version+"). Użyj force, aby wymusić ponowną instalację.")
-		return
-	}
-	payload := map[string]any{
-		"target_version":    pkg.Version,
-		"package_name":      pkg.Name,
-		"sha256":            pkg.SHA256,
-		"package_signature": signature,
-		"size":              pkg.Size,
-		"download_path":     "/agent/v1/package/download",
-		"force":             req.Force,
-	}
-	uid := current(r).User.ID
-	var cmdID string
-	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
-		// cancel previous queued self_update for this agent
-		if _, err := tx.Exec(r.Context(), `UPDATE commands SET status='cancelled', finished_at=now()
-			WHERE agent_id=$1 AND type='self_update' AND status IN ('queued','delivered')`, id); err != nil {
-			return audit.Entry{}, err
-		}
-		var err error
-		cmdID, err = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, id, "self_update", payload, 2*time.Hour, &uid, &uid)
-		return audit.Entry{
-			Action: "agent.self_update", ObjectType: "agent", ObjectID: id,
-			Details: map[string]any{"hostname": host, "from": ver, "to": pkg.Version, "command_id": cmdID, "sha256": pkg.SHA256, "force": req.Force},
-		}, err
-	})
+	res, err := s.queueAgentSelfUpdate(r, id, req.Force, pkg, sig)
 	if err != nil {
 		s.txErr(w, r, err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{
-		"ok": true, "command_id": cmdID, "hostname": host,
-		"from_version": ver, "target_version": pkg.Version,
-		"package": pkg.Name, "online": online,
+		"ok": true, "command_id": res.CommandID, "hostname": res.Hostname,
+		"from_version": res.FromVersion, "target_version": res.TargetVersion,
+		"package": res.Package, "online": res.Online,
 		"note": "Komenda self_update w kolejce — agent pobierze paczkę po mTLS przy następnym cyklu (≤ ~60 s gdy online).",
+	})
+}
+
+// handleAgentsUpdateOutdated queues self_update for every non-revoked agent older than the on-disk package.
+func (s *Server) handleAgentsUpdateOutdated(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TOTPCode string   `json:"totp_code"`
+		AgentIDs []string `json:"agent_ids"` // optional subset; empty = all outdated in scope
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	pkg, sig, err := s.loadLatestSignedPackage()
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	tid, bid := tenantScope(current(r).User)
+	agents, err := s.Store.ListAgents(r.Context(), tid, bid)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	s.annotateOutdatedFromPackage(agents)
+	want := map[string]bool{}
+	for _, id := range req.AgentIDs {
+		if reUUID.MatchString(id) {
+			want[id] = true
+		}
+	}
+	var queued []selfUpdateQueued
+	var skipped []map[string]any
+	for _, a := range agents {
+		if a.Status == "revoked" || !a.Outdated {
+			continue
+		}
+		if len(want) > 0 && !want[a.ID] {
+			continue
+		}
+		res, err := s.queueAgentSelfUpdate(r, a.ID, false, pkg, sig)
+		if err != nil {
+			reason := err.Error()
+			if ue, ok := err.(userErr); ok {
+				reason = ue.msg
+			}
+			skipped = append(skipped, map[string]any{"id": a.ID, "hostname": a.Hostname, "reason": reason})
+			continue
+		}
+		queued = append(queued, res)
+	}
+	if queued == nil {
+		queued = []selfUpdateQueued{}
+	}
+	if skipped == nil {
+		skipped = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok": true, "target_version": pkg.Version, "package": pkg.Name,
+		"queued": queued, "skipped": skipped,
+		"note": "Zlecono self_update dla agentów poniżej wersji paczki. Hosty < 0.4.3 wymagają ręcznej migracji (MSI/ZIP).",
 	})
 }
 
@@ -790,9 +894,14 @@ func (s *Server) handleAgentUpdates(w http.ResponseWriter, r *http.Request) {
 		s.internalErr(w, r, err)
 		return
 	}
+	pkgLatest := s.annotateOutdatedFromPackage(agents)
 	latest, _ := s.Store.LatestRelease(r.Context())
+	if store.CompareVersions(pkgLatest, latest) > 0 {
+		latest = pkgLatest
+	}
 	writeJSON(w, 200, map[string]any{"releases": nz(rel), "policies": nz(pol), "matrix": nz(agents), "latest": latest,
-		"note": "OTA: podpis wydawcy (ZIP.sig) + podpisane komendy self_update; rollout canary→staged→full z progiem błędów i rollbackiem n-1."})
+		"package_latest": pkgLatest,
+		"note":           "OTA: podpis wydawcy (ZIP.sig) + podpisane komendy self_update; z panelu: Aktualizuj / Aktualizuj wymagających; rollout canary→staged→full z rollbackiem n-1."})
 }
 
 func (s *Server) handlePolicyPut(w http.ResponseWriter, r *http.Request) {
