@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -71,8 +70,8 @@ func (s *Server) handleRemoteStart(w http.ResponseWriter, r *http.Request) {
 			"session_id": sessionID,
 			"token":      plain,
 			"view_only":  req.ViewOnly,
-			"fps":        8,
-			"quality":    60,
+			"fps":        12,
+			"quality":    72,
 			"max_width":  1920,
 		}
 		var err error
@@ -251,7 +250,8 @@ func (s *Server) handleRemoteInput(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "queued": len(req.Events)})
 }
 
-// handleRemoteWS is the HTML5-console style push channel (vCenter/iDRAC pattern).
+// handleRemoteWS carries input + status only. Video stays on HTTP long-poll so
+// layout toggles (fit/1:1) and proxy buffering cannot stall or kill the console.
 func (s *Server) handleRemoteWS(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if !reUUID.MatchString(id) || s.Remote == nil {
@@ -274,9 +274,7 @@ func (s *Server) handleRemoteWS(w http.ResponseWriter, r *http.Request) {
 	}
 	defer ws.Close()
 
-	_ = ws.WriteText(mustJSON(map[string]any{"type": "hello", "session_id": id, "view_only": live.ViewOnly}))
-	ch := live.Subscribe(8)
-	defer live.Unsubscribe(ch)
+	_ = ws.WriteText(mustJSON(map[string]any{"type": "hello", "session_id": id, "view_only": live.ViewOnly, "video": "http"}))
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -287,13 +285,13 @@ func (s *Server) handleRemoteWS(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			switch op {
-			case 0x8: // close
+			case 0x8:
 				errCh <- nil
 				return
-			case 0x9: // ping
+			case 0x9:
 				_ = ws.WritePong(payload)
-			case 0xA: // pong
-			case 0x1: // text — input / ping JSON
+			case 0xA:
+			case 0x1:
 				var msg struct {
 					Type   string                  `json:"type"`
 					Events []remotedesk.InputEvent `json:"events"`
@@ -316,62 +314,25 @@ func (s *Server) handleRemoteWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	ticker := time.NewTicker(15 * time.Second)
+	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
-		case err := <-errCh:
-			_ = err
+		case <-errCh:
 			return
 		case <-ticker.C:
+			if live.IsEnded() {
+				_ = ws.WriteText([]byte(`{"type":"ended"}`))
+				return
+			}
 			snap := live.StatusSnapshot()
 			snap["type"] = "status"
+			_ = ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			if err := ws.WriteText(mustJSON(snap)); err != nil {
 				return
 			}
 			if err := ws.WritePing([]byte("hb")); err != nil {
 				return
-			}
-		case upd, ok := <-ch:
-			if !ok {
-				// Channel closed by hub End() or unsubscribe — only tell UI "ended" if session really ended.
-				if live.IsEnded() {
-					_ = ws.WriteText([]byte(`{"type":"ended"}`))
-				}
-				return
-			}
-			if live.IsEnded() {
-				_ = ws.WriteText([]byte(`{"type":"ended"}`))
-				return
-			}
-			// Binary envelope: b0=1 full | b0=2 rect; then meta + jpeg
-			var bin []byte
-			if upd.Rect {
-				bin = make([]byte, 1+16+len(upd.JPEG))
-				bin[0] = 2
-				binary.LittleEndian.PutUint32(bin[1:], uint32(upd.X))
-				binary.LittleEndian.PutUint32(bin[5:], uint32(upd.Y))
-				binary.LittleEndian.PutUint32(bin[9:], uint32(upd.RW))
-				binary.LittleEndian.PutUint32(bin[13:], uint32(upd.RH))
-				copy(bin[17:], upd.JPEG)
-			} else {
-				bin = make([]byte, 1+8+len(upd.JPEG))
-				bin[0] = 1
-				binary.LittleEndian.PutUint32(bin[1:], uint32(upd.Width))
-				binary.LittleEndian.PutUint32(bin[5:], uint32(upd.Height))
-				copy(bin[9:], upd.JPEG)
-			}
-			meta, _ := json.Marshal(map[string]any{
-				"type": "frame_meta", "seq": upd.Seq, "width": upd.Width, "height": upd.Height,
-				"rect": upd.Rect, "x": upd.X, "y": upd.Y, "rw": upd.RW, "rh": upd.RH,
-			})
-			// Slow viewer (e.g. layout thrash on fit toggle): drop this frame instead of killing the socket.
-			_ = ws.SetWriteDeadline(time.Now().Add(2 * time.Second))
-			if err := ws.WriteText(meta); err != nil {
-				continue
-			}
-			if err := ws.WriteBinary(bin); err != nil {
-				continue
 			}
 		}
 	}

@@ -21,9 +21,9 @@ public static class DesktopSession
         var sessionId = payload.TryGetProperty("session_id", out var sid) ? sid.GetString() ?? "" : "";
         var token = payload.TryGetProperty("token", out var tok) ? tok.GetString() ?? "" : "";
         var viewOnly = payload.TryGetProperty("view_only", out var vo) && vo.ValueKind == JsonValueKind.True;
-        var fps = payload.TryGetProperty("fps", out var f) && f.TryGetInt32(out var fi) ? Math.Clamp(fi, 1, 10) : 4;
-        var quality = payload.TryGetProperty("quality", out var q) && q.TryGetInt32(out var qi) ? Math.Clamp(qi, 20, 90) : 55;
-        var maxW = payload.TryGetProperty("max_width", out var mw) && mw.TryGetInt32(out var mwi) ? Math.Clamp(mwi, 640, 2560) : 1600;
+        var fps = payload.TryGetProperty("fps", out var f) && f.TryGetInt32(out var fi) ? Math.Clamp(fi, 1, 15) : 8;
+        var quality = payload.TryGetProperty("quality", out var q) && q.TryGetInt32(out var qi) ? Math.Clamp(qi, 20, 90) : 70;
+        var maxW = payload.TryGetProperty("max_width", out var mw) && mw.TryGetInt32(out var mwi) ? Math.Clamp(mwi, 640, 2560) : 1920;
         if (string.IsNullOrWhiteSpace(sessionId) || string.IsNullOrWhiteSpace(token))
             return (false, "payload.session_id/token required");
 
@@ -111,6 +111,7 @@ public static class DesktopSession
         long after = 0;
         var helloSent = alreadyHello;
         string lastErr = "";
+        await using var channel = new RemoteChannel(client, sessionId, token, log);
 
         while (!ct.IsCancellationRequested)
         {
@@ -138,7 +139,7 @@ public static class DesktopSession
             }
 
             var framesBefore = totalFrames;
-            var hop = await RunOneHelperHopAsync(client, sessionId, token, viewOnly, helper, ct,
+            var hop = await RunOneHelperHopAsync(client, channel, sessionId, token, viewOnly, helper, ct,
                 helloSent, after, totalFrames, log).ConfigureAwait(false);
             helloSent = hop.HelloSent;
             after = hop.After;
@@ -189,7 +190,7 @@ public static class DesktopSession
         HelperHopResult Result, bool HelloSent, long After, int TotalFrames);
 
     private static async Task<HelperHop> RunOneHelperHopAsync(
-        AgentApiClient client, string sessionId, string token, bool viewOnly,
+        AgentApiClient client, RemoteChannel channel, string sessionId, string token, bool viewOnly,
         SessionHelperHost helper, CancellationToken ct,
         bool helloSent, long after, int totalFrames, ILogger log)
     {
@@ -214,6 +215,9 @@ public static class DesktopSession
             var h = helper.Height > 0 ? helper.Height : 768;
             using var inputCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var afterLocal = after;
+            channel.OnInput = viewOnly ? null : helper.SendInput;
+            try { await channel.EnsureConnectedAsync(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return new HelperHop(HelperHopResult.Cancelled, helloSent, after, totalFrames); }
             var inputPump = Task.Run(async () =>
             {
                 if (viewOnly) return;
@@ -221,7 +225,16 @@ public static class DesktopSession
                 {
                     try
                     {
-                        var ev = await client.RemoteEventsAsync(sessionId, token, afterLocal, inputCts.Token).ConfigureAwait(false);
+                        if (channel.Connected)
+                        {
+                            // Input arrives over the tunnel; HTTP polling only while it is down.
+                            await Task.Delay(200, inputCts.Token).ConfigureAwait(false);
+                            continue;
+                        }
+                        using var pollCts = CancellationTokenSource.CreateLinkedTokenSource(inputCts.Token);
+                        pollCts.CancelAfter(TimeSpan.FromSeconds(10));
+                        var pollStarted = Stopwatch.GetTimestamp();
+                        var ev = await client.RemoteEventsAsync(sessionId, token, afterLocal, pollCts.Token, waitMs: 2000).ConfigureAwait(false);
                         if (ev.Ended) { inputCts.Cancel(); return; }
                         if (ev.Events is { Count: > 0 })
                         {
@@ -231,15 +244,16 @@ public static class DesktopSession
                                 helper.SendInput(e);
                             }
                         }
-                        else
-                            await Task.Delay(25, inputCts.Token).ConfigureAwait(false);
+                        else if (Stopwatch.GetElapsedTime(pollStarted) < TimeSpan.FromMilliseconds(50))
+                            await Task.Delay(25, inputCts.Token).ConfigureAwait(false); // server without long-poll
                     }
-                    catch (OperationCanceledException) { return; }
+                    catch (OperationCanceledException) when (inputCts.IsCancellationRequested) { return; }
                     catch { await Task.Delay(100, CancellationToken.None).ConfigureAwait(false); }
                 }
             }, inputCts.Token);
 
             HelperHopResult result;
+            (string? Desktop, bool Secure, string? Phase) sentState = (null, false, "\0");
             try
             {
                 while (!ct.IsCancellationRequested && !inputCts.IsCancellationRequested)
@@ -273,20 +287,34 @@ public static class DesktopSession
                     if (helper.Width > 0) w = helper.Width;
                     if (helper.Height > 0) h = helper.Height;
                     totalFrames++;
+                    if (channel.Ended)
+                    {
+                        result = HelperHopResult.ServerEnded;
+                        return new HelperHop(result, helloSent, afterLocal, totalFrames);
+                    }
                     var uploaded = false;
+                    if (!frame.IsRect && await channel.EnsureConnectedAsync(ct).ConfigureAwait(false))
+                    {
+                        var state = (helper.Desktop, helper.SecureDesktop, helper.Phase);
+                        if (state != sentState && await channel.SendStateAsync(helper.Desktop, helper.SecureDesktop, helper.Phase, ct).ConfigureAwait(false))
+                            sentState = state;
+                        uploaded = await channel.SendFrameAsync(frame.Jpeg, w, h, ct).ConfigureAwait(false);
+                    }
                     for (var attempt = 0; attempt < 3 && !uploaded; attempt++)
                     {
                         try
                         {
+                            using var uploadCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                            uploadCts.CancelAfter(TimeSpan.FromSeconds(10));
                             if (frame.IsRect)
                             {
-                                await client.RemoteFrameAsync(sessionId, token, frame.Jpeg, w, h, ct,
+                                await client.RemoteFrameAsync(sessionId, token, frame.Jpeg, w, h, uploadCts.Token,
                                     helper.Desktop, helper.SecureDesktop, helper.Phase,
                                     frame.X, frame.Y, frame.W, frame.H).ConfigureAwait(false);
                             }
                             else
                             {
-                                await client.RemoteFrameAsync(sessionId, token, frame.Jpeg, w, h, ct,
+                                await client.RemoteFrameAsync(sessionId, token, frame.Jpeg, w, h, uploadCts.Token,
                                     helper.Desktop, helper.SecureDesktop, helper.Phase).ConfigureAwait(false);
                             }
                             uploaded = true;
@@ -296,14 +324,20 @@ public static class DesktopSession
                             result = HelperHopResult.Cancelled;
                             return new HelperHop(result, helloSent, afterLocal, totalFrames);
                         }
+                        catch (AgentApiException ex) when (ex.Status == 410)
+                        {
+                            log.LogInformation("Remote session ended by panel ({Code})", ex.Code);
+                            result = HelperHopResult.ServerEnded;
+                            return new HelperHop(result, helloSent, afterLocal, totalFrames);
+                        }
                         catch (Exception ex)
                         {
                             log.LogWarning(ex, "Remote frame upload failed (attempt {N})", attempt + 1);
                             if (attempt == 2)
                             {
-                                // Keep panel session; respawn helper / retry path.
-                                result = HelperHopResult.HelperDied;
-                                return new HelperHop(result, helloSent, afterLocal, totalFrames);
+                                // Network hiccup: drop this frame, keep the helper alive; the next
+                                // frame is a full keyframe, so the viewer resyncs on its own.
+                                break;
                             }
                             try { await Task.Delay(150 * (attempt + 1), ct).ConfigureAwait(false); }
                             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -322,6 +356,7 @@ public static class DesktopSession
             }
             finally
             {
+                channel.OnInput = null;
                 inputCts.Cancel();
                 try { await inputPump.ConfigureAwait(false); } catch { /* ignore */ }
             }

@@ -37,7 +37,7 @@ internal static class Program
             Console.Error.WriteLine("usage: ArNetRemoteHelper --pipe <name>");
             return 2;
         }
-        fps = Math.Clamp(fps, 1, 10);
+        fps = Math.Clamp(fps, 1, 15);
         quality = Math.Clamp(quality, 20, 90);
         maxW = Math.Clamp(maxW, 640, 2560);
 
@@ -186,39 +186,27 @@ internal static class Program
                     }
                     else if (changed)
                     {
-                        curFps = Math.Min(12, fps + 2);
+                        curFps = Math.Min(15, fps + 2);
                         curQuality = quality;
                     }
                     encParams.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)curQuality);
-                    interval = TimeSpan.FromMilliseconds(1000.0 / Math.Clamp(curFps, 1, 12));
+                    interval = TimeSpan.FromMilliseconds(1000.0 / Math.Clamp(curFps, 1, 15));
 
+                    // Full JPEG keyframes only — dirty-rect caused visual glitches through HTTP poll.
                     byte[]? jpeg = null;
-                    var sentRect = false;
                     if (frame != null)
                     {
-                        var forceKey = (DateTime.UtcNow - lastKeyframeAt) > keyframeEvery || prevFrame == null || secure;
-                        if (!forceKey && prevFrame != null && TryEncodeDirtyRect(prevFrame, frame, encoder, encParams, out var rx, out var ry, out var rw, out var rh, out var rectJpeg)
-                            && rectJpeg is { Length: > 100 })
+                        using var ms = new MemoryStream();
+                        frame.Save(ms, encoder, encParams);
+                        var encoded = ms.ToArray();
+                        if (encoded.Length > 100 && encoded[0] == 0xFF && encoded[1] == 0xD8)
                         {
-                            WriteFrameRect(pipe, rx, ry, rw, rh, rectJpeg);
-                            sentRect = true;
+                            jpeg = encoded;
+                            if (!IsMostlyBlack(frame))
+                                lastGoodJpeg = encoded;
+                            WriteMsg(pipe, MsgFrame, encoded);
                             lastSentAt = DateTime.UtcNow;
-                            jpeg = rectJpeg;
-                        }
-                        else
-                        {
-                            using var ms = new MemoryStream();
-                            frame.Save(ms, encoder, encParams);
-                            var encoded = ms.ToArray();
-                            if (encoded.Length > 100 && encoded[0] == 0xFF && encoded[1] == 0xD8)
-                            {
-                                jpeg = encoded;
-                                if (!IsMostlyBlack(frame))
-                                    lastGoodJpeg = encoded;
-                                WriteMsg(pipe, MsgFrame, encoded);
-                                lastSentAt = DateTime.UtcNow;
-                                lastKeyframeAt = DateTime.UtcNow;
-                            }
+                            lastKeyframeAt = DateTime.UtcNow;
                         }
                         _ = w; _ = h;
                         prevFrame?.Dispose();
@@ -226,7 +214,7 @@ internal static class Program
                     }
 
                     // Always keep the pipe alive — silence freezes the agent ReadFrame forever.
-                    if (!sentRect && jpeg == null)
+                    if (jpeg == null)
                     {
                         jpeg = lastGoodJpeg;
                         if (jpeg != null)
@@ -668,18 +656,18 @@ internal static class Program
         return IsMostlyBlack(bmp) ? null : bmp;
     }
 
+    // Detects a failed capture (BitBlt on the wrong desktop yields pure 0,0,0), not a dark
+    // wallpaper or dark theme: any visibly lit sample means the frame is real.
     private static bool IsMostlyBlack(Bitmap bmp)
     {
-        long sum = 0;
-        var n = 0;
-        for (var y = 0; y < bmp.Height; y += Math.Max(1, bmp.Height / 16))
-        for (var x = 0; x < bmp.Width; x += Math.Max(1, bmp.Width / 16))
+        var lit = 0;
+        for (var y = 0; y < bmp.Height; y += Math.Max(1, bmp.Height / 32))
+        for (var x = 0; x < bmp.Width; x += Math.Max(1, bmp.Width / 32))
         {
             var c = bmp.GetPixel(x, y);
-            sum += c.R + c.G + c.B;
-            n++;
+            if ((c.R > 3 || c.G > 3 || c.B > 3) && ++lit >= 3) return false;
         }
-        return n > 0 && sum / (double)(n * 3) < 12.0;
+        return true;
     }
 
     private static void ApplyInput(byte[] payload, int screenW, int screenH)

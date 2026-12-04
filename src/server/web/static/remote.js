@@ -1,4 +1,6 @@
-/* Ar-Net remote desktop — HTML5 soft-KVM (WS push + HTTP fallback). */
+/* Ar-Net remote desktop — stable HTTP frame stream + optional WS input.
+ * Fit/1:1 uses CSS transform only — never touches the network or canvas bitmap size.
+ */
 "use strict";
 (() => {
   const qs = new URLSearchParams(location.search);
@@ -18,29 +20,28 @@
   let stopped = false;
   let queue = [];
   let sending = false;
-  // Default: fit-to-window (dopasowany). Button label shows the *other* mode.
-  let fitContain = true;
+  let fitContain = true; // dopasowany
   let frameW = 0;
   let frameH = 0;
+  let displayScale = 1;
   let inputErrAt = 0;
-  let useWs = false;
   let ws = null;
-  let pendingMeta = null;
-  let lastPhase = "";
-  let wsGeneration = 0;
-  let httpPolling = false;
+  let wsGen = 0;
+  let lastStatusAt = 0;
   let paintBusy = false;
-  let pendingPaint = null; // latest-wins job
+  let pendingPaint = null;
+  let streamOkAt = 0;
 
   const stage = document.getElementById("rd-stage");
+  const scaler = document.getElementById("rd-scaler");
   const canvas = document.getElementById("rd-frame");
-  const ctx = canvas.getContext("2d", { alpha: false });
+  const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
   const placeholder = document.getElementById("rd-placeholder");
   const statusEl = document.getElementById("rd-status");
   const fitBtn = document.getElementById("rd-fit");
 
   async function api(method, path, body) {
-    const opts = { method, credentials: "same-origin", headers: { "Accept": "application/json" } };
+    const opts = { method, credentials: "same-origin", headers: { Accept: "application/json" } };
     if (body !== undefined) {
       opts.headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(body);
@@ -56,108 +57,93 @@
     return data;
   }
 
-  function phaseLabel(st) {
-    const phase = (st && st.stream_phase) || lastPhase || "";
-    lastPhase = phase;
-    const desk = (st && st.desktop) ? (" · " + st.desktop) : "";
-    const age = (st && st.last_frame_age_ms >= 0) ? (" · " + st.last_frame_age_ms + " ms") : "";
-    switch (phase) {
-      case "streaming":
-        return (viewOnly ? "Podgląd" : "Sterowanie") + " · " + hostname
-          + " · klatka " + seq + (frameW ? (" · " + frameW + "×" + frameH) : "")
-          + (fitContain ? " · dopasowano" : " · 1:1")
-          + (useWs ? " · ws" : " · http") + desk;
-      case "switching":
-        return "Przełączanie pulpitu / logowanie…" + desk + " (klatka " + seq + ")";
-      case "stalled":
-        return "Wznowienie strumienia…" + desk + age;
-      case "connecting":
-      default:
-        return st && st.agent_connected
-          ? "Agent połączony — przechwytywanie pulpitu…"
-          : "Status: " + ((st && st.status) || "pending") + " — czekam na agenta…";
-    }
+  function setStatus(text) {
+    statusEl.textContent = text;
+  }
+
+  function modeLabel() {
+    return fitContain ? "dopasowano" : "1:1";
+  }
+
+  function streamingStatus() {
+    return (viewOnly ? "Podgląd" : "Sterowanie") + " · " + hostname
+      + " · klatka " + seq
+      + (frameW ? (" · " + frameW + "×" + frameH) : "")
+      + " · " + modeLabel()
+      + " · " + Math.round(displayScale * 100) + "%";
   }
 
   async function endSession() {
     if (stopped) return;
     stopped = true;
-    wsGeneration++;
+    wsGen++;
     try { if (ws) ws.close(); } catch (_) { /* ignore */ }
     ws = null;
-    useWs = false;
     try { await api("POST", "/remote/" + sessionId + "/stop", {}); }
-    catch (e) { statusEl.textContent = e.message; }
-    statusEl.textContent = "Sesja zakończona.";
+    catch (e) { setStatus(e.message); }
+    setStatus("Sesja zakończona.");
     setTimeout(() => window.close(), 400);
   }
 
+  /** Fit/1:1: only change scaler box + canvas transform. Never canvas.width / network. */
   function layoutCanvas() {
     try {
       if (!frameW || !frameH || !canvas.classList.contains("visible")) return;
-      if (!fitContain) {
-        canvas.style.width = frameW + "px";
-        canvas.style.height = frameH + "px";
-        return;
+      let scale = 1;
+      if (fitContain) {
+        const sw = stage.clientWidth;
+        const sh = stage.clientHeight;
+        if (sw < 2 || sh < 2) return;
+        scale = Math.min(sw / frameW, sh / frameH);
+        if (!isFinite(scale) || scale <= 0) scale = 1;
       }
-      const sw = stage.clientWidth;
-      const sh = stage.clientHeight;
-      if (sw < 2 || sh < 2) return;
-      const scale = Math.min(sw / frameW, sh / frameH);
-      canvas.style.width = Math.max(1, Math.floor(frameW * scale)) + "px";
-      canvas.style.height = Math.max(1, Math.floor(frameH * scale)) + "px";
-    } catch (_) { /* layout must never break the stream */ }
+      displayScale = scale;
+      const dw = Math.max(1, Math.round(frameW * scale));
+      const dh = Math.max(1, Math.round(frameH * scale));
+      scaler.style.width = dw + "px";
+      scaler.style.height = dh + "px";
+      // Keep bitmap CSS box at native size; GPU-scale into the scaler clip.
+      canvas.style.width = frameW + "px";
+      canvas.style.height = frameH + "px";
+      canvas.style.transform = scale === 1 ? "none" : ("scale(" + scale + ")");
+    } catch (_) { /* never break the stream */ }
   }
 
-  const flushInputHttp = async () => {
-    if (sending || !queue.length || viewOnly || stopped || useWs) return;
+  function flushInput() {
+    if (sending || !queue.length || viewOnly || stopped) return;
+    const batch = [];
+    let lastMove = null;
+    while (queue.length && batch.length < 64) {
+      const e = queue.shift();
+      if (e.type === "mouse_move") lastMove = e;
+      else {
+        if (lastMove) { batch.push(lastMove); lastMove = null; }
+        batch.push(e);
+      }
+    }
+    if (lastMove) batch.push(lastMove);
+
+    if (ws && ws.readyState === 1) {
+      try {
+        ws.send(JSON.stringify({ type: "input", events: batch }));
+        return;
+      } catch (_) { /* fall through to HTTP */ }
+    }
+
     sending = true;
-    const batch = [];
-    let lastMove = null;
-    while (queue.length && batch.length < 64) {
-      const e = queue.shift();
-      if (e.type === "mouse_move") lastMove = e;
-      else {
-        if (lastMove) { batch.push(lastMove); lastMove = null; }
-        batch.push(e);
-      }
-    }
-    if (lastMove) batch.push(lastMove);
-    try {
-      await api("POST", "/remote/" + sessionId + "/input", { events: batch });
-    } catch (e) {
-      const now = Date.now();
-      if (now - inputErrAt > 2000) {
-        inputErrAt = now;
-        statusEl.textContent = "Wejście zablokowane: " + (e.message || "błąd");
-      }
-    }
-    sending = false;
-  };
+    api("POST", "/remote/" + sessionId + "/input", { events: batch })
+      .catch((e) => {
+        const now = Date.now();
+        if (now - inputErrAt > 2000) {
+          inputErrAt = now;
+          setStatus("Wejście: " + (e.message || "błąd"));
+        }
+      })
+      .finally(() => { sending = false; });
+  }
+  setInterval(flushInput, 33);
 
-  const flushInputWs = () => {
-    if (!useWs || !ws || ws.readyState !== 1 || !queue.length || viewOnly || stopped) return;
-    const batch = [];
-    let lastMove = null;
-    while (queue.length && batch.length < 64) {
-      const e = queue.shift();
-      if (e.type === "mouse_move") lastMove = e;
-      else {
-        if (lastMove) { batch.push(lastMove); lastMove = null; }
-        batch.push(e);
-      }
-    }
-    if (lastMove) batch.push(lastMove);
-    try {
-      ws.send(JSON.stringify({ type: "input", events: batch }));
-    } catch (_) { /* ignore */ }
-  };
-
-  setInterval(() => {
-    if (useWs) flushInputWs();
-    else if (queue.length) flushInputHttp();
-  }, 50);
-
+  /** Map pointer to 0..1 using the visible (transformed) canvas box. */
   const rel = (ev) => {
     const r = canvas.getBoundingClientRect();
     if (!r.width || !r.height) return { x: 0, y: 0 };
@@ -169,7 +155,7 @@
 
   function pushEv(ev) {
     queue.push(ev);
-    if (queue.length > 120) {
+    if (queue.length > 160) {
       const kept = [];
       let lastMove = null;
       for (const e of queue) {
@@ -218,69 +204,25 @@
     endSession();
   };
 
-  // Fit toggle is CSS-only — must never touch the socket / session.
   fitBtn.textContent = "1:1";
-  fitBtn.setAttribute("aria-pressed", fitContain ? "true" : "false");
   fitBtn.onclick = (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
     fitContain = !fitContain;
     document.body.classList.toggle("rd-fit-1to1", !fitContain);
     fitBtn.textContent = fitContain ? "1:1" : "Dopasuj";
-    fitBtn.setAttribute("aria-pressed", fitContain ? "true" : "false");
     fitBtn.blur();
+    // Layout only — stream continues uninterrupted.
     requestAnimationFrame(() => {
       layoutCanvas();
+      if (seq > 0) setStatus(streamingStatus());
       stage.focus({ preventScroll: true });
     });
   };
   window.addEventListener("resize", () => requestAnimationFrame(layoutCanvas));
 
-  async function paintBitmap(bitmap, hdrW, hdrH, rect) {
-    try {
-      if (rect) {
-        if (canvas.width < 2) {
-          canvas.width = hdrW || bitmap.width;
-          canvas.height = hdrH || bitmap.height;
-          frameW = canvas.width;
-          frameH = canvas.height;
-        }
-        ctx.drawImage(bitmap, rect.x || 0, rect.y || 0);
-      } else {
-        frameW = bitmap.width || hdrW || 0;
-        frameH = bitmap.height || hdrH || 0;
-        if (frameW < 2 || frameH < 2) return false;
-        if (canvas.width !== frameW || canvas.height !== frameH) {
-          canvas.width = frameW;
-          canvas.height = frameH;
-        }
-        ctx.drawImage(bitmap, 0, 0);
-      }
-      canvas.classList.add("visible");
-      placeholder.classList.add("hidden");
-      layoutCanvas();
-      statusEl.textContent = (viewOnly ? "Podgląd" : "Sterowanie") + " · " + hostname
-        + " · klatka " + seq + " · " + frameW + "×" + frameH
-        + (fitContain ? " · dopasowano" : " · 1:1")
-        + (useWs ? " · ws" : " · http");
-      return true;
-    } finally {
-      try { bitmap.close(); } catch (_) { /* ignore */ }
-    }
-  }
-
-  async function paintFrameBlob(blob, hdrW, hdrH, rect) {
-    let bitmap;
-    try {
-      bitmap = await createImageBitmap(blob);
-    } catch (_) {
-      return false;
-    }
-    return paintBitmap(bitmap, hdrW, hdrH, rect);
-  }
-
-  function enqueuePaint(job) {
-    pendingPaint = job; // drop intermediate frames — keep WS reader unblocked
+  function enqueuePaint(blob, hdrW, hdrH) {
+    pendingPaint = { blob, hdrW, hdrH };
     pumpPaint();
   }
 
@@ -291,172 +233,126 @@
       const job = pendingPaint;
       pendingPaint = null;
       try {
-        await paintFrameBlob(job.blob, job.hdrW, job.hdrH, job.rect);
-        if (document.activeElement !== stage && document.activeElement !== fitBtn
-            && document.activeElement !== document.getElementById("rd-end")) {
-          stage.focus({ preventScroll: true });
+        const bitmap = await createImageBitmap(job.blob);
+        try {
+          const w = bitmap.width || job.hdrW || 0;
+          const h = bitmap.height || job.hdrH || 0;
+          if (w < 2 || h < 2) continue;
+          // Skip 1×1 keepalive placeholders.
+          if (w <= 2 && h <= 2) continue;
+          const sizeChanged = canvas.width !== w || canvas.height !== h;
+          if (sizeChanged) {
+            canvas.width = w;
+            canvas.height = h;
+            frameW = w;
+            frameH = h;
+          } else {
+            frameW = w;
+            frameH = h;
+          }
+          ctx.drawImage(bitmap, 0, 0);
+          canvas.classList.add("visible");
+          placeholder.classList.add("hidden");
+          if (sizeChanged) layoutCanvas();
+          else if (!scaler.style.width) layoutCanvas();
+          streamOkAt = Date.now();
+          setStatus(streamingStatus());
+        } finally {
+          bitmap.close();
         }
-      } catch (_) { /* never kill stream on paint errors */ }
+      } catch (_) { /* keep polling */ }
     }
     paintBusy = false;
   }
 
-  async function pollHttp() {
-    if (httpPolling || stopped) return;
-    httpPolling = true;
-    while (!stopped && !useWs) {
+  async function checkSessionEnded() {
+    const now = Date.now();
+    if (now - lastStatusAt < 1500) return false;
+    lastStatusAt = now;
+    const st = await api("GET", "/remote/" + sessionId).catch(() => null);
+    if (!st) return false;
+    if (st.status === "failed" || st.status === "ended") {
+      setStatus("Sesja: " + st.status + (st.error ? " — " + st.error : ""));
+      stopped = true;
+      return true;
+    }
+    if (Date.now() - streamOkAt > 4000 && seq > 0) {
+      setStatus("Wznowienie strumienia… (klatka " + seq + ")");
+    } else if (seq === 0) {
+      setStatus(st.agent_connected
+        ? (st.stream_phase === "switching"
+          ? "Przełączanie pulpitu / logowanie…"
+          : "Agent połączony — przechwytywanie…")
+        : "Oczekiwanie na agenta…");
+    }
+    return false;
+  }
+
+  /** Primary stable path: HTTP long-poll. Independent of fit toggle / WS. */
+  async function pollFrames() {
+    while (!stopped) {
       try {
-        const url = "/api/v1/remote/" + sessionId + "/frame?since=" + seq + "&wait_ms=2500";
+        const url = "/api/v1/remote/" + sessionId + "/frame?since=" + seq + "&wait_ms=2000";
         const resp = await fetch(url, { credentials: "same-origin", headers: { Accept: "image/jpeg" } });
         if (resp.status === 410) {
-          statusEl.textContent = "Sesja zakończona.";
+          setStatus("Sesja zakończona.");
           stopped = true;
           break;
         }
         if (resp.status === 200) {
           const blob = await resp.blob();
-          if (blob.size < 100) continue;
-          const next = resp.headers.get("X-Frame-Seq");
-          if (next) seq = Number(next);
-          const hdrW = Number(resp.headers.get("X-Frame-Width") || 0);
-          const hdrH = Number(resp.headers.get("X-Frame-Height") || 0);
-          enqueuePaint({ blob, hdrW, hdrH, rect: null });
-        } else {
-          const st = await api("GET", "/remote/" + sessionId).catch(() => null);
-          if (st) {
-            if (st.status === "failed" || st.status === "ended") {
-              statusEl.textContent = "Sesja: " + st.status + (st.error ? " — " + st.error : "");
-              stopped = true;
-              break;
-            }
-            statusEl.textContent = phaseLabel(st);
+          if (blob.size >= 100) {
+            const next = resp.headers.get("X-Frame-Seq");
+            if (next) seq = Number(next);
+            const hdrW = Number(resp.headers.get("X-Frame-Width") || 0);
+            const hdrH = Number(resp.headers.get("X-Frame-Height") || 0);
+            enqueuePaint(blob, hdrW, hdrH);
           }
+          continue;
         }
+        // 204 / other — session may still be alive (helper respawn).
+        if (await checkSessionEnded()) break;
       } catch (e) {
-        statusEl.textContent = "Błąd strumienia: " + e.message;
-        await new Promise((r) => setTimeout(r, 800));
+        if (stopped) break;
+        setStatus("Błąd sieci: " + e.message + " — ponawiam…");
+        await new Promise((r) => setTimeout(r, 500));
       }
     }
-    httpPolling = false;
   }
 
-  function connectWs() {
-    if (stopped) return;
-    const gen = ++wsGeneration;
+  /** Lightweight WS for input only — frames never go over WS (proxy-safe). */
+  function connectInputWs() {
+    if (stopped || viewOnly) return;
+    const gen = ++wsGen;
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    const url = proto + "//" + location.host + "/api/v1/remote/" + sessionId + "/ws";
     let socket;
     try {
-      socket = new WebSocket(url);
+      socket = new WebSocket(proto + "//" + location.host + "/api/v1/remote/" + sessionId + "/ws");
     } catch (_) {
-      useWs = false;
-      pollHttp();
       return;
     }
     socket.binaryType = "arraybuffer";
-    let opened = false;
-    const failTimer = setTimeout(() => {
-      if (!opened && gen === wsGeneration) {
-        try { socket.close(); } catch (_) { /* ignore */ }
-        useWs = false;
-        statusEl.textContent = "WS niedostępne — fallback HTTP…";
-        pollHttp();
-      }
-    }, 4000);
-
     socket.onopen = () => {
-      if (gen !== wsGeneration) { try { socket.close(); } catch (_) {} return; }
-      opened = true;
-      clearTimeout(failTimer);
-      useWs = true;
+      if (gen !== wsGen) { try { socket.close(); } catch (_) {} return; }
       ws = socket;
-      statusEl.textContent = "Konsola WS połączona — czekam na klatki…";
       const hb = setInterval(() => {
-        if (gen !== wsGeneration || stopped || socket.readyState !== 1) {
-          clearInterval(hb);
-          return;
-        }
+        if (gen !== wsGen || stopped || socket.readyState !== 1) { clearInterval(hb); return; }
         try { socket.send(JSON.stringify({ type: "ping" })); } catch (_) { /* ignore */ }
       }, 20000);
     };
-
-    // CRITICAL: keep this handler synchronous — never await here.
-    // Blocking the WS reader (old await paint) filled the TCP window; server closed the socket
-    // when the operator toggled 1:1 ↔ dopasuj (layout + paint storm).
     socket.onmessage = (ev) => {
-      if (gen !== wsGeneration || stopped) return;
-      if (typeof ev.data === "string") {
-        let msg;
-        try { msg = JSON.parse(ev.data); } catch (_) { return; }
-        if (msg.type === "ended") {
-          statusEl.textContent = "Sesja zakończona.";
-          stopped = true;
-          return;
-        }
-        if (msg.type === "status" || msg.type === "hello") {
-          if (msg.frame_seq) seq = Math.max(seq, Number(msg.frame_seq) || 0);
-          if (msg.seq) seq = Math.max(seq, Number(msg.seq) || 0);
-          statusEl.textContent = phaseLabel(msg);
-          return;
-        }
-        if (msg.type === "frame_meta") {
-          pendingMeta = msg;
-          if (msg.seq) seq = Number(msg.seq);
-          return;
-        }
-        return;
+      if (typeof ev.data !== "string") return; // ignore binary frames — HTTP owns video
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch (_) { return; }
+      if (msg.type === "ended" && msg.status === "ended") {
+        // Only honor explicit end; ignore channel-close noise.
       }
-      const src = ev.data instanceof ArrayBuffer ? ev.data : null;
-      if (!src) return;
-      // Copy buffer immediately so the WS stack can reuse its memory.
-      const copy = src.slice(0);
-      const buf = new Uint8Array(copy);
-      if (buf.length < 2) return;
-      const kind = buf[0];
-      let jpeg;
-      let rect = null;
-      let hdrW = 0;
-      let hdrH = 0;
-      const dv = new DataView(copy);
-      if (kind === 1 && buf.length > 9) {
-        hdrW = dv.getUint32(1, true);
-        hdrH = dv.getUint32(5, true);
-        jpeg = buf.subarray(9);
-      } else if (kind === 2 && buf.length > 17) {
-        rect = {
-          x: dv.getUint32(1, true),
-          y: dv.getUint32(5, true),
-          w: dv.getUint32(9, true),
-          h: dv.getUint32(13, true),
-        };
-        jpeg = buf.subarray(17);
-        if (pendingMeta) {
-          hdrW = pendingMeta.width || 0;
-          hdrH = pendingMeta.height || 0;
-        }
-      } else {
-        jpeg = buf;
-      }
-      if (jpeg.length < 100) return;
-      enqueuePaint({
-        blob: new Blob([jpeg], { type: "image/jpeg" }),
-        hdrW, hdrH, rect,
-      });
     };
-
     socket.onclose = () => {
-      clearTimeout(failTimer);
-      if (stopped || gen !== wsGeneration) return;
-      useWs = false;
+      if (stopped || gen !== wsGen) return;
       if (ws === socket) ws = null;
-      statusEl.textContent = "WS rozłączone — ponawiam…";
-      // Prefer WS reconnect; HTTP only as interim.
-      pollHttp();
-      setTimeout(() => {
-        if (!stopped && gen === wsGeneration && !useWs) connectWs();
-      }, 600);
+      setTimeout(() => { if (!stopped && gen === wsGen) connectInputWs(); }, 1000);
     };
-    socket.onerror = () => { /* onclose reconnects */ };
   }
 
   (async () => {
@@ -464,11 +360,12 @@
       const me = await api("GET", "/me");
       csrf = me.csrf || "";
     } catch (_) {
-      statusEl.textContent = "Brak sesji panelu — zaloguj się ponownie.";
+      setStatus("Brak sesji panelu — zaloguj się ponownie.");
       return;
     }
-    statusEl.textContent = "Oczekiwanie na agenta…";
+    setStatus("Oczekiwanie na agenta…");
     stage.focus({ preventScroll: true });
-    connectWs();
+    connectInputWs();
+    pollFrames();
   })();
 })();

@@ -1,4 +1,4 @@
-/* Full-viewport remote desktop viewer (VMware-like new tab). */
+/* Full-viewport remote desktop viewer — scale via transform, never reflow the bitmap. */
 :root {
   --bg: #07090f;
   --bar: #0e131c;
@@ -28,31 +28,39 @@ html, body {
   border-radius: 8px; padding: 6px 12px; cursor: pointer;
 }
 .rd-btn:hover { border-color: var(--accent); }
-.rd-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .rd-btn.danger { background: #3a1520; border-color: #7f1d1d; }
 .rd-stage {
   position: relative;
-  flex: 1;
   height: calc(100% - 44px); width: 100%;
   display: flex; align-items: center; justify-content: center;
-  background: #000; outline: none; cursor: default; overflow: hidden;
+  background: #000; outline: none; cursor: default;
+  overflow: hidden;
   touch-action: none;
 }
+/* 1:1: allow scrolling the stage; scaler stays at native pixel layout size. */
+body.rd-fit-1to1 .rd-stage { overflow: auto; align-items: flex-start; justify-content: flex-start; }
 .rd-placeholder {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   color: var(--muted); pointer-events: none; z-index: 1;
 }
 .rd-placeholder.hidden { display: none; }
-/* Canvas bitmap size is set in JS; CSS size is fitted to the stage (contain). */
+.rd-scaler {
+  position: relative;
+  z-index: 2;
+  flex-shrink: 0;
+  overflow: hidden;
+  line-height: 0;
+}
 .rd-frame {
   display: none;
+  /* Bitmap CSS box = native pixels; visual size comes from parent scaler + transform. */
+  width: auto; height: auto;
   max-width: none; max-height: none;
-  user-select: none; position: relative; z-index: 2;
-  background: #000; image-rendering: auto;
-  cursor: none; /* hide local cursor — remote pointer is driven by SendInput */
+  user-select: none;
+  background: #000;
+  image-rendering: auto;
+  cursor: none;
+  transform-origin: 0 0;
+  will-change: transform;
 }
 .rd-frame.visible { display: block; }
-body.rd-fit-1to1 .rd-stage { overflow: auto; }
-body.rd-fit-1to1 .rd-frame.visible {
-  /* native pixels; stage scrolls if needed */
-}

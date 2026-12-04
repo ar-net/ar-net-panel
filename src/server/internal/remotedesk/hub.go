@@ -3,6 +3,7 @@ package remotedesk
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -67,6 +68,7 @@ type Live struct {
 	ByteCount     int64
 	StallCount    int
 	waiters       []chan struct{}
+	inputWaiters  []chan struct{}
 	viewers       map[chan FrameUpdate]struct{}
 }
 
@@ -126,6 +128,7 @@ func (h *Hub) End(id string) {
 			}
 		}
 		l.waiters = nil
+		l.signalInputWaitersLocked()
 		for ch := range l.viewers {
 			close(ch)
 		}
@@ -384,6 +387,52 @@ func (l *Live) PushInput(evs []InputEvent) {
 			l.Events = l.Events[len(l.Events)-500:]
 		}
 	}
+	if len(evs) > 0 {
+		l.signalInputWaitersLocked()
+	}
+}
+
+func (l *Live) signalInputWaitersLocked() {
+	for _, ch := range l.inputWaiters {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	l.inputWaiters = l.inputWaiters[:0]
+}
+
+// WaitEvents long-polls for input newer than after, so the agent gets input
+// immediately without hammering the server while the operator is idle.
+func (l *Live) WaitEvents(ctx context.Context, after int64, timeout time.Duration) []InputEvent {
+	deadline := time.Now().Add(timeout)
+	for {
+		l.mu.Lock()
+		pending := l.Ended
+		for _, e := range l.Events {
+			if e.Seq > after {
+				pending = true
+				break
+			}
+		}
+		remain := time.Until(deadline)
+		if pending || remain <= 0 {
+			l.mu.Unlock()
+			return l.TakeEvents(after)
+		}
+		ch := make(chan struct{}, 1)
+		l.inputWaiters = append(l.inputWaiters, ch)
+		l.mu.Unlock()
+		t := time.NewTimer(remain)
+		select {
+		case <-ch:
+		case <-t.C:
+		case <-ctx.Done():
+			t.Stop()
+			return nil
+		}
+		t.Stop()
+	}
 }
 
 func (l *Live) TakeEvents(after int64) []InputEvent {
@@ -428,6 +477,7 @@ func (l *Live) MarkEnded() {
 	defer l.mu.Unlock()
 	l.Ended = true
 	l.signalWaitersLocked()
+	l.signalInputWaitersLocked()
 }
 
 func (l *Live) IsEnded() bool {

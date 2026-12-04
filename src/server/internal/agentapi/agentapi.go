@@ -27,6 +27,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -114,6 +115,7 @@ func (h *Handler) Mount(r chi.Router) {
 			r.Post("/remote/{id}/hello", h.handleRemoteHello)
 			r.Post("/remote/{id}/frame", h.handleRemoteFrameUpload)
 			r.Get("/remote/{id}/events", h.handleRemoteEvents)
+			r.Get("/remote/{id}/ws", h.handleRemoteAgentWS)
 			r.Post("/remote/{id}/bye", h.handleRemoteBye)
 			r.Get("/update/{id}/artifact", func(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, 404, "no_active_plan", "Brak aktywnego planu aktualizacji dla tego agenta (OTA — faza F5).")
@@ -164,7 +166,8 @@ func (h *Handler) clientFingerprint(r *http.Request) string {
 func (h *Handler) authAgent(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip := clientIP(r)
-		if !h.agentRL.Allow(ip) {
+		// Remote desktop streams run at frame rate and carry their own per-session token.
+		if !strings.Contains(r.URL.Path, "/remote/") && !h.agentRL.Allow(ip) {
 			w.Header().Set("Retry-After", "60")
 			writeErr(w, 429, "rate_limited", "Zbyt wiele żądań.")
 			return
@@ -1380,6 +1383,103 @@ func (h *Handler) handleRemoteFrameUpload(w http.ResponseWriter, r *http.Request
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
+// handleRemoteAgentWS is the persistent agent tunnel for one session (soft-KVM console socket):
+// agent→panel binary frames ['F', width u16, height u16, JPEG] and text state
+// {"t":"state",...}; panel→agent {"t":"input","events":[...]} and {"t":"end"}.
+// The HTTP frame/events endpoints stay as the fallback path.
+func (h *Handler) handleRemoteAgentWS(w http.ResponseWriter, r *http.Request) {
+	live, id, err := h.remoteAuth(r)
+	if err != nil {
+		h.writeRemoteErr(w, err)
+		return
+	}
+	if live.IsEnded() {
+		h.writeRemoteErr(w, errRemote("ended", "session ended"))
+		return
+	}
+	conn, err := remotedesk.UpgradeWebSocket(w, r)
+	if err != nil {
+		writeErr(w, 400, "bad_upgrade", "WebSocket upgrade required")
+		return
+	}
+	defer conn.Close()
+	live.TouchAgent()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		defer cancel()
+		defer conn.Close()
+		var after int64
+		lastDBCheck := time.Now()
+		for ctx.Err() == nil {
+			evs := live.WaitEvents(ctx, after, 10*time.Second)
+			if ctx.Err() != nil {
+				return
+			}
+			if !live.IsEnded() && time.Since(lastDBCheck) > 5*time.Second {
+				lastDBCheck = time.Now()
+				var status string
+				_ = h.DB.QueryRow(ctx, `SELECT status FROM remote_sessions WHERE id=$1::uuid`, id).Scan(&status)
+				if status == "ended" || status == "expired" || status == "failed" {
+					live.MarkEnded()
+				}
+			}
+			if live.IsEnded() {
+				_ = conn.WriteText([]byte(`{"t":"end"}`))
+				_ = conn.WriteClose()
+				return
+			}
+			if len(evs) > 0 {
+				after = evs[len(evs)-1].Seq
+				b, _ := json.Marshal(map[string]any{"t": "input", "events": evs})
+				if conn.WriteText(b) != nil {
+					return
+				}
+			} else if conn.WritePing(nil) != nil {
+				return
+			}
+		}
+	}()
+
+	var lastDB time.Time
+	for ctx.Err() == nil {
+		op, payload, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		switch op {
+		case 0x2:
+			if len(payload) < 5+100 || payload[0] != 'F' {
+				continue
+			}
+			fw := int(binary.BigEndian.Uint16(payload[1:3]))
+			fh := int(binary.BigEndian.Uint16(payload[3:5]))
+			live.SetFrame(payload[5:], fw, fh)
+			if time.Since(lastDB) > time.Second {
+				lastDB = time.Now()
+				dbCtx, dbCancel := context.WithTimeout(ctx, 3*time.Second)
+				_, _ = h.DB.Exec(dbCtx, `UPDATE remote_sessions SET last_frame_at=now(), width=CASE WHEN $2>0 THEN $2 ELSE width END, height=CASE WHEN $3>0 THEN $3 ELSE height END, status='active' WHERE id=$1::uuid`, id, fw, fh)
+				dbCancel()
+			}
+		case 0x1:
+			var m struct {
+				T             string `json:"t"`
+				Desktop       string `json:"desktop"`
+				SecureDesktop bool   `json:"secure_desktop"`
+				Phase         string `json:"phase"`
+			}
+			if json.Unmarshal(payload, &m) == nil && m.T == "state" {
+				live.SetHelperState(m.Desktop, "", m.SecureDesktop, m.Phase)
+			}
+		case 0x8:
+			return
+		case 0x9:
+			_ = conn.WritePong(payload)
+		}
+	}
+}
+
 func (h *Handler) handleRemoteEvents(w http.ResponseWriter, r *http.Request) {
 	live, id, err := h.remoteAuth(r)
 	if err != nil {
@@ -1396,7 +1496,20 @@ func (h *Handler) handleRemoteEvents(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ended": true, "events": []any{}})
 		return
 	}
-	evs := live.TakeEvents(after)
+	waitMs, _ := strconv.Atoi(r.URL.Query().Get("wait_ms"))
+	if waitMs > 2500 {
+		waitMs = 2500
+	}
+	var evs []remotedesk.InputEvent
+	if waitMs > 0 {
+		evs = live.WaitEvents(r.Context(), after, time.Duration(waitMs)*time.Millisecond)
+	} else {
+		evs = live.TakeEvents(after)
+	}
+	if live.IsEnded() {
+		writeJSON(w, 200, map[string]any{"ended": true, "events": []any{}})
+		return
+	}
 	if evs == nil {
 		evs = []remotedesk.InputEvent{}
 	}

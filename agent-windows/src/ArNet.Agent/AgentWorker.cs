@@ -253,20 +253,25 @@ public sealed class AgentWorker : BackgroundService
                 case "remote_desktop":
                     await _client.AckAsync(c.Id, ct);
                     // Run in background so heartbeat continues; command result when session ends.
-                    var remoteClient = _client;
+                    // The session owns its own client: the main loop calls ResetClient() on any transient
+                    // error, which would dispose a shared client under a live session and freeze the stream.
+                    var remoteClient = CreateClient();
                     var remotePayload = c.Payload;
                     var remoteId = c.Id;
                     _ = Task.Run(async () =>
                     {
-                        try
+                        using (remoteClient)
                         {
-                            var (rdOk, rdMsg) = await Remote.DesktopSession.RunAsync(remoteClient, remotePayload, _log, ct);
-                            await remoteClient.ResultAsync(remoteId, new CommandResult(rdOk ? "succeeded" : "failed", rdOk ? 0 : 1, rdMsg, null), CancellationToken.None);
-                        }
-                        catch (Exception ex)
-                        {
-                            _log.LogError(ex, "remote_desktop failed");
-                            try { await remoteClient.ResultAsync(remoteId, new CommandResult("failed", 1, ex.Message, null), CancellationToken.None); } catch { /* ignore */ }
+                            try
+                            {
+                                var (rdOk, rdMsg) = await Remote.DesktopSession.RunAsync(remoteClient, remotePayload, _log, ct);
+                                await remoteClient.ResultAsync(remoteId, new CommandResult(rdOk ? "succeeded" : "failed", rdOk ? 0 : 1, rdMsg, null), CancellationToken.None);
+                            }
+                            catch (Exception ex)
+                            {
+                                _log.LogError(ex, "remote_desktop failed");
+                                try { await remoteClient.ResultAsync(remoteId, new CommandResult("failed", 1, ex.Message, null), CancellationToken.None); } catch { /* ignore */ }
+                            }
                         }
                     }, ct);
                     break;

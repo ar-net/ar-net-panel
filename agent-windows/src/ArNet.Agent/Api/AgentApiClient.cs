@@ -12,6 +12,7 @@ namespace ArNet.Agent.Api;
 public sealed class AgentApiClient : IDisposable
 {
     private readonly HttpClient _http;
+    private readonly SocketsHttpHandler? _handler;
 
     internal AgentApiClient(HttpClient http) => _http = http;
 
@@ -36,6 +37,7 @@ public sealed class AgentApiClient : IDisposable
             handler.SslOptions.ClientCertificates = new X509CertificateCollection { clientCert };
             handler.SslOptions.LocalCertificateSelectionCallback = (_, _, _, _, _) => clientCert;
         }
+        _handler = handler;
         _http = new HttpClient(handler) { BaseAddress = new Uri(server.GetLeftPart(UriPartial.Authority) + "/"), Timeout = TimeSpan.FromSeconds(60) };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd($"ArNetAgent/{AgentInfo.Version}");
     }
@@ -147,9 +149,31 @@ public sealed class AgentApiClient : IDisposable
         await SendOkAsync(req, ct).ConfigureAwait(false);
     }
 
-    public async Task<Remote.RemoteEventsResponse> RemoteEventsAsync(string sessionId, string token, long after, CancellationToken ct)
+    /// <summary>Opens the persistent remote session tunnel over the same mTLS connection settings.</summary>
+    public async Task<System.Net.WebSockets.ClientWebSocket> ConnectRemoteWsAsync(string sessionId, string token, CancellationToken ct)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Get, $"agent/v1/remote/{Uri.EscapeDataString(sessionId)}/events?after={after}");
+        if (_handler == null) throw new InvalidOperationException("remote tunnel requires the mTLS handler");
+        var uri = new UriBuilder(new Uri(_http.BaseAddress!, $"agent/v1/remote/{Uri.EscapeDataString(sessionId)}/ws")) { Scheme = "wss" }.Uri;
+        var ws = new System.Net.WebSockets.ClientWebSocket();
+        ws.Options.SetRequestHeader("X-Arnet-Remote-Token", token);
+        ws.Options.SetRequestHeader("User-Agent", $"ArNetAgent/{AgentInfo.Version}");
+        ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
+        try
+        {
+            await ws.ConnectAsync(uri, new HttpMessageInvoker(_handler, disposeHandler: false), ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            ws.Dispose();
+            throw;
+        }
+        return ws;
+    }
+
+    public async Task<Remote.RemoteEventsResponse> RemoteEventsAsync(string sessionId, string token, long after, CancellationToken ct, int waitMs = 0)
+    {
+        var wait = waitMs > 0 ? $"&wait_ms={waitMs}" : "";
+        using var req = new HttpRequestMessage(HttpMethod.Get, $"agent/v1/remote/{Uri.EscapeDataString(sessionId)}/events?after={after}{wait}");
         req.Headers.TryAddWithoutValidation("X-Arnet-Remote-Token", token);
         using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
         await EnsureOk(resp, ct).ConfigureAwait(false);
