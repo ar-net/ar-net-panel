@@ -40,6 +40,8 @@ type Config struct {
 	AgentDistDir string
 	// Ścieżka CA Caddy (TLS internal) serwowana jako osobny plik przy instalacji agenta.
 	CaddyRootCrt string
+	// ECDSA P-256 private key PEM used to sign agent commands (Docker secret).
+	CommandSignKeyFile string
 }
 
 func env(k, def string) string {
@@ -144,6 +146,7 @@ func Load(needMasterKey bool) (*Config, error) {
 	c.AgentServerPin = strings.ToLower(env("ARNET_AGENT_SERVER_PIN", ""))
 	c.AgentDistDir = env("ARNET_AGENT_DIST_DIR", "/opt/arnet/downloads")
 	c.CaddyRootCrt = env("ARNET_CADDY_ROOT_CRT", "/opt/arnet/caddy-local-root.crt")
+	c.CommandSignKeyFile = env("ARNET_COMMAND_SIGN_KEY_FILE", "")
 	if needMasterKey {
 		mk, err := secret("ARNET_MASTER_KEY", "master-key")
 		if err != nil {

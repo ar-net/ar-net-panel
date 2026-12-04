@@ -21,6 +21,7 @@ import (
 	"github.com/ar-net/ar-net-panel/server/internal/agentapi"
 	"github.com/ar-net/ar-net-panel/server/internal/audit"
 	"github.com/ar-net/ar-net-panel/server/internal/auth"
+	"github.com/ar-net/ar-net-panel/server/internal/cmdsign"
 	"github.com/ar-net/ar-net-panel/server/internal/config"
 	"github.com/ar-net/ar-net-panel/server/internal/ipallow"
 	"github.com/ar-net/ar-net-panel/server/internal/pki"
@@ -52,6 +53,7 @@ type Server struct {
 	AgentGuard *ipallow.Guard
 	Agents     *agentapi.Handler
 	CA         *pki.CA
+	CmdSigner  *cmdsign.Signer
 	trusted    *ipallow.Matcher
 	health     *ipallow.Matcher
 	loginRL    *auth.RateLimiter
@@ -140,7 +142,15 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/patches", s.handlePatches)
 					r.Get("/updates/plans", s.handleUpdatePlans)
 					r.Get("/agent-updates", s.handleAgentUpdates)
+					r.Get("/agent-rollouts", s.handleRolloutList)
 					r.Get("/restore/plans", s.handleRestorePlans)
+					r.Get("/network/sites", s.handleNetworkSites)
+					r.Get("/network/devices", s.handleNetworkDevices)
+					r.Get("/network/sites/{id}/map", s.handleNetworkMap)
+					r.Get("/network/alerts", s.handleNetworkAlerts)
+					r.Get("/updates/schedules", s.handleUpdateScheduleList)
+					r.Get("/notifications/channels", s.handleNotificationChannels)
+					r.Get("/clients", s.handleClientsList)
 					r.Group(func(r chi.Router) {
 						r.Use(requireRole(auth.RoleOperator))
 						r.Post("/alerts/{id}/ack", s.handleAlertStatus("ack"))
@@ -148,7 +158,13 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/updates/plans", s.handleUpdatePlanCreate)
 						r.Post("/updates/plans/{id}/confirm", s.handleUpdatePlanAction("confirm"))
 						r.Post("/updates/plans/{id}/cancel", s.handleUpdatePlanAction("cancel"))
+						r.Post("/updates/plans/{id}/dispatch", s.handleUpdatePlanDispatch)
+						r.Post("/updates/schedules", s.handleUpdateScheduleCreate)
 						r.Post("/restore/plans", s.handleRestoreCreate)
+						r.Post("/reports", s.handleReportCreate)
+						r.Post("/network/devices", s.handleNetworkDeviceCreate)
+						r.Post("/network/alerts/{id}/ack", s.handleNetworkAlertAck)
+						r.Post("/network/sites/{id}/probe", s.handleNetworkProbeRun)
 					})
 					r.Group(func(r chi.Router) {
 						r.Use(requireRole(auth.RoleAdmin))
@@ -157,8 +173,17 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/enrollment-tokens/{id}/revoke", s.handleTokenRevoke)
 						r.Post("/agents/{id}/revoke", s.handleAgentRevoke)
 						r.Post("/agents/{id}/update", s.handleAgentSelfUpdate)
+						r.Post("/agents/{id}/branch", s.handleAgentBranchAssign)
+						r.Post("/agent-rollouts", s.handleRolloutCreate)
+						r.Post("/agent-rollouts/{id}/start", s.handleRolloutAction("start"))
+						r.Post("/agent-rollouts/{id}/rollback", s.handleRolloutAction("rollback"))
+						r.Post("/agent-rollouts/{id}/evaluate", s.handleRolloutAction("evaluate"))
+						r.Post("/network/sites", s.handleNetworkSiteCreate)
+						r.Put("/network/sites/{id}/map", s.handleNetworkMapPut)
+						r.Post("/notifications/channels", s.handleNotificationChannelCreate)
 						r.Get("/settings/nakivo", s.handleNakivoGet)
 						r.Put("/settings/nakivo", s.handleNakivoPut)
+						r.Post("/settings/nakivo/sync", s.handleNakivoSync)
 						r.Put("/settings/agent-policy/{tenant}", s.handlePolicyPut)
 						r.Post("/restore/plans/{id}/approve", s.handleRestoreDecision(true))
 						r.Post("/restore/plans/{id}/reject", s.handleRestoreDecision(false))
@@ -167,6 +192,11 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Get("/users", s.handleUsers)
 						r.Post("/users", s.handleUserCreate)
 						r.Patch("/users/{id}", s.handleUserPatch)
+						r.Post("/clients", s.handleClientCreate)
+						r.Patch("/clients/{id}", s.handleClientPatch)
+						r.Post("/branches", s.handleBranchCreate)
+						r.Patch("/branches/{id}", s.handleBranchPatch)
+						r.Post("/clients/users", s.handleClientUserCreate)
 						r.Get("/audit", s.handleAuditList)
 						r.Get("/audit/verify", s.handleAuditVerify)
 						r.Get("/audit/export", s.handleAuditExport)
@@ -313,6 +343,14 @@ func (s *Server) audit(r *http.Request, actorID, action, objType, objID, result 
 }
 
 func normEmail(e string) string { return strings.ToLower(strings.TrimSpace(e)) }
+
+// SetCommandSigner enables ECDSA signing of queued agent commands.
+func (s *Server) SetCommandSigner(signer *cmdsign.Signer) {
+	s.CmdSigner = signer
+	if s.Agents != nil {
+		s.Agents.CmdSigner = signer
+	}
+}
 
 // SetCA enables agent enrollment/renewal with the given CA.
 func (s *Server) SetCA(ca *pki.CA) {

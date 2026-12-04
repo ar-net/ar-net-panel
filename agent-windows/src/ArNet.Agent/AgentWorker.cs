@@ -47,8 +47,13 @@ public sealed class AgentWorker : BackgroundService
                 _client ??= CreateClient();
 
                 var hb = await _client.HeartbeatAsync(new HeartbeatRequest(AgentInfo.Version, InventoryCollector.UptimeSec(),
-                    new() { ["heartbeat"] = "ok", ["inventory"] = "ok", ["commands"] = "pull", ["telemetry"] = "ok", ["patches"] = "ok" },
+                    new() { ["heartbeat"] = "ok", ["inventory"] = "ok", ["commands"] = "pull", ["telemetry"] = "ok", ["patches"] = "ok", ["network"] = "probe" },
                     InventoryCollector.Hostname(), InventoryCollector.OsVersion()), ct);
+                if (!string.IsNullOrEmpty(hb.ServerSignPubkey) && hb.ServerSignPubkey != _state.ServerSignPubkey)
+                {
+                    _state.ServerSignPubkey = hb.ServerSignPubkey;
+                    _states.Save(_state);
+                }
                 backoff = TimeSpan.FromSeconds(5);
 
                 if (DateTimeOffset.UtcNow >= nextInventory)
@@ -150,6 +155,7 @@ public sealed class AgentWorker : BackgroundService
         {
             AgentId = r.AgentId, TenantId = r.TenantId, ServerUrl = _o.ServerUrl.ToString(), CertThumbprint = thumb, CertSerial = r.CertSerial,
             CertNotAfter = r.CertNotAfter, KeyName = pending.KeyName, EnrolledAt = DateTimeOffset.UtcNow,
+            ServerSignPubkey = r.ServerSignPubkey,
         };
         _states.Save(_state);
         _o.ForgetEnrollToken();
@@ -172,7 +178,12 @@ public sealed class AgentWorker : BackgroundService
         foreach (var c in resp.Commands)
         {
             if (c.ExpiresAt <= DateTimeOffset.UtcNow) continue;
-            // TODO(F5): verify Ed25519 signature (server_sign_pubkey), nonce cache, maintenance window.
+            if (!CommandVerifier.Verify(_state.ServerSignPubkey, _state.AgentId ?? "", c, out var verr))
+            {
+                _log.LogError("Odrzucono komendę {Id} ({Type}): {Err}", c.Id, c.Type, verr);
+                await _client.ResultAsync(c.Id, new CommandResult("failed", 3, "signature_rejected: " + verr, null), ct);
+                continue;
+            }
             switch (c.Type)
             {
                 case "collect_inventory":
@@ -180,10 +191,37 @@ public sealed class AgentWorker : BackgroundService
                     await SendInventoryAsync(ct);
                     await _client.ResultAsync(c.Id, new CommandResult("succeeded", 0, "inventory sent", null), ct);
                     break;
+                case "collect_events":
+                    await _client.AckAsync(c.Id, ct);
+                    try
+                    {
+                        await _telemetry.RunOnceAsync(_client, ct);
+                        await _client.ResultAsync(c.Id, new CommandResult("succeeded", 0, "telemetry sent", null), ct);
+                    }
+                    catch (Exception ex)
+                    {
+                        await _client.ResultAsync(c.Id, new CommandResult("failed", 1, ex.Message, null), ct);
+                    }
+                    break;
                 case "self_update":
                     await _client.AckAsync(c.Id, ct);
                     var (ok, msg) = await SelfUpdater.RunAsync(_client, c.Payload, _o, _log, ct);
                     await _client.ResultAsync(c.Id, new CommandResult(ok ? "succeeded" : "failed", ok ? 0 : 1, msg, new Dictionary<string, object?> { ["agent_version"] = AgentInfo.Version }), ct);
+                    break;
+                case "wu_scan":
+                    await _client.AckAsync(c.Id, ct);
+                    var (scanOk, scanMsg, scanDet) = await WindowsUpdate.WuExecutor.ScanAsync(ct);
+                    await _client.ResultAsync(c.Id, new CommandResult(scanOk ? "succeeded" : "failed", scanOk ? 0 : 1, scanMsg, scanDet), ct);
+                    break;
+                case "wu_install":
+                    await _client.AckAsync(c.Id, ct);
+                    var (instOk, instMsg, instDet) = await WindowsUpdate.WuExecutor.InstallAsync(c.Payload, ct);
+                    await _client.ResultAsync(c.Id, new CommandResult(instOk ? "succeeded" : "failed", instOk ? 0 : 1, instMsg, instDet), ct);
+                    break;
+                case "network_probe":
+                    await _client.AckAsync(c.Id, ct);
+                    var (netOk, netMsg, netDet) = await Network.NetworkProbe.RunAsync(c.Payload, ct);
+                    await _client.ResultAsync(c.Id, new CommandResult(netOk ? "succeeded" : "failed", netOk ? 0 : 1, netMsg, netDet), ct);
                     break;
                 default:
                     _log.LogWarning("Komenda {Type} nieobsługiwana w agencie {Version}.", c.Type, AgentInfo.Version);

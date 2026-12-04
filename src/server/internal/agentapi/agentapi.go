@@ -47,6 +47,7 @@ import (
 	"github.com/ar-net/ar-net-panel/server/internal/agentpkg"
 	"github.com/ar-net/ar-net-panel/server/internal/audit"
 	"github.com/ar-net/ar-net-panel/server/internal/auth"
+	"github.com/ar-net/ar-net-panel/server/internal/cmdsign"
 	"github.com/ar-net/ar-net-panel/server/internal/ipallow"
 	"github.com/ar-net/ar-net-panel/server/internal/pki"
 	"github.com/ar-net/ar-net-panel/server/internal/store"
@@ -77,6 +78,7 @@ type Handler struct {
 	DistDir      string // Windows agent ZIP packages (self_update / package download)
 	CertValidity time.Duration
 	Now          func() time.Time
+	CmdSigner    *cmdsign.Signer // nil => commands queued without signature (rejected by modern agents)
 
 	enrollRL *auth.RateLimiter
 	agentRL  *auth.RateLimiter
@@ -364,10 +366,17 @@ func (h *Handler) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		"ca_chain_pem":           string(h.CA.CertPEM),
 		"cert_serial":            iss.Serial,
 		"cert_not_after":         iss.NotAfter,
-		"server_sign_pubkey":     nil, // Ed25519 command-signing key — F5
+		"server_sign_pubkey":     h.signPub(),
 		"heartbeat_interval_sec": int(HeartbeatInterval / time.Second),
 		"server_version":         h.Version,
 	})
+}
+
+func (h *Handler) signPub() any {
+	if h.CmdSigner == nil {
+		return nil
+	}
+	return h.CmdSigner.PublicKeyB64()
 }
 
 // ---------- heartbeat ----------
@@ -456,6 +465,7 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		"cert_not_after":         a.CertNotAfter,
 		"update_available":       updateAvail,
 		"min_agent_version":      minVer,
+		"server_sign_pubkey":     h.signPub(),
 	})
 }
 
@@ -537,6 +547,16 @@ func (h *Handler) handleCommands(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(r.Context(), `UPDATE commands SET status='expired', finished_at=now() WHERE agent_id=$1 AND status IN ('queued','delivered') AND expires_at<=now()`, a.ID); err != nil {
 			return err
 		}
+		var version string
+		if err := tx.QueryRow(r.Context(), `SELECT COALESCE(agent_version,'') FROM agents WHERE id=$1`, a.ID).Scan(&version); err != nil {
+			return err
+		}
+		if !agentpkg.SupportsSignedUpdates(version) {
+			if _, err := tx.Exec(r.Context(), `UPDATE commands SET status='cancelled', finished_at=now()
+				WHERE agent_id=$1 AND type='self_update' AND status='queued'`, a.ID); err != nil {
+				return err
+			}
+		}
 		rows, err := tx.Query(r.Context(), `UPDATE commands SET status='delivered', delivered_at=now()
 			WHERE id IN (SELECT id FROM commands WHERE agent_id=$1 AND status='queued' AND not_before<=now() AND expires_at>now() ORDER BY created_at LIMIT 20 FOR UPDATE SKIP LOCKED)
 			RETURNING id::text, type, payload, nonce, not_before, expires_at, signature`, a.ID)
@@ -606,14 +626,32 @@ func (h *Handler) handleCommandResult(w http.ResponseWriter, r *http.Request) {
 	}
 	res := map[string]any{"exit_code": req.ExitCode, "log_tail": cleanTextKeepNL(req.LogTail, 8000), "details": req.Details}
 	var typ string
+	var payload json.RawMessage
 	err := pgx.BeginFunc(r.Context(), h.DB, func(tx pgx.Tx) error {
-		err := tx.QueryRow(r.Context(), `UPDATE commands SET status=$3, finished_at=now(), result=$4 WHERE id=$1 AND agent_id=$2 AND status IN ('delivered','running') RETURNING type`,
-			id, a.ID, req.Status, res).Scan(&typ)
+		err := tx.QueryRow(r.Context(), `UPDATE commands SET status=$3, finished_at=now(), result=$4 WHERE id=$1 AND agent_id=$2 AND status IN ('delivered','running')
+			RETURNING type, payload`,
+			id, a.ID, req.Status, res).Scan(&typ, &payload)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apiErr{409, "bad_state", ""}
 		}
 		if err != nil {
 			return err
+		}
+		if req.Status == "succeeded" {
+			switch typ {
+			case "network_probe":
+				if err := applyNetworkProbeResult(r.Context(), tx, a.ID, payload, req.Details); err != nil {
+					return err
+				}
+			case "wu_scan":
+				if err := applyWuScanResult(r.Context(), tx, a.ID, req.Details); err != nil {
+					return err
+				}
+			}
+		}
+		if typ == "self_update" {
+			_, _ = tx.Exec(r.Context(), `UPDATE agent_rollout_results SET status=$3, log_tail=$4, updated_at=now()
+				WHERE command_id=$1::uuid AND agent_id=$2::uuid`, id, a.ID, map[bool]string{true: "succeeded", false: "failed"}[req.Status == "succeeded"], cleanText(req.LogTail, 500))
 		}
 		return audit.RecordTx(r.Context(), tx, audit.Entry{ActorType: "agent", ActorID: a.ID, IP: clientIP(r), Action: "command.result", ObjectType: "command", ObjectID: id, Result: map[bool]string{true: "ok", false: "error"}[req.Status == "succeeded"],
 			Details: map[string]any{"type": typ, "status": req.Status, "exit_code": req.ExitCode}})
@@ -644,6 +682,115 @@ func cleanTextKeepNL(s string, max int) string {
 		s = s[len(s)-max:]
 	}
 	return s
+}
+
+func applyNetworkProbeResult(ctx context.Context, tx pgx.Tx, agentID string, payload json.RawMessage, details map[string]any) error {
+	var siteID string
+	var meta struct {
+		SiteID string `json:"site_id"`
+	}
+	_ = json.Unmarshal(payload, &meta)
+	siteID = meta.SiteID
+	if siteID == "" {
+		_ = tx.QueryRow(ctx, `SELECT id::text FROM network_sites WHERE probe_agent_id=$1::uuid LIMIT 1`, agentID).Scan(&siteID)
+	}
+	if siteID == "" {
+		return nil
+	}
+	raw, _ := details["results"].([]any)
+	for _, item := range raw {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		host, _ := m["host"].(string)
+		if host == "" {
+			continue
+		}
+		okProbe, _ := m["ok"].(bool)
+		status := "down"
+		if okProbe {
+			status = "up"
+		}
+		msg, _ := m["message"].(string)
+		sys, _ := m["sysdescr"].(string)
+		kind, _ := m["kind"].(string)
+		var deviceID string
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO network_devices (site_id, ip, hostname, status, last_seen_at, snmp_sysdescr)
+			VALUES ($1::uuid, $2::inet, $3, $4, now(), $5)
+			ON CONFLICT (site_id, ip) DO UPDATE SET
+				status=EXCLUDED.status,
+				last_seen_at=now(),
+				hostname=CASE WHEN EXCLUDED.hostname='' THEN network_devices.hostname ELSE EXCLUDED.hostname END,
+				snmp_sysdescr=CASE WHEN EXCLUDED.snmp_sysdescr='' THEN network_devices.snmp_sysdescr ELSE EXCLUDED.snmp_sysdescr END
+			RETURNING id::text`, siteID, host, host, status, sys).Scan(&deviceID); err != nil {
+			return err
+		}
+		if kind == "icmp" || kind == "tcp_port" || kind == "snmp" {
+			var checkID string
+			_ = tx.QueryRow(ctx, `SELECT id::text FROM network_checks WHERE device_id=$1::uuid AND kind=$2 LIMIT 1`, deviceID, kind).Scan(&checkID)
+			if checkID == "" {
+				_ = tx.QueryRow(ctx, `INSERT INTO network_checks (device_id, kind, params) VALUES ($1::uuid,$2,$3::jsonb) RETURNING id::text`,
+					deviceID, kind, map[string]any{"port": m["port"], "community": m["community"]}).Scan(&checkID)
+			}
+			if checkID != "" {
+				var lat any
+				if v, ok := m["latency_ms"].(float64); ok {
+					lat = v
+				}
+				if _, err := tx.Exec(ctx, `INSERT INTO network_check_results (check_id, ok, latency_ms, message, details)
+					VALUES ($1::uuid,$2,$3,$4,$5::jsonb)`, checkID, okProbe, lat, cleanText(msg, 500), m); err != nil {
+					return err
+				}
+			}
+		}
+		if !okProbe {
+			_, _ = tx.Exec(ctx, `
+				INSERT INTO network_alerts (site_id, device_id, severity, title, details)
+				SELECT $1::uuid, $2::uuid, 'warning', $3, $4::jsonb
+				WHERE NOT EXISTS (
+					SELECT 1 FROM network_alerts WHERE site_id=$1::uuid AND device_id=$2::uuid AND status='open' AND title=$3
+				)`, siteID, deviceID, "Host niedostępny: "+host+" ("+kind+")", m)
+		} else {
+			_, _ = tx.Exec(ctx, `UPDATE network_alerts SET status='closed', closed_at=now()
+				WHERE site_id=$1::uuid AND device_id=$2::uuid AND status='open' AND title LIKE $3`,
+				siteID, deviceID, "Host niedostępny: "+host+"%")
+		}
+	}
+	return nil
+}
+
+func applyWuScanResult(ctx context.Context, tx pgx.Tx, agentID string, details map[string]any) error {
+	updates, _ := details["updates"].([]any)
+	for _, item := range updates {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		kb, _ := m["kb"].(string)
+		title, _ := m["title"].(string)
+		sev, _ := m["severity"].(string)
+		if kb == "" && title == "" {
+			continue
+		}
+		if kb == "" {
+			kb = cleanText(title, 40)
+		}
+		kb = cleanText(kb, 40)
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM patch_status WHERE agent_id=$1::uuid AND kb=$2 AND NOT installed`, agentID, kb).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO patch_status (agent_id, kb, title, classification, severity, installed)
+			VALUES ($1::uuid,$2,$3,'Update',$4,false)`, agentID, kb, cleanText(title, 300), cleanText(sev, 40)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ---------- telemetry (basic F2 ingest; rules/alerts = F3) ----------

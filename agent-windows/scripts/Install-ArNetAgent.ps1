@@ -16,6 +16,7 @@ param(
   [string]$ServerCaFile,
   [string]$ServerPin,
   [string]$SourceExe,
+  [string]$UpdatePublisherKey,
   [string]$InstallDir,
   [switch]$NoTpm,
   [int]$WaitSeconds = 90
@@ -67,6 +68,11 @@ $exe = Join-Path $InstallDir 'ArNetAgent.exe'
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 & icacls.exe $DataDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
 if ($LASTEXITCODE -ne 0) { Fail 'Nie udalo sie ustawic ACL katalogu danych.' }
+if ($UpdatePublisherKey) {
+  & (Join-Path $ScriptDir 'Set-UpdatePublisherKey.ps1') -PublicKeyFile $UpdatePublisherKey
+} elseif (-not (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'ArNet\Agent\update-publisher.pem'))) {
+  Write-Warning 'Brak lokalnego klucza wydawcy: aktualizacje zdalne beda zablokowane.'
+}
 
 $cfgPath = Join-Path $DataDir 'agent.json'
 $cfg = [ordered]@{ server_url = $uri.AbsoluteUri.TrimEnd('/') }

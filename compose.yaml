@@ -28,13 +28,13 @@ services:
       options: { max-size: "20m", max-file: "5" }
 
   server:
-    image: arnet/server:${ARNET_VERSION:-0.2.0}
+    image: arnet/server:${ARNET_VERSION:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile
       args:
         BUILD_MODE: ${ARNET_BUILD_MODE:-source}
-        VERSION: ${ARNET_VERSION:-0.2.0}
+        VERSION: ${ARNET_VERSION:-0.5.0}
     restart: unless-stopped
     depends_on:
       db: { condition: service_healthy }
@@ -57,11 +57,12 @@ services:
       # F2 — CA agentów (podpis CSR przy rejestracji / odnowieniu certyfikatu).
       ARNET_AGENT_CA_CERT_FILE: /run/secrets/agent_ca_cert
       ARNET_AGENT_CA_KEY_FILE: /run/secrets/agent_ca_key
+      ARNET_COMMAND_SIGN_KEY_FILE: /run/secrets/command_sign_key
       ARNET_AGENT_SERVER_PIN: ${ARNET_AGENT_SERVER_PIN:-}
       ARNET_AGENT_DIST_DIR: /opt/arnet/downloads
       ARNET_CADDY_ROOT_CRT: /opt/arnet/caddy-local-root.crt
       TZ: Europe/Warsaw
-    secrets: [db_owner_password, db_app_password, master_key, agent_ca_cert, agent_ca_key]
+    secrets: [db_owner_password, db_app_password, master_key, agent_ca_cert, agent_ca_key, command_sign_key]
     volumes:
       - ./downloads:/opt/arnet/downloads:ro
       - ./caddy-local-root.crt:/opt/arnet/caddy-local-root.crt:ro
@@ -118,3 +119,4 @@ secrets:
   master_key: { file: ./secrets/master_key }
   agent_ca_key: { file: ./secrets/agent_ca.key }
   agent_ca_cert: { file: ./pki/agent-ca.pem }
+  command_sign_key: { file: ./secrets/command_sign.key }

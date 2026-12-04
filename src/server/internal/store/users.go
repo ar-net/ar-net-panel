@@ -12,13 +12,17 @@ import (
 // ErrNotFound is returned when a row does not exist.
 var ErrNotFound = errors.New("not found")
 
-// User is a panel operator account.
+// User is a panel operator or client-portal account.
 type User struct {
 	ID                 string     `json:"id"`
 	Email              string     `json:"email"`
 	DisplayName        string     `json:"display_name"`
 	PasswordHash       string     `json:"-"`
 	Role               string     `json:"role"`
+	TenantID           string     `json:"tenant_id,omitempty"`
+	BranchID           string     `json:"branch_id,omitempty"`
+	TenantName         string     `json:"tenant_name,omitempty"`
+	BranchName         string     `json:"branch_name,omitempty"`
 	TOTPSecretEnc      []byte     `json:"-"`
 	TOTPEnabled        bool       `json:"totp_enabled"`
 	TOTPLastStep       int64      `json:"-"`
@@ -30,12 +34,19 @@ type User struct {
 	CreatedAt          time.Time  `json:"created_at"`
 }
 
-const userCols = `id::text, email, display_name, password_hash, role::text, totp_secret_enc, totp_enabled, totp_last_step,
-	must_change_password, failed_attempts, locked_until, last_login_at, disabled, created_at`
+const userCols = `u.id::text, u.email, u.display_name, u.password_hash, u.role::text,
+	COALESCE(u.tenant_id::text,''), COALESCE(u.branch_id::text,''),
+	COALESCE(t.name,''), COALESCE(b.name,''),
+	u.totp_secret_enc, u.totp_enabled, u.totp_last_step,
+	u.must_change_password, u.failed_attempts, u.locked_until, u.last_login_at, u.disabled, u.created_at`
+
+const userFrom = `users u LEFT JOIN tenants t ON t.id=u.tenant_id LEFT JOIN branches b ON b.id=u.branch_id`
 
 func scanUser(row pgx.Row) (*User, error) {
 	var u User
-	err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &u.PasswordHash, &u.Role, &u.TOTPSecretEnc, &u.TOTPEnabled, &u.TOTPLastStep,
+	err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &u.PasswordHash, &u.Role,
+		&u.TenantID, &u.BranchID, &u.TenantName, &u.BranchName,
+		&u.TOTPSecretEnc, &u.TOTPEnabled, &u.TOTPLastStep,
 		&u.MustChangePassword, &u.FailedAttempts, &u.LockedUntil, &u.LastLoginAt, &u.Disabled, &u.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -45,17 +56,17 @@ func scanUser(row pgx.Row) (*User, error) {
 
 // UserByEmail looks up a user.
 func (s *Store) UserByEmail(ctx context.Context, email string) (*User, error) {
-	return scanUser(s.DB.QueryRow(ctx, `SELECT `+userCols+` FROM users WHERE email=$1`, email))
+	return scanUser(s.DB.QueryRow(ctx, `SELECT `+userCols+` FROM `+userFrom+` WHERE u.email=$1`, email))
 }
 
 // UserByID looks up a user.
 func (s *Store) UserByID(ctx context.Context, id string) (*User, error) {
-	return scanUser(s.DB.QueryRow(ctx, `SELECT `+userCols+` FROM users WHERE id=$1`, id))
+	return scanUser(s.DB.QueryRow(ctx, `SELECT `+userCols+` FROM `+userFrom+` WHERE u.id=$1`, id))
 }
 
 // ListUsers returns all users.
 func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
-	rows, err := s.DB.Query(ctx, `SELECT `+userCols+` FROM users ORDER BY created_at`)
+	rows, err := s.DB.Query(ctx, `SELECT `+userCols+` FROM `+userFrom+` ORDER BY u.created_at`)
 	if err != nil {
 		return nil, err
 	}
@@ -79,10 +90,18 @@ func (s *Store) CountUsers(ctx context.Context) (int, error) {
 }
 
 // CreateUserTx inserts a user (must_change_password=true, TOTP not enrolled).
-func CreateUserTx(ctx context.Context, tx pgx.Tx, email, name, role, hash string) (string, error) {
+// tenantID/branchID may be empty for MSP staff; client users require tenantID.
+func CreateUserTx(ctx context.Context, tx pgx.Tx, email, name, role, hash, tenantID, branchID string) (string, error) {
 	var id string
-	err := tx.QueryRow(ctx, `INSERT INTO users (email, display_name, role, password_hash, must_change_password)
-		VALUES ($1,$2,$3::user_role,$4,true) RETURNING id::text`, email, name, role, hash).Scan(&id)
+	var tid, bid any
+	if tenantID != "" {
+		tid = tenantID
+	}
+	if branchID != "" {
+		bid = branchID
+	}
+	err := tx.QueryRow(ctx, `INSERT INTO users (email, display_name, role, password_hash, must_change_password, tenant_id, branch_id)
+		VALUES ($1,$2,$3::user_role,$4,true,$5::uuid,$6::uuid) RETURNING id::text`, email, name, role, hash, tid, bid).Scan(&id)
 	return id, err
 }
 

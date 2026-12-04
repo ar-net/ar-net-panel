@@ -2,7 +2,7 @@
 
 | Wymaganie | NIS2 / KSC (art. 21) | ISO 27001:2022 (Zał. A) | Implementacja |
 |---|---|---|---|
-| Kontrola dostępu, MFA | 21(2)(i),(j) | 5.15, 5.17, 8.5 | TOTP obowiązkowe, RBAC, re-auth TOTP |
+| Kontrola dostępu, MFA | 21(2)(i),(j) | 5.15, 5.17, 8.5 | TOTP obowiązkowe, RBAC (w tym rola `client` z izolacją tenanta), re-auth TOTP |
 | Rejestrowanie zdarzeń | 21(2)(b) | 8.15, 8.16 | audyt append-only z łańcuchem hashy |
 | Ochrona sieci | 21(2)(e) | 8.20, 8.22 | allowlist 2 warstwy, sieci wewnętrzne, DOCKER-USER |
 | Kryptografia | 21(2)(h) | 8.24 | TLS 1.3, Argon2id, AES-256-GCM, szyfrowane kopie |

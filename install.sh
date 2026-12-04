@@ -321,11 +321,18 @@ fi
 chown 65532:65532 "$ARNET_HOME/secrets/agent_ca.key"; chmod 0400 "$ARNET_HOME/secrets/agent_ca.key"
 chown 0:0 "$ARNET_HOME/pki/agent-ca.pem"; chmod 0644 "$ARNET_HOME/pki/agent-ca.pem"
 
+# Command-signing key (ECDSA P-256) — agents verify wu_*/self_update/network_probe envelopes.
+if [[ ! -s "$ARNET_HOME/secrets/command_sign.key" ]]; then
+  openssl ecparam -name prime256v1 -genkey -noout -out "$ARNET_HOME/secrets/command_sign.key"
+  echo "  wygenerowano: klucz podpisu komend (secrets/command_sign.key)"
+fi
+chown 65532:65532 "$ARNET_HOME/secrets/command_sign.key"; chmod 0400 "$ARNET_HOME/secrets/command_sign.key"
+
 # ---------- 5. konfiguracja ----------
 step "Zapisuję konfigurację (.env, Caddyfile)"
 SERVER_PIN="$(env_get ARNET_AGENT_SERVER_PIN || true)"
-ARNET_IMAGE_TAG="$(echo "${ARNET_PKG_VERSION:-0.2.0}" | tr -cd 'A-Za-z0-9._-')"
-[[ -n "$ARNET_IMAGE_TAG" ]] || ARNET_IMAGE_TAG="0.2.0"
+ARNET_IMAGE_TAG="$(echo "${ARNET_PKG_VERSION:-0.5.0}" | tr -cd 'A-Za-z0-9._-')"
+[[ -n "$ARNET_IMAGE_TAG" ]] || ARNET_IMAGE_TAG="0.5.0"
 cat > "$ARNET_HOME/.env" <<ENV
 # Ar-Net Control Panel — konfiguracja (wygenerowano $(date -Is)). Plik 0600.
 ARNET_VERSION=${ARNET_IMAGE_TAG}
@@ -464,7 +471,8 @@ pack_agent_with_ca() {
   elif [[ -f "$SRC_DIR/agent-windows/scripts/Install-ArNetAgent.ps1" ]]; then
     # Minimalna paczka skryptów — exe może dojść później; CA i tak dołączamy.
     cp -f "$SRC_DIR/agent-windows/scripts/Install-ArNetAgent.ps1" \
-         "$SRC_DIR/agent-windows/scripts/Uninstall-ArNetAgent.ps1" "$out_dir/" 2>/dev/null || true
+         "$SRC_DIR/agent-windows/scripts/Uninstall-ArNetAgent.ps1" \
+         "$SRC_DIR/agent-windows/scripts/Set-UpdatePublisherKey.ps1" "$out_dir/" 2>/dev/null || true
   else
     warn "Brak gotowej paczki agenta Windows — pomijam $out_zip (CA: $ARNET_HOME/caddy-local-root.crt)."
     return 0
@@ -479,6 +487,8 @@ pack_agent_with_ca() {
   [[ -n "${SERVER_PIN:-}" ]] && printf '%s\n' "$SERVER_PIN" > "$out_dir/server-pin.txt"
   (
     cd "$ARNET_HOME/downloads"
+    # Repackaging changes the ZIP bytes, so an earlier publisher signature is invalid.
+    rm -f "$out_zip.sig"
     rm -f "$out_zip"
     if command -v zip >/dev/null 2>&1; then
       (cd "$(basename "$out_dir")" && zip -qr "../$(basename "$out_zip")" .)

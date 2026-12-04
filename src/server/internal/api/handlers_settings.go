@@ -19,7 +19,8 @@ import (
 )
 
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
-	o, err := s.Store.RealOverview(r.Context())
+	tid, bid := tenantScope(current(r).User)
+	o, err := s.Store.RealOverview(r.Context(), tid, bid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -171,6 +172,8 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		Email       string `json:"email"`
 		DisplayName string `json:"display_name"`
 		Role        string `json:"role"`
+		TenantID    string `json:"tenant_id"`
+		BranchID    string `json:"branch_id"`
 		TOTPCode    string `json:"totp_code"`
 	}
 	if !decode(w, r, &req) {
@@ -190,6 +193,30 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad_name", "Nazwa jest za długa.")
 		return
 	}
+	tenantID, branchID := strings.TrimSpace(req.TenantID), strings.TrimSpace(req.BranchID)
+	if auth.IsClientRole(req.Role) {
+		if !reUUID.MatchString(tenantID) {
+			writeErr(w, 400, "bad_tenant", "Konto klienta wymaga przypisanego klienta (tenant).")
+			return
+		}
+		if branchID != "" {
+			if !reUUID.MatchString(branchID) {
+				writeErr(w, 400, "bad_branch", "Nieprawidłowy oddział.")
+				return
+			}
+			ok, err := s.Store.BranchBelongsToTenant(r.Context(), branchID, tenantID)
+			if err != nil {
+				s.internalErr(w, r, err)
+				return
+			}
+			if !ok {
+				writeErr(w, 400, "bad_branch", "Oddział nie należy do wybranego klienta.")
+				return
+			}
+		}
+	} else {
+		tenantID, branchID = "", ""
+	}
 	if !s.reauth(w, r, req.TOTPCode) {
 		return
 	}
@@ -202,11 +229,11 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	var id string
 	err = pgx.BeginFunc(r.Context(), s.Store.DB, func(tx pgx.Tx) error {
 		var err error
-		if id, err = store.CreateUserTx(r.Context(), tx, email, name, req.Role, hash); err != nil {
+		if id, err = store.CreateUserTx(r.Context(), tx, email, name, req.Role, hash, tenantID, branchID); err != nil {
 			return err
 		}
 		return audit.RecordTx(r.Context(), tx, audit.Entry{ActorType: "user", ActorID: c.User.ID, IP: clientIP(r), Action: "user.create",
-			ObjectType: "user", ObjectID: id, Result: "ok", Details: map[string]any{"email": email, "role": req.Role}})
+			ObjectType: "user", ObjectID: id, Result: "ok", Details: map[string]any{"email": email, "role": req.Role, "tenant_id": tenantID, "branch_id": branchID}})
 	})
 	if err != nil {
 		if strings.Contains(err.Error(), "users_email_key") {

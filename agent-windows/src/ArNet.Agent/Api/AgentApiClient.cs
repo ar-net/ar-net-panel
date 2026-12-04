@@ -13,6 +13,8 @@ public sealed class AgentApiClient : IDisposable
 {
     private readonly HttpClient _http;
 
+    internal AgentApiClient(HttpClient http) => _http = http;
+
     internal AgentApiClient(Uri server, ServerCertificateValidator validator, X509Certificate2? clientCert)
     {
         var handler = new SocketsHttpHandler

@@ -7,18 +7,28 @@ import (
 
 // Overview is the dashboard KPI payload.
 type Overview struct {
-	Demo            bool         `json:"demo"`
-	GeneratedAt     time.Time    `json:"generated_at"`
-	Agents          AgentCounts  `json:"agents"`
-	FailedLogons24h int          `json:"failed_logons_24h"`
-	Backup          BackupSLA    `json:"backup"`
-	AgentsOutdated  int          `json:"agents_outdated"`
-	PendingPatches  int          `json:"pending_patches"`
-	OpenAlerts      int          `json:"open_alerts"`
-	RecentAlerts    []AlertRow   `json:"recent_alerts"`
-	Trend           []TrendPoint `json:"trend"`
-	OTA             OTASummary   `json:"ota"`
-	Hosts           []AgentRow   `json:"hosts"`
+	Demo            bool           `json:"demo"`
+	GeneratedAt     time.Time      `json:"generated_at"`
+	Agents          AgentCounts    `json:"agents"`
+	FailedLogons24h int            `json:"failed_logons_24h"`
+	Backup          BackupSLA      `json:"backup"`
+	AgentsOutdated  int            `json:"agents_outdated"`
+	PendingPatches  int            `json:"pending_patches"`
+	OpenAlerts      int            `json:"open_alerts"`
+	Network         NetworkSummary `json:"network"`
+	RecentAlerts    []AlertRow     `json:"recent_alerts"`
+	Trend           []TrendPoint   `json:"trend"`
+	OTA             OTASummary     `json:"ota"`
+	Hosts           []AgentRow     `json:"hosts"`
+}
+
+// NetworkSummary for the dashboard KPI strip.
+type NetworkSummary struct {
+	Sites   int `json:"sites"`
+	Devices int `json:"devices"`
+	Up      int `json:"up"`
+	Down    int `json:"down"`
+	Alerts  int `json:"alerts"`
 }
 
 // AgentCounts by status.
@@ -63,36 +73,57 @@ type OTASummary struct {
 	Failed        int    `json:"failed"`
 }
 
-// RealOverview computes KPIs from the database (empty until agents/Nakivo exist).
-func (s *Store) RealOverview(ctx context.Context) (*Overview, error) {
+// RealOverview computes KPIs from the database, optionally scoped to tenant/branch.
+func (s *Store) RealOverview(ctx context.Context, tenantID, branchID string) (*Overview, error) {
 	o := &Overview{GeneratedAt: time.Now().UTC(), RecentAlerts: []AlertRow{}, Trend: []TrendPoint{}, Hosts: []AgentRow{}}
+	agentWhere := `($1 = '' OR tenant_id = $1::uuid) AND ($2 = '' OR branch_id = $2::uuid)`
 	err := s.DB.QueryRow(ctx, `SELECT
 		count(*),
 		count(*) FILTER (WHERE status='active' AND last_heartbeat_at > now() - interval '3 minutes'),
 		count(*) FILTER (WHERE status='offline' OR (status='active' AND (last_heartbeat_at IS NULL OR last_heartbeat_at <= now() - interval '3 minutes'))),
 		count(*) FILTER (WHERE status='pending'),
 		count(*) FILTER (WHERE status='revoked')
-		FROM agents`).Scan(&o.Agents.Total, &o.Agents.Online, &o.Agents.Offline, &o.Agents.Pending, &o.Agents.Revoked)
+		FROM agents WHERE `+agentWhere, tenantID, branchID).
+		Scan(&o.Agents.Total, &o.Agents.Online, &o.Agents.Offline, &o.Agents.Pending, &o.Agents.Revoked)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.DB.QueryRow(ctx, `SELECT count(*) FROM security_events WHERE event_id=4625 AND time_created > now() - interval '24 hours'`).Scan(&o.FailedLogons24h); err != nil {
+	if err := s.DB.QueryRow(ctx, `SELECT count(*) FROM security_events e JOIN agents g ON g.id=e.agent_id
+		WHERE e.event_id=4625 AND e.time_created > now() - interval '24 hours'
+		AND ($1 = '' OR g.tenant_id = $1::uuid) AND ($2 = '' OR g.branch_id = $2::uuid)`, tenantID, branchID).
+		Scan(&o.FailedLogons24h); err != nil {
 		return nil, err
 	}
-	if err := s.DB.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE last_success_at > now() - make_interval(mins => rpo_minutes)) FROM backup_jobs`).Scan(&o.Backup.Total, &o.Backup.InRPO); err != nil {
+	if err := s.DB.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE last_success_at > now() - make_interval(mins => rpo_minutes))
+		FROM backup_jobs WHERE ($1 = '' OR tenant_id = $1::uuid)`, tenantID).Scan(&o.Backup.Total, &o.Backup.InRPO); err != nil {
 		return nil, err
 	}
 	if o.Backup.Total > 0 {
 		o.Backup.Pct = float64(o.Backup.InRPO) * 100 / float64(o.Backup.Total)
 	}
-	if err := s.DB.QueryRow(ctx, `SELECT count(*) FROM patch_status WHERE NOT installed`).Scan(&o.PendingPatches); err != nil {
+	if err := s.DB.QueryRow(ctx, `SELECT count(*) FROM patch_status p JOIN agents g ON g.id=p.agent_id
+		WHERE NOT p.installed AND ($1 = '' OR g.tenant_id = $1::uuid) AND ($2 = '' OR g.branch_id = $2::uuid)`, tenantID, branchID).
+		Scan(&o.PendingPatches); err != nil {
 		return nil, err
 	}
-	if err := s.DB.QueryRow(ctx, `SELECT count(*) FROM alerts WHERE status <> 'closed'`).Scan(&o.OpenAlerts); err != nil {
+	if err := s.DB.QueryRow(ctx, `SELECT count(*) FROM alerts a LEFT JOIN agents g ON g.id=a.agent_id
+		WHERE a.status <> 'closed' AND ($1 = '' OR a.tenant_id = $1::uuid) AND ($2 = '' OR g.branch_id = $2::uuid)`, tenantID, branchID).
+		Scan(&o.OpenAlerts); err != nil {
 		return nil, err
 	}
+	_ = s.DB.QueryRow(ctx, `
+		SELECT
+			(SELECT count(*) FROM network_sites s WHERE s.enabled AND ($1 = '' OR s.tenant_id = $1::uuid) AND ($2 = '' OR s.branch_id = $2::uuid)),
+			(SELECT count(*) FROM network_devices d JOIN network_sites s ON s.id=d.site_id WHERE ($1 = '' OR s.tenant_id = $1::uuid) AND ($2 = '' OR s.branch_id = $2::uuid)),
+			(SELECT count(*) FROM network_devices d JOIN network_sites s ON s.id=d.site_id WHERE d.status='up' AND ($1 = '' OR s.tenant_id = $1::uuid) AND ($2 = '' OR s.branch_id = $2::uuid)),
+			(SELECT count(*) FROM network_devices d JOIN network_sites s ON s.id=d.site_id WHERE d.status='down' AND ($1 = '' OR s.tenant_id = $1::uuid) AND ($2 = '' OR s.branch_id = $2::uuid)),
+			(SELECT count(*) FROM network_alerts a JOIN network_sites s ON s.id=a.site_id WHERE a.status='open' AND ($1 = '' OR s.tenant_id = $1::uuid) AND ($2 = '' OR s.branch_id = $2::uuid))`,
+		tenantID, branchID).
+		Scan(&o.Network.Sites, &o.Network.Devices, &o.Network.Up, &o.Network.Down, &o.Network.Alerts)
 	rows, err := s.DB.Query(ctx, `SELECT a.id::text, a.severity, a.title, COALESCE(g.hostname,'—'), a.status::text, a.created_at
-		FROM alerts a LEFT JOIN agents g ON g.id=a.agent_id ORDER BY a.created_at DESC LIMIT 8`)
+		FROM alerts a LEFT JOIN agents g ON g.id=a.agent_id
+		WHERE ($1 = '' OR a.tenant_id = $1::uuid) AND ($2 = '' OR g.branch_id = $2::uuid)
+		ORDER BY a.created_at DESC LIMIT 8`, tenantID, branchID)
 	if err != nil {
 		return nil, err
 	}
@@ -106,9 +137,13 @@ func (s *Store) RealOverview(ctx context.Context) (*Overview, error) {
 	}
 	rows.Close()
 	rows, err = s.DB.Query(ctx, `SELECT to_char(d, 'YYYY-MM-DD'),
-		(SELECT count(*) FROM security_events WHERE event_id=4625 AND time_created >= d AND time_created < d + interval '1 day'),
-		(SELECT count(*) FROM alerts WHERE created_at >= d AND created_at < d + interval '1 day')
-		FROM generate_series(date_trunc('day', now()) - interval '6 days', date_trunc('day', now()), interval '1 day') d`)
+		(SELECT count(*) FROM security_events e JOIN agents g ON g.id=e.agent_id
+			WHERE e.event_id=4625 AND e.time_created >= d AND e.time_created < d + interval '1 day'
+			AND ($1 = '' OR g.tenant_id = $1::uuid) AND ($2 = '' OR g.branch_id = $2::uuid)),
+		(SELECT count(*) FROM alerts a LEFT JOIN agents g ON g.id=a.agent_id
+			WHERE a.created_at >= d AND a.created_at < d + interval '1 day'
+			AND ($1 = '' OR a.tenant_id = $1::uuid) AND ($2 = '' OR g.branch_id = $2::uuid))
+		FROM generate_series(date_trunc('day', now()) - interval '6 days', date_trunc('day', now()), interval '1 day') d`, tenantID, branchID)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +156,7 @@ func (s *Store) RealOverview(ctx context.Context) (*Overview, error) {
 		o.Trend = append(o.Trend, p)
 	}
 	rows.Close()
-	agents, err := s.ListAgents(ctx)
+	agents, err := s.ListAgents(ctx, tenantID, branchID)
 	if err != nil {
 		return nil, err
 	}
