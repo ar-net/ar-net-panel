@@ -263,14 +263,16 @@
     let o;
     try { o = await api("GET", "/dashboard/overview"); } catch (e) { if (e.status !== 401) shell(errorCard(e)); return; }
     const a = o.agents;
-    const slaTxt = o.backup.total ? `${o.backup.in_rpo}/${o.backup.total} jobów w RPO` : "brak jobów Nakivo (F4)";
+    const slaTxt = o.backup.total ? `${o.backup.in_rpo}/${o.backup.total} jobów w RPO` : "brak jobów Nakivo";
+    const net = o.network || {};
     const content = h("div", {},
       h("div", { class: "top" }, h("div", {}, h("h1", {}, "Przegląd"), h("div", { class: "muted" }, "Stan na " + fmtDate(o.generated_at) + (o.demo ? " · dane przykładowe" : "")))),
       h("div", { class: "kpis" },
         kpi("Agenci online", `${a.online}/${a.total}`, a.total ? `${a.offline} offline · ${a.pending} oczekuje` : "brak agentów", a.offline ? "warn" : "ok", a.total ? a.online * 100 / a.total : 0),
+        kpi("Sieć", `${net.up || 0}/${net.devices || 0}`, `${net.sites || 0} lokalizacji · ${net.alerts || 0} alertów`, net.down ? "warn" : "ok", net.devices ? (net.up || 0) * 100 / net.devices : 0),
         kpi("Nieudane logowania 24 h", String(o.failed_logons_24h), "Security 4625 ze wszystkich hostów", o.failed_logons_24h > 50 ? "hot" : "ok"),
         kpi("SLA kopii", o.backup.total ? o.backup.pct.toFixed(1) + "%" : "—", slaTxt, o.backup.total && o.backup.pct < 95 ? "warn" : "ok", o.backup.total ? o.backup.pct : 0),
-        kpi("Agenci do aktualizacji", String(o.agents_outdated), o.ota.latest_version ? "najnowszy: " + o.ota.latest_version : "OTA w wersji F2/F5", o.agents_outdated ? "warn" : "ok"),
+        kpi("Agenci do aktualizacji", String(o.agents_outdated), o.ota.latest_version ? "najnowszy: " + o.ota.latest_version : "brak release", o.agents_outdated ? "warn" : "ok"),
         kpi("Oczekujące patche", String(o.pending_patches), "brakujące KB (WUA)", o.pending_patches ? "warn" : "ok"),
         kpi("Otwarte alerty", String(o.open_alerts), "wymagają reakcji", o.open_alerts ? "hot" : "ok")),
       h("div", { class: "cols" },
@@ -278,12 +280,12 @@
         h("section", { class: "card" }, h("h2", {}, "Ostatnie alerty"),
           o.recent_alerts.length ? h("ul", { class: "alerts" }, o.recent_alerts.map((al) => h("li", {}, h("span", { class: "badge " + al.severity }, al.severity),
             h("div", {}, h("div", { class: "t" }, al.title), h("div", { class: "h mono" }, al.host)), h("span", { class: "muted" }, ago(al.created_at)))))
-            : h("div", { class: "empty" }, "Brak alertów. 👌"))),
+            : h("div", { class: "empty" }, "Brak alertów."))),
       h("section", { class: "card" }, h("h2", {}, "Hosty"), hostsTable(o.hosts)),
-      h("section", { class: "card mt", id: "ota" }, h("h2", {}, "Aktualizacje agentów (OTA)", h("span", { class: "badge info" }, "canary → staged → full · okno w planie")),
+      h("section", { class: "card mt", id: "ota" }, h("h2", {}, "Aktualizacje agentów (OTA)", h("span", { class: "badge info" }, "canary → staged → full")),
         h("div", { class: "ota" }, h("div", {}, h("b", {}, String(o.ota.up_to_date)), "aktualne"), h("div", {}, h("b", {}, String(o.ota.outdated)), "dostępna aktualizacja"),
           h("div", {}, h("b", {}, String(o.ota.in_progress)), "w toku"), h("div", {}, h("b", {}, String(o.ota.failed)), "błąd / rollback")),
-        h("p", { class: "note" }, "Rollout agentów (podpis Ed25519 + Authenticode, potwierdzenie TOTP, auto-rollback) zostanie udostępniony w kolejnych wersjach (F2/F5).")));
+        h("p", { class: "note" }, "Rollout z podpisanymi komendami ECDSA i ZIP.sig — zakładka Aktualizacje → Agenci (OTA).")));
     shell(content);
   }
 
@@ -439,11 +441,14 @@
         api("GET", "/network/devices"),
         api("GET", "/network/alerts"),
       ]);
+      const siteList = sites.sites || [];
+      const selected = state.route.split("/")[1] || (siteList[0] && siteList[0].id) || "";
       let map = { devices: [], layout: {} };
-      if ((sites.sites || [])[0]) {
-        try { map = await api("GET", "/network/sites/" + sites.sites[0].id + "/map"); } catch (_) { /* ignore */ }
+      if (selected) {
+        try { map = await api("GET", "/network/sites/" + selected + "/map"); } catch (_) { /* ignore */ }
       }
-      const create = h("button", { class: "btn primary", onclick: async () => {
+      const layout = (map.layout && typeof map.layout === "object") ? map.layout : {};
+      const create = can("admin") ? h("button", { class: "btn primary", onclick: async () => {
         const a = await ask("Nowa lokalizacja sieci", [
           { name: "name", label: "Nazwa", placeholder: "Biuro / VLAN 20" },
           { name: "cidrs", label: "CIDR (przecinki)", placeholder: "192.168.10.0/24" },
@@ -458,31 +463,62 @@
           });
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-      } }, "Dodaj lokalizację");
-      const siteRows = (sites.sites || []).map((s) => h("tr", {},
-        h("td", {}, s.name), h("td", { class: "mono" }, (s.cidrs || []).join(", ") || "—"),
+      } }, "Dodaj lokalizację") : null;
+      const addDev = can("operator") && selected ? h("button", { class: "btn", onclick: async () => {
+        const a = await ask("Dodaj urządzenie", [
+          { name: "ip", label: "Adres IP", placeholder: "192.168.10.1" },
+          { name: "hostname", label: "Hostname", placeholder: "gw-biuro" },
+          totpField,
+        ], "Dodaj");
+        if (!a) return;
+        try {
+          await api("POST", "/network/devices", { site_id: selected, ip: a.ip, hostname: a.hostname || "", totp_code: a.totp_code });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Dodaj urządzenie") : null;
+      const siteRows = siteList.map((s) => h("tr", { class: s.id === selected ? "active-row" : "" },
+        h("td", {}, h("a", { href: "#/siec/" + s.id }, s.name)), h("td", { class: "mono" }, (s.cidrs || []).join(", ") || "—"),
         h("td", {}, String(s.device_count)), h("td", {}, String(s.open_alerts)),
         h("td", {}, s.enabled ? h("span", { class: "badge ok" }, "aktywna") : h("span", { class: "badge" }, "wył.")),
-        h("td", {}, h("button", { class: "btn sm", onclick: () => withTotp("Uruchom sondę sieci", s.name, (code) =>
-          api("POST", "/network/sites/" + s.id + "/probe", { totp_code: code }).then((ok) => ok && info("Sonda", h("p", {}, "Komenda network_probe w kolejce."))) }, "Sonda"))));
-      const mapBox = h("div", { class: "net-map", style: "position:relative;min-height:280px;background:linear-gradient(160deg,#0f1c24,#163040);border-radius:8px;overflow:hidden" },
+        h("td", {}, can("operator") ? h("button", { class: "btn sm", onclick: () => withTotp("Uruchom sondę sieci", s.name, (code) =>
+          api("POST", "/network/sites/" + s.id + "/probe", { totp_code: code }).then((ok) => ok && info("Sonda", h("p", {}, "Komenda network_probe w kolejce — wyniki pojawią się po cyklu agenta (~60 s)."))) }, "Sonda") : null)));
+      const mapNodes = {};
+      const mapBox = h("div", { class: "net-map" },
         (map.devices || []).map((d, i) => {
-          const x = 8 + (i % 8) * 12, y = 12 + Math.floor(i / 8) * 18;
-          return h("div", { style: `position:absolute;left:${x}%;top:${y}%;transform:translate(-50%,-50%);text-align:center` },
-            h("div", { style: `width:14px;height:14px;border-radius:50%;margin:0 auto 4px;background:${d.status === "up" ? "#3dba7a" : d.status === "down" ? "#e35d5d" : "#8aa0b0"}` }),
-            h("div", { class: "mono", style: "font-size:11px;color:#d7e6ef" }, d.hostname || d.ip));
+          const saved = layout[d.id] || {};
+          const x = saved.x != null ? saved.x : (8 + (i % 8) * 12);
+          const y = saved.y != null ? saved.y : (12 + Math.floor(i / 8) * 18);
+          mapNodes[d.id] = { x, y };
+          return h("div", {
+            class: "net-node",
+            style: `left:${x}%;top:${y}%`,
+            draggable: can("admin"),
+            ondragend: can("admin") ? (ev) => {
+              const box = ev.currentTarget.parentElement.getBoundingClientRect();
+              const nx = Math.max(2, Math.min(98, ((ev.clientX - box.left) / box.width) * 100));
+              const ny = Math.max(4, Math.min(96, ((ev.clientY - box.top) / box.height) * 100));
+              mapNodes[d.id] = { x: Math.round(nx * 10) / 10, y: Math.round(ny * 10) / 10 };
+              ev.currentTarget.style.left = mapNodes[d.id].x + "%";
+              ev.currentTarget.style.top = mapNodes[d.id].y + "%";
+            } : null,
+          },
+            h("div", { class: "net-dot " + (d.status === "up" ? "ok" : d.status === "down" ? "hot" : "") }),
+            h("div", { class: "mono net-label" }, d.hostname || d.ip));
         }));
+      const saveMap = can("admin") && selected ? h("button", { class: "btn sm", onclick: () => withTotp("Zapisz układ mapy", selected, (code) =>
+        api("PUT", "/network/sites/" + selected + "/map", { nodes: mapNodes, totp_code: code }).then((ok) => ok && info("Mapa", h("p", {}, "Układ zapisany."))) }, "Zapisz układ mapy") : null;
       shell(h("div", {},
-        h("div", { class: "page-head" }, h("h1", {}, "Sieć"), create),
+        h("div", { class: "page-head" }, h("h1", {}, "Sieć"), h("div", { class: "row-actions" }, addDev, create)),
         h("section", { class: "card" }, h("h2", {}, "Lokalizacje"), table(["Nazwa", "CIDR", "Urządzenia", "Alerty", "Status", ""], siteRows, "Brak lokalizacji — dodaj pierwszą.")),
-        h("section", { class: "card mt" }, h("h2", {}, "Mapa"), mapBox),
+        h("section", { class: "card mt" }, h("h2", {}, "Mapa", saveMap), mapBox, h("p", { class: "note" }, "Przeciągnij węzły (admin) i zapisz układ. Status pochodzi z ostatniej sondy.")),
         h("section", { class: "card mt" }, h("h2", {}, "Urządzenia"),
-          table(["IP", "Host", "Typ", "Status", "Ostatnio"], (devices.devices || []).map((d) => h("tr", {},
+          table(["IP", "Host", "Typ", "Status", "Ostatnio"], (devices.devices || []).filter((d) => !selected || d.site_id === selected).map((d) => h("tr", {},
             h("td", { class: "mono" }, d.ip), h("td", {}, d.hostname || "—"), h("td", {}, d.device_type),
-            h("td", {}, d.status), h("td", {}, fmtDate(d.last_seen_at)))), "Brak urządzeń.")),
+            h("td", {}, h("span", { class: "badge " + (d.status === "up" ? "ok" : d.status === "down" ? "hot" : "warn") }, d.status)), h("td", {}, fmtDate(d.last_seen_at)))), "Brak urządzeń.")),
         h("section", { class: "card mt" }, h("h2", {}, "Alerty sieci"),
-          table(["Czas", "Ważność", "Tytuł", "Status"], (alerts.alerts || []).map((a) => h("tr", {},
-            h("td", {}, fmtDate(a.created_at)), h("td", {}, a.severity), h("td", {}, a.title), h("td", {}, a.status))), "Brak otwartych alertów."))));
+          table(["Czas", "Ważność", "Tytuł", "Status", ""], (alerts.alerts || []).map((a) => h("tr", {},
+            h("td", {}, fmtDate(a.created_at)), h("td", {}, a.severity), h("td", {}, a.title), h("td", {}, a.status),
+            h("td", {}, can("operator") && a.status === "open" ? h("button", { class: "btn sm", onclick: () => act(() => api("POST", "/network/alerts/" + a.id + "/ack", {})) }, "Ack") : null))), "Brak otwartych alertów."))));
     });
   }
 
@@ -674,8 +710,13 @@
     const rolls = table(["Wersja", "Etap", "%", "Status", "Fail", "Poprzednia", ""], (ro.rollouts || []).map((x) => h("tr", {},
       h("td", { class: "mono" }, x.version), h("td", {}, x.stage), h("td", {}, String(x.target_percent)), h("td", {}, x.status),
       h("td", {}, x.failed + "/" + x.agents), h("td", { class: "mono" }, x.previous_version || "—"),
-      h("td", {}, can("admin") && x.status === "running" ? h("button", { class: "btn sm danger", onclick: () => withTotp("Rollback OTA", x.version,
-        (code) => api("POST", "/agent-rollouts/" + x.id + "/rollback", { totp_code: code }), "Rollback").then((ok) => ok && render()) }, "Rollback") : null))),
+      h("td", {}, can("admin") ? h("span", { class: "row-actions" },
+        x.status === "pending" || x.status === "paused" ? h("button", { class: "btn sm primary", onclick: () => withTotp("Start rollout", x.version,
+          (code) => api("POST", "/agent-rollouts/" + x.id + "/start", { totp_code: code }), "Start").then((ok) => ok && render()) }, "Start") : null,
+        x.status === "running" ? h("button", { class: "btn sm", onclick: () => withTotp("Oceń próg błędów", x.version,
+          (code) => api("POST", "/agent-rollouts/" + x.id + "/evaluate", { totp_code: code }), "Oceń").then((ok) => ok && render()) }, "Oceń") : null,
+        x.status === "running" || x.status === "paused" ? h("button", { class: "btn sm danger", onclick: () => withTotp("Rollback OTA", x.version,
+          (code) => api("POST", "/agent-rollouts/" + x.id + "/rollback", { totp_code: code }), "Rollback").then((ok) => ok && render()) }, "Rollback") : null) : null))),
       "Brak rolloutów.");
     return h("div", { class: "stack" }, h("section", { class: "card" }, h("h2", {}, "Macierz host × wersja", h("span", { class: "badge info" }, "najnowsza: " + (r.latest || "—"))), matrix),
       h("section", { class: "card" }, h("h2", {}, "Rollout OTA", rollCreate), rolls),
@@ -731,15 +772,84 @@
   function errorCard(e) { return h("section", { class: "card" }, h("h2", {}, "Błąd"), h("p", { class: "err" }, e.message)); }
 
   // ---------- settings ----------
-  const TABS = [["allowlist", "IP allowlist"], ["uzytkownicy", "Użytkownicy"], ["audyt", "Audyt"], ["konto", "Moje konto"], ["system", "System"]];
+  const TABS = [
+    ["allowlist", "IP allowlist"], ["uzytkownicy", "Użytkownicy"], ["powiadomienia", "Powiadomienia"],
+    ["raporty", "Raporty"], ["audyt", "Audyt"], ["konto", "Moje konto"], ["system", "System"],
+  ];
   function viewSettings() {
     const tab = state.route.split("/")[1] || (state.me.role === "admin" ? "allowlist" : "konto");
-    const tabs = h("div", { class: "tabs" }, TABS.filter(([id]) => state.me.role === "admin" || id === "konto")
-      .map(([id, l]) => h("a", { href: "#/ustawienia/" + id, class: tab === id ? "active" : "" }, l)));
+    const tabs = h("div", { class: "tabs" }, TABS.filter(([id]) => {
+      if (id === "konto") return true;
+      if (id === "raporty") return can("operator");
+      return state.me.role === "admin";
+    }).map(([id, l]) => h("a", { href: "#/ustawienia/" + id, class: tab === id ? "active" : "" }, l)));
     const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
     shell(h("div", {}, h("h1", {}, "Ustawienia"), tabs, body));
-    const fns = { allowlist: tabAllowlist, uzytkownicy: tabUsers, audyt: tabAudit, konto: tabAccount, system: tabSystem };
+    const fns = { allowlist: tabAllowlist, uzytkownicy: tabUsers, powiadomienia: tabNotify, raporty: tabReports, audyt: tabAudit, konto: tabAccount, system: tabSystem };
     (fns[tab] || tabAccount)(body).catch((e) => body.replaceChildren(errorCard(e)));
+  }
+
+  async function tabNotify(body) {
+    const r = await api("GET", "/notifications/channels");
+    const add = can("admin") ? h("button", { class: "btn primary", onclick: async () => {
+      const a = await ask("Nowy kanał powiadomień", [
+        { name: "kind", label: "Typ (email|webhook)", placeholder: "email" },
+        { name: "name", label: "Nazwa", placeholder: "NOC e-mail" },
+        { name: "host", label: "SMTP host / webhook URL", placeholder: "smtp.firma.pl lub https://…" },
+        { name: "from", label: "From (e-mail)", placeholder: "panel@firma.pl" },
+        { name: "to", label: "Do (przecinki)", placeholder: "soc@firma.pl" },
+        totpField,
+      ], "Utwórz");
+      if (!a) return;
+      const kind = (a.kind || "email").toLowerCase();
+      const config = kind === "webhook"
+        ? { url: a.host }
+        : { host: a.host, port: 587, from: a.from, to: (a.to || "").split(",").map((x) => x.trim()).filter(Boolean), tls: true };
+      try {
+        await api("POST", "/notifications/channels", { kind, name: a.name, config, totp_code: a.totp_code });
+        tabNotify(body);
+      } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+    } }, "Dodaj kanał") : null;
+    body.replaceChildren(h("section", { class: "card" }, h("h2", {}, "Kanały powiadomień", add),
+      h("p", { class: "note" }, "Hasła SMTP i sekrety webhooków są szyfrowane (AES-GCM) i nigdy nie wracają w API — tylko meta."),
+      table(["Nazwa", "Typ", "Meta", "Status", "Utworzono"], (r.channels || []).map((c) => h("tr", {},
+        h("td", {}, c.name), h("td", {}, c.kind), h("td", { class: "mono muted" }, JSON.stringify(c.config_meta || {}).slice(0, 80)),
+        h("td", {}, c.enabled ? h("span", { class: "badge ok" }, "on") : h("span", { class: "badge" }, "off")),
+        h("td", {}, fmtDate(c.created_at)))), "Brak kanałów.")));
+  }
+
+  async function tabReports(body) {
+    const kinds = [
+      ["patch_compliance", "Zgodność patchy (KB)"],
+      ["backup_rpo", "Backup RPO"],
+      ["network_uptime", "Sieć — status urządzeń"],
+    ];
+    const cards = kinds.map(([kind, label]) => h("div", { class: "card" },
+      h("h2", {}, label),
+      h("div", { class: "row-actions" },
+        h("button", { class: "btn primary", onclick: () => downloadReport(kind, "csv") }, "CSV"),
+        h("button", { class: "btn", onclick: () => downloadReport(kind, "pdf") }, "PDF"))));
+    body.replaceChildren(h("p", { class: "note" }, "Raporty generowane po stronie serwera z bieżących danych PostgreSQL."), h("div", { class: "cols" }, ...cards));
+  }
+
+  async function downloadReport(kind, format) {
+    try {
+      const res = await fetch("/api/v1/reports", {
+        method: "POST", credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": state.csrf },
+        body: JSON.stringify({ kind, format }),
+      });
+      if (!res.ok) {
+        let msg = "HTTP " + res.status;
+        try { const j = await res.json(); msg = (j.error && j.error.message) || msg; } catch (_) { /* ignore */ }
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = kind + "." + format;
+      a.click();
+    } catch (e) { info("Raport", h("p", { class: "err" }, e.message)); }
   }
 
   async function tabAllowlist(body) {
@@ -843,8 +953,10 @@
     body.replaceChildren(h("section", { class: "card" }, h("h2", {}, "Informacje o systemie"), h("table", {}, h("tbody", {},
       row("Wersja", s.version), row("Wersja schematu DB", s.schema_version), row("Tryb demo", s.demo ? "tak" : "nie"), row("Adres publiczny", s.public_url || "—"),
       row("Sesja: bezczynność / maks.", `${s.session_idle_min} min / ${s.session_max_h} h`), row("Blokada konta", `po ${s.lockout_after} próbach na ${s.lockout_min} min`)))),
-      h("section", { class: "card" }, h("h2", {}, "Moduły w kolejnych wersjach"), h("ul", {},
-        ["F2 — agent Windows: enrollment, mTLS, heartbeat, inwentaryzacja (wdrożone; OTA — F5)", "F3 — telemetria Event Log i reguły anomalii", "F4 — integracja Nakivo", "F5 — Windows Update, restore 2-osobowy, rollout agentów", "F6/F7 — runbooki, UAT, mapowanie KRI/KSC"].map((x) => h("li", {}, x)))));
+      h("section", { class: "card" }, h("h2", {}, "Moduły"), h("ul", {},
+        ["0.5 — podpisane komendy ECDSA, OTA canary/rollback, monitoring sieci, WU dispatch, Nakivo sync, raporty/powiadomienia",
+          "Poza zakresem — inwentaryzacja oprogramowania, zdalne wsparcie/RMM",
+          "Dalej — reguły anomalii, Authenticode, SIEM/SSO/WebAuthn"].map((x) => h("li", {}, x)))));
   }
 
   // ---------- boot ----------

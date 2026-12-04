@@ -292,6 +292,12 @@ func (s *Server) handleReportCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = s.Store.DB.Exec(r.Context(), `UPDATE report_jobs SET status='succeeded', result_path=$2, finished_at=now() WHERE id=$1::uuid`, jobID, path)
+	ctype := "text/csv; charset=utf-8"
+	if req.Format == "pdf" {
+		ctype = "application/pdf"
+	}
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+req.Kind+`.`+req.Format+`"`)
 	http.ServeFile(w, r, path)
 }
 
@@ -319,4 +325,78 @@ func (s *Server) handleNotificationChannels(w http.ResponseWriter, r *http.Reque
 		list = []map[string]any{}
 	}
 	writeJSON(w, 200, map[string]any{"channels": list})
+}
+
+func (s *Server) handleNotificationChannelCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Kind     string          `json:"kind"`
+		Name     string          `json:"name"`
+		Config   json.RawMessage `json:"config"`
+		Events   []string        `json:"events"`
+		TOTPCode string          `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.Kind != "email" && req.Kind != "webhook" {
+		writeErr(w, 400, "bad_kind", "kind: email|webhook")
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	if len(req.Config) == 0 {
+		req.Config = json.RawMessage(`{}`)
+	}
+	enc, err := s.Box.Seal(req.Config, []byte("notify:"+req.Kind))
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	meta := map[string]any{"kind": req.Kind}
+	if req.Kind == "email" {
+		var cfg struct {
+			Host string   `json:"host"`
+			From string   `json:"from"`
+			To   []string `json:"to"`
+		}
+		_ = json.Unmarshal(req.Config, &cfg)
+		meta["host"] = cfg.Host
+		meta["from"] = cfg.From
+		meta["to_count"] = len(cfg.To)
+	} else {
+		var cfg struct {
+			URL string `json:"url"`
+		}
+		_ = json.Unmarshal(req.Config, &cfg)
+		meta["url"] = cfg.URL
+	}
+	metaJSON, _ := json.Marshal(meta)
+	uid := current(r).User.ID
+	var id string
+	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var tenant string
+		if err := tx.QueryRow(r.Context(), `SELECT id::text FROM tenants WHERE slug='default'`).Scan(&tenant); err != nil {
+			return audit.Entry{}, err
+		}
+		if err := tx.QueryRow(r.Context(), `INSERT INTO notification_channels (tenant_id, kind, name, config_enc, config_meta, created_by)
+			VALUES ($1::uuid,$2,$3,$4,$5::jsonb,$6::uuid) RETURNING id::text`, tenant, req.Kind, req.Name, enc, metaJSON, uid).Scan(&id); err != nil {
+			return audit.Entry{}, err
+		}
+		events := req.Events
+		if len(events) == 0 {
+			events = []string{"agent_offline", "network_down", "backup_rpo", "patch_critical"}
+		}
+		for _, ev := range events {
+			if _, err := tx.Exec(r.Context(), `INSERT INTO notification_subscriptions (channel_id, event_type) VALUES ($1::uuid,$2) ON CONFLICT DO NOTHING`, id, ev); err != nil {
+				return audit.Entry{}, err
+			}
+		}
+		return audit.Entry{Action: "notify.channel_create", ObjectType: "notification_channel", ObjectID: id, Details: map[string]any{"kind": req.Kind, "name": req.Name}}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"ok": true, "id": id})
 }

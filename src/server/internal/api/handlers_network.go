@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -201,8 +202,21 @@ func (s *Server) handleNetworkProbeRun(w http.ResponseWriter, r *http.Request) {
 		targets = append(targets, map[string]any{"host": ip, "kind": "tcp_port", "port": 445})
 	}
 	if len(targets) == 0 {
-		// Seed placeholder gateway-style checks from first CIDR host .1 when empty.
-		targets = append(targets, map[string]any{"host": "127.0.0.1", "kind": "icmp"})
+		// Seed .1 gateway guess from the first IPv4 CIDR so the first probe discovers something.
+		for _, c := range cidrs {
+			host := gatewayGuess(c)
+			if host == "" {
+				continue
+			}
+			targets = append(targets, map[string]any{"host": host, "kind": "icmp"})
+			targets = append(targets, map[string]any{"host": host, "kind": "tcp_port", "port": 443})
+			targets = append(targets, map[string]any{"host": host, "kind": "snmp", "community": "public"})
+			break
+		}
+	}
+	if len(targets) == 0 {
+		writeErr(w, 409, "no_targets", "Brak urządzeń i CIDR do sondowania — dodaj urządzenie lub CIDR lokalizacji.")
+		return
 	}
 	uid := current(r).User.ID
 	var cmdID string
@@ -217,6 +231,89 @@ func (s *Server) handleNetworkProbeRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "command_id": cmdID, "targets": len(targets)})
+}
+
+func (s *Server) handleNetworkDeviceCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SiteID   string `json:"site_id"`
+		IP       string `json:"ip"`
+		Hostname string `json:"hostname"`
+		TOTPCode string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !reUUID.MatchString(req.SiteID) || req.IP == "" {
+		writeErr(w, 400, "bad_request", "Wymagane site_id i ip.")
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	var id string
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		err := tx.QueryRow(r.Context(), `
+			INSERT INTO network_devices (site_id, ip, hostname, status)
+			VALUES ($1::uuid,$2::inet,$3,'unknown')
+			ON CONFLICT (site_id, ip) DO UPDATE SET hostname=EXCLUDED.hostname
+			RETURNING id::text`, req.SiteID, req.IP, cleanText(req.Hostname, 253)).Scan(&id)
+		return audit.Entry{Action: "network.device_create", ObjectType: "network_device", ObjectID: id, Details: map[string]any{"ip": req.IP}}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) handleNetworkMapPut(w http.ResponseWriter, r *http.Request) {
+	siteID := chi.URLParam(r, "id")
+	var req struct {
+		Nodes    json.RawMessage `json:"nodes"`
+		TOTPCode string          `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !reUUID.MatchString(siteID) {
+		writeErr(w, 404, "not_found", "Nie znaleziono lokalizacji.")
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	if len(req.Nodes) == 0 {
+		req.Nodes = json.RawMessage(`{}`)
+	}
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		_, err := tx.Exec(r.Context(), `
+			INSERT INTO network_map_layout (site_id, nodes, updated_at) VALUES ($1::uuid,$2::jsonb, now())
+			ON CONFLICT (site_id) DO UPDATE SET nodes=EXCLUDED.nodes, updated_at=now()`, siteID, req.Nodes)
+		return audit.Entry{Action: "network.map_update", ObjectType: "network_site", ObjectID: siteID}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleNetworkAlertAck(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono alertu.")
+		return
+	}
+	tag, err := s.Store.DB.Exec(r.Context(), `UPDATE network_alerts SET status='ack' WHERE id=$1::uuid AND status='open'`, id)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeErr(w, 409, "bad_state", "Alert nie jest otwarty.")
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleNetworkAlerts(w http.ResponseWriter, r *http.Request) {
@@ -260,4 +357,27 @@ func trimSpace(s string) string {
 		s = s[:len(s)-1]
 	}
 	return s
+}
+
+// gatewayGuess returns network+1 for a simple dotted IPv4 CIDR (e.g. 192.168.10.0/24 → 192.168.10.1).
+func gatewayGuess(cidr string) string {
+	cidr = trimSpace(cidr)
+	slash := -1
+	for i := 0; i < len(cidr); i++ {
+		if cidr[i] == '/' {
+			slash = i
+			break
+		}
+	}
+	if slash <= 0 {
+		return ""
+	}
+	ip := cidr[:slash]
+	parts := [4]int{}
+	n, err := fmt.Sscanf(ip, "%d.%d.%d.%d", &parts[0], &parts[1], &parts[2], &parts[3])
+	if err != nil || n != 4 {
+		return ""
+	}
+	parts[3] = 1
+	return fmt.Sprintf("%d.%d.%d.%d", parts[0], parts[1], parts[2], parts[3])
 }

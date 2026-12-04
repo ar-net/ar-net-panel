@@ -7,18 +7,28 @@ import (
 
 // Overview is the dashboard KPI payload.
 type Overview struct {
-	Demo            bool         `json:"demo"`
-	GeneratedAt     time.Time    `json:"generated_at"`
-	Agents          AgentCounts  `json:"agents"`
-	FailedLogons24h int          `json:"failed_logons_24h"`
-	Backup          BackupSLA    `json:"backup"`
-	AgentsOutdated  int          `json:"agents_outdated"`
-	PendingPatches  int          `json:"pending_patches"`
-	OpenAlerts      int          `json:"open_alerts"`
-	RecentAlerts    []AlertRow   `json:"recent_alerts"`
-	Trend           []TrendPoint `json:"trend"`
-	OTA             OTASummary   `json:"ota"`
-	Hosts           []AgentRow   `json:"hosts"`
+	Demo            bool           `json:"demo"`
+	GeneratedAt     time.Time      `json:"generated_at"`
+	Agents          AgentCounts    `json:"agents"`
+	FailedLogons24h int            `json:"failed_logons_24h"`
+	Backup          BackupSLA      `json:"backup"`
+	AgentsOutdated  int            `json:"agents_outdated"`
+	PendingPatches  int            `json:"pending_patches"`
+	OpenAlerts      int            `json:"open_alerts"`
+	Network         NetworkSummary `json:"network"`
+	RecentAlerts    []AlertRow     `json:"recent_alerts"`
+	Trend           []TrendPoint   `json:"trend"`
+	OTA             OTASummary     `json:"ota"`
+	Hosts           []AgentRow     `json:"hosts"`
+}
+
+// NetworkSummary for the dashboard KPI strip.
+type NetworkSummary struct {
+	Sites   int `json:"sites"`
+	Devices int `json:"devices"`
+	Up      int `json:"up"`
+	Down    int `json:"down"`
+	Alerts  int `json:"alerts"`
 }
 
 // AgentCounts by status.
@@ -91,6 +101,14 @@ func (s *Store) RealOverview(ctx context.Context) (*Overview, error) {
 	if err := s.DB.QueryRow(ctx, `SELECT count(*) FROM alerts WHERE status <> 'closed'`).Scan(&o.OpenAlerts); err != nil {
 		return nil, err
 	}
+	_ = s.DB.QueryRow(ctx, `
+		SELECT
+			(SELECT count(*) FROM network_sites WHERE enabled),
+			(SELECT count(*) FROM network_devices),
+			(SELECT count(*) FROM network_devices WHERE status='up'),
+			(SELECT count(*) FROM network_devices WHERE status='down'),
+			(SELECT count(*) FROM network_alerts WHERE status='open')`).
+		Scan(&o.Network.Sites, &o.Network.Devices, &o.Network.Up, &o.Network.Down, &o.Network.Alerts)
 	rows, err := s.DB.Query(ctx, `SELECT a.id::text, a.severity, a.title, COALESCE(g.hostname,'—'), a.status::text, a.created_at
 		FROM alerts a LEFT JOIN agents g ON g.id=a.agent_id ORDER BY a.created_at DESC LIMIT 8`)
 	if err != nil {
