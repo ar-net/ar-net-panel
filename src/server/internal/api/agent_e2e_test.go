@@ -167,7 +167,7 @@ func TestAgentF2(t *testing.T) {
 	if code, out := ag.do("POST", "/agent/v1/inventory", map[string]any{"data": map[string]any{"hostname": "WIN-E2E-01", "os_version": "Windows Server 2022 Standard", "agent_version": "0.2.0", "cpu_count": 4, "memory_mb": 8192}}, false); code != 200 {
 		t.Fatalf("inventory => %d %v", code, out)
 	}
-	list, err := st.ListAgents(ctx)
+	list, err := st.ListAgents(ctx, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -109,7 +109,7 @@ func createUser(t *testing.T, st *store.Store, role string) (email, pw string) {
 	pw = auth.GeneratePassword(20)
 	h, _ := auth.HashPassword(pw)
 	tx, _ := st.DB.Begin(context.Background())
-	if _, err := store.CreateUserTx(context.Background(), tx, email, "E2E", role, h); err != nil {
+	if _, err := store.CreateUserTx(context.Background(), tx, email, "E2E", role, h, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	_ = tx.Commit(context.Background())

@@ -309,7 +309,7 @@ func adminCmd(args []string) error {
 	fs := flag.NewFlagSet("admin "+args[0], flag.ContinueOnError)
 	email := fs.String("email", "", "adres e-mail (login)")
 	name := fs.String("name", "", "nazwa wyświetlana")
-	role := fs.String("role", auth.RoleAdmin, "rola: admin|operator|readonly")
+	role := fs.String("role", auth.RoleAdmin, "rola: admin|operator|readonly|client")
 	quiet := fs.Bool("quiet", false, "wypisz tylko hasło jednorazowe")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
@@ -344,7 +344,7 @@ func adminCmd(args []string) error {
 			return err
 		}
 		err = pgx.BeginFunc(ctx, st.DB, func(tx pgx.Tx) error {
-			id, err := store.CreateUserTx(ctx, tx, e, *name, *role, hash)
+			id, err := store.CreateUserTx(ctx, tx, e, *name, *role, hash, "", "")
 			if err != nil {
 				return err
 			}
@@ -610,7 +610,7 @@ func agentCmd(args []string) error {
 		fmt.Println(tok)
 		fmt.Fprintf(os.Stderr, "Ważny do %s (jednorazowy).\n", exp.Format(time.RFC3339))
 	case "list":
-		list, err := st.ListAgents(ctx)
+		list, err := st.ListAgents(ctx, "", "")
 		if err != nil {
 			return err
 		}

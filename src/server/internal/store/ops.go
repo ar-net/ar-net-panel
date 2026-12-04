@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -64,7 +65,9 @@ func (s *Store) ListTenants(ctx context.Context) ([]Tenant, error) {
 type AgentRow struct {
 	ID            string     `json:"id"`
 	TenantID      string     `json:"tenant_id"`
+	BranchID      string     `json:"branch_id,omitempty"`
 	Client        string     `json:"client"`
+	Branch        string     `json:"branch,omitempty"`
 	Hostname      string     `json:"hostname"`
 	OS            string     `json:"os"`
 	AgentVersion  string     `json:"agent_version"`
@@ -78,19 +81,31 @@ type AgentRow struct {
 	Outdated      bool       `json:"outdated"`
 }
 
-// ListAgents returns all agents with derived fields.
-func (s *Store) ListAgents(ctx context.Context) ([]AgentRow, error) {
-	rows, err := s.DB.Query(ctx, `SELECT g.id::text, COALESCE(g.tenant_id::text,''), COALESCE(t.name,'—'), g.hostname, g.os_version, g.agent_version, g.status::text,
+// ListAgents returns agents with derived fields, optionally scoped to tenant/branch.
+func (s *Store) ListAgents(ctx context.Context, tenantID, branchID string) ([]AgentRow, error) {
+	q := `SELECT g.id::text, COALESCE(g.tenant_id::text,''), COALESCE(g.branch_id::text,''), COALESCE(t.name,'—'), COALESCE(b.name,''),
+		g.hostname, g.os_version, g.agent_version, g.status::text,
 		COALESCE(g.status='active' AND g.last_heartbeat_at > now() - interval '3 minutes', false), g.last_heartbeat_at, COALESCE(host(g.last_ip),''), g.cert_not_after,
 		(SELECT count(*) FROM patch_status p WHERE p.agent_id=g.id AND NOT p.installed), COALESCE(pol.min_agent_version,'0.0.0')
-		FROM agents g LEFT JOIN tenants t ON t.id=g.tenant_id LEFT JOIN tenant_agent_policy pol ON pol.tenant_id=g.tenant_id
-		ORDER BY t.name, g.hostname`)
+		FROM agents g LEFT JOIN tenants t ON t.id=g.tenant_id LEFT JOIN branches b ON b.id=g.branch_id
+		LEFT JOIN tenant_agent_policy pol ON pol.tenant_id=g.tenant_id WHERE true`
+	var args []any
+	if tenantID != "" {
+		args = append(args, tenantID)
+		q += fmt.Sprintf(` AND g.tenant_id=$%d::uuid`, len(args))
+	}
+	if branchID != "" {
+		args = append(args, branchID)
+		q += fmt.Sprintf(` AND g.branch_id=$%d::uuid`, len(args))
+	}
+	q += ` ORDER BY t.name, b.name, g.hostname`
+	rows, err := s.DB.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
 	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (AgentRow, error) {
 		var a AgentRow
-		return a, r.Scan(&a.ID, &a.TenantID, &a.Client, &a.Hostname, &a.OS, &a.AgentVersion, &a.Status, &a.Online, &a.LastHeartbeat, &a.LastIP, &a.CertNotAfter, &a.MissingKB, &a.MinVersion)
+		return a, r.Scan(&a.ID, &a.TenantID, &a.BranchID, &a.Client, &a.Branch, &a.Hostname, &a.OS, &a.AgentVersion, &a.Status, &a.Online, &a.LastHeartbeat, &a.LastIP, &a.CertNotAfter, &a.MissingKB, &a.MinVersion)
 	})
 	if err != nil {
 		return nil, err
@@ -149,7 +164,10 @@ func RevokeAgentTx(ctx context.Context, tx pgx.Tx, id string, reason string) (st
 // AgentDetail is the agent view with the latest inventory and certificate history.
 type AgentDetail struct {
 	ID            string           `json:"id"`
+	TenantID      string           `json:"tenant_id,omitempty"`
+	BranchID      string           `json:"branch_id,omitempty"`
 	Client        string           `json:"client"`
+	Branch        string           `json:"branch,omitempty"`
 	Hostname      string           `json:"hostname"`
 	MachineGUID   string           `json:"machine_guid"`
 	OS            string           `json:"os"`
@@ -182,9 +200,11 @@ type AgentCert struct {
 // GetAgentDetail loads one agent.
 func (s *Store) GetAgentDetail(ctx context.Context, id string) (*AgentDetail, error) {
 	d := &AgentDetail{}
-	err := s.DB.QueryRow(ctx, `SELECT g.id::text, COALESCE(t.name,'—'), g.hostname, g.machine_guid, g.os_version, g.agent_version, g.status::text, g.enrolled_at, g.revoked_at, g.revoke_reason,
-		g.last_heartbeat_at, COALESCE(host(g.last_ip),''), g.uptime_sec, g.modules_status FROM agents g LEFT JOIN tenants t ON t.id=g.tenant_id WHERE g.id=$1`, id).
-		Scan(&d.ID, &d.Client, &d.Hostname, &d.MachineGUID, &d.OS, &d.AgentVersion, &d.Status, &d.EnrolledAt, &d.RevokedAt, &d.RevokeReason, &d.LastHeartbeat, &d.LastIP, &d.UptimeSec, &d.Modules)
+	err := s.DB.QueryRow(ctx, `SELECT g.id::text, COALESCE(g.tenant_id::text,''), COALESCE(g.branch_id::text,''), COALESCE(t.name,'—'), COALESCE(b.name,''),
+		g.hostname, g.machine_guid, g.os_version, g.agent_version, g.status::text, g.enrolled_at, g.revoked_at, g.revoke_reason,
+		g.last_heartbeat_at, COALESCE(host(g.last_ip),''), g.uptime_sec, g.modules_status
+		FROM agents g LEFT JOIN tenants t ON t.id=g.tenant_id LEFT JOIN branches b ON b.id=g.branch_id WHERE g.id=$1`, id).
+		Scan(&d.ID, &d.TenantID, &d.BranchID, &d.Client, &d.Branch, &d.Hostname, &d.MachineGUID, &d.OS, &d.AgentVersion, &d.Status, &d.EnrolledAt, &d.RevokedAt, &d.RevokeReason, &d.LastHeartbeat, &d.LastIP, &d.UptimeSec, &d.Modules)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -261,10 +281,12 @@ type SecurityEvent struct {
 
 // EventFilter for ListSecurityEvents.
 type EventFilter struct {
-	EventID int
-	Host    string
-	Since   time.Time
-	Limit   int
+	EventID  int
+	Host     string
+	Since    time.Time
+	Limit    int
+	TenantID string
+	BranchID string
 }
 
 // ListSecurityEvents queries events (parametrized).
@@ -272,14 +294,16 @@ func (s *Store) ListSecurityEvents(ctx context.Context, f EventFilter) ([]Securi
 	if f.Limit <= 0 || f.Limit > 500 {
 		f.Limit = 200
 	}
-	where := `e.time_created >= $1 AND ($2 = 0 OR e.event_id = $2) AND ($3 = '' OR g.hostname ILIKE '%' || $3 || '%')`
+	where := `e.time_created >= $1 AND ($2 = 0 OR e.event_id = $2) AND ($3 = '' OR g.hostname ILIKE '%' || $3 || '%')
+		AND ($4 = '' OR g.tenant_id = $4::uuid) AND ($5 = '' OR g.branch_id = $5::uuid)`
 	var total int
-	if err := s.DB.QueryRow(ctx, `SELECT count(*) FROM security_events e JOIN agents g ON g.id=e.agent_id WHERE `+where, f.Since, f.EventID, f.Host).Scan(&total); err != nil {
+	if err := s.DB.QueryRow(ctx, `SELECT count(*) FROM security_events e JOIN agents g ON g.id=e.agent_id WHERE `+where,
+		f.Since, f.EventID, f.Host, f.TenantID, f.BranchID).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	rows, err := s.DB.Query(ctx, `SELECT e.id::text, g.hostname, COALESCE(t.name,'—'), e.event_id, e.time_created, e.account, COALESCE(host(e.source_ip),''), e.logon_type, e.severity
-		FROM security_events e JOIN agents g ON g.id=e.agent_id LEFT JOIN tenants t ON t.id=g.tenant_id WHERE `+where+` ORDER BY e.time_created DESC LIMIT $4`,
-		f.Since, f.EventID, f.Host, f.Limit)
+		FROM security_events e JOIN agents g ON g.id=e.agent_id LEFT JOIN tenants t ON t.id=g.tenant_id WHERE `+where+` ORDER BY e.time_created DESC LIMIT $6`,
+		f.Since, f.EventID, f.Host, f.TenantID, f.BranchID, f.Limit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -297,8 +321,10 @@ type EventStat struct {
 }
 
 // EventStats returns counts per event id since t.
-func (s *Store) EventStats(ctx context.Context, since time.Time) ([]EventStat, error) {
-	rows, err := s.DB.Query(ctx, `SELECT event_id, count(*) FROM security_events WHERE time_created >= $1 GROUP BY event_id ORDER BY event_id`, since)
+func (s *Store) EventStats(ctx context.Context, since time.Time, tenantID, branchID string) ([]EventStat, error) {
+	rows, err := s.DB.Query(ctx, `SELECT e.event_id, count(*) FROM security_events e JOIN agents g ON g.id=e.agent_id
+		WHERE e.time_created >= $1 AND ($2 = '' OR g.tenant_id = $2::uuid) AND ($3 = '' OR g.branch_id = $3::uuid)
+		GROUP BY e.event_id ORDER BY e.event_id`, since, tenantID, branchID)
 	if err != nil {
 		return nil, err
 	}
@@ -315,9 +341,11 @@ type TopSource struct {
 }
 
 // TopFailedSources returns most frequent 4625 sources.
-func (s *Store) TopFailedSources(ctx context.Context, since time.Time) ([]TopSource, error) {
-	rows, err := s.DB.Query(ctx, `SELECT host(source_ip), count(*) FROM security_events WHERE event_id=4625 AND source_ip IS NOT NULL AND time_created >= $1
-		GROUP BY source_ip ORDER BY count(*) DESC LIMIT 6`, since)
+func (s *Store) TopFailedSources(ctx context.Context, since time.Time, tenantID, branchID string) ([]TopSource, error) {
+	rows, err := s.DB.Query(ctx, `SELECT host(e.source_ip), count(*) FROM security_events e JOIN agents g ON g.id=e.agent_id
+		WHERE e.event_id=4625 AND e.source_ip IS NOT NULL AND e.time_created >= $1
+		AND ($2 = '' OR g.tenant_id = $2::uuid) AND ($3 = '' OR g.branch_id = $3::uuid)
+		GROUP BY e.source_ip ORDER BY count(*) DESC LIMIT 6`, since, tenantID, branchID)
 	if err != nil {
 		return nil, err
 	}
@@ -340,8 +368,8 @@ type Alert struct {
 	ClosedAt  *time.Time `json:"closed_at"`
 }
 
-// ListAlerts lists alerts by status ("" = all non-closed, "all").
-func (s *Store) ListAlerts(ctx context.Context, status string) ([]Alert, error) {
+// ListAlerts lists alerts by status ("" = all non-closed, "all"), optionally tenant-scoped.
+func (s *Store) ListAlerts(ctx context.Context, status, tenantID, branchID string) ([]Alert, error) {
 	cond := `a.status <> 'closed'`
 	switch status {
 	case "all":
@@ -349,8 +377,19 @@ func (s *Store) ListAlerts(ctx context.Context, status string) ([]Alert, error) 
 	case "open", "ack", "closed":
 		cond = `a.status = '` + status + `'`
 	}
-	rows, err := s.DB.Query(ctx, `SELECT a.id::text, a.kind, a.severity, a.title, COALESCE(g.hostname,'—'), a.status::text, COALESCE(u.email,''), a.created_at, a.closed_at
-		FROM alerts a LEFT JOIN agents g ON g.id=a.agent_id LEFT JOIN users u ON u.id=a.ack_by WHERE `+cond+` ORDER BY a.created_at DESC LIMIT 200`)
+	q := `SELECT a.id::text, a.kind, a.severity, a.title, COALESCE(g.hostname,'—'), a.status::text, COALESCE(u.email,''), a.created_at, a.closed_at
+		FROM alerts a LEFT JOIN agents g ON g.id=a.agent_id LEFT JOIN users u ON u.id=a.ack_by WHERE ` + cond
+	var args []any
+	if tenantID != "" {
+		args = append(args, tenantID)
+		q += fmt.Sprintf(` AND a.tenant_id=$%d::uuid`, len(args))
+	}
+	if branchID != "" {
+		args = append(args, branchID)
+		q += fmt.Sprintf(` AND g.branch_id=$%d::uuid`, len(args))
+	}
+	q += ` ORDER BY a.created_at DESC LIMIT 200`
+	rows, err := s.DB.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -384,11 +423,12 @@ type BackupJob struct {
 	InRPO         bool       `json:"in_rpo"`
 }
 
-// ListBackupJobs lists jobs with RPO drift.
-func (s *Store) ListBackupJobs(ctx context.Context) ([]BackupJob, error) {
-	rows, err := s.DB.Query(ctx, `SELECT id::text, external_id, name, type, rpo_minutes, last_run_at, last_success_at, last_status,
+// ListBackupJobs lists jobs with RPO drift, optionally scoped by tenant.
+func (s *Store) ListBackupJobs(ctx context.Context, tenantID string) ([]BackupJob, error) {
+	q := `SELECT id::text, external_id, name, type, rpo_minutes, last_run_at, last_success_at, last_status,
 		COALESCE(EXTRACT(EPOCH FROM now()-last_success_at)::int/60, 999999), COALESCE(last_success_at > now() - make_interval(mins => rpo_minutes), false)
-		FROM backup_jobs ORDER BY name`)
+		FROM backup_jobs WHERE ($1 = '' OR tenant_id = $1::uuid) ORDER BY name`
+	rows, err := s.DB.Query(ctx, q, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -446,10 +486,11 @@ type Patch struct {
 }
 
 // ListPatches lists patch status; missingOnly filters not installed.
-func (s *Store) ListPatches(ctx context.Context, missingOnly bool) ([]Patch, error) {
+func (s *Store) ListPatches(ctx context.Context, missingOnly bool, tenantID, branchID string) ([]Patch, error) {
 	rows, err := s.DB.Query(ctx, `SELECT p.agent_id::text, g.hostname, COALESCE(t.name,'—'), p.kb, p.title, p.classification, p.severity, p.installed, p.reboot_required, p.detected_at
 		FROM patch_status p JOIN agents g ON g.id=p.agent_id LEFT JOIN tenants t ON t.id=g.tenant_id
-		WHERE (NOT $1 OR NOT p.installed) ORDER BY p.severity='Critical' DESC, g.hostname, p.kb LIMIT 1000`, missingOnly)
+		WHERE (NOT $1 OR NOT p.installed) AND ($2 = '' OR g.tenant_id = $2::uuid) AND ($3 = '' OR g.branch_id = $3::uuid)
+		ORDER BY p.severity='Critical' DESC, g.hostname, p.kb LIMIT 1000`, missingOnly, tenantID, branchID)
 	if err != nil {
 		return nil, err
 	}

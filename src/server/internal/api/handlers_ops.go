@@ -122,19 +122,36 @@ func (e userErr) Error() string { return e.msg }
 // ---------- agents & enrollment ----------
 
 func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
-	agents, err := s.Store.ListAgents(r.Context())
+	c := current(r)
+	tid, bid := tenantScope(c.User)
+	agents, err := s.Store.ListAgents(r.Context(), tid, bid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
 	}
-	tenants, err := s.Store.ListTenants(r.Context())
-	if err != nil {
-		s.internalErr(w, r, err)
-		return
+	var tenants []store.Tenant
+	if tid != "" {
+		all, err := s.Store.ListTenants(r.Context())
+		if err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		for _, t := range all {
+			if t.ID == tid {
+				tenants = append(tenants, t)
+				break
+			}
+		}
+	} else {
+		tenants, err = s.Store.ListTenants(r.Context())
+		if err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
 	}
 	resp := map[string]any{"agents": nz(agents), "tenants": nz(tenants), "demo": s.Cfg.DemoData,
-		"enrollment_enabled": s.CA != nil, "agent_server_pin": s.Cfg.AgentServerPin, "public_url": s.Cfg.PublicURL}
-	if auth.HasRole(current(r).User.Role, auth.RoleAdmin) {
+		"enrollment_enabled": s.CA != nil && !isClientUser(c.User), "agent_server_pin": s.Cfg.AgentServerPin, "public_url": s.Cfg.PublicURL}
+	if auth.HasRole(c.User.Role, auth.RoleAdmin) {
 		tokens, err := s.Store.ListEnrollmentTokens(r.Context())
 		if err != nil {
 			s.internalErr(w, r, err)
@@ -223,6 +240,11 @@ func (s *Server) handleAgentDetail(w http.ResponseWriter, r *http.Request) {
 	d, err := s.Store.GetAgentDetail(r.Context(), id)
 	if err != nil {
 		s.txErr(w, r, err)
+		return
+	}
+	tid, bid := tenantScope(current(r).User)
+	if tid != "" && (d.TenantID != tid || (bid != "" && d.BranchID != bid)) {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
 		return
 	}
 	writeJSON(w, 200, d)
@@ -366,17 +388,20 @@ func (s *Server) handleSecurityEvents(w http.ResponseWriter, r *http.Request) {
 		host = host[:64]
 	}
 	since := s.now().Add(-time.Duration(hours) * time.Hour)
-	items, total, err := s.Store.ListSecurityEvents(r.Context(), store.EventFilter{EventID: eid, Host: host, Since: since, Limit: 200})
+	tid, bid := tenantScope(current(r).User)
+	items, total, err := s.Store.ListSecurityEvents(r.Context(), store.EventFilter{
+		EventID: eid, Host: host, Since: since, Limit: 200, TenantID: tid, BranchID: bid,
+	})
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
 	}
-	stats, err := s.Store.EventStats(r.Context(), since)
+	stats, err := s.Store.EventStats(r.Context(), since, tid, bid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
 	}
-	top, err := s.Store.TopFailedSources(r.Context(), since)
+	top, err := s.Store.TopFailedSources(r.Context(), since, tid, bid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -385,7 +410,8 @@ func (s *Server) handleSecurityEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
-	list, err := s.Store.ListAlerts(r.Context(), r.URL.Query().Get("status"))
+	tid, bid := tenantScope(current(r).User)
+	list, err := s.Store.ListAlerts(r.Context(), r.URL.Query().Get("status"), tid, bid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -415,7 +441,8 @@ func (s *Server) handleAlertStatus(status string) http.HandlerFunc {
 // ---------- backups / Nakivo ----------
 
 func (s *Server) handleBackupJobs(w http.ResponseWriter, r *http.Request) {
-	jobs, err := s.Store.ListBackupJobs(r.Context())
+	tid, _ := tenantScope(current(r).User)
+	jobs, err := s.Store.ListBackupJobs(r.Context(), tid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -553,14 +580,15 @@ func (s *Server) handleNakivoSync(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		for _, j := range jobs {
-			_, err := tx.Exec(r.Context(), `INSERT INTO backup_jobs (connection_id, external_id, name, type, last_run_at, last_success_at, last_status)
-				VALUES ($1::uuid,$2,$3,$4,$5,$6,$7)
+			_, err := tx.Exec(r.Context(), `INSERT INTO backup_jobs (connection_id, tenant_id, external_id, name, type, last_run_at, last_success_at, last_status)
+				VALUES ($1::uuid,(SELECT tenant_id FROM nakivo_connections WHERE id=$1::uuid),$2,$3,$4,$5,$6,$7)
 				ON CONFLICT DO NOTHING`, // no unique on external_id — upsert manually
 				connID, j.ID, j.Name, j.Type, j.LastRunAt, j.LastSuccessAt, j.LastStatus)
 			if err != nil {
 				return err
 			}
-			_, err = tx.Exec(r.Context(), `UPDATE backup_jobs SET name=$3, type=$4, last_run_at=$5, last_success_at=$6, last_status=$7
+			_, err = tx.Exec(r.Context(), `UPDATE backup_jobs SET name=$3, type=$4, last_run_at=$5, last_success_at=$6, last_status=$7,
+				tenant_id=COALESCE(tenant_id,(SELECT tenant_id FROM nakivo_connections WHERE id=$1::uuid))
 				WHERE connection_id=$1::uuid AND external_id=$2`, connID, j.ID, j.Name, j.Type, j.LastRunAt, j.LastSuccessAt, j.LastStatus)
 			if err != nil {
 				return err
@@ -580,7 +608,8 @@ func (s *Server) handleNakivoSync(w http.ResponseWriter, r *http.Request) {
 // ---------- Windows Update ----------
 
 func (s *Server) handlePatches(w http.ResponseWriter, r *http.Request) {
-	list, err := s.Store.ListPatches(r.Context(), r.URL.Query().Get("missing") != "0")
+	tid, bid := tenantScope(current(r).User)
+	list, err := s.Store.ListPatches(r.Context(), r.URL.Query().Get("missing") != "0", tid, bid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -713,7 +742,8 @@ func (s *Server) handleAgentUpdates(w http.ResponseWriter, r *http.Request) {
 		s.internalErr(w, r, err)
 		return
 	}
-	agents, err := s.Store.ListAgents(r.Context())
+	tid, bid := tenantScope(current(r).User)
+	agents, err := s.Store.ListAgents(r.Context(), tid, bid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -771,7 +801,8 @@ func (s *Server) handleRestorePlans(w http.ResponseWriter, r *http.Request) {
 		s.internalErr(w, r, err)
 		return
 	}
-	jobs, err := s.Store.ListBackupJobs(r.Context())
+	tid, _ := tenantScope(current(r).User)
+	jobs, err := s.Store.ListBackupJobs(r.Context(), tid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return

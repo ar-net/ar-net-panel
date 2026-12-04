@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -14,11 +15,15 @@ import (
 )
 
 func (s *Server) handleNetworkSites(w http.ResponseWriter, r *http.Request) {
+	tid, bid := tenantScope(current(r).User)
 	rows, err := s.Store.DB.Query(r.Context(), `
-		SELECT id::text, name, cidrs, probe_agent_id::text, enabled, created_at,
-			(SELECT count(*) FROM network_devices d WHERE d.site_id=network_sites.id),
-			(SELECT count(*) FROM network_alerts a WHERE a.site_id=network_sites.id AND a.status='open')
-		FROM network_sites ORDER BY name`)
+		SELECT s.id::text, s.name, s.cidrs, s.probe_agent_id::text, s.enabled, s.created_at,
+			COALESCE(s.tenant_id::text,''), COALESCE(s.branch_id::text,''), COALESCE(b.name,''),
+			(SELECT count(*) FROM network_devices d WHERE d.site_id=s.id),
+			(SELECT count(*) FROM network_alerts a WHERE a.site_id=s.id AND a.status='open')
+		FROM network_sites s LEFT JOIN branches b ON b.id=s.branch_id
+		WHERE ($1 = '' OR s.tenant_id = $1::uuid) AND ($2 = '' OR s.branch_id = $2::uuid)
+		ORDER BY s.name`, tid, bid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -26,18 +31,19 @@ func (s *Server) handleNetworkSites(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	var list []map[string]any
 	for rows.Next() {
-		var id, name string
+		var id, name, tenantID, branchID, branchName string
 		var cidrs []string
 		var probe *string
 		var enabled bool
 		var created time.Time
 		var devices, alerts int
-		if err := rows.Scan(&id, &name, &cidrs, &probe, &enabled, &created, &devices, &alerts); err != nil {
+		if err := rows.Scan(&id, &name, &cidrs, &probe, &enabled, &created, &tenantID, &branchID, &branchName, &devices, &alerts); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
 		list = append(list, map[string]any{
 			"id": id, "name": name, "cidrs": cidrs, "probe_agent_id": probe, "enabled": enabled,
+			"tenant_id": tenantID, "branch_id": branchID, "branch": branchName,
 			"created_at": created, "device_count": devices, "open_alerts": alerts,
 		})
 	}
@@ -52,6 +58,8 @@ func (s *Server) handleNetworkSiteCreate(w http.ResponseWriter, r *http.Request)
 		Name         string   `json:"name"`
 		CIDRs        []string `json:"cidrs"`
 		ProbeAgentID string   `json:"probe_agent_id"`
+		TenantID     string   `json:"tenant_id"`
+		BranchID     string   `json:"branch_id"`
 		TOTPCode     string   `json:"totp_code"`
 	}
 	if !decode(w, r, &req) {
@@ -67,17 +75,31 @@ func (s *Server) handleNetworkSiteCreate(w http.ResponseWriter, r *http.Request)
 	}
 	var id string
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
-		var tenant string
-		if err := tx.QueryRow(r.Context(), `SELECT id::text FROM tenants WHERE slug='default' LIMIT 1`).Scan(&tenant); err != nil {
-			return audit.Entry{}, err
+		tenant := strings.TrimSpace(req.TenantID)
+		if !reUUID.MatchString(tenant) {
+			if err := tx.QueryRow(r.Context(), `SELECT id::text FROM tenants WHERE slug='default' LIMIT 1`).Scan(&tenant); err != nil {
+				return audit.Entry{}, err
+			}
+		}
+		var branch any
+		if reUUID.MatchString(req.BranchID) {
+			var ok bool
+			if err := tx.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1::uuid AND tenant_id=$2::uuid)`, req.BranchID, tenant).Scan(&ok); err != nil {
+				return audit.Entry{}, err
+			}
+			if !ok {
+				return audit.Entry{}, userErr{400, "bad_branch", "Oddział nie należy do wybranego klienta."}
+			}
+			branch = req.BranchID
 		}
 		var probe any
 		if reUUID.MatchString(req.ProbeAgentID) {
 			probe = req.ProbeAgentID
 		}
-		err := tx.QueryRow(r.Context(), `INSERT INTO network_sites (tenant_id, name, cidrs, probe_agent_id)
-			VALUES ($1::uuid,$2,$3,$4::uuid) RETURNING id::text`, tenant, req.Name, req.CIDRs, probe).Scan(&id)
-		return audit.Entry{Action: "network.site_create", ObjectType: "network_site", ObjectID: id, Details: map[string]any{"name": req.Name}}, err
+		err := tx.QueryRow(r.Context(), `INSERT INTO network_sites (tenant_id, branch_id, name, cidrs, probe_agent_id)
+			VALUES ($1::uuid,$2::uuid,$3,$4,$5::uuid) RETURNING id::text`, tenant, branch, req.Name, req.CIDRs, probe).Scan(&id)
+		return audit.Entry{Action: "network.site_create", ObjectType: "network_site", ObjectID: id,
+			Details: map[string]any{"name": req.Name, "tenant_id": tenant, "branch_id": req.BranchID}}, err
 	})
 	if err != nil {
 		s.txErr(w, r, err)
@@ -88,14 +110,16 @@ func (s *Server) handleNetworkSiteCreate(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleNetworkDevices(w http.ResponseWriter, r *http.Request) {
 	siteID := r.URL.Query().Get("site_id")
+	tid, bid := tenantScope(current(r).User)
 	q := `
 		SELECT d.id::text, d.site_id::text, host(d.ip), COALESCE(d.mac::text,''), d.hostname, d.vendor, d.device_type, d.status,
 			d.last_seen_at, d.snmp_sysdescr
-		FROM network_devices d`
-	var args []any
+		FROM network_devices d JOIN network_sites s ON s.id=d.site_id
+		WHERE ($1 = '' OR s.tenant_id = $1::uuid) AND ($2 = '' OR s.branch_id = $2::uuid)`
+	args := []any{tid, bid}
 	if reUUID.MatchString(siteID) {
-		q += ` WHERE d.site_id=$1::uuid`
 		args = append(args, siteID)
+		q += fmt.Sprintf(` AND d.site_id=$%d::uuid`, len(args))
 	}
 	q += ` ORDER BY d.ip LIMIT 1000`
 	rows, err := s.Store.DB.Query(r.Context(), q, args...)
@@ -126,6 +150,13 @@ func (s *Server) handleNetworkDevices(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleNetworkMap(w http.ResponseWriter, r *http.Request) {
 	siteID := chi.URLParam(r, "id")
 	if !reUUID.MatchString(siteID) {
+		writeErr(w, 404, "not_found", "Nie znaleziono lokalizacji.")
+		return
+	}
+	if ok, err := s.siteVisible(r.Context(), current(r).User, siteID); err != nil {
+		s.internalErr(w, r, err)
+		return
+	} else if !ok {
 		writeErr(w, 404, "not_found", "Nie znaleziono lokalizacji.")
 		return
 	}
@@ -317,9 +348,12 @@ func (s *Server) handleNetworkAlertAck(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleNetworkAlerts(w http.ResponseWriter, r *http.Request) {
+	tid, bid := tenantScope(current(r).User)
 	rows, err := s.Store.DB.Query(r.Context(), `
-		SELECT id::text, site_id::text, COALESCE(device_id::text,''), severity, title, status, created_at
-		FROM network_alerts WHERE status<>'closed' ORDER BY created_at DESC LIMIT 200`)
+		SELECT a.id::text, a.site_id::text, COALESCE(a.device_id::text,''), a.severity, a.title, a.status, a.created_at
+		FROM network_alerts a JOIN network_sites s ON s.id=a.site_id
+		WHERE a.status<>'closed' AND ($1 = '' OR s.tenant_id = $1::uuid) AND ($2 = '' OR s.branch_id = $2::uuid)
+		ORDER BY a.created_at DESC LIMIT 200`, tid, bid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return

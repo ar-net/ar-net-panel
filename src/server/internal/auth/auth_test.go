@@ -149,6 +149,9 @@ func TestRBAC(t *testing.T) {
 	if !ValidRole("readonly") || ValidRole("x") || !RequiresMFA(RoleReadonly) {
 		t.Fatal("ValidRole")
 	}
+	if !ValidRole(RoleClient) || !HasRole(RoleClient, RoleReadonly) || HasRole(RoleClient, RoleOperator) || !IsClientRole(RoleClient) {
+		t.Fatal("client role")
+	}
 }
 
 func TestTokens(t *testing.T) {
