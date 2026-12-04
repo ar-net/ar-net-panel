@@ -605,7 +605,13 @@ Get-Service ArNetAgent
             statusEl.textContent = (viewOnly ? "Podgląd" : "Sterowanie") + " · " + hostname + " · klatka " + seq;
           } else {
             const st = await api("GET", "/remote/" + sessionId).catch(() => null);
-            if (st) statusEl.textContent = st.agent_connected ? "Agent połączony, oczekiwanie na klatkę…" : ("Status: " + (st.status || "?") + " — czekam na agenta…");
+            if (st) {
+              if (st.status === "failed" || st.status === "ended") {
+                statusEl.textContent = "Sesja: " + st.status + (st.error ? " — " + st.error : "");
+                break;
+              }
+              statusEl.textContent = st.agent_connected ? "Agent połączony, oczekiwanie na klatkę…" : ("Status: " + (st.status || "?") + " — czekam na agenta…");
+            }
           }
         } catch (e) {
           statusEl.textContent = "Błąd strumienia: " + e.message;

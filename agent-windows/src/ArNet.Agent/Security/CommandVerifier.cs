@@ -18,9 +18,9 @@ public static class CommandVerifier
     {
         var hash = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant();
         return string.Join('|',
-            id,
-            type,
-            agentId,
+            id.Trim(),
+            type.Trim(),
+            agentId.Trim().ToLowerInvariant(),
             notBefore.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"),
             expiresAt.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"),
             nonce,
@@ -51,13 +51,15 @@ public static class CommandVerifier
             return false;
         }
 
-        byte[] payload;
+        List<byte[]> payloadVariants;
         try
         {
-            payload = JsonSerializer.SerializeToUtf8Bytes(cmd.Payload, ApiJson.Options);
-            // Payload was already a JsonElement — re-serialize may change key order.
-            // Prefer raw UTF-8 of the element's GetRawText for canonical hash.
-            payload = Encoding.UTF8.GetBytes(cmd.Payload.GetRawText());
+            // Wire bytes (PostgreSQL jsonb text) and compact System.Text.Json — servers may emit either.
+            payloadVariants = new List<byte[]>
+            {
+                Encoding.UTF8.GetBytes(cmd.Payload.GetRawText()),
+                JsonSerializer.SerializeToUtf8Bytes(cmd.Payload, ApiJson.Options),
+            };
         }
         catch (Exception ex)
         {
@@ -81,8 +83,7 @@ public static class CommandVerifier
             return false;
         }
 
-        var canonical = Canonical(cmd.Id, cmd.Type, agentId, cmd.NotBefore, cmd.ExpiresAt, cmd.Nonce, payload);
-        var digest = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));
+        var agent = (agentId ?? "").Trim().ToLowerInvariant();
         try
         {
             using var ecdsa = ECDsa.Create();
@@ -92,9 +93,21 @@ public static class CommandVerifier
                 error = "wymagany ECDSA P-256";
                 return false;
             }
-            if (!ecdsa.VerifyHash(digest, sig, DSASignatureFormat.Rfc3279DerSequence))
+            var ok = false;
+            foreach (var payload in payloadVariants)
             {
-                error = "nieprawidłowy podpis komendy";
+                var canonical = Canonical(cmd.Id, cmd.Type, agent, cmd.NotBefore, cmd.ExpiresAt, cmd.Nonce, payload);
+                var digest = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));
+                if (ecdsa.VerifyHash(digest, sig, DSASignatureFormat.Rfc3279DerSequence))
+                {
+                    ok = true;
+                    break;
+                }
+            }
+            if (!ok)
+            {
+                var fp = Convert.ToHexString(SHA256.HashData(spki))[..8].ToLowerInvariant();
+                error = $"nieprawidłowy podpis komendy (agent_id={(agent.Length >= 8 ? agent[..8] : agent)}, pub={fp}, payloads={payloadVariants.Count})";
                 return false;
             }
         }

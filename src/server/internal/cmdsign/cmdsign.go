@@ -19,16 +19,23 @@ import (
 	"time"
 )
 
+// tsUTC formats timestamps exactly like the Windows agent CommandVerifier
+// (yyyy-MM-ddTHH:mm:ssZ, whole seconds). Go's time.RFC3339 would include
+// fractional seconds when present and break verification.
+func tsUTC(t time.Time) string {
+	return t.UTC().Truncate(time.Second).Format("2006-01-02T15:04:05Z")
+}
+
 // Canonical string hashed before signing (pipe-separated, no spaces).
-// issued_at / expires_at are RFC3339 UTC.
+// issued_at / expires_at are whole-second UTC (yyyy-MM-ddTHH:mm:ssZ).
 func Canonical(id, typ, agentID string, issuedAt, expiresAt time.Time, nonce string, payload []byte) string {
 	sum := sha256.Sum256(payload)
 	return strings.Join([]string{
 		id,
 		typ,
-		agentID,
-		issuedAt.UTC().Format(time.RFC3339),
-		expiresAt.UTC().Format(time.RFC3339),
+		strings.ToLower(strings.TrimSpace(agentID)),
+		tsUTC(issuedAt),
+		tsUTC(expiresAt),
 		nonce,
 		hex.EncodeToString(sum[:]),
 	}, "|")

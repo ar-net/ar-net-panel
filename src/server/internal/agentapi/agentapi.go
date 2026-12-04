@@ -665,6 +665,11 @@ func (h *Handler) handleCommandResult(w http.ResponseWriter, r *http.Request) {
 			_, _ = tx.Exec(r.Context(), `UPDATE agent_rollout_results SET status=$3, log_tail=$4, updated_at=now()
 				WHERE command_id=$1::uuid AND agent_id=$2::uuid`, id, a.ID, map[bool]string{true: "succeeded", false: "failed"}[req.Status == "succeeded"], cleanText(req.LogTail, 500))
 		}
+		if typ == "remote_desktop" && req.Status == "failed" {
+			// Surface agent-side failures (e.g. signature_rejected) on the session so the UI is not stuck on "waiting".
+			_, _ = tx.Exec(r.Context(), `UPDATE remote_sessions SET status='failed', ended_at=now(), error=$2
+				WHERE command_id=$1::uuid AND status IN ('pending','active')`, id, cleanText(req.LogTail, 500))
+		}
 		return audit.RecordTx(r.Context(), tx, audit.Entry{ActorType: "agent", ActorID: a.ID, IP: clientIP(r), Action: "command.result", ObjectType: "command", ObjectID: id, Result: map[bool]string{true: "ok", false: "error"}[req.Status == "succeeded"],
 			Details: map[string]any{"type": typ, "status": req.Status, "exit_code": req.ExitCode}})
 	})

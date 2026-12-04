@@ -49,6 +49,7 @@ public sealed class AgentWorker : BackgroundService
                 var hb = await _client.HeartbeatAsync(new HeartbeatRequest(AgentInfo.Version, InventoryCollector.UptimeSec(),
                     new() { ["heartbeat"] = "ok", ["inventory"] = "ok", ["commands"] = "pull", ["telemetry"] = "ok", ["patches"] = "ok", ["network"] = "probe", ["remote"] = "desktop" },
                     InventoryCollector.Hostname(), InventoryCollector.OsVersion()), ct);
+                ApplyAgentId(hb.AgentId);
                 ApplyServerSignPubkey(hb.ServerSignPubkey);
                 backoff = TimeSpan.FromSeconds(5);
 
@@ -166,6 +167,16 @@ public sealed class AgentWorker : BackgroundService
         await _client!.InventoryAsync(new InventoryRequest(DateTimeOffset.UtcNow, InventoryCollector.Collect()), ct);
         _state.LastInventoryAt = DateTimeOffset.UtcNow; _states.Save(_state);
         _log.LogInformation("Wysłano inwentaryzację.");
+    }
+
+    private void ApplyAgentId(string? agentId)
+    {
+        if (string.IsNullOrWhiteSpace(agentId)) return;
+        var normalized = agentId.Trim().ToLowerInvariant();
+        if (string.Equals(_state.AgentId, normalized, StringComparison.Ordinal)) return;
+        _log.LogWarning("Koryguję agent_id w state ({Old} → {New}) — wymagane do weryfikacji podpisów komend.", _state.AgentId, normalized);
+        _state.AgentId = normalized;
+        _states.Save(_state);
     }
 
     private void ApplyServerSignPubkey(string? pubkey)
