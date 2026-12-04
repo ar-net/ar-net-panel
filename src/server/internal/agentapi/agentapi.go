@@ -461,6 +461,10 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if pkg, _ := agentpkg.Latest(h.distDir()); pkg != nil && store.CompareVersions(req.AgentVersion, pkg.Version) < 0 {
 		updateAvail = true
 	}
+	pub := h.signPub()
+	if pubStr, ok := pub.(string); ok && pubStr != "" && pending > 0 {
+		slog.Info("agent heartbeat with pending commands", "agent", a.ID, "hostname", a.Hostname, "pending", pending, "sign_pubkey_len", len(pubStr))
+	}
 	writeJSON(w, 200, map[string]any{
 		"status":                 "active",
 		"agent_id":               a.ID,
@@ -472,7 +476,7 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		"cert_not_after":         a.CertNotAfter,
 		"update_available":       updateAvail,
 		"min_agent_version":      minVer,
-		"server_sign_pubkey":     h.signPub(),
+		"server_sign_pubkey":     pub,
 	})
 }
 
@@ -589,7 +593,8 @@ func (h *Handler) handleCommands(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []cmd{}
 	}
-	writeJSON(w, 200, map[string]any{"commands": list, "poll_interval_sec": 60})
+	// Include signing pubkey so agents can refresh trust without waiting for a separate heartbeat field apply.
+	writeJSON(w, 200, map[string]any{"commands": list, "poll_interval_sec": 60, "server_sign_pubkey": h.signPub()})
 }
 
 func (h *Handler) handleCommandAck(w http.ResponseWriter, r *http.Request) {

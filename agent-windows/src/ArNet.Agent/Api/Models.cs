@@ -16,7 +16,7 @@ public sealed record InventoryRequest(DateTimeOffset CollectedAt, Dictionary<str
 
 public sealed record AgentCommand(string Id, string Type, JsonElement Payload, string Nonce, DateTimeOffset NotBefore, DateTimeOffset ExpiresAt, string? Signature);
 
-public sealed record CommandsResponse(List<AgentCommand> Commands, int PollIntervalSec);
+public sealed record CommandsResponse(List<AgentCommand> Commands, int PollIntervalSec, string? ServerSignPubkey = null);
 
 public sealed record CommandResult(string Status, int ExitCode, string LogTail, Dictionary<string, object?>? Details);
 

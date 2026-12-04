@@ -49,11 +49,7 @@ public sealed class AgentWorker : BackgroundService
                 var hb = await _client.HeartbeatAsync(new HeartbeatRequest(AgentInfo.Version, InventoryCollector.UptimeSec(),
                     new() { ["heartbeat"] = "ok", ["inventory"] = "ok", ["commands"] = "pull", ["telemetry"] = "ok", ["patches"] = "ok", ["network"] = "probe", ["remote"] = "desktop" },
                     InventoryCollector.Hostname(), InventoryCollector.OsVersion()), ct);
-                if (!string.IsNullOrEmpty(hb.ServerSignPubkey) && hb.ServerSignPubkey != _state.ServerSignPubkey)
-                {
-                    _state.ServerSignPubkey = hb.ServerSignPubkey;
-                    _states.Save(_state);
-                }
+                ApplyServerSignPubkey(hb.ServerSignPubkey);
                 backoff = TimeSpan.FromSeconds(5);
 
                 if (DateTimeOffset.UtcNow >= nextInventory)
@@ -172,17 +168,32 @@ public sealed class AgentWorker : BackgroundService
         _log.LogInformation("Wysłano inwentaryzację.");
     }
 
+    private void ApplyServerSignPubkey(string? pubkey)
+    {
+        if (string.IsNullOrWhiteSpace(pubkey)) return;
+        if (pubkey == _state.ServerSignPubkey) return;
+        _state.ServerSignPubkey = pubkey;
+        _states.Save(_state);
+        _log.LogInformation("Zaktualizowano server_sign_pubkey ({Len} B).", pubkey.Length);
+    }
+
     private async Task ProcessCommandsAsync(CancellationToken ct)
     {
         var resp = await _client!.CommandsAsync(ct);
+        ApplyServerSignPubkey(resp.ServerSignPubkey);
         foreach (var c in resp.Commands)
         {
             if (c.ExpiresAt <= DateTimeOffset.UtcNow) continue;
             if (!CommandVerifier.Verify(_state.ServerSignPubkey, _state.AgentId ?? "", c, out var verr))
             {
-                _log.LogError("Odrzucono komendę {Id} ({Type}): {Err}", c.Id, c.Type, verr);
-                await _client.ResultAsync(c.Id, new CommandResult("failed", 3, "signature_rejected: " + verr, null), ct);
-                continue;
+                // One retry after forcing pubkey from this commands response (covers stale state.json).
+                ApplyServerSignPubkey(resp.ServerSignPubkey);
+                if (!CommandVerifier.Verify(_state.ServerSignPubkey, _state.AgentId ?? "", c, out verr))
+                {
+                    _log.LogError("Odrzucono komendę {Id} ({Type}): {Err}", c.Id, c.Type, verr);
+                    await _client.ResultAsync(c.Id, new CommandResult("failed", 3, "signature_rejected: " + verr, null), ct);
+                    continue;
+                }
             }
             switch (c.Type)
             {

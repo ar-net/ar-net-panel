@@ -51,6 +51,12 @@ func EnqueueCommand(ctx context.Context, tx pgx.Tx, signer *cmdsign.Signer, agen
 	if err != nil {
 		return "", err
 	}
+	// Whole-second UTC — matches agent canonical timestamps (yyyy-MM-ddTHH:mm:ssZ).
+	notBefore = notBefore.UTC().Truncate(time.Second)
+	expiresAt = expiresAt.UTC().Truncate(time.Second)
+	if _, err := tx.Exec(ctx, `UPDATE commands SET not_before=$2, expires_at=$3 WHERE id=$1::uuid`, cmdID, notBefore, expiresAt); err != nil {
+		return "", err
+	}
 	if signer != nil {
 		sig, err := signer.Sign(cmdID, typ, agentID, notBefore, expiresAt, nonce, stored)
 		if err != nil {
