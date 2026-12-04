@@ -1,6 +1,8 @@
 package api
 
 import (
+	"encoding/binary"
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"time"
@@ -88,11 +90,13 @@ func (s *Server) handleRemoteStart(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Remote.Put(&remotedesk.Live{
 		SessionID: sessionID, AgentID: agentID, ViewOnly: req.ViewOnly, TokenHash: hash,
+		StreamPhase: remotedesk.PhaseConnecting,
 	})
 	writeJSON(w, 200, map[string]any{
 		"ok": true, "session_id": sessionID, "hostname": host, "view_only": req.ViewOnly,
 		"expires_at": expires, "command_id": cmdID,
-		"note": "Agent połączy się w następnym cyklu (~60 s jeśli online). Podgląd w oknie pulpitu.",
+		"ws_path": "/api/v1/remote/" + sessionID + "/ws",
+		"note":    "Agent połączy się w następnym cyklu (~60 s jeśli online). Podgląd w oknie pulpitu.",
 	})
 }
 
@@ -155,19 +159,29 @@ func (s *Server) handleRemoteStatus(w http.ResponseWriter, r *http.Request) {
 		s.internalErr(w, r, err)
 		return
 	}
-	frameSeq := int64(0)
-	agentSeen := false
-	if s.Remote != nil {
-		if live := s.Remote.Get(id); live != nil {
-			_, frameSeq, w0, h0, _ = live.SnapshotFrame()
-			agentSeen = live.AgentConnected()
-		}
-	}
-	writeJSON(w, 200, map[string]any{
+	out := map[string]any{
 		"session_id": id, "agent_id": agentID, "status": status, "view_only": viewOnly,
 		"width": w0, "height": h0, "error": errMsg, "created_at": created, "expires_at": expires,
-		"last_frame_at": lastFrame, "frame_seq": frameSeq, "agent_connected": agentSeen,
-	})
+		"last_frame_at": lastFrame, "frame_seq": int64(0), "agent_connected": false,
+		"stream_phase": remotedesk.PhaseConnecting, "helper_state": "", "desktop": "",
+		"secure_desktop": false, "last_frame_age_ms": int64(-1), "bytes_uploaded": int64(0),
+		"stall_count": 0, "ws_path": "/api/v1/remote/" + id + "/ws",
+	}
+	if s.Remote != nil {
+		if live := s.Remote.Get(id); live != nil {
+			snap := live.StatusSnapshot()
+			for k, v := range snap {
+				out[k] = v
+			}
+			if w1, ok := snap["width"].(int); ok && w1 > 0 {
+				out["width"] = w1
+			}
+			if h1, ok := snap["height"].(int); ok && h1 > 0 {
+				out["height"] = h1
+			}
+		}
+	}
+	writeJSON(w, 200, out)
 }
 
 func (s *Server) handleRemoteFrame(w http.ResponseWriter, r *http.Request) {
@@ -189,31 +203,24 @@ func (s *Server) handleRemoteFrame(w http.ResponseWriter, r *http.Request) {
 		wait = 5000
 	}
 	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
-	deadline := time.Now().Add(time.Duration(wait) * time.Millisecond)
-	for {
-		jpeg, seq, width, height, ended := live.SnapshotFrame()
-		if ended {
-			writeErr(w, 410, "ended", "Sesja zakończona.")
-			return
-		}
-		if len(jpeg) > 0 && seq > since {
-			w.Header().Set("Content-Type", "image/jpeg")
-			w.Header().Set("X-Frame-Seq", strconv.FormatInt(seq, 10))
-			w.Header().Set("X-Frame-Width", strconv.Itoa(width))
-			w.Header().Set("X-Frame-Height", strconv.Itoa(height))
-			w.Header().Set("Cache-Control", "no-store")
-			w.WriteHeader(200)
-			_, _ = w.Write(jpeg)
-			return
-		}
-		if wait == 0 || time.Now().After(deadline) {
-			w.Header().Set("X-Frame-Seq", strconv.FormatInt(seq, 10))
-			w.Header().Set("Cache-Control", "no-store")
-			w.WriteHeader(204)
-			return
-		}
-		time.Sleep(80 * time.Millisecond)
+	jpeg, seq, width, height, ended := live.WaitFrame(since, time.Duration(wait)*time.Millisecond)
+	if ended {
+		writeErr(w, 410, "ended", "Sesja zakończona.")
+		return
 	}
+	if len(jpeg) > 0 && seq > since {
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("X-Frame-Seq", strconv.FormatInt(seq, 10))
+		w.Header().Set("X-Frame-Width", strconv.Itoa(width))
+		w.Header().Set("X-Frame-Height", strconv.Itoa(height))
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(200)
+		_, _ = w.Write(jpeg)
+		return
+	}
+	w.Header().Set("X-Frame-Seq", strconv.FormatInt(seq, 10))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(204)
 }
 
 func (s *Server) handleRemoteInput(w http.ResponseWriter, r *http.Request) {
@@ -242,4 +249,135 @@ func (s *Server) handleRemoteInput(w http.ResponseWriter, r *http.Request) {
 	}
 	live.PushInput(req.Events)
 	writeJSON(w, 200, map[string]any{"ok": true, "queued": len(req.Events)})
+}
+
+// handleRemoteWS is the HTML5-console style push channel (vCenter/iDRAC pattern).
+func (s *Server) handleRemoteWS(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) || s.Remote == nil {
+		writeErr(w, 404, "not_found", "Nie znaleziono sesji.")
+		return
+	}
+	if current(r) == nil {
+		writeErr(w, 401, "unauthorized", "Wymagane zalogowanie.")
+		return
+	}
+	live := s.Remote.Get(id)
+	if live == nil {
+		writeErr(w, 404, "not_found", "Sesja wygasła lub nieaktywna.")
+		return
+	}
+	ws, err := remotedesk.UpgradeWebSocket(w, r)
+	if err != nil {
+		writeErr(w, 400, "bad_upgrade", err.Error())
+		return
+	}
+	defer ws.Close()
+
+	_ = ws.WriteText(mustJSON(map[string]any{"type": "hello", "session_id": id, "view_only": live.ViewOnly}))
+	ch := live.Subscribe(8)
+	defer live.Unsubscribe(ch)
+
+	errCh := make(chan error, 1)
+	go func() {
+		for {
+			op, payload, err := ws.ReadMessage()
+			if err != nil {
+				errCh <- err
+				return
+			}
+			switch op {
+			case 0x8: // close
+				errCh <- nil
+				return
+			case 0x9: // ping
+				_ = ws.WritePong(payload)
+			case 0xA: // pong
+			case 0x1: // text — input / ping JSON
+				var msg struct {
+					Type   string                  `json:"type"`
+					Events []remotedesk.InputEvent `json:"events"`
+				}
+				if json.Unmarshal(payload, &msg) != nil {
+					continue
+				}
+				switch msg.Type {
+				case "input":
+					if !live.ViewOnly && len(msg.Events) > 0 {
+						if len(msg.Events) > 100 {
+							msg.Events = msg.Events[:100]
+						}
+						live.PushInput(msg.Events)
+					}
+				case "ping":
+					_ = ws.WriteText([]byte(`{"type":"pong"}`))
+				}
+			}
+		}
+	}()
+
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case err := <-errCh:
+			_ = err
+			return
+		case <-ticker.C:
+			snap := live.StatusSnapshot()
+			snap["type"] = "status"
+			if err := ws.WriteText(mustJSON(snap)); err != nil {
+				return
+			}
+			if err := ws.WritePing([]byte("hb")); err != nil {
+				return
+			}
+		case upd, ok := <-ch:
+			if !ok {
+				// Channel closed by hub End() or unsubscribe — only tell UI "ended" if session really ended.
+				if live.IsEnded() {
+					_ = ws.WriteText([]byte(`{"type":"ended"}`))
+				}
+				return
+			}
+			if live.IsEnded() {
+				_ = ws.WriteText([]byte(`{"type":"ended"}`))
+				return
+			}
+			// Binary envelope: b0=1 full | b0=2 rect; then meta + jpeg
+			var bin []byte
+			if upd.Rect {
+				bin = make([]byte, 1+16+len(upd.JPEG))
+				bin[0] = 2
+				binary.LittleEndian.PutUint32(bin[1:], uint32(upd.X))
+				binary.LittleEndian.PutUint32(bin[5:], uint32(upd.Y))
+				binary.LittleEndian.PutUint32(bin[9:], uint32(upd.RW))
+				binary.LittleEndian.PutUint32(bin[13:], uint32(upd.RH))
+				copy(bin[17:], upd.JPEG)
+			} else {
+				bin = make([]byte, 1+8+len(upd.JPEG))
+				bin[0] = 1
+				binary.LittleEndian.PutUint32(bin[1:], uint32(upd.Width))
+				binary.LittleEndian.PutUint32(bin[5:], uint32(upd.Height))
+				copy(bin[9:], upd.JPEG)
+			}
+			meta, _ := json.Marshal(map[string]any{
+				"type": "frame_meta", "seq": upd.Seq, "width": upd.Width, "height": upd.Height,
+				"rect": upd.Rect, "x": upd.X, "y": upd.Y, "rw": upd.RW, "rh": upd.RH,
+			})
+			// Slow viewer (e.g. layout thrash on fit toggle): drop this frame instead of killing the socket.
+			_ = ws.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			if err := ws.WriteText(meta); err != nil {
+				continue
+			}
+			if err := ws.WriteBinary(bin); err != nil {
+				continue
+			}
+		}
+	}
+}
+
+func mustJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
 }

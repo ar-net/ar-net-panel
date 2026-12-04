@@ -2,11 +2,23 @@
 package remotedesk
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"image"
+	"image/draw"
+	"image/jpeg"
 	"sync"
 	"time"
+)
+
+// Stream phases mirror soft-KVM consoles (vCenter/iDRAC-style status).
+const (
+	PhaseConnecting = "connecting"
+	PhaseStreaming  = "streaming"
+	PhaseSwitching  = "switching"
+	PhaseStalled    = "stalled"
 )
 
 // InputEvent is a browser→agent control event (coordinates are 0..1 relative to frame).
@@ -21,22 +33,41 @@ type InputEvent struct {
 	Seq    int64   `json:"seq"`
 }
 
+// FrameUpdate is pushed to WebSocket viewers (full frame or dirty rect).
+type FrameUpdate struct {
+	Seq    int64
+	Width  int
+	Height int
+	JPEG   []byte
+	Rect   bool
+	X, Y   int
+	RW, RH int
+}
+
 // Live holds the latest JPEG and pending input for one session.
 type Live struct {
-	mu         sync.Mutex
-	SessionID  string
-	AgentID    string
-	ViewOnly   bool
-	TokenHash  string
-	FrameJPEG  []byte
-	Width      int
-	Height     int
-	FrameSeq   int64
-	Events     []InputEvent
-	NextSeq    int64
-	UpdatedAt  time.Time
-	AgentSeen  time.Time
-	Ended      bool
+	mu            sync.Mutex
+	SessionID     string
+	AgentID       string
+	ViewOnly      bool
+	TokenHash     string
+	FrameJPEG     []byte
+	Width         int
+	Height        int
+	FrameSeq      int64
+	Events        []InputEvent
+	NextSeq       int64
+	UpdatedAt     time.Time
+	AgentSeen     time.Time
+	Ended         bool
+	HelperState   string // raw helper note / desktop label
+	Desktop       string
+	SecureDesktop bool
+	StreamPhase   string
+	ByteCount     int64
+	StallCount    int
+	waiters       []chan struct{}
+	viewers       map[chan FrameUpdate]struct{}
 }
 
 // Hub is a process-local session bridge (frames + input). DB holds durable metadata.
@@ -66,6 +97,12 @@ func HashToken(plain string) string {
 func (h *Hub) Put(l *Live) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if l.StreamPhase == "" {
+		l.StreamPhase = PhaseConnecting
+	}
+	if l.viewers == nil {
+		l.viewers = map[chan FrameUpdate]struct{}{}
+	}
 	h.live[l.SessionID] = l
 }
 
@@ -81,15 +118,46 @@ func (h *Hub) End(id string) {
 	if l, ok := h.live[id]; ok {
 		l.mu.Lock()
 		l.Ended = true
+		l.StreamPhase = PhaseStalled
+		for _, ch := range l.waiters {
+			select {
+			case ch <- struct{}{}:
+			default:
+			}
+		}
+		l.waiters = nil
+		for ch := range l.viewers {
+			close(ch)
+		}
+		l.viewers = map[chan FrameUpdate]struct{}{}
 		l.mu.Unlock()
 		delete(h.live, id)
 	}
 }
 
-func (l *Live) SetFrame(jpeg []byte, w, h int) {
+func (l *Live) SetHelperState(desktop, state string, secure bool, phase string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.FrameJPEG = append([]byte(nil), jpeg...)
+	if desktop != "" {
+		l.Desktop = desktop
+	}
+	if state != "" {
+		l.HelperState = state
+	}
+	l.SecureDesktop = secure
+	if phase != "" {
+		l.StreamPhase = phase
+	} else if secure {
+		l.StreamPhase = PhaseSwitching
+	}
+	l.AgentSeen = time.Now()
+	l.signalWaitersLocked()
+}
+
+func (l *Live) SetFrame(frameJPEG []byte, w, h int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.FrameJPEG = append([]byte(nil), frameJPEG...)
 	if w > 0 {
 		l.Width = w
 	}
@@ -99,12 +167,207 @@ func (l *Live) SetFrame(jpeg []byte, w, h int) {
 	l.FrameSeq++
 	l.UpdatedAt = time.Now()
 	l.AgentSeen = time.Now()
+	l.ByteCount += int64(len(frameJPEG))
+	if l.SecureDesktop {
+		l.StreamPhase = PhaseSwitching
+	} else {
+		l.StreamPhase = PhaseStreaming
+	}
+	upd := FrameUpdate{
+		Seq: l.FrameSeq, Width: l.Width, Height: l.Height,
+		JPEG: append([]byte(nil), frameJPEG...),
+	}
+	l.broadcastLocked(upd)
+	l.signalWaitersLocked()
+}
+
+// ApplyRect composites a dirty JPEG tile onto the last full frame (VNC-like).
+func (l *Live) ApplyRect(tileJPEG []byte, x, y, rw, rh, fullW, fullH int) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.FrameJPEG) < 100 {
+		// No keyframe yet — treat as full frame.
+		l.FrameJPEG = append([]byte(nil), tileJPEG...)
+		if fullW > 0 {
+			l.Width = fullW
+		}
+		if fullH > 0 {
+			l.Height = fullH
+		}
+		l.FrameSeq++
+		l.UpdatedAt = time.Now()
+		l.AgentSeen = time.Now()
+		l.ByteCount += int64(len(tileJPEG))
+		l.StreamPhase = PhaseStreaming
+		upd := FrameUpdate{Seq: l.FrameSeq, Width: l.Width, Height: l.Height, JPEG: append([]byte(nil), tileJPEG...)}
+		l.broadcastLocked(upd)
+		l.signalWaitersLocked()
+		return nil
+	}
+	base, err := jpeg.Decode(bytes.NewReader(l.FrameJPEG))
+	if err != nil {
+		return err
+	}
+	tile, err := jpeg.Decode(bytes.NewReader(tileJPEG))
+	if err != nil {
+		return err
+	}
+	dstW, dstH := base.Bounds().Dx(), base.Bounds().Dy()
+	if fullW > 0 {
+		dstW = fullW
+	}
+	if fullH > 0 {
+		dstH = fullH
+	}
+	canvas := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	draw.Draw(canvas, canvas.Bounds(), base, base.Bounds().Min, draw.Src)
+	tr := image.Rect(x, y, x+tile.Bounds().Dx(), y+tile.Bounds().Dy())
+	draw.Draw(canvas, tr, tile, tile.Bounds().Min, draw.Src)
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, canvas, &jpeg.Options{Quality: 60}); err != nil {
+		return err
+	}
+	l.FrameJPEG = buf.Bytes()
+	l.Width = dstW
+	l.Height = dstH
+	l.FrameSeq++
+	l.UpdatedAt = time.Now()
+	l.AgentSeen = time.Now()
+	l.ByteCount += int64(len(tileJPEG))
+	l.StreamPhase = PhaseStreaming
+	// Push dirty rect to WS viewers; HTTP pollers read composited FrameJPEG.
+	upd := FrameUpdate{
+		Seq: l.FrameSeq, Width: l.Width, Height: l.Height,
+		JPEG: append([]byte(nil), tileJPEG...),
+		Rect: true, X: x, Y: y, RW: rw, RH: rh,
+	}
+	l.broadcastLocked(upd)
+	l.signalWaitersLocked()
+	return nil
 }
 
 func (l *Live) SnapshotFrame() (jpeg []byte, seq int64, w, h int, ended bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return append([]byte(nil), l.FrameJPEG...), l.FrameSeq, l.Width, l.Height, l.Ended
+}
+
+func (l *Live) StatusSnapshot() map[string]any {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	ageMs := int64(-1)
+	if !l.UpdatedAt.IsZero() {
+		ageMs = time.Since(l.UpdatedAt).Milliseconds()
+	}
+	phase := l.StreamPhase
+	if phase == "" {
+		phase = PhaseConnecting
+	}
+	if !l.Ended && ageMs > 4000 && l.FrameSeq > 0 {
+		phase = PhaseStalled
+	}
+	return map[string]any{
+		"stream_phase":       phase,
+		"helper_state":       l.HelperState,
+		"desktop":            l.Desktop,
+		"secure_desktop":     l.SecureDesktop,
+		"last_frame_age_ms":  ageMs,
+		"frame_seq":          l.FrameSeq,
+		"agent_connected":    !l.AgentSeen.IsZero(),
+		"bytes_uploaded":     l.ByteCount,
+		"stall_count":        l.StallCount,
+		"width":              l.Width,
+		"height":             l.Height,
+	}
+}
+
+func (l *Live) MarkStall() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.StallCount++
+	l.StreamPhase = PhaseStalled
+	l.signalWaitersLocked()
+}
+
+func (l *Live) WaitFrame(since int64, timeout time.Duration) (jpeg []byte, seq int64, w, h int, ended bool) {
+	deadline := time.Now().Add(timeout)
+	for {
+		l.mu.Lock()
+		if l.Ended {
+			ended = true
+			l.mu.Unlock()
+			return
+		}
+		if len(l.FrameJPEG) > 0 && l.FrameSeq > since {
+			jpeg = append([]byte(nil), l.FrameJPEG...)
+			seq, w, h = l.FrameSeq, l.Width, l.Height
+			l.mu.Unlock()
+			return
+		}
+		ch := make(chan struct{}, 1)
+		l.waiters = append(l.waiters, ch)
+		remain := time.Until(deadline)
+		l.mu.Unlock()
+		if remain <= 0 {
+			jpeg, seq, w, h, ended = l.SnapshotFrame()
+			return
+		}
+		select {
+		case <-ch:
+		case <-time.After(remain):
+			jpeg, seq, w, h, ended = l.SnapshotFrame()
+			return
+		}
+	}
+}
+
+func (l *Live) Subscribe(buf int) chan FrameUpdate {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if buf < 1 {
+		buf = 1
+	}
+	ch := make(chan FrameUpdate, buf)
+	if l.viewers == nil {
+		l.viewers = map[chan FrameUpdate]struct{}{}
+	}
+	l.viewers[ch] = struct{}{}
+	if len(l.FrameJPEG) > 0 {
+		ch <- FrameUpdate{
+			Seq: l.FrameSeq, Width: l.Width, Height: l.Height,
+			JPEG: append([]byte(nil), l.FrameJPEG...),
+		}
+	}
+	return ch
+}
+
+func (l *Live) Unsubscribe(ch chan FrameUpdate) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, ok := l.viewers[ch]; ok {
+		delete(l.viewers, ch)
+		close(ch)
+	}
+}
+
+func (l *Live) broadcastLocked(upd FrameUpdate) {
+	for ch := range l.viewers {
+		select {
+		case ch <- upd:
+		default:
+			// Drop if viewer is slow — keep latest via next full snapshot on subscribe.
+		}
+	}
+}
+
+func (l *Live) signalWaitersLocked() {
+	for _, ch := range l.waiters {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	l.waiters = l.waiters[:0]
 }
 
 func (l *Live) PushInput(evs []InputEvent) {
@@ -134,7 +397,6 @@ func (l *Live) TakeEvents(after int64) []InputEvent {
 		}
 	}
 	if len(out) > 0 {
-		// drop consumed
 		kept := l.Events[:0]
 		for _, e := range l.Events {
 			if e.Seq > out[len(out)-1].Seq {
@@ -150,6 +412,9 @@ func (l *Live) TouchAgent() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.AgentSeen = time.Now()
+	if l.StreamPhase == PhaseConnecting {
+		l.StreamPhase = PhaseSwitching
+	}
 }
 
 func (l *Live) AgentConnected() bool {
@@ -162,6 +427,7 @@ func (l *Live) MarkEnded() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.Ended = true
+	l.signalWaitersLocked()
 }
 
 func (l *Live) IsEnded() bool {

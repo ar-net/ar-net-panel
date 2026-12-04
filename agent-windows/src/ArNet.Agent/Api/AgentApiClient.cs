@@ -109,20 +109,39 @@ public sealed class AgentApiClient : IDisposable
         File.Move(tmp, destPath, overwrite: true);
     }
 
-    public async Task RemoteHelloAsync(string sessionId, string token, int width, int height, string note, CancellationToken ct)
+    public async Task RemoteHelloAsync(string sessionId, string token, int width, int height, string note, CancellationToken ct,
+        string? desktop = null, bool secureDesktop = false, string? phase = null)
     {
         using var req = new HttpRequestMessage(HttpMethod.Post, $"agent/v1/remote/{Uri.EscapeDataString(sessionId)}/hello");
         req.Headers.TryAddWithoutValidation("X-Arnet-Remote-Token", token);
-        req.Content = JsonContent.Create(new { width, height, note }, options: ApiJson.Options);
+        req.Content = JsonContent.Create(new
+        {
+            width,
+            height,
+            note,
+            desktop = desktop ?? "",
+            secure_desktop = secureDesktop,
+            phase = phase ?? "",
+        }, options: ApiJson.Options);
         await SendOkAsync(req, ct).ConfigureAwait(false);
     }
 
-    public async Task RemoteFrameAsync(string sessionId, string token, byte[] jpeg, int width, int height, CancellationToken ct)
+    public async Task RemoteFrameAsync(string sessionId, string token, byte[] jpeg, int width, int height, CancellationToken ct,
+        string? desktop = null, bool secureDesktop = false, string? phase = null,
+        int? rectX = null, int? rectY = null, int? rectW = null, int? rectH = null)
     {
         using var req = new HttpRequestMessage(HttpMethod.Post, $"agent/v1/remote/{Uri.EscapeDataString(sessionId)}/frame");
         req.Headers.TryAddWithoutValidation("X-Arnet-Remote-Token", token);
         req.Headers.TryAddWithoutValidation("X-Frame-Width", width.ToString());
         req.Headers.TryAddWithoutValidation("X-Frame-Height", height.ToString());
+        if (!string.IsNullOrEmpty(desktop))
+            req.Headers.TryAddWithoutValidation("X-Helper-Desktop", desktop);
+        if (!string.IsNullOrEmpty(phase))
+            req.Headers.TryAddWithoutValidation("X-Stream-Phase", phase);
+        if (secureDesktop)
+            req.Headers.TryAddWithoutValidation("X-Secure-Desktop", "1");
+        if (rectX is int x && rectY is int y && rectW is int rw && rectH is int rh)
+            req.Headers.TryAddWithoutValidation("X-Frame-Rect", $"{x},{y},{rw},{rh}");
         req.Content = new ByteArrayContent(jpeg);
         req.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/jpeg");
         await SendOkAsync(req, ct).ConfigureAwait(false);

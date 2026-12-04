@@ -30,12 +30,7 @@ public static class DesktopSession
         // Prefer interactive-session helper when service is in Session 0 (or GDI capture is empty).
         var needHelper = ProcessSessionId() == 0 || ScreenLooksEmpty();
         if (needHelper)
-        {
-            var helper = SessionHelperHost.TryStart(fps, quality, maxW, log, out var helperErr);
-            if (helper != null)
-                return await RunViaHelperAsync(client, sessionId, token, viewOnly, helper, ct).ConfigureAwait(false);
-            log.LogWarning("Remote helper unavailable ({Err}); trying in-process capture", helperErr);
-        }
+            return await RunWithHelperRespawnAsync(client, sessionId, token, viewOnly, fps, quality, maxW, log, ct).ConfigureAwait(false);
 
         var note = "";
         try { AttachInputDesktop(); }
@@ -63,12 +58,8 @@ public static class DesktopSession
                 using var frame = CaptureFrame(maxW, out var w, out var h, out var capErr);
                 if (frame == null)
                 {
-                    // Last chance: spawn helper mid-session if in-process GDI failed.
-                    var helper = SessionHelperHost.TryStart(fps, quality, maxW, log, out var helperErr);
-                    if (helper != null)
-                        return await RunViaHelperAsync(client, sessionId, token, viewOnly, helper, ct, alreadyHello: true).ConfigureAwait(false);
-                    await client.RemoteByeAsync(sessionId, token, capErr ?? helperErr ?? "capture failed", ct).ConfigureAwait(false);
-                    return (false, capErr ?? helperErr ?? "capture failed");
+                    // Fall over to helper + respawn loop (RDP-like continuity).
+                    return await RunWithHelperRespawnAsync(client, sessionId, token, viewOnly, fps, quality, maxW, log, ct, alreadyHello: true).ConfigureAwait(false);
                 }
                 await using var ms = new MemoryStream();
                 frame.Save(ms, encoder!, encParams);
@@ -106,28 +97,123 @@ public static class DesktopSession
         }
     }
 
-    private static async Task<(bool ok, string log)> RunViaHelperAsync(
+    /// <summary>
+    /// Keep the panel remote session alive across helper deaths (typical at interactive logon
+    /// when Winlogon tears down processes). Respawn like an RDP reconnect within the same session.
+    /// </summary>
+    private static async Task<(bool ok, string log)> RunWithHelperRespawnAsync(
         AgentApiClient client, string sessionId, string token, bool viewOnly,
-        SessionHelperHost helper, CancellationToken ct, bool alreadyHello = false)
+        int fps, int quality, int maxW, ILogger log, CancellationToken ct, bool alreadyHello = false)
+    {
+        var totalFrames = 0;
+        var respawns = 0;
+        const int maxRespawns = 12;
+        long after = 0;
+        var helloSent = alreadyHello;
+        string lastErr = "";
+
+        while (!ct.IsCancellationRequested)
+        {
+            var helper = SessionHelperHost.TryStart(fps, quality, maxW, log, out var helperErr);
+            if (helper == null)
+            {
+                lastErr = helperErr;
+                if (totalFrames == 0 && respawns == 0)
+                {
+                    log.LogWarning("Remote helper unavailable ({Err})", helperErr);
+                    try { await client.RemoteByeAsync(sessionId, token, helperErr, ct).ConfigureAwait(false); } catch { /* ignore */ }
+                    return (false, helperErr);
+                }
+                respawns++;
+                if (respawns > maxRespawns)
+                {
+                    var msg = "helper respawn exhausted: " + lastErr;
+                    try { await client.RemoteByeAsync(sessionId, token, msg, CancellationToken.None).ConfigureAwait(false); } catch { /* ignore */ }
+                    return (false, msg);
+                }
+                log.LogWarning("Remote helper start failed ({Err}); retry {N}/{Max}", helperErr, respawns, maxRespawns);
+                try { await Task.Delay(TimeSpan.FromMilliseconds(400 + respawns * 200), ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+                continue;
+            }
+
+            var framesBefore = totalFrames;
+            var hop = await RunOneHelperHopAsync(client, sessionId, token, viewOnly, helper, ct,
+                helloSent, after, totalFrames, log).ConfigureAwait(false);
+            helloSent = hop.HelloSent;
+            after = hop.After;
+            totalFrames = hop.TotalFrames;
+            // Successful streaming resets the budget — mid-session stalls must not burn logon retries.
+            if (totalFrames > framesBefore)
+                respawns = 0;
+
+            if (hop.Result == HelperHopResult.ServerEnded)
+            {
+                try { await client.RemoteByeAsync(sessionId, token, "", CancellationToken.None).ConfigureAwait(false); } catch { /* ignore */ }
+                return (true, "session ended (helper), frames=" + totalFrames + ", respawns=" + respawns);
+            }
+            if (hop.Result == HelperHopResult.Cancelled)
+            {
+                try { await client.RemoteByeAsync(sessionId, token, "cancelled", CancellationToken.None).ConfigureAwait(false); } catch { /* ignore */ }
+                return (true, "cancelled");
+            }
+            if (hop.Result == HelperHopResult.Fatal)
+            {
+                var msg = string.IsNullOrWhiteSpace(lastErr) ? "remote helper fatal error" : lastErr;
+                try { await client.RemoteByeAsync(sessionId, token, msg, CancellationToken.None).ConfigureAwait(false); } catch { /* ignore */ }
+                return (false, msg);
+            }
+
+            // HelperDied — RDP-like: keep panel session, spawn into post-logon user desktop.
+            respawns++;
+            lastErr = "helper exited after frames=" + totalFrames;
+            if (respawns > maxRespawns)
+            {
+                var msg = "helper respawn exhausted after logon/desktop switch";
+                try { await client.RemoteByeAsync(sessionId, token, msg, CancellationToken.None).ConfigureAwait(false); } catch { /* ignore */ }
+                return (false, msg);
+            }
+            log.LogWarning("Remote helper exited (stall/logon/desktop); respawning {N}/{Max}, frames so far={F}",
+                respawns, maxRespawns, totalFrames);
+            try { await Task.Delay(TimeSpan.FromMilliseconds(300 + respawns * 150), ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { break; }
+        }
+
+        try { await client.RemoteByeAsync(sessionId, token, "cancelled", CancellationToken.None).ConfigureAwait(false); } catch { /* ignore */ }
+        return (true, "cancelled");
+    }
+
+    private enum HelperHopResult { HelperDied, ServerEnded, Cancelled, Fatal }
+
+    private readonly record struct HelperHop(
+        HelperHopResult Result, bool HelloSent, long After, int TotalFrames);
+
+    private static async Task<HelperHop> RunOneHelperHopAsync(
+        AgentApiClient client, string sessionId, string token, bool viewOnly,
+        SessionHelperHost helper, CancellationToken ct,
+        bool helloSent, long after, int totalFrames, ILogger log)
     {
         using (helper)
         {
             try
             {
-                if (!alreadyHello)
-                    await client.RemoteHelloAsync(sessionId, token, helper.Width, helper.Height, helper.Note, ct).ConfigureAwait(false);
+                if (!helloSent)
+                {
+                    await client.RemoteHelloAsync(sessionId, token, helper.Width, helper.Height, helper.Note, ct,
+                        helper.Desktop, helper.SecureDesktop, string.IsNullOrEmpty(helper.Phase) ? "switching" : helper.Phase).ConfigureAwait(false);
+                    helloSent = true;
+                }
             }
             catch (Exception ex)
             {
-                return (false, "hello failed: " + ex.Message);
+                log.LogWarning(ex, "Remote hello failed");
+                return new HelperHop(HelperHopResult.Fatal, helloSent, after, totalFrames);
             }
 
-            long after = 0;
-            var w = helper.Width;
-            var h = helper.Height;
-            var frames = 0;
+            var w = helper.Width > 0 ? helper.Width : 1024;
+            var h = helper.Height > 0 ? helper.Height : 768;
             using var inputCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            // Pump input independently of frame capture so mouse/keyboard stay responsive.
+            var afterLocal = after;
             var inputPump = Task.Run(async () =>
             {
                 if (viewOnly) return;
@@ -135,13 +221,13 @@ public static class DesktopSession
                 {
                     try
                     {
-                        var ev = await client.RemoteEventsAsync(sessionId, token, after, inputCts.Token).ConfigureAwait(false);
+                        var ev = await client.RemoteEventsAsync(sessionId, token, afterLocal, inputCts.Token).ConfigureAwait(false);
                         if (ev.Ended) { inputCts.Cancel(); return; }
                         if (ev.Events is { Count: > 0 })
                         {
                             foreach (var e in ev.Events)
                             {
-                                after = Math.Max(after, e.Seq);
+                                afterLocal = Math.Max(afterLocal, e.Seq);
                                 helper.SendInput(e);
                             }
                         }
@@ -152,35 +238,87 @@ public static class DesktopSession
                     catch { await Task.Delay(100, CancellationToken.None).ConfigureAwait(false); }
                 }
             }, inputCts.Token);
+
+            HelperHopResult result;
             try
             {
                 while (!ct.IsCancellationRequested && !inputCts.IsCancellationRequested)
                 {
-                    var jpeg = await Task.Run(() => helper.ReadFrame(ct), ct).ConfigureAwait(false);
-                    if (jpeg == null)
+                    SessionHelperHost.FramePacket? packet;
+                    try
                     {
-                        if (frames == 0)
-                        {
-                            await client.RemoteByeAsync(sessionId, token, "helper exited before first frame", CancellationToken.None).ConfigureAwait(false);
-                            return (false, "helper exited before first frame (session/desktop capture?)");
-                        }
-                        break;
+                        packet = await Task.Run(() => helper.ReadFrame(ct), ct).ConfigureAwait(false);
                     }
-                    frames++;
-                    await client.RemoteFrameAsync(sessionId, token, jpeg, w, h, ct).ConfigureAwait(false);
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        result = HelperHopResult.Cancelled;
+                        return new HelperHop(result, helloSent, afterLocal, totalFrames);
+                    }
+                    catch (Exception ex)
+                    {
+                        // Broken pipe / helper crash during logon — respawn.
+                        log.LogWarning(ex, "Remote helper read failed; will respawn");
+                        result = HelperHopResult.HelperDied;
+                        return new HelperHop(result, helloSent, afterLocal, totalFrames);
+                    }
+
+                    if (packet == null)
+                    {
+                        // Helper quit (common at interactive logon). Respawn instead of ending the panel session.
+                        result = HelperHopResult.HelperDied;
+                        return new HelperHop(result, helloSent, afterLocal, totalFrames);
+                    }
+
+                    var frame = packet.Value;
+                    if (helper.Width > 0) w = helper.Width;
+                    if (helper.Height > 0) h = helper.Height;
+                    totalFrames++;
+                    var uploaded = false;
+                    for (var attempt = 0; attempt < 3 && !uploaded; attempt++)
+                    {
+                        try
+                        {
+                            if (frame.IsRect)
+                            {
+                                await client.RemoteFrameAsync(sessionId, token, frame.Jpeg, w, h, ct,
+                                    helper.Desktop, helper.SecureDesktop, helper.Phase,
+                                    frame.X, frame.Y, frame.W, frame.H).ConfigureAwait(false);
+                            }
+                            else
+                            {
+                                await client.RemoteFrameAsync(sessionId, token, frame.Jpeg, w, h, ct,
+                                    helper.Desktop, helper.SecureDesktop, helper.Phase).ConfigureAwait(false);
+                            }
+                            uploaded = true;
+                        }
+                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                        {
+                            result = HelperHopResult.Cancelled;
+                            return new HelperHop(result, helloSent, afterLocal, totalFrames);
+                        }
+                        catch (Exception ex)
+                        {
+                            log.LogWarning(ex, "Remote frame upload failed (attempt {N})", attempt + 1);
+                            if (attempt == 2)
+                            {
+                                // Keep panel session; respawn helper / retry path.
+                                result = HelperHopResult.HelperDied;
+                                return new HelperHop(result, helloSent, afterLocal, totalFrames);
+                            }
+                            try { await Task.Delay(150 * (attempt + 1), ct).ConfigureAwait(false); }
+                            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                            {
+                                result = HelperHopResult.Cancelled;
+                                return new HelperHop(result, helloSent, afterLocal, totalFrames);
+                            }
+                        }
+                    }
                 }
-                await client.RemoteByeAsync(sessionId, token, "", ct).ConfigureAwait(false);
-                return (true, "session ended (helper), frames=" + frames);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                try { await client.RemoteByeAsync(sessionId, token, "cancelled", CancellationToken.None).ConfigureAwait(false); } catch { /* ignore */ }
-                return (true, "cancelled");
-            }
-            catch (Exception ex)
-            {
-                try { await client.RemoteByeAsync(sessionId, token, ex.Message, CancellationToken.None).ConfigureAwait(false); } catch { /* ignore */ }
-                return (false, ex.Message);
+
+                result = inputCts.IsCancellationRequested && !ct.IsCancellationRequested
+                    ? HelperHopResult.ServerEnded
+                    : HelperHopResult.Cancelled;
+                return new HelperHop(result, helloSent, afterLocal, totalFrames);
             }
             finally
             {
@@ -222,25 +360,25 @@ public static class DesktopSession
         {
             var left = GetSystemMetrics(SM_XVIRTUALSCREEN);
             var top = GetSystemMetrics(SM_YVIRTUALSCREEN);
-            width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-            height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-            if (width < 16 || height < 16)
+            var vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            var vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            if (vw < 16 || vh < 16)
             {
                 error = "empty screen (session 0?) — agent needs interactive desktop";
                 return null;
             }
-            var bmp = new Bitmap(width, height, PixelFormat.Format24bppRgb);
+            width = vw; height = vh;
+            var bmp = new Bitmap(vw, vh, PixelFormat.Format24bppRgb);
             using (var g = Graphics.FromImage(bmp))
             {
-                g.CopyFromScreen(left, top, 0, 0, new Size(width, height), CopyPixelOperation.SourceCopy);
+                g.CopyFromScreen(left, top, 0, 0, new Size(vw, vh), CopyPixelOperation.SourceCopy);
             }
-            if (width > maxWidth)
+            if (vw > maxWidth)
             {
-                var nh = Math.Max(1, height * maxWidth / width);
+                var nh = Math.Max(1, vh * maxWidth / vw);
                 var scaled = new Bitmap(bmp, maxWidth, nh);
                 bmp.Dispose();
-                width = maxWidth;
-                height = nh;
+                width = maxWidth; height = nh;
                 return scaled;
             }
             return bmp;
@@ -252,75 +390,73 @@ public static class DesktopSession
         }
     }
 
+    private static void AttachInputDesktop()
+    {
+        var h = OpenInputDesktop(0, true, 0x10000000);
+        if (h == IntPtr.Zero) return;
+        SetThreadDesktop(h);
+    }
+
     private static void ApplyInput(RemoteInputEvent e, int screenW, int screenH)
     {
-        if (screenW <= 0 || screenH <= 0) return;
-        var absX = (int)Math.Clamp(e.X * 65535.0, 0, 65535);
-        var absY = (int)Math.Clamp(e.Y * 65535.0, 0, 65535);
-        switch (e.Type)
+        try
         {
-            case "mouse_move":
-                SendMouse(absX, absY, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE);
-                break;
-            case "mouse_down":
-                SendMouse(absX, absY, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | ButtonDown(e.Button));
-                break;
-            case "mouse_up":
-                SendMouse(absX, absY, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | ButtonUp(e.Button));
-                break;
-            case "mouse_wheel":
-                SendWheel((int)e.DeltaY);
-                break;
-            case "key_down":
-                SendKey(e.Code ?? e.Key, down: true);
-                break;
-            case "key_up":
-                SendKey(e.Code ?? e.Key, down: false);
-                break;
+            var absX = (int)Math.Clamp(e.X * 65535.0, 0, 65535);
+            var absY = (int)Math.Clamp(e.Y * 65535.0, 0, 65535);
+            switch (e.Type)
+            {
+                case "mouse_move":
+                    SendMouse(absX, absY, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE);
+                    break;
+                case "mouse_down":
+                    SendMouse(absX, absY, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | ButtonDown(e.Button));
+                    break;
+                case "mouse_up":
+                    SendMouse(absX, absY, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | ButtonUp(e.Button));
+                    break;
+                case "mouse_wheel":
+                    SendWheel((int)e.DeltaY);
+                    break;
+                case "key_down":
+                    SendKey(e.Code ?? e.Key, true);
+                    break;
+                case "key_up":
+                    SendKey(e.Code ?? e.Key, false);
+                    break;
+            }
         }
+        catch { /* ignore */ }
+        _ = screenW; _ = screenH;
     }
+
+    private const uint MOUSEEVENTF_MOVE = 0x0001, MOUSEEVENTF_LEFTDOWN = 0x0002, MOUSEEVENTF_LEFTUP = 0x0004,
+        MOUSEEVENTF_RIGHTDOWN = 0x0008, MOUSEEVENTF_RIGHTUP = 0x0010, MOUSEEVENTF_MIDDLEDOWN = 0x0020,
+        MOUSEEVENTF_MIDDLEUP = 0x0040, MOUSEEVENTF_WHEEL = 0x0800, MOUSEEVENTF_ABSOLUTE = 0x8000;
 
     private static uint ButtonDown(int b) => b switch { 2 => MOUSEEVENTF_RIGHTDOWN, 1 => MOUSEEVENTF_MIDDLEDOWN, _ => MOUSEEVENTF_LEFTDOWN };
     private static uint ButtonUp(int b) => b switch { 2 => MOUSEEVENTF_RIGHTUP, 1 => MOUSEEVENTF_MIDDLEUP, _ => MOUSEEVENTF_LEFTUP };
 
     private static void SendMouse(int absX, int absY, uint flags)
     {
-        var input = new INPUT
-        {
-            type = INPUT_MOUSE,
-            U = new InputUnion
-            {
-                mi = new MOUSEINPUT { dx = absX, dy = absY, dwFlags = flags },
-            },
-        };
+        var input = new INPUT { type = 0, U = new InputUnion { mi = new MOUSEINPUT { dx = absX, dy = absY, dwFlags = flags } } };
         SendInput(1, new[] { input }, Marshal.SizeOf<INPUT>());
     }
-
     private static void SendWheel(int delta)
     {
         var input = new INPUT
         {
-            type = INPUT_MOUSE,
+            type = 0,
             U = new InputUnion { mi = new MOUSEINPUT { mouseData = (uint)delta, dwFlags = MOUSEEVENTF_WHEEL } },
         };
         SendInput(1, new[] { input }, Marshal.SizeOf<INPUT>());
     }
-
     private static void SendKey(string? code, bool down)
     {
         var vk = MapKey(code);
         if (vk == 0) return;
-        var input = new INPUT
-        {
-            type = INPUT_KEYBOARD,
-            U = new InputUnion
-            {
-                ki = new KEYBDINPUT { wVk = vk, dwFlags = down ? 0u : KEYEVENTF_KEYUP },
-            },
-        };
+        var input = new INPUT { type = 1, U = new InputUnion { ki = new KEYBDINPUT { wVk = vk, dwFlags = down ? 0u : 0x0002u } } };
         SendInput(1, new[] { input }, Marshal.SizeOf<INPUT>());
     }
-
     private static ushort MapKey(string? code) => code switch
     {
         "Enter" or "NumpadEnter" => 0x0D,
@@ -336,62 +472,30 @@ public static class DesktopSession
         "ControlLeft" or "ControlRight" => 0x11,
         "ShiftLeft" or "ShiftRight" => 0x10,
         "AltLeft" or "AltRight" => 0x12,
-        "MetaLeft" or "MetaRight" => 0x5B,
         _ when !string.IsNullOrEmpty(code) && code.Length == 1 => (ushort)char.ToUpperInvariant(code[0]),
-        _ when code is { Length: > 1 } && code.StartsWith("Key", StringComparison.Ordinal) && code.Length == 4
-            => (ushort)char.ToUpperInvariant(code[3]),
-        _ when code is { Length: > 1 } && code.StartsWith("Digit", StringComparison.Ordinal) && code.Length == 6
-            => (ushort)code[5],
+        _ when code is { Length: 4 } && code.StartsWith("Key") => (ushort)char.ToUpperInvariant(code[3]),
+        _ when code is { Length: 6 } && code.StartsWith("Digit") => (ushort)code[5],
         _ => 0,
     };
 
-    private static void AttachInputDesktop()
-    {
-        var hDesk = OpenInputDesktop(0, false, DESKTOP_GENERIC);
-        if (hDesk == IntPtr.Zero) return;
-        SetThreadDesktop(hDesk);
-    }
-
-    private const uint INPUT_MOUSE = 0, INPUT_KEYBOARD = 1;
-    private const uint MOUSEEVENTF_MOVE = 0x0001, MOUSEEVENTF_LEFTDOWN = 0x0002, MOUSEEVENTF_LEFTUP = 0x0004;
-    private const uint MOUSEEVENTF_RIGHTDOWN = 0x0008, MOUSEEVENTF_RIGHTUP = 0x0010;
-    private const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020, MOUSEEVENTF_MIDDLEUP = 0x0040;
-    private const uint MOUSEEVENTF_WHEEL = 0x0800, MOUSEEVENTF_ABSOLUTE = 0x8000;
-    private const uint KEYEVENTF_KEYUP = 0x0002;
-    private const uint DESKTOP_GENERIC = 0x10000000;
-
-    private const int SM_XVIRTUALSCREEN = 76, SM_YVIRTUALSCREEN = 77, SM_CXVIRTUALSCREEN = 78, SM_CYVIRTUALSCREEN = 79;
-
-    [DllImport("user32.dll")]
-    private static extern int GetSystemMetrics(int nIndex);
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern IntPtr OpenInputDesktop(uint dwFlags, bool fInherit, uint dwDesiredAccess);
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool SetThreadDesktop(IntPtr hDesktop);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct INPUT { public uint type; public InputUnion U; }
-    [StructLayout(LayoutKind.Explicit)]
-    private struct InputUnion
+    private const int SM_CXVIRTUALSCREEN = 78, SM_CYVIRTUALSCREEN = 79, SM_XVIRTUALSCREEN = 76, SM_YVIRTUALSCREEN = 77;
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);
+    [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr OpenInputDesktop(uint dwFlags, bool fInherit, uint dwDesiredAccess);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool SetThreadDesktop(IntPtr hDesktop);
+    [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+    [StructLayout(LayoutKind.Sequential)] private struct INPUT { public uint type; public InputUnion U; }
+    [StructLayout(LayoutKind.Explicit)] private struct InputUnion
     {
         [FieldOffset(0)] public MOUSEINPUT mi;
         [FieldOffset(0)] public KEYBDINPUT ki;
     }
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MOUSEINPUT
+    [StructLayout(LayoutKind.Sequential)] private struct MOUSEINPUT
     {
-        public int dx, dy;
-        public uint mouseData, dwFlags, time;
-        public IntPtr dwExtraInfo;
+        public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr dwExtraInfo;
     }
-    [StructLayout(LayoutKind.Sequential)]
-    private struct KEYBDINPUT
+    [StructLayout(LayoutKind.Sequential)] private struct KEYBDINPUT
     {
-        public ushort wVk, wScan;
-        public uint dwFlags, time;
-        public IntPtr dwExtraInfo;
+        public ushort wVk, wScan; public uint dwFlags, time; public IntPtr dwExtraInfo;
     }
 }
 

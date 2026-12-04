@@ -180,6 +180,7 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Get("/remote/{id}", s.handleRemoteStatus)
 						r.Get("/remote/{id}/frame", s.handleRemoteFrame)
 						r.Post("/remote/{id}/input", s.handleRemoteInput)
+						r.Get("/remote/{id}/ws", s.handleRemoteWS)
 					})
 					r.Group(func(r chi.Router) {
 						r.Use(requireRole(auth.RoleAdmin))
@@ -285,7 +286,7 @@ func (s *Server) rateLimitAPI(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Live remote desktop traffic is already gated by session cookie + CSRF + session id.
 		path := r.URL.Path
-		if strings.Contains(path, "/remote/") && (strings.HasSuffix(path, "/frame") || strings.HasSuffix(path, "/input")) {
+		if strings.Contains(path, "/remote/") && (strings.HasSuffix(path, "/frame") || strings.HasSuffix(path, "/input") || strings.HasSuffix(path, "/ws")) {
 			next.ServeHTTP(w, r)
 			return
 		}

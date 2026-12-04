@@ -14,7 +14,10 @@ namespace ArNet.RemoteHelper;
 internal static class Program
 {
     private const uint Magic = 0x524E5441; // ANTR
-    private const byte MsgHello = 1, MsgFrame = 2, MsgInput = 3, MsgQuit = 4, MsgError = 5;
+    private const byte MsgHello = 1, MsgFrame = 2, MsgInput = 3, MsgQuit = 4, MsgError = 5, MsgState = 6, MsgFrameRect = 7;
+    // 1×1 grey JPEG — pipe keepalive when capture fails so the agent does not stall.
+    private static readonly byte[] KeepaliveJpeg = Convert.FromBase64String(
+        "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAGfAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAQUCf//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQMBAT8Bf//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQIBAT8Bf//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEABj8Cf//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAT8hf//Z");
 
     private static int Main(string[] args)
     {
@@ -121,6 +124,16 @@ internal static class Program
         inputThread.IsBackground = true;
         inputThread.Start();
 
+        byte[]? lastGoodJpeg = null;
+        var lastSentAt = DateTime.UtcNow;
+        var lastStateAt = DateTime.MinValue;
+        var blackStreak = 0;
+        var quietStreak = 0;
+        var curFps = fps;
+        var curQuality = quality;
+        Bitmap? prevFrame = null;
+        var keyframeEvery = TimeSpan.FromSeconds(3);
+        var lastKeyframeAt = DateTime.MinValue;
         try
         {
             while (!cts.IsCancellationRequested && pipe.IsConnected)
@@ -136,26 +149,105 @@ internal static class Program
                     frame = Capture(left, top, width, height, maxW, out var w, out var h);
                     // Login/lock UI lives on Winlogon; SetThreadDesktop fails after GDI on this
                     // thread, so black frames are retried on a fresh STA desktop thread.
+                    var secure = false;
                     if (frame == null || IsMostlyBlack(frame))
                     {
+                        blackStreak++;
+                        secure = true;
                         frame?.Dispose();
-                        frame = CaptureOnFreshDesktop(null, maxW, out w, out h)
-                                ?? CaptureOnFreshDesktop("Winlogon", maxW, out w, out h)
-                                ?? CaptureOnFreshDesktop("Default", maxW, out w, out h);
+                        frame = null;
+                        // Cap expensive desktop rebind — long Join hung the pipe and froze the panel.
+                        if (blackStreak <= 2 || blackStreak % 4 == 0)
+                        {
+                            frame = CaptureOnFreshDesktop(null, maxW, out w, out h)
+                                    ?? CaptureOnFreshDesktop("Winlogon", maxW, out w, out h)
+                                    ?? CaptureOnFreshDesktop("Default", maxW, out w, out h);
+                        }
                     }
+                    else blackStreak = 0;
+
+                    var desktopName = QueryInputDesktopName();
+                    secure = secure || desktopName.Contains("Winlogon", StringComparison.OrdinalIgnoreCase);
+                    var phase = secure ? "switching" : "streaming";
+                    if ((DateTime.UtcNow - lastStateAt).TotalMilliseconds > 700)
+                    {
+                        WriteState(pipe, desktopName, secure, phase, frame != null && !IsMostlyBlack(frame), w, h);
+                        lastStateAt = DateTime.UtcNow;
+                    }
+
+                    // Adaptive FPS/quality (VNC-like idle backoff).
+                    var changed = frame != null && FrameChanged(prevFrame, frame);
+                    if (changed) quietStreak = 0;
+                    else quietStreak++;
+                    if (quietStreak > 8)
+                    {
+                        curFps = Math.Max(2, fps / 2);
+                        curQuality = Math.Max(35, quality - 15);
+                    }
+                    else if (changed)
+                    {
+                        curFps = Math.Min(12, fps + 2);
+                        curQuality = quality;
+                    }
+                    encParams.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)curQuality);
+                    interval = TimeSpan.FromMilliseconds(1000.0 / Math.Clamp(curFps, 1, 12));
+
+                    byte[]? jpeg = null;
+                    var sentRect = false;
                     if (frame != null)
                     {
-                        using var ms = new MemoryStream();
-                        frame.Save(ms, encoder, encParams);
-                        var jpeg = ms.ToArray();
-                        if (jpeg.Length > 100 && jpeg[0] == 0xFF && jpeg[1] == 0xD8)
-                            WriteMsg(pipe, MsgFrame, jpeg);
+                        var forceKey = (DateTime.UtcNow - lastKeyframeAt) > keyframeEvery || prevFrame == null || secure;
+                        if (!forceKey && prevFrame != null && TryEncodeDirtyRect(prevFrame, frame, encoder, encParams, out var rx, out var ry, out var rw, out var rh, out var rectJpeg)
+                            && rectJpeg is { Length: > 100 })
+                        {
+                            WriteFrameRect(pipe, rx, ry, rw, rh, rectJpeg);
+                            sentRect = true;
+                            lastSentAt = DateTime.UtcNow;
+                            jpeg = rectJpeg;
+                        }
+                        else
+                        {
+                            using var ms = new MemoryStream();
+                            frame.Save(ms, encoder, encParams);
+                            var encoded = ms.ToArray();
+                            if (encoded.Length > 100 && encoded[0] == 0xFF && encoded[1] == 0xD8)
+                            {
+                                jpeg = encoded;
+                                if (!IsMostlyBlack(frame))
+                                    lastGoodJpeg = encoded;
+                                WriteMsg(pipe, MsgFrame, encoded);
+                                lastSentAt = DateTime.UtcNow;
+                                lastKeyframeAt = DateTime.UtcNow;
+                            }
+                        }
                         _ = w; _ = h;
+                        prevFrame?.Dispose();
+                        prevFrame = (Bitmap)frame.Clone();
+                    }
+
+                    // Always keep the pipe alive — silence freezes the agent ReadFrame forever.
+                    if (!sentRect && jpeg == null)
+                    {
+                        jpeg = lastGoodJpeg;
+                        if (jpeg != null)
+                        {
+                            WriteMsg(pipe, MsgFrame, jpeg);
+                            lastSentAt = DateTime.UtcNow;
+                        }
+                        else if ((DateTime.UtcNow - lastSentAt).TotalSeconds > 2)
+                        {
+                            WriteMsg(pipe, MsgFrame, KeepaliveJpeg);
+                            lastSentAt = DateTime.UtcNow;
+                        }
                     }
                 }
                 catch
                 {
                     // Invalid handle / desktop switch races — retry next tick.
+                    if (lastGoodJpeg != null && (DateTime.UtcNow - lastSentAt).TotalSeconds > 2)
+                    {
+                        try { WriteMsg(pipe, MsgFrame, lastGoodJpeg); lastSentAt = DateTime.UtcNow; } catch { /* ignore */ }
+                    }
                 }
                 finally
                 {
@@ -166,11 +258,111 @@ internal static class Program
         }
         finally
         {
+            prevFrame?.Dispose();
             try { WriteMsg(pipe, MsgQuit, Array.Empty<byte>()); } catch { /* ignore */ }
             cts.Cancel();
             try { inputThread.Join(1500); } catch { /* ignore */ }
             try { reader.Wait(2000); } catch { /* ignore */ }
         }
+    }
+
+    private static void WriteState(PipeStream pipe, string desktop, bool secure, string phase, bool captureOk, int w, int h)
+    {
+        var json = $"{{\"desktop\":{JsonEscape(desktop)},\"secure_desktop\":{(secure ? "true" : "false")},\"phase\":{JsonEscape(phase)},\"capture_ok\":{(captureOk ? "true" : "false")},\"width\":{w},\"height\":{h}}}";
+        WriteMsg(pipe, MsgState, Encoding.UTF8.GetBytes(json));
+    }
+
+    private static string JsonEscape(string s)
+        => "\"" + s.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
+
+    private static void WriteFrameRect(PipeStream pipe, int x, int y, int w, int h, byte[] jpeg)
+    {
+        var payload = new byte[16 + jpeg.Length];
+        BitConverter.TryWriteBytes(payload.AsSpan(0, 4), x);
+        BitConverter.TryWriteBytes(payload.AsSpan(4, 4), y);
+        BitConverter.TryWriteBytes(payload.AsSpan(8, 4), w);
+        BitConverter.TryWriteBytes(payload.AsSpan(12, 4), h);
+        Buffer.BlockCopy(jpeg, 0, payload, 16, jpeg.Length);
+        WriteMsg(pipe, MsgFrameRect, payload);
+    }
+
+    private static string QueryInputDesktopName()
+    {
+        try
+        {
+            var h = OpenInputDesktop(0, false, DesktopAccess);
+            if (h == IntPtr.Zero) return "";
+            try
+            {
+                var buf = new char[256];
+                uint needed = 0;
+                if (!GetUserObjectInformation(h, 2, buf, (uint)(buf.Length * 2), ref needed)) // UOI_NAME=2
+                    return "";
+                var n = Array.IndexOf(buf, '\0');
+                return new string(buf, 0, n < 0 ? buf.Length : n);
+            }
+            finally { CloseDesktop(h); }
+        }
+        catch { return ""; }
+    }
+
+    private static bool FrameChanged(Bitmap? prev, Bitmap cur)
+    {
+        if (prev == null || prev.Width != cur.Width || prev.Height != cur.Height) return true;
+        var stepX = Math.Max(1, cur.Width / 24);
+        var stepY = Math.Max(1, cur.Height / 24);
+        var diff = 0;
+        var n = 0;
+        for (var y = 0; y < cur.Height; y += stepY)
+        for (var x = 0; x < cur.Width; x += stepX)
+        {
+            var a = prev.GetPixel(x, y);
+            var b = cur.GetPixel(x, y);
+            diff += Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B);
+            n++;
+        }
+        return n > 0 && diff / (double)n > 18.0;
+    }
+
+    private static bool TryEncodeDirtyRect(Bitmap prev, Bitmap cur, ImageCodecInfo encoder, EncoderParameters encParams,
+        out int rx, out int ry, out int rw, out int rh, out byte[]? jpeg)
+    {
+        rx = ry = rw = rh = 0;
+        jpeg = null;
+        if (prev.Width != cur.Width || prev.Height != cur.Height) return false;
+        var minX = cur.Width; var minY = cur.Height; var maxX = -1; var maxY = -1;
+        var step = Math.Max(4, Math.Min(cur.Width, cur.Height) / 64);
+        for (var y = 0; y < cur.Height; y += step)
+        for (var x = 0; x < cur.Width; x += step)
+        {
+            var a = prev.GetPixel(x, y);
+            var b = cur.GetPixel(x, y);
+            if (Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B) > 24)
+            {
+                if (x < minX) minX = x;
+                if (y < minY) minY = y;
+                if (x > maxX) maxX = x;
+                if (y > maxY) maxY = y;
+            }
+        }
+        if (maxX < 0) return false;
+        minX = Math.Max(0, minX - step);
+        minY = Math.Max(0, minY - step);
+        maxX = Math.Min(cur.Width - 1, maxX + step);
+        maxY = Math.Min(cur.Height - 1, maxY + step);
+        rw = maxX - minX + 1;
+        rh = maxY - minY + 1;
+        // Skip tiny savings — full frame is cheaper/clearer.
+        if (rw * rh > cur.Width * cur.Height * 0.55) return false;
+        if (rw < 16 || rh < 16) return false;
+        rx = minX; ry = minY;
+        using var tile = cur.Clone(new Rectangle(rx, ry, rw, rh), cur.PixelFormat);
+        using var ms = new MemoryStream();
+        tile.Save(ms, encoder, encParams);
+        var encoded = ms.ToArray();
+        if (encoded.Length < 100) return false;
+        jpeg = encoded;
+        return true;
     }
 
     /// <summary>Bind this (input) thread to the interactive input desktop; returns new handle.</summary>
@@ -277,7 +469,7 @@ internal static class Program
         t.SetApartmentState(ApartmentState.STA);
         t.IsBackground = true;
         t.Start();
-        if (!t.Join(8000))
+        if (!t.Join(1200))
             return null;
         _ = fail;
         outW = ow; outH = oh;
@@ -427,20 +619,17 @@ internal static class Program
         var pieces = new List<(Rectangle rect, Bitmap tile)>();
         try
         {
+            var deadline = Environment.TickCount64 + 400;
             EnumWindows((hwnd, _) =>
             {
                 try
                 {
+                    if (Environment.TickCount64 > deadline || pieces.Count >= 12) return false;
                     if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return true;
                     if (!GetWindowRect(hwnd, out var rc)) return true;
                     var w = rc.Right - rc.Left;
                     var h = rc.Bottom - rc.Top;
                     if (w < 8 || h < 8 || w > 8192 || h > 8192) return true;
-                    // Skip cloaked UWP / invisible layered shells when possible.
-                    if (GetWindowLong(hwnd, -20) is var ex && (ex & 0x00000080) != 0) // WS_EX_TOOLWINDOW only — still allow tray
-                    {
-                        // keep tool windows; many RDP apps use them
-                    }
                     var tile = new Bitmap(w, h, PixelFormat.Format24bppRgb);
                     using (var gt = Graphics.FromImage(tile))
                     {
@@ -650,6 +839,8 @@ internal static class Program
     private static extern IntPtr OpenDesktop(string lpszDesktop, uint dwFlags, bool fInherit, uint dwDesiredAccess);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SetThreadDesktop(IntPtr hDesktop);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool CloseDesktop(IntPtr hDesktop);
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool GetUserObjectInformation(IntPtr hObj, int nIndex, char[] pvInfo, uint nLength, ref uint lpnLengthNeeded);
     [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern IntPtr GetWindowDC(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);

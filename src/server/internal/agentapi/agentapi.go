@@ -1313,14 +1313,22 @@ func (h *Handler) handleRemoteHello(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Width  int    `json:"width"`
-		Height int    `json:"height"`
-		Note   string `json:"note"`
+		Width         int    `json:"width"`
+		Height        int    `json:"height"`
+		Note          string `json:"note"`
+		Desktop       string `json:"desktop"`
+		SecureDesktop bool   `json:"secure_desktop"`
+		Phase         string `json:"phase"`
 	}
 	if !decode(w, r, &req, MaxJSONBody) {
 		return
 	}
 	live.TouchAgent()
+	phase := req.Phase
+	if phase == "" {
+		phase = remotedesk.PhaseSwitching
+	}
+	live.SetHelperState(req.Desktop, cleanText(req.Note, 500), req.SecureDesktop, phase)
 	_, _ = h.DB.Exec(r.Context(), `UPDATE remote_sessions SET status='active', width=$2, height=$3, error=$4 WHERE id=$1::uuid AND status IN ('pending','active')`,
 		id, req.Width, req.Height, cleanText(req.Note, 500))
 	writeJSON(w, 200, map[string]any{"ok": true, "view_only": live.ViewOnly})
@@ -1344,7 +1352,30 @@ func (h *Handler) handleRemoteFrameUpload(w http.ResponseWriter, r *http.Request
 	}
 	w0, _ := strconv.Atoi(r.Header.Get("X-Frame-Width"))
 	h0, _ := strconv.Atoi(r.Header.Get("X-Frame-Height"))
-	live.SetFrame(body, w0, h0)
+	desktop := r.Header.Get("X-Helper-Desktop")
+	phase := r.Header.Get("X-Stream-Phase")
+	secure := strings.EqualFold(r.Header.Get("X-Secure-Desktop"), "1") || strings.EqualFold(r.Header.Get("X-Secure-Desktop"), "true")
+	if desktop != "" || phase != "" || secure {
+		live.SetHelperState(desktop, "", secure, phase)
+	}
+	// Dirty-rect upload (VNC-like): X-Frame-Rect: x,y,w,h
+	if rect := strings.TrimSpace(r.Header.Get("X-Frame-Rect")); rect != "" {
+		parts := strings.Split(rect, ",")
+		if len(parts) == 4 {
+			x, _ := strconv.Atoi(strings.TrimSpace(parts[0]))
+			y, _ := strconv.Atoi(strings.TrimSpace(parts[1]))
+			rw, _ := strconv.Atoi(strings.TrimSpace(parts[2]))
+			rh, _ := strconv.Atoi(strings.TrimSpace(parts[3]))
+			if err := live.ApplyRect(body, x, y, rw, rh, w0, h0); err != nil {
+				// Fall back to full-frame replace on composite failure.
+				live.SetFrame(body, w0, h0)
+			}
+		} else {
+			live.SetFrame(body, w0, h0)
+		}
+	} else {
+		live.SetFrame(body, w0, h0)
+	}
 	_, _ = h.DB.Exec(r.Context(), `UPDATE remote_sessions SET last_frame_at=now(), width=CASE WHEN $2>0 THEN $2 ELSE width END, height=CASE WHEN $3>0 THEN $3 ELSE height END, status='active' WHERE id=$1::uuid`, id, w0, h0)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }

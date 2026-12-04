@@ -16,7 +16,7 @@ namespace ArNet.Agent.Remote;
 internal sealed class SessionHelperHost : IDisposable
 {
     private const uint Magic = 0x524E5441;
-    private const byte MsgHello = 1, MsgFrame = 2, MsgInput = 3, MsgQuit = 4;
+    private const byte MsgHello = 1, MsgFrame = 2, MsgInput = 3, MsgQuit = 4, MsgState = 6, MsgFrameRect = 7;
 
     private readonly string _pipeName;
     private Process? _proc;
@@ -26,6 +26,10 @@ internal sealed class SessionHelperHost : IDisposable
     public int Width { get; private set; }
     public int Height { get; private set; }
     public string Note { get; private set; } = "helper_session";
+    public string Desktop { get; private set; } = "";
+    public bool SecureDesktop { get; private set; }
+    public string Phase { get; private set; } = "connecting";
+    public bool CaptureOk { get; private set; }
 
     private SessionHelperHost(string pipeName) => _pipeName = pipeName;
 
@@ -79,15 +83,71 @@ internal sealed class SessionHelperHost : IDisposable
         }
     }
 
-    public byte[]? ReadFrame(CancellationToken ct)
+    public readonly record struct FramePacket(
+        byte[] Jpeg, bool IsRect, int X, int Y, int W, int H);
+
+    /// <summary>
+    /// Read the next JPEG frame (full or dirty-rect). MsgState updates are applied in-band.
+    /// If the helper stalls, kill it so the session loop can respawn.
+    /// </summary>
+    public FramePacket? ReadFrame(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
-            var (type, payload) = ReadMsg();
-            if (type == MsgQuit) return null;
-            if (type == MsgFrame) return payload;
+            using var oneShot = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            oneShot.CancelAfter(TimeSpan.FromSeconds(6));
+            try
+            {
+                var (type, payload) = ReadMsgAsync(oneShot.Token).GetAwaiter().GetResult();
+                if (type == MsgQuit) return null;
+                if (type == MsgState)
+                {
+                    ApplyState(payload);
+                    continue;
+                }
+                if (type == MsgFrame)
+                    return new FramePacket(payload, false, 0, 0, Width, Height);
+                if (type == MsgFrameRect && payload.Length >= 16)
+                {
+                    var x = BitConverter.ToInt32(payload, 0);
+                    var y = BitConverter.ToInt32(payload, 4);
+                    var w = BitConverter.ToInt32(payload, 8);
+                    var h = BitConverter.ToInt32(payload, 12);
+                    var jpeg = new byte[payload.Length - 16];
+                    Buffer.BlockCopy(payload, 16, jpeg, 0, jpeg.Length);
+                    return new FramePacket(jpeg, true, x, y, w, h);
+                }
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    if (_proc is { HasExited: false })
+                        _proc.Kill(entireProcessTree: true);
+                }
+                catch { /* ignore */ }
+                try { _pipe?.Dispose(); } catch { /* ignore */ }
+                Phase = "stalled";
+                throw new TimeoutException("helper frame stall");
+            }
         }
         return null;
+    }
+
+    private void ApplyState(byte[] payload)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(payload);
+            var root = doc.RootElement;
+            if (root.TryGetProperty("desktop", out var d)) Desktop = d.GetString() ?? Desktop;
+            if (root.TryGetProperty("secure_desktop", out var s)) SecureDesktop = s.ValueKind == JsonValueKind.True || (s.ValueKind == JsonValueKind.String && s.GetString() == "true");
+            if (root.TryGetProperty("phase", out var p)) Phase = p.GetString() ?? Phase;
+            if (root.TryGetProperty("capture_ok", out var c)) CaptureOk = c.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty("width", out var w) && w.TryGetInt32(out var wi) && wi > 0) Width = wi;
+            if (root.TryGetProperty("height", out var h) && h.TryGetInt32(out var hi) && hi > 0) Height = hi;
+        }
+        catch { /* ignore bad state */ }
     }
 
     public void SendInput(RemoteInputEvent e)
@@ -239,10 +299,9 @@ internal sealed class SessionHelperHost : IDisposable
     private bool CreateHelperProcess(IntPtr primary, string cmd, string? workDir, bool preferUserEnv, out string error)
     {
         error = "";
-        // No logged-on user → start on Winlogon (login/lock UI). Otherwise Default, then Winlogon.
-        string[] desktops = preferUserEnv
-            ? ["winsta0\\default", "winsta0\\Winlogon"]
-            : ["winsta0\\Winlogon", "winsta0\\default"];
+        // Always prefer Default so the helper process survives interactive logon
+        // (Winlogon-desktop processes are often torn down). Capture still opens Winlogon via OpenDesktop.
+        string[] desktops = ["winsta0\\default", "winsta0\\Winlogon"];
         var env = IntPtr.Zero;
         if (preferUserEnv)
             _ = CreateEnvironmentBlock(out env, primary, false);
@@ -428,25 +487,28 @@ internal sealed class SessionHelperHost : IDisposable
     }
 
     private (byte type, byte[] payload) ReadMsg()
+        => ReadMsgAsync(CancellationToken.None).GetAwaiter().GetResult();
+
+    private async Task<(byte type, byte[] payload)> ReadMsgAsync(CancellationToken ct)
     {
         if (_pipe == null) throw new InvalidOperationException("no pipe");
-        Span<byte> hdr = stackalloc byte[9];
-        ReadExact(_pipe, hdr);
+        var hdr = new byte[9];
+        await ReadExactAsync(_pipe, hdr, ct).ConfigureAwait(false);
         if (BitConverter.ToUInt32(hdr) != Magic) throw new InvalidDataException("bad magic");
         var type = hdr[4];
-        var len = BitConverter.ToInt32(hdr[5..]);
+        var len = BitConverter.ToInt32(hdr, 5);
         if (len < 0 || len > 4_000_000) throw new InvalidDataException("bad len");
         var payload = len == 0 ? Array.Empty<byte>() : new byte[len];
-        if (len > 0) ReadExact(_pipe, payload);
+        if (len > 0) await ReadExactAsync(_pipe, payload, ct).ConfigureAwait(false);
         return (type, payload);
     }
 
-    private static void ReadExact(Stream s, Span<byte> buf)
+    private static async Task ReadExactAsync(Stream s, byte[] buf, CancellationToken ct)
     {
         var o = 0;
         while (o < buf.Length)
         {
-            var n = s.Read(buf[o..]);
+            var n = await s.ReadAsync(buf.AsMemory(o, buf.Length - o), ct).ConfigureAwait(false);
             if (n <= 0) throw new EndOfStreamException();
             o += n;
         }
