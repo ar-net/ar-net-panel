@@ -12,6 +12,9 @@ import (
 // ErrNotFound is returned when a row does not exist.
 var ErrNotFound = errors.New("not found")
 
+// ErrInvalid is returned for malformed input.
+var ErrInvalid = errors.New("invalid")
+
 // User is a panel operator or client-portal account.
 type User struct {
 	ID                 string     `json:"id"`

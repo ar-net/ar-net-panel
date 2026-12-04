@@ -245,6 +245,11 @@ public sealed class AgentWorker : BackgroundService
                     var (netOk, netMsg, netDet) = await Network.NetworkProbe.RunAsync(c.Payload, ct);
                     await _client.ResultAsync(c.Id, new CommandResult(netOk ? "succeeded" : "failed", netOk ? 0 : 1, netMsg, netDet), ct);
                     break;
+                case "set_local_password":
+                    await _client.AckAsync(c.Id, ct);
+                    var (pwOk, pwMsg) = Inventory.LocalPasswordSetter.Apply(c.Payload);
+                    await _client.ResultAsync(c.Id, new CommandResult(pwOk ? "succeeded" : "failed", pwOk ? 0 : 1, pwMsg, null), ct);
+                    break;
                 case "remote_desktop":
                     await _client.AckAsync(c.Id, ct);
                     // Run in background so heartbeat continues; command result when session ends.

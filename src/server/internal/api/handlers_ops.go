@@ -381,6 +381,238 @@ func (s *Server) queueAgentSelfUpdate(r *http.Request, agentID string, force boo
 
 // handleAgentSelfUpdate queues a self_update command so the agent downloads the latest
 // ZIP from /agent/v1/package/download (mTLS) and replaces its binary.
+func (s *Server) handleHostUsers(w http.ResponseWriter, r *http.Request) {
+	tid, bid := tenantScope(current(r).User)
+	rows, err := s.Store.ListHostUsers(r.Context(), tid, bid)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	if rows == nil {
+		rows = []store.HostUserRow{}
+	}
+	vault, err := s.Store.ListHostCredentialAccounts(r.Context(), tid, bid)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	admins, logged, disabled, withPass := 0, 0, 0, 0
+	hosts := map[string]bool{}
+	for i := range rows {
+		u := &rows[i]
+		hosts[u.AgentID] = true
+		if u.IsAdmin {
+			admins++
+		}
+		if u.LoggedOn {
+			logged++
+		}
+		if u.Disabled != nil && *u.Disabled {
+			disabled++
+		}
+		if meta, ok := vault[u.AgentID][strings.ToLower(u.Account)]; ok {
+			u.HasPassword = true
+			t := meta.UpdatedAt
+			u.PasswordUpdated = &t
+			withPass++
+		}
+	}
+	writeJSON(w, 200, map[string]any{
+		"users": rows,
+		"stats": map[string]any{
+			"accounts": len(rows), "hosts": len(hosts), "admins": admins, "logged_on": logged, "disabled": disabled,
+			"with_password": withPass,
+		},
+		"note": "Passwords are operator-managed in the panel vault (AES-GCM). Windows does not expose existing passwords — agents never exfiltrate them.",
+	})
+}
+
+func (s *Server) handleHostCredentialSet(w http.ResponseWriter, r *http.Request) {
+	agentID := chi.URLParam(r, "id")
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+		Account  string `json:"account"`
+		Username string `json:"username"`
+		Domain   string `json:"domain"`
+		Password string `json:"password"`
+		Apply    bool   `json:"apply"` // push to agent via set_local_password
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !reUUID.MatchString(agentID) {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	req.Account = strings.TrimSpace(req.Account)
+	req.Username = strings.TrimSpace(req.Username)
+	req.Domain = strings.TrimSpace(req.Domain)
+	if req.Account == "" && req.Username != "" {
+		if req.Domain != "" {
+			req.Account = req.Domain + "\\" + req.Username
+		} else {
+			req.Account = req.Username
+		}
+	}
+	if req.Username == "" && req.Account != "" {
+		parts := strings.SplitN(req.Account, "\\", 2)
+		if len(parts) == 2 {
+			req.Domain, req.Username = parts[0], parts[1]
+		} else {
+			req.Username = parts[0]
+		}
+	}
+	if req.Username == "" || len(req.Password) < 1 {
+		writeErr(w, 400, "bad_request", "Wymagane konto i hasło.")
+		return
+	}
+	if len(req.Password) > 256 {
+		writeErr(w, 400, "bad_request", "Hasło zbyt długie.")
+		return
+	}
+	var host, status string
+	err := s.Store.DB.QueryRow(r.Context(), `SELECT hostname, status::text FROM agents WHERE id=$1::uuid`, agentID).Scan(&host, &status)
+	if err == pgx.ErrNoRows {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	if status == "revoked" {
+		writeErr(w, 409, "revoked", "Agent jest odwołany.")
+		return
+	}
+	aad := []byte("hostcred:" + agentID + ":" + strings.ToLower(req.Account))
+	enc, err := s.Box.Seal([]byte(req.Password), aad)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	uid := current(r).User.ID
+	var cmdID string
+	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		if err := s.Store.UpsertHostCredential(r.Context(), tx, agentID, req.Account, req.Username, req.Domain, enc, uid); err != nil {
+			return audit.Entry{}, err
+		}
+		details := map[string]any{"hostname": host, "account": req.Account, "apply": req.Apply}
+		if req.Apply {
+			var e error
+			cmdID, e = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, agentID, "set_local_password", map[string]any{
+				"username": req.Username,
+				"account":  req.Account,
+				"password": req.Password,
+			}, 30*time.Minute, &uid, &uid)
+			if e != nil {
+				return audit.Entry{}, e
+			}
+			details["command_id"] = cmdID
+		}
+		return audit.Entry{Action: "host_credential.set", ObjectType: "agent", ObjectID: agentID, Details: details}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	note := "Hasło zapisane w panelu (szyfrowane)."
+	if req.Apply {
+		note += " Komenda set_local_password w kolejce — agent ustawi hasło lokalnie."
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "account": req.Account, "command_id": cmdID, "note": note})
+}
+
+func (s *Server) handleHostCredentialReveal(w http.ResponseWriter, r *http.Request) {
+	agentID := chi.URLParam(r, "id")
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+		Account  string `json:"account"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !reUUID.MatchString(agentID) || strings.TrimSpace(req.Account) == "" {
+		writeErr(w, 400, "bad_request", "Wymagane agent i konto.")
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	username, enc, err := s.Store.GetHostCredentialEnc(r.Context(), agentID, req.Account)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, 404, "not_found", "Brak hasła w panelu dla tego konta.")
+		return
+	}
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	aad := []byte("hostcred:" + agentID + ":" + strings.ToLower(strings.TrimSpace(req.Account)))
+	plain, err := s.Box.Open(enc, aad)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	_ = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		return audit.Entry{Action: "host_credential.reveal", ObjectType: "agent", ObjectID: agentID,
+			Details: map[string]any{"account": req.Account}}, nil
+	})
+	writeJSON(w, 200, map[string]any{"ok": true, "account": req.Account, "username": username, "password": string(plain)})
+}
+
+func (s *Server) handleAgentInventoryRefresh(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	var host, status string
+	err := s.Store.DB.QueryRow(r.Context(), `SELECT hostname, status::text FROM agents WHERE id=$1::uuid`, id).Scan(&host, &status)
+	if err == pgx.ErrNoRows {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	if status == "revoked" {
+		writeErr(w, 409, "revoked", "Agent jest odwołany.")
+		return
+	}
+	uid := current(r).User.ID
+	var cmdID string
+	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var e error
+		cmdID, e = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, id, "collect_inventory", map[string]any{}, 30*time.Minute, &uid, &uid)
+		if e != nil {
+			return audit.Entry{}, e
+		}
+		return audit.Entry{Action: "agent.inventory_refresh", ObjectType: "agent", ObjectID: id,
+			Details: map[string]any{"hostname": host, "command_id": cmdID}}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok": true, "command_id": cmdID, "hostname": host,
+		"note": "Komenda collect_inventory w kolejce — lokalni administratorzy pojawią się w szczegółach po następnym cyklu agenta.",
+	})
+}
+
 func (s *Server) handleAgentSelfUpdate(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var req struct {

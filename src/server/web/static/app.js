@@ -185,16 +185,16 @@
 
   // ---------- shell ----------
   const NAV_OPS = [
-    ["przeglad", "Przegląd"], ["agenci", "Agenci"], ["siec", "Sieć"], ["zdarzenia", "Zdarzenia"], ["kopie", "Kopie"],
+    ["przeglad", "Przegląd"], ["agenci", "Agenci"], ["users", "Users"], ["siec", "Sieć"], ["zdarzenia", "Zdarzenia"], ["kopie", "Kopie"],
     ["aktualizacje", "Aktualizacje"], ["przywracanie", "Przywracanie"],
   ];
   const NAV_CLIENT = [
-    ["przeglad", "Przegląd"], ["agenci", "Agenci"], ["siec", "Sieć"], ["zdarzenia", "Zdarzenia"],
+    ["przeglad", "Przegląd"], ["agenci", "Agenci"], ["users", "Users"], ["siec", "Sieć"], ["zdarzenia", "Zdarzenia"],
     ["kopie", "Kopie"], ["aktualizacje", "Aktualizacje"], ["ustawienia", "Ustawienia"],
   ];
   // First-class admin console (MSP) — not buried only under Settings tabs.
   const NAV_ADMIN = [
-    ["klienci", "Klienci"], ["uzytkownicy", "Użytkownicy"], ["audyt", "Audyt"], ["bezpieczenstwo", "Bezpieczeństwo"],
+    ["klienci", "Klienci"], ["uzytkownicy", "Loginy panelu"], ["audyt", "Audyt"], ["bezpieczenstwo", "Bezpieczeństwo"],
   ];
   const isClient = () => state.me && state.me.role === "client";
   const isAdmin = () => state.me && state.me.role === "admin";
@@ -234,7 +234,7 @@
     state.route = (location.hash || "#/przeglad").replace(/^#\/?/, "") || "przeglad";
     const r = state.route.split("/")[0];
     const views = {
-      przeglad: viewOverview, agenci: viewAgents, siec: viewNetwork, zdarzenia: viewEvents, kopie: viewBackups,
+      przeglad: viewOverview, agenci: viewAgents, users: viewHostUsers, siec: viewNetwork, zdarzenia: viewEvents, kopie: viewBackups,
       aktualizacje: viewUpdates, przywracanie: viewRestore,
       klienci: viewClientsAdmin, uzytkownicy: viewUsersAdmin, audyt: viewAuditAdmin, bezpieczenstwo: viewSecurityAdmin,
       ustawienia: viewSettings,
@@ -367,6 +367,98 @@
     try { await fn(""); return true; } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); return false; }
   }
   async function act(fn) { try { await fn(); render(); } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); } }
+
+  // ---------- Users (Axence-like: Windows accounts on agents) ----------
+  function viewHostUsers() {
+    return loadInto(async () => {
+      const r = await api("GET", "/host-users");
+      const st = r.stats || {};
+      const q = inp({ placeholder: "Szukaj konta / hosta / klienta…", type: "search" });
+      const filter = sel([
+        ["", "Wszystkie"],
+        ["admin", "Administratorzy"],
+        ["logged", "Zalogowani"],
+        ["disabled", "Wyłączone"],
+        ["local", "Konta lokalne"],
+      ], "");
+      const box = h("div");
+      const draw = () => {
+        const term = q.value.toLowerCase(), f = filter.value;
+        const list = (r.users || []).filter((u) => {
+          if (term && !(u.account + " " + u.hostname + " " + u.client + " " + (u.domain || "")).toLowerCase().includes(term)) return false;
+          if (f === "admin" && !u.is_admin) return false;
+          if (f === "logged" && !u.logged_on) return false;
+          if (f === "disabled" && !(u.disabled === true)) return false;
+          if (f === "local" && u.kind !== "local") return false;
+          return true;
+        });
+        box.replaceChildren(table(
+          ["Konto", "Host", "Klient", "Typ", "Admin", "Zalogowany", "Status", "Hasło", ""],
+          list.map((u) => {
+            const status = u.disabled === true ? h("span", { class: "badge" }, "wyłączone")
+              : u.locked === true ? h("span", { class: "badge warn" }, "zablokowane")
+              : h("span", { class: "badge ok" }, "aktywne");
+            const pw = u.has_password
+              ? h("span", { class: "badge ok", title: u.password_updated_at ? fmtDate(u.password_updated_at) : "" }, "w panelu")
+              : h("span", { class: "muted" }, "—");
+            return h("tr", {},
+              h("td", { class: "mono" }, u.account),
+              h("td", { class: "mono" }, h("a", { href: "#", onclick: (ev) => { ev.preventDefault(); agentDetail(u.agent_id); } }, u.hostname),
+                u.online ? " " : null, u.online ? h("span", { class: "badge ok" }, "online") : null),
+              h("td", {}, u.client),
+              h("td", {}, u.kind || "—"),
+              h("td", {}, u.is_admin ? h("span", { class: "badge warn" }, "admin") : "—"),
+              h("td", {}, u.logged_on ? h("span", { class: "badge ok" }, u.session_state || "tak") : "—"),
+              h("td", {}, status),
+              h("td", {}, pw),
+              h("td", {}, h("span", { class: "row-actions" },
+                h("button", {
+                  class: "btn sm", type: "button", title: "Kopiuj konto",
+                  onclick: () => navigator.clipboard.writeText(u.account).catch(() => {}),
+                }, "Kopiuj"),
+                hostCredentialActions(u))));
+          }),
+          list.length ? null : "Brak kont — wymagany agent ≥ 0.5.5 z odświeżoną inwentaryzacją."));
+      };
+      q.oninput = draw; filter.onchange = draw; draw();
+      return pageHead("Users",
+        `${st.accounts || 0} kont · ${st.hosts || 0} hostów · ${st.admins || 0} admin · ${st.logged_on || 0} zalogowanych` +
+        (st.with_password ? ` · ${st.with_password} z hasłem w panelu` : "") +
+        (st.disabled ? ` · ${st.disabled} wyłączonych` : ""),
+        h("p", { class: "note" }, "Konta Windows z agentów (jak Axence). Hasła w panelu są szyfrowane (AES-GCM) i ustawiane przez operatora — Windows nie udostępnia istniejących haseł, agent ich nie wyciąga. Po zapisie z „ustaw na hoście” agent ≥ 0.5.6 zmienia hasło lokalnie, a panel aktualizuje skarbiec."),
+        h("div", { class: "toolbar" }, q, filter), box);
+    });
+  }
+
+  function hostCredentialActions(u) {
+    if (!can("operator") || u.kind === "group") return null;
+    const setPw = h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+      const a = await ask("Hasło — " + u.account, [
+        { text: "Zapis w panelu (szyfrowane). Opcjonalnie ustaw od razu na hoście (lokalne SAM)." },
+        { name: "password", label: "Nowe hasło", type: "password", autocomplete: "new-password" },
+        { name: "apply", label: "Ustaw na hoście (tak/nie)", placeholder: "tak" },
+      ], "Zapisz");
+      if (!a || !a.password) return;
+      try {
+        const res = await api("POST", "/agents/" + encodeURIComponent(u.agent_id) + "/host-credentials", {
+          account: u.account, username: u.name, domain: u.domain, password: a.password,
+          apply: /^(t|y|1)/i.test((a.apply || "tak").trim()),
+        });
+        info("Hasło", h("p", {}, res.note || "OK"), res.command_id ? h("p", { class: "muted" }, "Komenda: " + res.command_id) : null);
+        render();
+      } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+    } }, u.has_password ? "Zmień hasło" : "Ustaw hasło");
+    const reveal = u.has_password && can("admin") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+      const ok = await withTotp("Pokaż hasło", u.account, async () => {
+        const res = await api("POST", "/agents/" + encodeURIComponent(u.agent_id) + "/host-credentials/reveal", { account: u.account });
+        info("Hasło — " + u.account, h("p", { class: "muted" }, "Skopiuj i zamknij. Operacja audytowana."),
+          h("div", { class: "secret mono" }, res.password || ""),
+          h("button", { class: "btn sm", type: "button", onclick: () => navigator.clipboard.writeText(res.password || "").catch(() => {}) }, "Kopiuj hasło"));
+      });
+      return ok;
+    } }, "Pokaż") : null;
+    return h("span", { class: "row-actions" }, setPw, reveal);
+  }
 
   // ---------- Agenci ----------
   function viewAgents() {
@@ -641,10 +733,46 @@ Get-Service ArNetAgent
       const up = d.uptime_sec ? `${Math.floor(d.uptime_sec / 86400)} d ${Math.floor((d.uptime_sec % 86400) / 3600)} h` : "—";
       const mods = Object.entries(d.modules_status || {}).map(([k, v]) => `${k}: ${v}`).join(", ");
       const invRows = Object.entries(inv).filter(([, v]) => typeof v !== "object").slice(0, 24).map(([k, v]) => kv(k, v));
+      const admins = Array.isArray(inv.local_admins) ? inv.local_admins : [];
+      const adminRows = admins.map((a) => {
+        const acct = a.account || ((a.domain || "") + "\\" + (a.name || ""));
+        const flags = [
+          a.type || "",
+          a.builtin_admin ? "RID-500" : "",
+          a.disabled === true ? "wyłączone" : a.disabled === false ? "aktywne" : "",
+        ].filter(Boolean).join(" · ");
+        return h("tr", {},
+          h("td", { class: "mono", title: a.sid || "" }, acct),
+          h("td", {}, flags || "—"),
+          h("td", {}, h("button", {
+            class: "btn sm", type: "button", title: "Kopiuj konto do schowka",
+            onclick: () => { navigator.clipboard.writeText(acct).catch(() => {}); },
+          }, "Kopiuj")));
+      });
+      const hostIp = d.last_ip || d.hostname;
+      const installHint = admins.length
+        ? h("p", { class: "note" },
+          "Konta lokalnych administratorów (same nazwy, bez haseł) — do zdalnej instalacji / PsExec, np. ",
+          h("span", { class: "mono" }, `\\\\${hostIp}`), " z kontem ",
+          h("span", { class: "mono" }, admins[0].account || admins[0].name || "HOST\\Administrator"),
+          ". Agent ≥ 0.5.4.")
+        : h("p", { class: "muted" }, "Brak listy lokalnych administratorów w inwentaryzacji (wymagany agent ≥ 0.5.4 albo odśwież inwentaryzację).");
       info("Agent " + d.hostname,
         h("table", { class: "kv" }, h("tbody", {}, kv("Klient", d.client), kv("Oddział", d.branch || "—"), kv("Status", d.status + (d.revoke_reason ? " (" + d.revoke_reason + ")" : "")), kv("ID", d.id), kv("MachineGuid", d.machine_guid),
           kv("System", d.os), kv("Wersja agenta", d.agent_version), kv("Zarejestrowany", d.enrolled_at ? fmtDate(d.enrolled_at) : "—"), kv("Heartbeat", d.last_heartbeat ? fmtDate(d.last_heartbeat) : "—"),
           kv("IP", d.last_ip), kv("Uptime", up), kv("Moduły", mods))),
+        h("h3", {}, "Administratorzy lokalni"),
+        installHint,
+        h("p", {}, h("button", {
+          class: "btn sm", type: "button",
+          onclick: () => withTotp("Odśwież inwentaryzację", d.hostname, async (code) => {
+            const res = await api("POST", "/agents/" + encodeURIComponent(id) + "/inventory-refresh", { totp_code: code });
+            info("Inwentaryzacja zlecona", h("p", {}, res.note || "OK"), h("p", { class: "muted" }, "Komenda: " + (res.command_id || "—")));
+          }),
+        }, "Odśwież inwentaryzację")),
+        adminRows.length
+          ? table(["Konto", "Typ / status", ""], adminRows)
+          : null,
         h("h3", {}, "Inwentaryzacja" + (d.inventory_at ? " (" + fmtDate(d.inventory_at) + ")" : "")),
         invRows.length ? h("table", { class: "kv" }, h("tbody", {}, invRows)) : h("p", { class: "muted" }, "Brak danych inwentaryzacji."),
         h("h3", {}, "Certyfikaty mTLS"),
@@ -1212,7 +1340,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     return adminPage("Klienci i oddziały", "Zarządzanie tenantami MSP, oddziałami i loginami klientów (podgląd).", tabClients);
   }
   function viewUsersAdmin() {
-    return adminPage("Użytkownicy", "Konta personelu MSP i loginów klientów. Role: admin · operator · readonly · client.", tabUsers);
+    return adminPage("Loginy panelu", "Konta personelu MSP i loginów klientów. Role: admin · operator · readonly · client. (Konta Windows hostów → zakładka Users.)", tabUsers);
   }
   function viewAuditAdmin() {
     return adminPage("Audyt", "Append-only hash chain — krytyczne operacje są zapisywane w łańcuchu.", tabAudit);

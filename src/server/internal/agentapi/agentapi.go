@@ -670,6 +670,25 @@ func (h *Handler) handleCommandResult(w http.ResponseWriter, r *http.Request) {
 			_, _ = tx.Exec(r.Context(), `UPDATE remote_sessions SET status='failed', ended_at=now(), error=$2
 				WHERE command_id=$1::uuid AND status IN ('pending','active')`, id, cleanText(req.LogTail, 500))
 		}
+		if typ == "set_local_password" {
+			var account string
+			var pl map[string]any
+			_ = json.Unmarshal(payload, &pl)
+			if pl != nil {
+				if v, ok := pl["account"].(string); ok {
+					account = v
+				} else if v, ok := pl["username"].(string); ok {
+					account = v
+				}
+			}
+			if account != "" {
+				st := map[bool]string{true: "succeeded", false: "failed"}[req.Status == "succeeded"]
+				_, _ = tx.Exec(r.Context(), `UPDATE host_credentials SET last_pushed_at=now(), last_push_status=$3
+					WHERE agent_id=$1::uuid AND account=lower($2)`, a.ID, account, st)
+			}
+			// Never keep plaintext passwords in the commands table after the agent acknowledges the result.
+			_, _ = tx.Exec(r.Context(), `UPDATE commands SET payload = payload - 'password' WHERE id=$1::uuid`, id)
+		}
 		return audit.RecordTx(r.Context(), tx, audit.Entry{ActorType: "agent", ActorID: a.ID, IP: clientIP(r), Action: "command.result", ObjectType: "command", ObjectID: id, Result: map[bool]string{true: "ok", false: "error"}[req.Status == "succeeded"],
 			Details: map[string]any{"type": typ, "status": req.Status, "exit_code": req.ExitCode}})
 	})
@@ -1168,7 +1187,10 @@ func noStore(next http.Handler) http.Handler {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	enc := json.NewEncoder(w)
+	// Keep payload bytes aligned with command signatures (no \u003c-style escapes).
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
 }
 
 func writeErr(w http.ResponseWriter, status int, code, msg string) {

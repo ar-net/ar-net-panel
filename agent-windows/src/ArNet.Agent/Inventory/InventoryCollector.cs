@@ -5,8 +5,8 @@ using Microsoft.Win32;
 
 namespace ArNet.Agent.Inventory;
 
-/// <summary>Basic host inventory (F2): hostname, OS, agent version, hardware summary, disks, addresses.
-/// No WMI/PowerShell — registry and .NET APIs only.</summary>
+/// <summary>Basic host inventory (F2): hostname, OS, agent version, hardware summary, disks, addresses,
+/// local Administrators group members (names only). No WMI/PowerShell — registry, .NET, and NetAPI.</summary>
 public static class InventoryCollector
 {
     public static string Hostname() => SanitizeHost(Environment.MachineName);
@@ -75,6 +75,9 @@ public static class InventoryCollector
             ["domain"] = SafeDomain(),
             ["ipv4"] = string.Join(", ", Addresses()),
             ["disks"] = Disks(),
+            ["local_admins"] = LocalAdminsCollector.Collect(),
+            ["local_users"] = LocalUsersCollector.Collect(),
+            ["logged_on"] = LoggedOnUsersCollector.Collect(),
             ["collected_by"] = "ArNetAgent",
         };
         return d;

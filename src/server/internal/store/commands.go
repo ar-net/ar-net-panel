@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,9 +13,23 @@ import (
 	"github.com/ar-net/ar-net-panel/server/internal/cmdsign"
 )
 
+// wirePayload returns the payload bytes as they appear on the agent wire.
+// encoding/json's Encoder compactifies json.RawMessage (drops PG jsonb spaces),
+// so signatures must cover the compact form — not payload::text from PostgreSQL.
+func wirePayload(stored []byte) ([]byte, error) {
+	if len(stored) == 0 {
+		return []byte("{}"), nil
+	}
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, stored); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
 // EnqueueCommand inserts a signed agent command.
-// The signature covers the exact jsonb bytes PostgreSQL stores (payload::text after insert),
-// so agents can verify against the payload field returned by GET /agent/v1/commands.
+// The signature covers the compact JSON payload that GET /agent/v1/commands emits
+// (json.Encoder compactifies RawMessage), not the spaced jsonb text PG stores.
 func EnqueueCommand(ctx context.Context, tx pgx.Tx, signer *cmdsign.Signer, agentID, typ string, payload any, ttl time.Duration, requestedBy, approvedBy *string) (cmdID string, err error) {
 	if ttl <= 0 {
 		ttl = 2 * time.Hour
@@ -58,7 +73,11 @@ func EnqueueCommand(ctx context.Context, tx pgx.Tx, signer *cmdsign.Signer, agen
 		return "", err
 	}
 	if signer != nil {
-		sig, err := signer.Sign(cmdID, typ, agentID, notBefore, expiresAt, nonce, stored)
+		toSign, err := wirePayload(stored)
+		if err != nil {
+			return "", fmt.Errorf("command payload compact: %w", err)
+		}
+		sig, err := signer.Sign(cmdID, typ, agentID, notBefore, expiresAt, nonce, toSign)
 		if err != nil {
 			return "", err
 		}
