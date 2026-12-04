@@ -464,7 +464,8 @@ pack_agent_with_ca() {
   elif [[ -f "$SRC_DIR/agent-windows/scripts/Install-ArNetAgent.ps1" ]]; then
     # Minimalna paczka skryptów — exe może dojść później; CA i tak dołączamy.
     cp -f "$SRC_DIR/agent-windows/scripts/Install-ArNetAgent.ps1" \
-         "$SRC_DIR/agent-windows/scripts/Uninstall-ArNetAgent.ps1" "$out_dir/" 2>/dev/null || true
+         "$SRC_DIR/agent-windows/scripts/Uninstall-ArNetAgent.ps1" \
+         "$SRC_DIR/agent-windows/scripts/Set-UpdatePublisherKey.ps1" "$out_dir/" 2>/dev/null || true
   else
     warn "Brak gotowej paczki agenta Windows — pomijam $out_zip (CA: $ARNET_HOME/caddy-local-root.crt)."
     return 0
@@ -479,6 +480,8 @@ pack_agent_with_ca() {
   [[ -n "${SERVER_PIN:-}" ]] && printf '%s\n' "$SERVER_PIN" > "$out_dir/server-pin.txt"
   (
     cd "$ARNET_HOME/downloads"
+    # Repackaging changes the ZIP bytes, so an earlier publisher signature is invalid.
+    rm -f "$out_zip.sig"
     rm -f "$out_zip"
     if command -v zip >/dev/null 2>&1; then
       (cd "$(basename "$out_dir")" && zip -qr "../$(basename "$out_zip")" .)

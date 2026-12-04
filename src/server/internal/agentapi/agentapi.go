@@ -537,6 +537,16 @@ func (h *Handler) handleCommands(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(r.Context(), `UPDATE commands SET status='expired', finished_at=now() WHERE agent_id=$1 AND status IN ('queued','delivered') AND expires_at<=now()`, a.ID); err != nil {
 			return err
 		}
+		var version string
+		if err := tx.QueryRow(r.Context(), `SELECT COALESCE(agent_version,'') FROM agents WHERE id=$1`, a.ID).Scan(&version); err != nil {
+			return err
+		}
+		if !agentpkg.SupportsSignedUpdates(version) {
+			if _, err := tx.Exec(r.Context(), `UPDATE commands SET status='cancelled', finished_at=now()
+				WHERE agent_id=$1 AND type='self_update' AND status='queued'`, a.ID); err != nil {
+				return err
+			}
+		}
 		rows, err := tx.Query(r.Context(), `UPDATE commands SET status='delivered', delivered_at=now()
 			WHERE id IN (SELECT id FROM commands WHERE agent_id=$1 AND status='queued' AND not_before<=now() AND expires_at>now() ORDER BY created_at LIMIT 20 FOR UPDATE SKIP LOCKED)
 			RETURNING id::text, type, payload, nonce, not_before, expires_at, signature`, a.ID)

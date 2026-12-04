@@ -4,28 +4,66 @@ package agentpkg
 
 import (
 	"crypto/sha256"
+	"encoding/asn1"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
+	"math/big"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 var reZip = regexp.MustCompile(`(?i)^ArNetAgent-(\d+\.\d+\.\d+)-win-x64\.zip$`)
+var reVersion = regexp.MustCompile(`^(\d{1,3})\.(\d{1,3})\.(\d{1,4})$`)
+
+// SupportsSignedUpdates only accepts a known release version, not a prerelease or
+// an unparseable value reported by an agent.
+func SupportsSignedUpdates(version string) bool {
+	m := reVersion.FindStringSubmatch(version)
+	if m == nil {
+		return false
+	}
+	major, _ := strconv.Atoi(m[1])
+	minor, _ := strconv.Atoi(m[2])
+	patch, _ := strconv.Atoi(m[3])
+	return major > 0 || minor > 4 || (minor == 4 && patch >= 3)
+}
+
+// Signature reads a bounded DER ECDSA signature. Authenticity is checked by the
+// agent, not by the server, which is not the trust anchor.
+func Signature(path string) (string, error) {
+	f, err := os.Open(path + ".sig")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	sig, err := io.ReadAll(io.LimitReader(f, 73))
+	if err != nil {
+		return "", err
+	}
+	var value struct{ R, S *big.Int }
+	rest, err := asn1.Unmarshal(sig, &value)
+	if err != nil || len(rest) != 0 || len(sig) < 8 || len(sig) > 72 || value.R == nil || value.S == nil || value.R.Sign() <= 0 || value.S.Sign() <= 0 {
+		return "", fmt.Errorf("invalid ECDSA signature")
+	}
+	return base64.StdEncoding.EncodeToString(sig), nil
+}
 
 // Info describes one package on disk.
 type Info struct {
-	Name      string    `json:"name"`
-	Version   string    `json:"version"`
-	Size      int64     `json:"size"`
-	SHA256    string    `json:"sha256"`
-	Modified  time.Time `json:"modified_at"`
-	Path      string    `json:"-"`
+	Name     string    `json:"name"`
+	Version  string    `json:"version"`
+	Size     int64     `json:"size"`
+	SHA256   string    `json:"sha256"`
+	Modified time.Time `json:"modified_at"`
+	Path     string    `json:"-"`
 }
 
 type cacheEntry struct {

@@ -189,6 +189,17 @@ func TestAgentF2(t *testing.T) {
 	if code, out := ag.do("GET", "/agent/v1/commands", nil, false); code != 200 || len(out["commands"].([]any)) != 0 {
 		t.Fatalf("commands => %d %v", code, out)
 	}
+	var oldUpdateID string
+	if err := st.DB.QueryRow(ctx, `INSERT INTO commands (agent_id, type, nonce, expires_at) VALUES ($1,'self_update',$2, now()+interval '1 hour') RETURNING id::text`, agentID, auth.RandomToken(16)).Scan(&oldUpdateID); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := ag.do("GET", "/agent/v1/commands", nil, false); code != 200 || len(out["commands"].([]any)) != 0 {
+		t.Fatalf("old agent received update => %d %v", code, out)
+	}
+	var updateStatus string
+	if err := st.DB.QueryRow(ctx, `SELECT status::text FROM commands WHERE id=$1`, oldUpdateID).Scan(&updateStatus); err != nil || updateStatus != "cancelled" {
+		t.Fatalf("queued update status %q: %v", updateStatus, err)
+	}
 	var cmdID string
 	if err := st.DB.QueryRow(ctx, `INSERT INTO commands (agent_id, type, nonce, expires_at) VALUES ($1,'collect_inventory',$2, now()+interval '1 hour') RETURNING id::text`, agentID, auth.RandomToken(16)).Scan(&cmdID); err != nil {
 		t.Fatal(err)

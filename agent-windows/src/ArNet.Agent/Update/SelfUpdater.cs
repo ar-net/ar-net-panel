@@ -8,44 +8,47 @@ using ArNet.Agent.Configuration;
 namespace ArNet.Agent.Update;
 
 /// <summary>
-/// Downloads the latest agent ZIP over mTLS, verifies SHA-256, extracts the exe,
+/// Downloads the latest agent ZIP over mTLS, verifies its publisher signature, extracts the exe,
 /// then launches <c>--apply-update</c> and exits so the helper can replace the binary.
 /// </summary>
 public static class SelfUpdater
 {
     public const string ApplyArg = "--apply-update";
+    internal const string PublisherKeyFile = "update-publisher.pem";
+    internal const string UpdateFormat = "arnet-signed-update-v1";
 
     public static async Task<(bool ok, string log)> RunAsync(AgentApiClient client, JsonElement payload, AgentOptions options, ILogger log, CancellationToken ct)
     {
         var target = payload.TryGetProperty("target_version", out var tv) ? tv.GetString() ?? "" : "";
         var shaExpect = (payload.TryGetProperty("sha256", out var sh) ? sh.GetString() ?? "" : "").ToLowerInvariant();
-        var downloadPath = payload.TryGetProperty("download_path", out var dp) ? dp.GetString() : null;
-        if (string.IsNullOrEmpty(downloadPath)) downloadPath = "agent/v1/package/download";
-        downloadPath = downloadPath.TrimStart('/');
+        var signature = payload.TryGetProperty("package_signature", out var sig) && sig.ValueKind == JsonValueKind.String ? sig.GetString() : null;
 
         if (string.IsNullOrEmpty(shaExpect) || shaExpect.Length != 64)
             return (false, "payload: brak prawidłowego sha256");
+        if (string.IsNullOrEmpty(signature) || signature.Length > 108)
+            return (false, "payload: brak prawidłowego podpisu paczki");
 
         var force = payload.TryGetProperty("force", out var f) && f.ValueKind == JsonValueKind.True;
         if (!force && !string.IsNullOrEmpty(target) && CompareVersion(AgentInfo.Version, target) >= 0)
             return (true, $"już na {AgentInfo.Version} (≥ {target}) — pominięto");
 
-        var updateDir = Path.Combine(options.DataDir, "update");
+        var trustDir = OperatingSystem.IsWindows()
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ArNet", "Agent")
+            : options.DataDir;
+        var updateDir = Path.Combine(trustDir, "update");
         Directory.CreateDirectory(updateDir);
         var zipPath = Path.Combine(updateDir, "package.zip");
         var newExe = Path.Combine(updateDir, "ArNetAgent.exe");
 
         log.LogInformation("Pobieram paczkę aktualizacji ({Target})…", target);
-        await client.DownloadToFileAsync(downloadPath, zipPath, ct).ConfigureAwait(false);
+        await client.DownloadToFileAsync("agent/v1/package/download", zipPath, ct).ConfigureAwait(false);
 
         var shaActual = await Sha256FileAsync(zipPath, ct).ConfigureAwait(false);
         if (!string.Equals(shaActual, shaExpect, StringComparison.OrdinalIgnoreCase))
             return (false, $"SHA-256 niezgodne: oczekiwano {shaExpect}, otrzymano {shaActual}");
 
-        if (File.Exists(newExe)) File.Delete(newExe);
-        ExtractAgentExe(zipPath, newExe);
-        if (!File.Exists(newExe) || new FileInfo(newExe).Length < 1024)
-            return (false, "nie znaleziono ArNetAgent.exe w paczce");
+        var (verified, error) = VerifyAndExtract(zipPath, Path.Combine(trustDir, PublisherKeyFile), signature, newExe);
+        if (!verified) return (false, error);
 
         var currentExe = Environment.ProcessPath
             ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ArNet", "Agent", "ArNetAgent.exe");
@@ -64,7 +67,43 @@ public static class SelfUpdater
             await Task.Delay(1500, CancellationToken.None).ConfigureAwait(false);
             Environment.Exit(0);
         });
-        return (true, $"pobrano {target}, sha={shaActual[..12]}…, helper uruchomiony");
+        return (true, $"pobrano {target}, podpis wydawcy poprawny, sha={shaActual[..12]}…, helper uruchomiony");
+    }
+
+    internal static bool VerifyPackage(string zipPath, string publicKeyPath, string signatureBase64)
+    {
+        var pem = File.ReadAllText(publicKeyPath);
+        var fields = System.Security.Cryptography.PemEncoding.Find(pem);
+        if (!pem.AsSpan(fields.Label).SequenceEqual("PUBLIC KEY"))
+            throw new CryptographicException("wymagany jest publiczny klucz PEM (SubjectPublicKeyInfo)");
+        using var key = ECDsa.Create();
+        key.ImportFromPem(pem);
+        if (key.ExportParameters(false).Curve.Oid.Value != "1.2.840.10045.3.1.7")
+            throw new CryptographicException("wymagany jest klucz ECDSA P-256");
+        var signature = Convert.FromBase64String(signatureBase64);
+        if (signature.Length is < 8 or > 72) return false;
+        using var package = File.OpenRead(zipPath);
+        return key.VerifyData(package, signature, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+    }
+
+    internal static (bool ok, string error) VerifyAndExtract(string zipPath, string publicKeyPath, string signature, string newExe)
+    {
+        try
+        {
+            if (!VerifyPackage(zipPath, publicKeyPath, signature))
+                return (false, "podpis paczki nie jest prawidłowy dla zaufanego klucza wydawcy");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or FormatException or ArgumentException)
+        {
+            return (false, $"nie można zweryfikować podpisu paczki: {ex.Message}");
+        }
+
+        if (File.Exists(newExe)) File.Delete(newExe);
+        if (!ExtractAgentExe(zipPath, newExe))
+            return (false, "paczka nie zawiera znacznika aktualizacji z weryfikacją podpisu");
+        if (!File.Exists(newExe) || new FileInfo(newExe).Length < 1024)
+            return (false, "nie znaleziono ArNetAgent.exe w paczce");
+        return (true, "");
     }
 
     /// <summary>Separate process: wait for exe unlock, replace binary, start Windows service.</summary>
@@ -131,13 +170,18 @@ public static class SelfUpdater
         catch (Exception) { }
     }
 
-    private static void ExtractAgentExe(string zipPath, string destExe)
+    private static bool ExtractAgentExe(string zipPath, string destExe)
     {
         using var zip = ZipFile.OpenRead(zipPath);
+        var markers = zip.Entries.Where(e => e.Name.Equals("update-format.txt", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (markers.Length != 1 || markers[0].Length != UpdateFormat.Length) return false;
+        using (var marker = new StreamReader(markers[0].Open()))
+            if (marker.ReadToEnd() != UpdateFormat) return false;
         var entry = zip.Entries.FirstOrDefault(e =>
             e.Name.Equals("ArNetAgent.exe", StringComparison.OrdinalIgnoreCase) && e.Length > 0)
             ?? throw new InvalidOperationException("Brak ArNetAgent.exe w ZIP");
         entry.ExtractToFile(destExe, overwrite: true);
+        return true;
     }
 
     private static async Task<string> Sha256FileAsync(string path, CancellationToken ct)

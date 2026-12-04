@@ -42,11 +42,12 @@ function Sign($file) {
 Sign "$out\ArNetAgent.exe"
 # PowerShell 5.1 needs UTF-8 BOM for .ps1 scripts in the package.
 $utf8Bom = New-Object System.Text.UTF8Encoding $true
-foreach ($name in @('Install-ArNetAgent.ps1', 'Uninstall-ArNetAgent.ps1')) {
+foreach ($name in @('Install-ArNetAgent.ps1', 'Uninstall-ArNetAgent.ps1', 'Set-UpdatePublisherKey.ps1')) {
   $text = [IO.File]::ReadAllText((Join-Path 'scripts' $name))
   [IO.File]::WriteAllText((Join-Path $out $name), $text, $utf8Bom)
 }
 Copy-Item README.md "$out\README-agent.md"
+[IO.File]::WriteAllText((Join-Path $out 'update-format.txt'), 'arnet-signed-update-v1', (New-Object System.Text.UTF8Encoding $false))
 
 $caCandidates = @(
   $CaddyRootCrt,

@@ -298,17 +298,31 @@ func (s *Server) handleAgentSelfUpdate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "revoked", "Agent jest odwołany — nie można zlecić aktualizacji.")
 		return
 	}
+	if !agentpkg.SupportsSignedUpdates(ver) {
+		writeErr(w, 409, "manual_migration_required", "Agent wymaga ręcznej migracji z zaufanego źródła do wersji co najmniej 0.4.3.")
+		return
+	}
+	if !agentpkg.SupportsSignedUpdates(pkg.Version) {
+		writeErr(w, 409, "unsafe_package_version", "Paczka musi zawierać agenta w wersji co najmniej 0.4.3.")
+		return
+	}
+	signature, err := agentpkg.Signature(pkg.Path)
+	if err != nil {
+		writeErr(w, 409, "missing_package_signature", "Brak poprawnego pliku podpisu ZIP.sig obok paczki.")
+		return
+	}
 	if !req.Force && store.CompareVersions(ver, pkg.Version) >= 0 {
 		writeErr(w, 409, "already_current", "Agent ma już wersję "+ver+" (≥ "+pkg.Version+"). Użyj force, aby wymusić ponowną instalację.")
 		return
 	}
 	payload, _ := json.Marshal(map[string]any{
-		"target_version": pkg.Version,
-		"package_name":   pkg.Name,
-		"sha256":         pkg.SHA256,
-		"size":           pkg.Size,
-		"download_path":  "/agent/v1/package/download",
-		"force":          req.Force,
+		"target_version":    pkg.Version,
+		"package_name":      pkg.Name,
+		"sha256":            pkg.SHA256,
+		"package_signature": signature,
+		"size":              pkg.Size,
+		"download_path":     "/agent/v1/package/download",
+		"force":             req.Force,
 	})
 	var cmdID string
 	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {

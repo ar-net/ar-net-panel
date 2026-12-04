@@ -341,7 +341,7 @@
           h("td", {}, ago(a.last_heartbeat)), h("td", { class: "mono" }, a.last_ip || "—"), h("td", {}, String(a.missing_kb)), h("td", {}, statusBadge(a.status, a.online)),
           h("td", {}, can("admin") && a.status !== "revoked" ? h("span", { class: "row-actions" },
             h("button", { class: "btn sm", title: "Zleć self_update — agent pobierze najnowszy ZIP po mTLS", onclick: () => withTotp("Aktualizuj agenta",
-              `Wysłanie komendy self_update do ${a.hostname} (obecnie ${a.agent_version || "?"} → najnowsza paczka z /opt/arnet/downloads). Agent musi obsługiwać self_update (wersja ≥ 0.4.2).`,
+              `Wysłanie komendy self_update do ${a.hostname} (obecnie ${a.agent_version || "?"} → najnowsza paczka z /opt/arnet/downloads). Wymagany agent ≥ 0.4.3, lokalny klucz wydawcy i podpis ZIP.sig. Starsze agenty wymagają ręcznej migracji.`,
               async (code) => {
                 const res = await api("POST", "/agents/" + encodeURIComponent(a.id) + "/update", { totp_code: code });
                 info("Aktualizacja zlecona", h("p", {}, `${res.hostname}: ${res.from_version || "?"} → ${res.target_version}`), h("p", { class: "muted" }, res.note || ""));
