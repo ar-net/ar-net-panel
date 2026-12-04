@@ -131,9 +131,10 @@ func (s *Server) handleRolloutAction(action string) http.HandlerFunc {
 }
 
 func (s *Server) handleUpdateScheduleList(w http.ResponseWriter, r *http.Request) {
+	tid, _ := tenantScope(current(r).User)
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT id::text, name, cron_expr, mode, kb_filter, allow_reboot, window_start::text, window_end::text, enabled, last_run_at
-		FROM update_schedules ORDER BY created_at DESC LIMIT 100`)
+		FROM update_schedules WHERE ($1 = '' OR tenant_id = $1::uuid) ORDER BY created_at DESC LIMIT 100`, tid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return

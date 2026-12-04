@@ -618,12 +618,54 @@ func (s *Server) handlePatches(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdatePlans(w http.ResponseWriter, r *http.Request) {
-	list, err := s.Store.ListUpdatePlans(r.Context())
+	tid, bid := tenantScope(current(r).User)
+	list, err := s.Store.ListUpdatePlans(r.Context(), tid, bid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"items": nz(list), "window": map[string]string{"start": MaintenanceStart, "end": MaintenanceEnd, "tz": "Europe/Warsaw"}})
+}
+
+func (s *Server) handleAgentBranchAssign(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req struct {
+		BranchID string `json:"branch_id"`
+		TOTPCode string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	branchID := strings.TrimSpace(req.BranchID)
+	if branchID != "" && !reUUID.MatchString(branchID) {
+		writeErr(w, 400, "bad_branch", "Nieprawidłowy oddział.")
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	var host string
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var err error
+		host, err = store.SetAgentBranchTx(r.Context(), tx, id, branchID)
+		if err != nil {
+			if strings.Contains(err.Error(), "branch does not belong") {
+				return audit.Entry{}, userErr{400, "bad_branch", "Oddział nie należy do klienta agenta."}
+			}
+			return audit.Entry{}, err
+		}
+		return audit.Entry{Action: "agent.branch_assign", ObjectType: "agent", ObjectID: id,
+			Details: map[string]any{"hostname": host, "branch_id": branchID}}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "hostname": host, "branch_id": branchID})
 }
 
 func (s *Server) handleUpdatePlanCreate(w http.ResponseWriter, r *http.Request) {

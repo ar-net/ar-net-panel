@@ -173,6 +173,7 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/enrollment-tokens/{id}/revoke", s.handleTokenRevoke)
 						r.Post("/agents/{id}/revoke", s.handleAgentRevoke)
 						r.Post("/agents/{id}/update", s.handleAgentSelfUpdate)
+						r.Post("/agents/{id}/branch", s.handleAgentBranchAssign)
 						r.Post("/agent-rollouts", s.handleRolloutCreate)
 						r.Post("/agent-rollouts/{id}/start", s.handleRolloutAction("start"))
 						r.Post("/agent-rollouts/{id}/rollback", s.handleRolloutAction("rollback"))

@@ -24,6 +24,11 @@
 - `nakivo.HTTPClient` with TLS fingerprint pinning; `POST /settings/nakivo/sync` pulls jobs into `backup_jobs`.
 - SMTP + HTTPS webhook helpers (`notify`); CSV/PDF report builder (`reports`) via `POST /reports`.
 
+### Client portal (tenants / oddziały)
+- Migration `00006`: `branches`, `users.tenant_id` / `branch_id`, `agents.branch_id`, `network_sites.branch_id`, role `client`.
+- Admin UI **Ustawienia → Klienci i oddziały**: create client, branch, client login; assign agent to branch.
+- Client logins: MFA + password change like MSP staff; read-only views scoped to own tenant (optional single branch).
+
 ### Out of scope (unchanged)
 - Software/hardware inventory product features, remote assistance/RMM.
 

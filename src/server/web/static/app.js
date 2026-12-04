@@ -352,6 +352,22 @@
           h("td", { class: "mono" }, a.agent_version || "—", " ", a.outdated ? h("span", { class: "badge warn", title: "min. " + a.min_version }, "do aktualizacji") : null),
           h("td", {}, ago(a.last_heartbeat)), h("td", { class: "mono" }, a.last_ip || "—"), h("td", {}, String(a.missing_kb)), h("td", {}, statusBadge(a.status, a.online)),
           h("td", {}, can("admin") && a.status !== "revoked" ? h("span", { class: "row-actions" },
+            h("button", { class: "btn sm", title: "Przypisz oddział", onclick: async () => {
+              let clients = { branches: [] };
+              try { clients = await api("GET", "/clients"); } catch (_) { /* ignore */ }
+              const opts = [["", "— bez oddziału"]].concat(
+                (clients.branches || []).filter((b) => !a.tenant_id || b.tenant_id === a.tenant_id).map((b) => [b.id, b.name]));
+              const ans = await ask("Przypisz oddział", [
+                { text: a.hostname + " · " + a.client },
+                { name: "branch_id", label: "Oddział", options: opts },
+                totpField,
+              ], "Zapisz");
+              if (!ans) return;
+              try {
+                await api("POST", "/agents/" + encodeURIComponent(a.id) + "/branch", { branch_id: ans.branch_id || "", totp_code: ans.totp_code });
+                render();
+              } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Oddział"),
             h("button", { class: "btn sm", title: "Zleć self_update — agent pobierze najnowszy ZIP po mTLS", onclick: () => withTotp("Aktualizuj agenta",
               `Wysłanie komendy self_update do ${a.hostname} (obecnie ${a.agent_version || "?"} → najnowsza paczka z /opt/arnet/downloads). Wymagany agent ≥ 0.4.3, lokalny klucz wydawcy i podpis ZIP.sig. Starsze agenty wymagają ręcznej migracji.`,
               async (code) => {
@@ -407,7 +423,7 @@
       const mods = Object.entries(d.modules_status || {}).map(([k, v]) => `${k}: ${v}`).join(", ");
       const invRows = Object.entries(inv).filter(([, v]) => typeof v !== "object").slice(0, 24).map(([k, v]) => kv(k, v));
       info("Agent " + d.hostname,
-        h("table", { class: "kv" }, h("tbody", {}, kv("Klient", d.client), kv("Status", d.status + (d.revoke_reason ? " (" + d.revoke_reason + ")" : "")), kv("ID", d.id), kv("MachineGuid", d.machine_guid),
+        h("table", { class: "kv" }, h("tbody", {}, kv("Klient", d.client), kv("Oddział", d.branch || "—"), kv("Status", d.status + (d.revoke_reason ? " (" + d.revoke_reason + ")" : "")), kv("ID", d.id), kv("MachineGuid", d.machine_guid),
           kv("System", d.os), kv("Wersja agenta", d.agent_version), kv("Zarejestrowany", d.enrolled_at ? fmtDate(d.enrolled_at) : "—"), kv("Heartbeat", d.last_heartbeat ? fmtDate(d.last_heartbeat) : "—"),
           kv("IP", d.last_ip), kv("Uptime", up), kv("Moduły", mods))),
         h("h3", {}, "Inwentaryzacja" + (d.inventory_at ? " (" + fmtDate(d.inventory_at) + ")" : "")),
@@ -497,7 +513,7 @@
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Dodaj urządzenie") : null;
       const siteRows = siteList.map((s) => h("tr", { class: s.id === selected ? "active-row" : "" },
-        h("td", {}, h("a", { href: "#/siec/" + s.id }, s.name)), h("td", { class: "mono" }, (s.cidrs || []).join(", ") || "—"),
+        h("td", {}, h("a", { href: "#/siec/" + s.id }, s.name)), h("td", {}, s.branch || "—"), h("td", { class: "mono" }, (s.cidrs || []).join(", ") || "—"),
         h("td", {}, String(s.device_count)), h("td", {}, String(s.open_alerts)),
         h("td", {}, s.enabled ? h("span", { class: "badge ok" }, "aktywna") : h("span", { class: "badge" }, "wył.")),
         h("td", {}, can("operator") ? h("button", { class: "btn sm", onclick: () => withTotp("Uruchom sondę sieci", s.name, (code) =>
@@ -529,7 +545,7 @@
         api("PUT", "/network/sites/" + selected + "/map", { nodes: mapNodes, totp_code: code }).then((ok) => ok && info("Mapa", h("p", {}, "Układ zapisany."))) }, "Zapisz układ mapy") : null;
       shell(h("div", {},
         h("div", { class: "page-head" }, h("h1", {}, "Sieć"), h("div", { class: "row-actions" }, addDev, create)),
-        h("section", { class: "card" }, h("h2", {}, "Lokalizacje"), table(["Nazwa", "CIDR", "Urządzenia", "Alerty", "Status", ""], siteRows, "Brak lokalizacji — dodaj pierwszą.")),
+        h("section", { class: "card" }, h("h2", {}, "Lokalizacje"), table(["Nazwa", "Oddział", "CIDR", "Urządzenia", "Alerty", "Status", ""], siteRows, "Brak lokalizacji — dodaj pierwszą.")),
         h("section", { class: "card mt" }, h("h2", {}, "Mapa", saveMap), mapBox, h("p", { class: "note" }, "Przeciągnij węzły (admin) i zapisz układ. Status pochodzi z ostatniej sondy.")),
         h("section", { class: "card mt" }, h("h2", {}, "Urządzenia"),
           table(["IP", "Host", "Typ", "Status", "Ostatnio"], (devices.devices || []).filter((d) => !selected || d.site_id === selected).map((d) => h("tr", {},
@@ -629,10 +645,19 @@
   // ---------- Aktualizacje ----------
   function viewUpdates() {
     const tab = state.route.split("/")[1] || "kb";
-    const tabs = subTabs("aktualizacje", [["kb", "Brakujące KB"], ["plany", "Plany aktualizacji"], ["harmonogramy", "Harmonogramy"], ["ota", "Agenci (OTA)"]], tab);
+    const updTabs = isClient()
+      ? [["kb", "Brakujące KB"], ["plany", "Plany (podgląd)"]]
+      : [["kb", "Brakujące KB"], ["plany", "Plany aktualizacji"], ["harmonogramy", "Harmonogramy"], ["ota", "Agenci (OTA)"]];
+    const tabs = subTabs("aktualizacje", updTabs, tab);
     return loadInto(async () => {
-      const body = tab === "plany" ? await updPlans() : tab === "harmonogramy" ? await updSchedules() : tab === "ota" ? await updOTA() : await updKB();
-      shell(h("div", { class: "stack" }, pageHead("Aktualizacje", "Windows Update w wybranym oknie serwisowym (Europe/Warsaw, maks. 12 h) · podpisane komendy · TOTP"), tabs, body));
+      let body;
+      if (tab === "plany") body = await updPlans();
+      else if (tab === "harmonogramy" && !isClient()) body = await updSchedules();
+      else if (tab === "ota" && !isClient()) body = await updOTA();
+      else body = await updKB();
+      shell(h("div", { class: "stack" }, pageHead("Aktualizacje", isClient()
+        ? "Podgląd brakujących KB i planów Twojej organizacji"
+        : "Windows Update w wybranym oknie serwisowym (Europe/Warsaw, maks. 12 h) · podpisane komendy · TOTP"), tabs, body));
     });
   }
   async function updKB() {

@@ -29,6 +29,8 @@ Agent Windows (.NET 8, usługa ArNetAgent) ──wyłącznie wychodząco──�
 | 10 | CA agentów generowane przez instalator (openssl), klucz jako Docker secret | brak zależności od zewnętrznego PKI; rotacja opisana w docs/AGENT-F2.md |
 | 11 | Agent .NET 8 self-contained single-file, kod wieloplatformowy (tryb deweloperski na Linuksie) | testy end-to-end bez Windows; na Windows klucz w CNG/TPM, nieeksportowalny |
 | 12 | Usługa agenta jako LocalSystem w F2 | WUA (F5) wymaga uprawnień systemowych; rozdział na virtual account + uprzywilejowany updater — ADR-004 w F5 |
+| 13 | Portal klienta: rola `client` + `tenant_id`/`branch_id` na użytkowniku i agencie | MSP tworzy oddziały i loginy; izolacja odczytu bez osobnej aplikacji |
+| 14 | Podpis komend ECDSA P-256 (`command_sign.key`) + nonce | agent nie wykonuje niepodpisanych zleceń; rotacja klucza = nowy secret + restart |
 
 ## Fazy (stan wersji 0.5.0)
 
@@ -38,8 +40,9 @@ Agent Windows (.NET 8, usługa ArNetAgent) ──wyłącznie wychodząco──�
 | F1+ | pełny UI i API dla wszystkich widoków (dane z bazy / demo) | **gotowe** |
 | F2 | agent Windows (.NET 8), enrollment, CA/PKI, mTLS 8443, heartbeat, inventory, revoke, renew, offline-alert | **gotowe** |
 | F3 | telemetria Security Event Log z agentów + reguły alertów | telemetria z agentów gotowa; reguły anomalii — dalszy rozwój |
-| F4 | konektor Nakivo (joby, punkty, RPO) | HTTP client + sync; weryfikacja ścieżek API vs Director — `TODO(verify-nakivo-docs)` |
+| F4 | konektor Nakivo (joby, punkty, RPO) | HTTP client + sync; weryfikacja ścieżek API vs Director przed produkcją |
 | F5 | podpisane komendy, WU install, OTA canary/rollback | **gotowe w 0.5.0** (Authenticode nadal opcjonalne) |
 | Sieć | discovery/ping/TCP/SNMP/mapa (sonda = agent Windows) | **gotowe (MVP)** |
+| Portal klienta | klienci, oddziały, login `client` z podglądem | **gotowe (MVP)** |
 | Poza zakresem | inwentaryzacja oprogramowania, zdalne wsparcie/RMM | wyłączone |
 | F6/F7 | SIEM, SSO, WebAuthn | plan; raporty CSV/PDF + SMTP/webhook — MVP w 0.5.0 |

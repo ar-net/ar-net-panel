@@ -1,4 +1,4 @@
-# Instalacja — Ar-Net Control Panel 0.2.0
+# Instalacja — Ar-Net Control Panel 0.5.0
 
 Domyślny i zalecany sposób wdrożenia to **Docker Compose** (instaluje go `install.sh`). Wariant natywny (systemd) — Załącznik A.
 
@@ -54,7 +54,7 @@ sudo ./install.sh --yes \
 1. Sprawdza system (Ubuntu 22.04 / 24.04 / 26.04, amd64, root), sumy kontrolne paczki, poprawność CIDR-ów.
 2. Instaluje pakiety (`ca-certificates curl openssl gnupg tzdata`) oraz **Docker Engine + Compose plugin** (oficjalne repozytorium, klucz GPG).
 3. Kopiuje pliki do **`/opt/arnet`**, instaluje `arnetctl` w `/usr/local/sbin`.
-4. Generuje sekrety (tylko jeśli nie istnieją) w `/opt/arnet/secrets/` — hasła PostgreSQL (`arnet_owner`, `arnet_app`), `master_key` (AES-256, szyfruje sekrety TOTP i hasło Nakivo), `backup_passphrase`, **CA agentów** (`secrets/agent_ca.key` + `pki/agent-ca.pem`, ECDSA P-256, 10 lat). Uprawnienia 0400/0440.
+4. Generuje sekrety (tylko jeśli nie istnieją) w `/opt/arnet/secrets/` — hasła PostgreSQL (`arnet_owner`, `arnet_app`), `master_key` (AES-256, szyfruje sekrety TOTP i hasło Nakivo), `backup_passphrase`, **CA agentów** (`secrets/agent_ca.key` + `pki/agent-ca.pem`, ECDSA P-256, 10 lat), **klucz podpisu komend** (`secrets/command_sign.key`, ECDSA P-256). Uprawnienia 0400/0440.
 5. Zapisuje `/opt/arnet/.env` (0600) i renderuje `Caddyfile` (TLS + zewnętrzna allowlist).
 6. Buduje obraz `arnet-server` (multi-stage: Go → distroless/static, SPA wbudowane w binarkę), pobiera `postgres:16` i `caddy:2`.
 7. Uruchamia `db` → `server` (migracje bazy wykonywane automatycznie, uprawnienia roli aplikacyjnej) → `caddy`, czeka na healthcheck.

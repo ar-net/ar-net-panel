@@ -30,19 +30,33 @@ func (s *Store) SeedDemo(ctx context.Context, now time.Time) (bool, error) {
 				return err
 			}
 		}
+		branches := map[string]string{}
+		for _, b := range []struct{ tenant, name, code, city string }{
+			{"demo-a", "Urząd — siedziba", "UG-HQ", "Szczecin"},
+			{"demo-a", "Urząd — filia", "UG-FIL", "Goleniów"},
+			{"demo-b", "Kancelaria — biuro", "KANC", "Warszawa"},
+			{"demo-c", "Przychodnia — główna", "PRZ", "Poznań"},
+		} {
+			var id string
+			if err := tx.QueryRow(ctx, `INSERT INTO branches (tenant_id, name, code, city) VALUES ($1::uuid,$2,$3,$4) RETURNING id::text`,
+				tenants[b.tenant], b.name, b.code, b.city).Scan(&id); err != nil {
+				return err
+			}
+			branches[b.tenant+"/"+b.code] = id
+		}
 		type ag struct {
-			tenant, host, os, ver, status string
-			hbMin                         int
+			tenant, branch, host, os, ver, status string
+			hbMin                                 int
 		}
 		agents := []ag{
-			{"demo-a", "UG-DC01", "Windows Server 2022 Standard", "1.4.0", "active", 1},
-			{"demo-a", "UG-SQL01", "Windows Server 2019 Standard", "1.3.2", "active", 1},
-			{"demo-a", "UG-FS01", "Windows Server 2022 Standard", "1.4.0", "active", 2},
-			{"demo-a", "UG-WS-SEKR01", "Windows 11 Pro 23H2", "1.3.2", "active", 1},
-			{"demo-b", "KANC-RDS01", "Windows Server 2022 Datacenter", "1.4.0", "active", 1},
-			{"demo-b", "KANC-WS014", "Windows 11 Pro 24H2", "1.2.9", "active", 3},
-			{"demo-c", "PRZ-FS02", "Windows Server 2016 Standard", "1.2.9", "active", 190},
-			{"demo-c", "PRZ-APP01", "Windows Server 2019 Standard", "1.4.0", "pending", -1},
+			{"demo-a", "UG-HQ", "UG-DC01", "Windows Server 2022 Standard", "1.4.0", "active", 1},
+			{"demo-a", "UG-HQ", "UG-SQL01", "Windows Server 2019 Standard", "1.3.2", "active", 1},
+			{"demo-a", "UG-FIL", "UG-FS01", "Windows Server 2022 Standard", "1.4.0", "active", 2},
+			{"demo-a", "UG-FIL", "UG-WS-SEKR01", "Windows 11 Pro 23H2", "1.3.2", "active", 1},
+			{"demo-b", "KANC", "KANC-RDS01", "Windows Server 2022 Datacenter", "1.4.0", "active", 1},
+			{"demo-b", "KANC", "KANC-WS014", "Windows 11 Pro 24H2", "1.2.9", "active", 3},
+			{"demo-c", "PRZ", "PRZ-FS02", "Windows Server 2016 Standard", "1.2.9", "active", 190},
+			{"demo-c", "PRZ", "PRZ-APP01", "Windows Server 2019 Standard", "1.4.0", "pending", -1},
 		}
 		ids := make([]string, len(agents))
 		for i, a := range agents {
@@ -50,9 +64,10 @@ func (s *Store) SeedDemo(ctx context.Context, now time.Time) (bool, error) {
 			if a.hbMin >= 0 {
 				hb = now.Add(-time.Duration(a.hbMin) * time.Minute)
 			}
-			if err := tx.QueryRow(ctx, `INSERT INTO agents (tenant_id, hostname, machine_guid, os_version, agent_version, status, last_heartbeat_at, last_ip, cert_serial, cert_not_after)
-				VALUES ($1,$2,$3,$4,$5,$6::agent_status,$7,$8,$9,$10) RETURNING id::text`,
-				tenants[a.tenant], a.host, fmt.Sprintf("demo-%04x-%04x", rng.Intn(65535), rng.Intn(65535)), a.os, a.ver, a.status, hb,
+			bid := branches[a.tenant+"/"+a.branch]
+			if err := tx.QueryRow(ctx, `INSERT INTO agents (tenant_id, branch_id, hostname, machine_guid, os_version, agent_version, status, last_heartbeat_at, last_ip, cert_serial, cert_not_after)
+				VALUES ($1,$2::uuid,$3,$4,$5,$6,$7::agent_status,$8,$9,$10,$11) RETURNING id::text`,
+				tenants[a.tenant], bid, a.host, fmt.Sprintf("demo-%04x-%04x", rng.Intn(65535), rng.Intn(65535)), a.os, a.ver, a.status, hb,
 				fmt.Sprintf("10.%d.0.%d", 10+i%3, 10+i), fmt.Sprintf("%016X", rng.Int63()), now.AddDate(0, 0, 30+rng.Intn(60))).Scan(&ids[i]); err != nil {
 				return err
 			}

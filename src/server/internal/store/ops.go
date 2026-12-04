@@ -518,12 +518,17 @@ type UpdatePlan struct {
 	CreatedAt   time.Time  `json:"created_at"`
 }
 
-// ListUpdatePlans returns plans.
-func (s *Store) ListUpdatePlans(ctx context.Context) ([]UpdatePlan, error) {
+// ListUpdatePlans returns plans, optionally limited to agents of a tenant/branch.
+func (s *Store) ListUpdatePlans(ctx context.Context, tenantID, branchID string) ([]UpdatePlan, error) {
 	rows, err := s.DB.Query(ctx, `SELECT p.id::text, p.mode, ARRAY(SELECT hostname FROM agents WHERE id = ANY(p.agent_ids) ORDER BY hostname), p.kb_filter,
 		to_char(p.window_date,'YYYY-MM-DD'), to_char(p.window_start,'HH24:MI'), to_char(p.window_end,'HH24:MI'), p.allow_reboot, p.status,
 		ru.email, COALESCE(cu.email,''), p.confirmed_at, p.note, p.created_at
-		FROM update_plans p JOIN users ru ON ru.id=p.requested_by LEFT JOIN users cu ON cu.id=p.confirmed_by ORDER BY p.created_at DESC LIMIT 100`)
+		FROM update_plans p JOIN users ru ON ru.id=p.requested_by LEFT JOIN users cu ON cu.id=p.confirmed_by
+		WHERE ($1 = '' OR EXISTS (
+			SELECT 1 FROM agents a WHERE a.id = ANY(p.agent_ids) AND a.tenant_id = $1::uuid
+			AND ($2 = '' OR a.branch_id = $2::uuid)
+		))
+		ORDER BY p.created_at DESC LIMIT 100`, tenantID, branchID)
 	if err != nil {
 		return nil, err
 	}
@@ -531,6 +536,35 @@ func (s *Store) ListUpdatePlans(ctx context.Context) ([]UpdatePlan, error) {
 		var p UpdatePlan
 		return p, r.Scan(&p.ID, &p.Mode, &p.Hosts, &p.KBFilter, &p.WindowDate, &p.WindowStart, &p.WindowEnd, &p.AllowReboot, &p.Status, &p.RequestedBy, &p.ConfirmedBy, &p.ConfirmedAt, &p.Note, &p.CreatedAt)
 	})
+}
+
+// SetAgentBranchTx assigns an agent to a branch within its tenant (empty branchID clears).
+func SetAgentBranchTx(ctx context.Context, tx pgx.Tx, agentID, branchID string) (hostname string, err error) {
+	var tenantID string
+	err = tx.QueryRow(ctx, `SELECT hostname, COALESCE(tenant_id::text,'') FROM agents WHERE id=$1::uuid AND status<>'revoked'`, agentID).
+		Scan(&hostname, &tenantID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if tenantID == "" {
+		return "", fmt.Errorf("agent has no tenant")
+	}
+	var bid any
+	if branchID != "" {
+		var ok bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM branches WHERE id=$1::uuid AND tenant_id=$2::uuid AND enabled)`, branchID, tenantID).Scan(&ok); err != nil {
+			return "", err
+		}
+		if !ok {
+			return "", fmt.Errorf("branch does not belong to agent tenant")
+		}
+		bid = branchID
+	}
+	_, err = tx.Exec(ctx, `UPDATE agents SET branch_id=$2::uuid WHERE id=$1::uuid`, agentID, bid)
+	return hostname, err
 }
 
 // RestorePlan row.

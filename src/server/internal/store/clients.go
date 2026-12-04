@@ -40,10 +40,16 @@ type TenantDetail struct {
 
 var slugSanitizer = regexp.MustCompile(`[^a-z0-9]+`)
 
+var polishFold = strings.NewReplacer(
+	"ą", "a", "ć", "c", "ę", "e", "ł", "l", "ń", "n", "ó", "o", "ś", "s", "ź", "z", "ż", "z",
+	"Ą", "a", "Ć", "c", "Ę", "e", "Ł", "l", "Ń", "n", "Ó", "o", "Ś", "s", "Ź", "z", "Ż", "z",
+)
+
 // Slugify builds a URL-safe slug from a display name.
 func Slugify(name string) string {
+	s := polishFold.Replace(strings.ToLower(strings.TrimSpace(name)))
 	t := transform.Chain(norm.NFD, runes.Remove(runes.In(unicode.Mn)), norm.NFC)
-	s, _, _ := transform.String(t, strings.ToLower(strings.TrimSpace(name)))
+	s, _, _ = transform.String(t, s)
 	s = slugSanitizer.ReplaceAllString(s, "-")
 	s = strings.Trim(s, "-")
 	if s == "" {

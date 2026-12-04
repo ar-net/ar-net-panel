@@ -1,4 +1,4 @@
-# Bezpieczeństwo — Ar-Net Control Panel 0.2.0
+# Bezpieczeństwo — Ar-Net Control Panel 0.5.0
 
 Zgłaszanie podatności: security@ar-net.info (). Nie publikuj szczegółów przed poprawką.
 
@@ -13,13 +13,13 @@ Panel ma wgląd w zdarzenia bezpieczeństwa, kopie i aktualizacje wielu klientó
 | **Ekspozycja sieciowa** | Allowlist IP w **dwóch warstwach**: Caddy (`remote_ip`, 403) + aplikacja (fail-closed: pusta lista / błąd DB / nieprawidłowy IP = odmowa). Odrzucane prefiksy szersze niż /8 (IPv4) i /16 (IPv6). Ochrona przed odcięciem własnego adresu. Nagłówek `X-Real-IP` ufany wyłącznie od zaufanego proxy (stały adres Caddy w sieci wewnętrznej). |
 | **Docker a firewall** | ⚠️ **Docker omija `nftables`/`ufw` w łańcuchu INPUT** dla opublikowanych portów. Zalecane `--firewall` (łańcuch `DOCKER-USER`). Allowlist Caddy + aplikacji działa niezależnie. SSH nie jest modyfikowany. |
 | **TLS** | Panel: tylko TLS 1.3, HSTS (1 rok), certyfikat Let's Encrypt / własne CA Caddy / firmowy. API agentów: TLS 1.2+ (zgodność z Windows Server 2019 / Windows 10). |
-| **Agenci (F2)** | Rejestracja jednorazowym tokenem (hash SHA-256 w bazie, ≤ 24 h, blokada `FOR UPDATE` — brak podwójnego użycia) + CSR; klucz agenta ECDSA P-256 **nieeksportowalny** (CNG, maszynowy magazyn; TPM 2.0 gdy dostępny). Certyfikat 90 dni, wyłącznie `clientAuth`, SAN `urn:arnet:agent:{id}`; temat/rozszerzenia z CSR są ignorowane. mTLS w Caddy (`client_auth verify_if_given`, trust_pool = CA agentów), backend przy **każdym** żądaniu sprawdza odcisk SHA-256 certyfikatu w bazie → odwołanie działa od następnego żądania (< 60 s, bez cache). Nagłówek z odciskiem ufany tylko od adresu Caddy; Caddy zawsze go nadpisuje. Agent weryfikuje serwer (własne CA serwera i/lub pin SPKI), nie otwiera portów nasłuchujących, nie wykonuje dowolnych poleceń (F2: tylko `collect_inventory`). Rate limit: enroll 10/min/IP, API agenta 120/min/IP. |
+| **Agenci (F2/F5)** | Rejestracja jednorazowym tokenem (hash SHA-256 w bazie, ≤ 24 h, blokada `FOR UPDATE` — brak podwójnego użycia) + CSR; klucz agenta ECDSA P-256 **nieeksportowalny** (CNG, maszynowy magazyn; TPM 2.0 gdy dostępny). Certyfikat 90 dni, wyłącznie `clientAuth`, SAN `urn:arnet:agent:{id}`; temat/rozszerzenia z CSR są ignorowane. mTLS w Caddy (`client_auth verify_if_given`, trust_pool = CA agentów), backend przy **każdym** żądaniu sprawdza odcisk SHA-256 certyfikatu w bazie → odwołanie działa od następnego żądania (< 60 s, bez cache). Nagłówek z odciskiem ufany tylko od adresu Caddy; Caddy zawsze go nadpisuje. Agent weryfikuje serwer (własne CA serwera i/lub pin SPKI), nie otwiera portów nasłuchujących. Od 0.5.0 przyjmuje tylko **podpisane** komendy (`self_update`, `wu_scan`/`wu_install`, `network_probe`, `collect_events`). Rate limit: enroll 10/min/IP, API agenta 120/min/IP. |
 | **Hasła** | Argon2id (m=64 MiB, t=3, p=1), min. 12 znaków, hasło jednorazowe z wymuszoną zmianą. |
 | **MFA** | TOTP (RFC 6238) **obowiązkowe** dla każdego konta, ochrona przed powtórzeniem kodu, 10 kodów odzyskiwania (HMAC), sekret TOTP szyfrowany AES-256-GCM kluczem `master_key`. |
 | **Brute force** | Logowanie 5/min/IP, API 600/min/IP, blokada konta po 5 błędach na 15 min (+ alert w panelu). |
 | **Sesje** | Ciasteczko `__Host-` (Secure, HttpOnly, SameSite=Strict), 8 h absolutnie / 15 min bezczynności, sesja pre-MFA 5 min, rotacja po MFA, unieważnienie przy zmianie hasła / reset MFA / wyłączeniu konta. |
 | **CSRF** | Token synchronizujący (`X-CSRF-Token`) + weryfikacja `Origin` / `Sec-Fetch-Site`. |
-| **RBAC** | `readonly` (podgląd), `operator` (alerty, plany aktualizacji, wnioski o przywrócenie), `admin` (użytkownicy, allowlist, tokeny agentów, Nakivo, polityki, akceptacja przywracania). |
+| **RBAC** | `readonly` (podgląd MSP), `operator` (alerty, plany aktualizacji, wnioski o przywrócenie), `admin` (użytkownicy, allowlist, tokeny agentów, Nakivo, polityki, akceptacja przywracania, klienci/oddziały), `client` (podgląd **tylko** przypisanego tenanta / opcjonalnie jednego oddziału — bez operacji MSP). |
 | **Operacje krytyczne** | Ponowny kod TOTP: allowlist, użytkownicy, tokeny, odwołanie agenta, poświadczenia Nakivo, polityka agentów, potwierdzenie planu aktualizacji, akceptacja/odrzucenie przywracania. |
 | **Zasada czterech oczu** | Przywracanie wymaga akceptacji **dwóch różnych administratorów**, żaden nie może być wnioskodawcą. |
 | **Okno serwisowe** | Instalacja aktualizacji i przywracanie tylko w oknie 20:00–02:00 (Europe/Warsaw), walidowane po stronie serwera. |
@@ -40,13 +40,15 @@ Panel ma wgląd w zdarzenia bezpieczeństwa, kopie i aktualizacje wielu klientó
 5. Regularnie weryfikuj łańcuch audytu i testuj odtwarzanie kopii (`arnetctl restore` na serwerze testowym).
 6. Konto break-glass: `arnetctl` wymaga roota na serwerze — chroń dostęp SSH (klucze, MFA).
 
-## Znane ograniczenia wersji 0.2.0
+## Znane ograniczenia wersji 0.5.0
 
 - Agent: build w paczce **nie jest podpisany Authenticode** (podpis: `agent-windows/scripts/build.ps1 -SignThumbprint …`). MSI (WiX) przygotowany, niezbudowany na Linuksie.
 - Komendy agentów (≥ 0.5.0) wymagają podpisu ECDSA P-256 (`command_sign.key`) + anti-replay nonce; paczki OTA wymagają ZIP.sig wydawcy.
 - Odwołanie agenta działa w aplikacji (każde żądanie); Caddy nie sprawdza CRL — odwołany certyfikat nadal przejdzie handshake TLS, ale nie uzyska żadnej odpowiedzi poza 403.
 - Klucz CA agentów i klucz podpisu komend leżą na serwerze panelu (Docker secrets 0400) — kompromitacja serwera pozwala wystawiać certyfikaty i komendy (agent nadal nie przyjmuje połączeń przychodzących).
-- Konektor Nakivo: HTTP client z pinowaniem TLS; ścieżki API wymagają weryfikacji względem konkretnego Director (`TODO verify-nakivo-docs`).
+- Konektor Nakivo: HTTP client z pinowaniem TLS; ścieżki API wymagają weryfikacji względem konkretnego Director przed produkcją.
+- Portal klienta izoluje odczyty po `tenant_id` / `branch_id`; zapis operacji MSP jest blokowany RBAC (rola `client` = ranga readonly bez uprawnień operator/admin).
 - Przywracanie przez Nakivo nadal wymaga zasady czterech oczu i okna serwisowego.
 - Tryb `internal` TLS = certyfikat własnego CA — trzeba go zaimportować na stacjach administratorów.
 - SIEM/eksport syslog, SSO (Entra ID), WebAuthn — w planie (F6/F7).
+- Poza zakresem produktu: inwentaryzacja oprogramowania, zdalne wsparcie/RMM.
