@@ -147,14 +147,19 @@ internal sealed class SessionHelperHost : IDisposable
     private bool LaunchInActiveSession(string helperExe, int fps, int quality, int maxWidth, out string error)
     {
         error = "";
-        var sessionId = WTSGetActiveConsoleSessionId();
-        if (sessionId == 0xFFFFFFFF)
+        // Prefer the interactive user session (RDP/console Active), not only the physical console.
+        // MAPY/STRAZ often have the operator on RDP while console session 1 is empty/locked.
+        if (!TryResolveInteractiveSession(out var sessionId, out var sessNote))
         {
-            error = "brak aktywnej sesji konsoli";
+            error = "brak interaktywnej sesji użytkownika (nikt nie jest zalogowany)";
             return false;
         }
+        Note = "helper_session:" + sessNote;
         if (!WTSQueryUserToken(sessionId, out var userToken) || userToken == IntPtr.Zero)
+        {
+            error = "WTSQueryUserToken failed for session " + sessionId + " (win32=" + Marshal.GetLastWin32Error() + ")";
             return LaunchCurrent(helperExe, fps, quality, maxWidth, out error);
+        }
 
         try
         {
@@ -167,10 +172,11 @@ internal sealed class SessionHelperHost : IDisposable
             {
                 var cmd = $"\"{helperExe}\" --pipe {_pipeName} --fps {fps} --quality {quality} --max-width {maxWidth}";
                 var si = new STARTUPINFO { cb = Marshal.SizeOf<STARTUPINFO>(), lpDesktop = "winsta0\\default" };
+                // Do not use CREATE_NO_WINDOW — helper is WinExe and must stay on the interactive desktop.
                 if (!CreateProcessAsUser(primary, null, new StringBuilder(cmd), IntPtr.Zero, IntPtr.Zero, false,
-                        0x08000000 /* CREATE_NO_WINDOW */, IntPtr.Zero, Path.GetDirectoryName(helperExe), ref si, out var pi))
+                        0, IntPtr.Zero, Path.GetDirectoryName(helperExe), ref si, out var pi))
                 {
-                    error = "CreateProcessAsUser failed: " + Marshal.GetLastWin32Error();
+                    error = "CreateProcessAsUser failed: " + Marshal.GetLastWin32Error() + " session=" + sessionId;
                     return false;
                 }
                 CloseHandle(pi.hThread);
@@ -181,6 +187,77 @@ internal sealed class SessionHelperHost : IDisposable
             finally { CloseHandle(primary); }
         }
         finally { CloseHandle(userToken); }
+    }
+
+    /// <summary>
+    /// Picks the best logged-on interactive session: Active → Connected → Disconnected (still has a desktop).
+    /// Skips session 0 (services). Falls back to the console session id when enumeration fails.
+    /// </summary>
+    private static bool TryResolveInteractiveSession(out uint sessionId, out string note)
+    {
+        sessionId = 0;
+        note = "";
+        uint bestId = 0;
+        var bestScore = -1;
+        string bestLabel = "";
+
+        if (WTSEnumerateSessions(IntPtr.Zero, 0, 1, out var pInfo, out var count) && pInfo != IntPtr.Zero)
+        {
+            try
+            {
+                var size = Marshal.SizeOf<WTS_SESSION_INFO>();
+                for (var i = 0; i < count; i++)
+                {
+                    var s = Marshal.PtrToStructure<WTS_SESSION_INFO>(IntPtr.Add(pInfo, i * size));
+                    if (s.SessionId <= 0) continue; // skip Session 0
+                    if (s.State is not (WTS_CONNECTSTATE_CLASS.Active or WTS_CONNECTSTATE_CLASS.Connected or WTS_CONNECTSTATE_CLASS.Disconnected))
+                        continue;
+                    var user = QuerySessionString(s.SessionId, WTS_INFO_CLASS.WTSUserName);
+                    if (string.IsNullOrWhiteSpace(user)) continue;
+                    var station = QuerySessionString(s.SessionId, WTS_INFO_CLASS.WTSWinStationName);
+                    var score = s.State switch
+                    {
+                        WTS_CONNECTSTATE_CLASS.Active => 300,
+                        WTS_CONNECTSTATE_CLASS.Connected => 200,
+                        _ => 100,
+                    };
+                    // Prefer RDP/ICA over plain console when scores tie on state.
+                    if (!string.IsNullOrEmpty(station) && station.StartsWith("RDP", StringComparison.OrdinalIgnoreCase))
+                        score += 10;
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        bestId = (uint)s.SessionId;
+                        bestLabel = $"{s.State}:{station}:sid={s.SessionId}:{user}";
+                    }
+                }
+            }
+            finally { WTSFreeMemory(pInfo); }
+        }
+
+        if (bestScore >= 0)
+        {
+            sessionId = bestId;
+            note = bestLabel;
+            return true;
+        }
+
+        var consoleId = WTSGetActiveConsoleSessionId();
+        if (consoleId != 0 && consoleId != 0xFFFFFFFF)
+        {
+            sessionId = consoleId;
+            note = "console_fallback:sid=" + consoleId;
+            return true;
+        }
+        return false;
+    }
+
+    private static string QuerySessionString(int id, WTS_INFO_CLASS info)
+    {
+        if (!WTSQuerySessionInformation(IntPtr.Zero, id, info, out var buf, out _) || buf == IntPtr.Zero)
+            return "";
+        try { return Marshal.PtrToStringUni(buf)?.Trim() ?? ""; }
+        finally { WTSFreeMemory(buf); }
     }
 
     private bool LaunchCurrent(string helperExe, int fps, int quality, int maxWidth, out string error)
@@ -245,6 +322,11 @@ internal sealed class SessionHelperHost : IDisposable
 
     [DllImport("kernel32.dll")] private static extern uint WTSGetActiveConsoleSessionId();
     [DllImport("wtsapi32.dll", SetLastError = true)] private static extern bool WTSQueryUserToken(uint sessionId, out IntPtr token);
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    private static extern bool WTSEnumerateSessions(IntPtr hServer, int reserved, int version, out IntPtr ppSessionInfo, out int pCount);
+    [DllImport("wtsapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool WTSQuerySessionInformation(IntPtr hServer, int sessionId, WTS_INFO_CLASS wtsInfoClass, out IntPtr ppBuffer, out int pBytesReturned);
+    [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr memory);
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool DuplicateTokenEx(IntPtr hExistingToken, uint dwDesiredAccess, IntPtr lpTokenAttributes, int ImpersonationLevel, int TokenType, out IntPtr phNewToken);
     [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
@@ -252,6 +334,19 @@ internal sealed class SessionHelperHost : IDisposable
         IntPtr lpProcessAttributes, IntPtr lpThreadAttributes, bool bInheritHandles, uint dwCreationFlags,
         IntPtr lpEnvironment, string? lpCurrentDirectory, ref STARTUPINFO lpStartupInfo, out PROCESS_INFORMATION lpProcessInformation);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(IntPtr h);
+
+    private enum WTS_CONNECTSTATE_CLASS
+    {
+        Active, Connected, ConnectQuery, Shadow, Disconnected, Idle, Listen, Reset, Down, Init
+    }
+    private enum WTS_INFO_CLASS { WTSUserName = 5, WTSWinStationName = 6 }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WTS_SESSION_INFO
+    {
+        public int SessionId;
+        public IntPtr pWinStationName;
+        public WTS_CONNECTSTATE_CLASS State;
+    }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct STARTUPINFO
