@@ -31,8 +31,10 @@ CREATE TABLE IF NOT EXISTS agent_rollout_results (
 );
 
 -- tenant_agent_policy already has min_agent_version + channel; extend with fail-closed auto rollout flag.
+-- Separate ALTER statements (goose splits on ';').
 ALTER TABLE tenant_agent_policy
   ADD COLUMN IF NOT EXISTS auto_update_channel text NOT NULL DEFAULT 'stable';
+ALTER TABLE tenant_agent_policy
   DROP CONSTRAINT IF EXISTS tenant_agent_policy_auto_update_channel_check;
 ALTER TABLE tenant_agent_policy
   ADD CONSTRAINT tenant_agent_policy_auto_update_channel_check
@@ -169,5 +171,6 @@ ALTER TABLE commands ADD CONSTRAINT commands_type_check
   CHECK (type IN ('wu_scan','wu_install','collect_inventory','collect_events','self_update'));
 DROP TABLE IF EXISTS report_jobs, notification_subscriptions, notification_channels, update_schedules;
 DROP TABLE IF EXISTS network_map_layout, network_alerts, network_check_results, network_checks, network_devices, network_sites;
-ALTER TABLE tenant_agent_policy DROP COLUMN IF EXISTS auto_update_channel, DROP COLUMN IF EXISTS min_agent_version;
+ALTER TABLE tenant_agent_policy DROP COLUMN IF EXISTS auto_update_channel;
+ALTER TABLE tenant_agent_policy DROP COLUMN IF EXISTS min_agent_version;
 DROP TABLE IF EXISTS agent_rollout_results, agent_rollouts;
