@@ -79,6 +79,10 @@ input:focus, select:focus { border-color: var(--accent); outline: none; }
 .nav a:hover { background: rgba(59, 199, 255, .06); color: var(--text); }
 .nav a.active { background: rgba(59, 199, 255, .12); color: var(--text); box-shadow: inset 2px 0 0 var(--accent); }
 .nav .soon { font-size: 10px; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; font-weight: 500; }
+.nav-sep {
+  margin: 12px 8px 4px; padding-top: 10px; border-top: 1px solid var(--line);
+  font: 600 10px/1 var(--font-body); letter-spacing: .12em; text-transform: uppercase; color: var(--muted);
+}
 .side-foot { margin-top: auto; font-size: 11.5px; color: var(--muted); }
 .main { padding: 22px 28px 40px; min-width: 0; }
 .top { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
@@ -137,6 +141,8 @@ tr:last-child td { border-bottom: none; }
 .form-row label { margin-top: 0; }
 @media (max-width: 900px) { .form-row { grid-template-columns: 1fr; } }
 .stack > * + * { margin-top: 14px; }
+.admin-strip { margin-bottom: 14px; }
+.admin-strip .row-actions { margin-top: 4px; }
 .note { font-size: 12.5px; color: var(--muted); border-left: 2px solid var(--accent); padding: 4px 10px; margin: 10px 0; }
 .note.hot { border-color: var(--hot); }
 

@@ -55,8 +55,9 @@
       const inputs = {};
       body.replaceChildren(...fields.map((f) => {
         if (f.text) return h("p", { class: "muted" }, f.text);
-        const inp = f.options ? h("select", { id: "m-" + f.name }, f.options.map(([v, l]) => h("option", { value: v }, l)))
-          : h("input", { id: "m-" + f.name, type: f.type || "text", autocomplete: f.autocomplete || "off", inputmode: f.inputmode, maxlength: f.maxlength, placeholder: f.placeholder || "" });
+        const inp = f.options
+          ? h("select", { id: "m-" + f.name }, f.options.map(([v, l]) => h("option", { value: v, selected: f.value != null && String(f.value) === String(v) ? true : null }, l)))
+          : h("input", { id: "m-" + f.name, type: f.type || "text", autocomplete: f.autocomplete || "off", inputmode: f.inputmode, maxlength: f.maxlength, placeholder: f.placeholder || "", value: f.value != null ? String(f.value) : "" });
         inputs[f.name] = inp;
         return h("div", {}, h("label", { for: "m-" + f.name }, f.label), inp);
       }));
@@ -182,22 +183,38 @@
   }
 
   // ---------- shell ----------
-  const NAV_ALL = [
-    ["przeglad", "Przegląd", null], ["agenci", "Agenci", null], ["siec", "Sieć", null], ["zdarzenia", "Zdarzenia", null], ["kopie", "Kopie", null],
-    ["aktualizacje", "Aktualizacje", null], ["przywracanie", "Przywracanie", null], ["ustawienia", "Ustawienia", null],
+  const NAV_OPS = [
+    ["przeglad", "Przegląd"], ["agenci", "Agenci"], ["siec", "Sieć"], ["zdarzenia", "Zdarzenia"], ["kopie", "Kopie"],
+    ["aktualizacje", "Aktualizacje"], ["przywracanie", "Przywracanie"],
   ];
   const NAV_CLIENT = [
-    ["przeglad", "Przegląd", null], ["agenci", "Agenci", null], ["siec", "Sieć", null], ["zdarzenia", "Zdarzenia", null],
-    ["kopie", "Kopie", null], ["aktualizacje", "Aktualizacje", null], ["ustawienia", "Ustawienia", null],
+    ["przeglad", "Przegląd"], ["agenci", "Agenci"], ["siec", "Sieć"], ["zdarzenia", "Zdarzenia"],
+    ["kopie", "Kopie"], ["aktualizacje", "Aktualizacje"], ["ustawienia", "Ustawienia"],
+  ];
+  // First-class admin console (MSP) — not buried only under Settings tabs.
+  const NAV_ADMIN = [
+    ["klienci", "Klienci"], ["uzytkownicy", "Użytkownicy"], ["audyt", "Audyt"], ["bezpieczenstwo", "Bezpieczeństwo"],
   ];
   const isClient = () => state.me && state.me.role === "client";
+  const isAdmin = () => state.me && state.me.role === "admin";
+
+  function navLink(id, label, route) {
+    return h("a", { href: "#/" + id, class: route === id ? "active" : "", "aria-current": route === id ? "page" : null }, label);
+  }
 
   function shell(content) {
     const me = state.me;
     const route = state.route.split("/")[0];
-    const navItems = isClient() ? NAV_CLIENT : NAV_ALL;
-    const nav = h("nav", { class: "nav", "aria-label": "Nawigacja" }, navItems.map(([id, label, soon]) =>
-      h("a", { href: "#/" + id, class: route === id ? "active" : "", "aria-current": route === id ? "page" : null }, label, soon ? h("span", { class: "soon" }, soon) : null)));
+    let nav;
+    if (isClient()) {
+      nav = h("nav", { class: "nav", "aria-label": "Nawigacja" }, NAV_CLIENT.map(([id, label]) => navLink(id, label, route)));
+    } else {
+      const ops = NAV_OPS.map(([id, label]) => navLink(id, label, route));
+      const admin = isAdmin()
+        ? [h("div", { class: "nav-sep", role: "presentation" }, "Administracja"), ...NAV_ADMIN.map(([id, label]) => navLink(id, label, route))]
+        : [];
+      nav = h("nav", { class: "nav", "aria-label": "Nawigacja" }, ...ops, ...admin, navLink("ustawienia", "Ustawienia", route));
+    }
     const clientLabel = me.tenant_name
       ? h("div", { class: "side-foot" }, h("div", {}, me.tenant_name), me.branch_name ? h("div", { class: "muted" }, "Oddział: " + me.branch_name) : null, h("div", { class: "mono" }, "v" + me.version))
       : h("div", { class: "side-foot" }, h("div", {}, "Okno serwisowe: wybierane w planie (domyślnie 20:00–2:00)"), h("div", { class: "mono" }, "v" + me.version));
@@ -215,8 +232,12 @@
     if (!state.me) return;
     state.route = (location.hash || "#/przeglad").replace(/^#\/?/, "") || "przeglad";
     const r = state.route.split("/")[0];
-    const views = { przeglad: viewOverview, agenci: viewAgents, siec: viewNetwork, zdarzenia: viewEvents, kopie: viewBackups,
-      aktualizacje: viewUpdates, przywracanie: viewRestore, ustawienia: viewSettings };
+    const views = {
+      przeglad: viewOverview, agenci: viewAgents, siec: viewNetwork, zdarzenia: viewEvents, kopie: viewBackups,
+      aktualizacje: viewUpdates, przywracanie: viewRestore,
+      klienci: viewClientsAdmin, uzytkownicy: viewUsersAdmin, audyt: viewAuditAdmin, bezpieczenstwo: viewSecurityAdmin,
+      ustawienia: viewSettings,
+    };
     (views[r] || viewOverview)();
   }
   window.addEventListener("hashchange", render);
@@ -275,6 +296,14 @@
     const a = o.agents;
     const slaTxt = o.backup.total ? `${o.backup.in_rpo}/${o.backup.total} jobów w RPO` : "brak jobów Nakivo";
     const net = o.network || {};
+    const adminStrip = isAdmin() ? h("section", { class: "card admin-strip" },
+      h("h2", {}, "Administracja"),
+      h("div", { class: "row-actions" },
+        h("a", { class: "btn sm", href: "#/klienci" }, "Klienci i oddziały"),
+        h("a", { class: "btn sm", href: "#/uzytkownicy" }, "Użytkownicy"),
+        h("a", { class: "btn sm", href: "#/audyt" }, "Audyt"),
+        h("a", { class: "btn sm", href: "#/bezpieczenstwo" }, "Bezpieczeństwo (IP)"),
+        h("a", { class: "btn sm", href: "#/ustawienia/system" }, "System"))) : null;
     const content = h("div", {},
       h("div", { class: "top" }, h("div", {}, h("h1", {}, "Przegląd"), h("div", { class: "muted" }, "Stan na " + fmtDate(o.generated_at) + (o.demo ? " · dane przykładowe" : "")))),
       h("div", { class: "kpis" },
@@ -285,6 +314,7 @@
         kpi("Agenci do aktualizacji", String(o.agents_outdated), o.ota.latest_version ? "najnowszy: " + o.ota.latest_version : "brak release", o.agents_outdated ? "warn" : "ok"),
         kpi("Oczekujące patche", String(o.pending_patches), "brakujące KB (WUA)", o.pending_patches ? "warn" : "ok"),
         kpi("Otwarte alerty", String(o.open_alerts), "wymagają reakcji", o.open_alerts ? "hot" : "ok")),
+      adminStrip,
       h("div", { class: "cols" },
         h("section", { class: "card" }, h("h2", {}, "Trend 7 dni", h("span", { class: "legend" }, h("span", {}, h("i", { class: "l1" }), "nieudane logowania"), h("span", {}, h("i", { class: "l2" }), "alerty ×10"))), trendChart(o.trend)),
         h("section", { class: "card" }, h("h2", {}, "Ostatnie alerty"),
@@ -517,7 +547,7 @@
         h("td", {}, String(s.device_count)), h("td", {}, String(s.open_alerts)),
         h("td", {}, s.enabled ? h("span", { class: "badge ok" }, "aktywna") : h("span", { class: "badge" }, "wył.")),
         h("td", {}, can("operator") ? h("button", { class: "btn sm", onclick: () => withTotp("Uruchom sondę sieci", s.name, (code) =>
-          api("POST", "/network/sites/" + s.id + "/probe", { totp_code: code }).then((ok) => ok && info("Sonda", h("p", {}, "Komenda network_probe w kolejce — wyniki pojawią się po cyklu agenta (~60 s)."))) }, "Sonda") : null)));
+          api("POST", "/network/sites/" + s.id + "/probe", { totp_code: code }).then((ok) => ok && info("Sonda", h("p", {}, "Komenda network_probe w kolejce — wyniki pojawią się po cyklu agenta (~60 s).")))) }, "Sonda") : null)));
       const mapNodes = {};
       const mapBox = h("div", { class: "net-map" },
         (map.devices || []).map((d, i) => {
@@ -542,7 +572,7 @@
             h("div", { class: "mono net-label" }, d.hostname || d.ip));
         }));
       const saveMap = can("admin") && selected ? h("button", { class: "btn sm", onclick: () => withTotp("Zapisz układ mapy", selected, (code) =>
-        api("PUT", "/network/sites/" + selected + "/map", { nodes: mapNodes, totp_code: code }).then((ok) => ok && info("Mapa", h("p", {}, "Układ zapisany."))) }, "Zapisz układ mapy") : null;
+        api("PUT", "/network/sites/" + selected + "/map", { nodes: mapNodes, totp_code: code }).then((ok) => ok && info("Mapa", h("p", {}, "Układ zapisany.")))) }, "Zapisz układ mapy") : null;
       shell(h("div", {},
         h("div", { class: "page-head" }, h("h1", {}, "Sieć"), h("div", { class: "row-actions" }, addDev, create)),
         h("section", { class: "card" }, h("h2", {}, "Lokalizacje"), table(["Nazwa", "Oddział", "CIDR", "Urządzenia", "Alerty", "Status", ""], siteRows, "Brak lokalizacji — dodaj pierwszą.")),
@@ -733,7 +763,7 @@
           h("td", {}, s.name), h("td", { class: "mono" }, s.cron_expr), h("td", {}, s.mode),
           h("td", {}, s.window_start + "–" + s.window_end), h("td", {}, s.allow_reboot ? "tak" : "nie"),
           h("td", {}, fmtDate(s.last_run_at)), h("td", {}, s.enabled ? h("span", { class: "badge ok" }, "on") : h("span", { class: "badge" }, "off")))),
-          "Brak harmonogramów."));
+          "Brak harmonogramów.")));
   }
   async function updOTA() {
     const [r, ro] = await Promise.all([api("GET", "/agent-updates"), api("GET", "/agent-rollouts")]);
@@ -817,21 +847,58 @@
   function errorCard(e) { return h("section", { class: "card" }, h("h2", {}, "Błąd"), h("p", { class: "err" }, e.message)); }
 
   // ---------- settings ----------
+  // Legacy settings deep-links → first-class admin views.
+  const SETTINGS_REDIRECT = {
+    allowlist: "bezpieczenstwo", klienci: "klienci", uzytkownicy: "uzytkownicy", audyt: "audyt",
+  };
   const TABS = [
-    ["allowlist", "IP allowlist"], ["klienci", "Klienci i oddziały"], ["uzytkownicy", "Użytkownicy"], ["powiadomienia", "Powiadomienia"],
-    ["raporty", "Raporty"], ["audyt", "Audyt"], ["konto", "Moje konto"], ["system", "System"],
+    ["powiadomienia", "Powiadomienia"], ["raporty", "Raporty"], ["konto", "Moje konto"], ["system", "System"],
   ];
+
+  function adminPage(title, sub, loader) {
+    return loadInto(async () => {
+      if (!can("admin")) {
+        shell(h("div", { class: "stack" }, pageHead(title, "Wymagana rola administratora."),
+          h("section", { class: "card" }, h("p", { class: "err" }, "Brak uprawnień."))));
+        return;
+      }
+      const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
+      shell(h("div", { class: "stack" }, pageHead(title, sub), body));
+      try { await loader(body); }
+      catch (e) { body.replaceChildren(errorCard(e)); }
+    });
+  }
+  function viewClientsAdmin() {
+    return adminPage("Klienci i oddziały", "Zarządzanie tenantami MSP, oddziałami i loginami klientów (podgląd).", tabClients);
+  }
+  function viewUsersAdmin() {
+    return adminPage("Użytkownicy", "Konta personelu MSP i loginów klientów. Role: admin · operator · readonly · client.", tabUsers);
+  }
+  function viewAuditAdmin() {
+    return adminPage("Audyt", "Append-only hash chain — każda krytyczna operacja z TOTP.", tabAudit);
+  }
+  function viewSecurityAdmin() {
+    return adminPage("Bezpieczeństwo", "IP allowlist panelu i agentów (fail-closed). Zmiany wymagają TOTP.", tabAllowlist);
+  }
+
   function viewSettings() {
-    const tab = state.route.split("/")[1] || (state.me.role === "admin" ? "allowlist" : "konto");
+    const raw = state.route.split("/")[1] || "";
+    if (SETTINGS_REDIRECT[raw]) {
+      location.hash = "#/" + SETTINGS_REDIRECT[raw];
+      return;
+    }
+    const tab = raw || (can("admin") ? "powiadomienia" : "konto");
     const tabs = h("div", { class: "tabs" }, TABS.filter(([id]) => {
       if (id === "konto") return true;
       if (isClient()) return false;
       if (id === "raporty") return can("operator");
-      return state.me.role === "admin";
+      if (id === "powiadomienia") return can("admin");
+      if (id === "system") return can("admin");
+      return false;
     }).map(([id, l]) => h("a", { href: "#/ustawienia/" + id, class: tab === id ? "active" : "" }, l)));
     const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
-    shell(h("div", {}, h("h1", {}, "Ustawienia"), tabs, body));
-    const fns = { allowlist: tabAllowlist, klienci: tabClients, uzytkownicy: tabUsers, powiadomienia: tabNotify, raporty: tabReports, audyt: tabAudit, konto: tabAccount, system: tabSystem };
+    shell(h("div", { class: "stack" }, pageHead("Ustawienia", isClient() ? "Konto portalu klienta." : "Powiadomienia, raporty i informacje o systemie."), tabs, body));
+    const fns = { powiadomienia: tabNotify, raporty: tabReports, konto: tabAccount, system: tabSystem };
     (fns[tab] || tabAccount)(body).catch((e) => body.replaceChildren(errorCard(e)));
   }
 
@@ -984,22 +1051,63 @@
         refresh();
       } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
     } }, "Utwórz login klienta");
-    const clientRows = (r.clients || []).map((c) => h("tr", {},
+    const editClient = (c) => async () => {
+      const a = await ask("Edytuj klienta", [
+        { name: "name", label: "Nazwa", placeholder: c.name, value: c.name },
+        totpField,
+      ], "Zapisz");
+      if (!a) return;
+      try {
+        await api("PATCH", "/clients/" + encodeURIComponent(c.id), { name: a.name || c.name, totp_code: a.totp_code });
+        refresh();
+      } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+    };
+    const editBranch = (b) => async () => {
+      const a = await ask("Edytuj oddział", [
+        { name: "name", label: "Nazwa", value: b.name },
+        { name: "code", label: "Kod", value: b.code || "" },
+        { name: "city", label: "Miasto", value: b.city || "" },
+        { name: "address", label: "Adres", value: b.address || "" },
+        { name: "enabled", label: "Status", options: [["true", "aktywny"], ["false", "wyłączony"]], value: b.enabled ? "true" : "false" },
+        totpField,
+      ], "Zapisz");
+      if (!a) return;
+      try {
+        await api("PATCH", "/branches/" + encodeURIComponent(b.id), {
+          name: a.name || b.name, code: a.code, city: a.city, address: a.address,
+          enabled: a.enabled !== "false", totp_code: a.totp_code,
+        });
+        refresh();
+      } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+    };
+    const clients = r.clients || [];
+    const branches = r.branches || [];
+    const agentSum = clients.reduce((n, c) => n + (c.agent_count || 0), 0);
+    const loginSum = clients.reduce((n, c) => n + (c.user_count || 0), 0);
+    const clientRows = clients.map((c) => h("tr", {},
       h("td", {}, c.name), h("td", { class: "mono" }, c.slug),
       h("td", {}, String(c.branch_count)), h("td", {}, String(c.agent_count)), h("td", {}, String(c.user_count)),
-      h("td", { class: "muted" }, fmtDate(c.created_at))));
-    const branchRows = (r.branches || []).map((b) => h("tr", {},
+      h("td", { class: "muted" }, fmtDate(c.created_at)),
+      h("td", {}, h("button", { class: "btn sm", onclick: editClient(c) }, "Edytuj"))));
+    const branchRows = branches.map((b) => h("tr", {},
       h("td", {}, b.tenant), h("td", {}, b.name), h("td", { class: "mono" }, b.code || "—"),
       h("td", {}, b.city || "—"), h("td", {}, b.address || "—"),
-      h("td", {}, b.enabled ? h("span", { class: "badge ok" }, "aktywny") : h("span", { class: "badge" }, "wyłączony"))));
+      h("td", {}, b.enabled ? h("span", { class: "badge ok" }, "aktywny") : h("span", { class: "badge" }, "wyłączony")),
+      h("td", {}, h("button", { class: "btn sm", onclick: editBranch(b) }, "Edytuj"))));
     body.replaceChildren(
-      h("section", { class: "card" }, h("h2", {}, "Klienci", addClient),
+      h("div", { class: "kpis" },
+        h("div", { class: "card kpi" }, h("div", { class: "label" }, "Klienci"), h("div", { class: "value" }, String(clients.length))),
+        h("div", { class: "card kpi" }, h("div", { class: "label" }, "Oddziały"), h("div", { class: "value" }, String(branches.length))),
+        h("div", { class: "card kpi ok" }, h("div", { class: "label" }, "Agenci"), h("div", { class: "value" }, String(agentSum))),
+        h("div", { class: "card kpi" }, h("div", { class: "label" }, "Loginy klientów"), h("div", { class: "value" }, String(loginSum)))),
+      h("section", { class: "card" }, h("h2", {}, "Klienci", h("span", { class: "row-actions" }, addClient)),
         h("p", { class: "note" }, "Każdy klient (tenant) ma własne oddziały i może dostać osobny login z podglądem tylko swoich danych."),
-        table(["Nazwa", "Slug", "Oddziały", "Agenci", "Loginy", "Utworzono"], clientRows, "Brak klientów — dodaj pierwszego.")),
-      h("section", { class: "card" }, h("h2", {}, "Oddziały", addBranch),
-        table(["Klient", "Oddział", "Kod", "Miasto", "Adres", "Status"], branchRows, "Brak oddziałów.")),
-      h("section", { class: "card" }, h("h2", {}, "Loginy klientów", addLogin),
-        h("p", { class: "note" }, "Rola „client” — tylko odczyt, zakres jednego klienta (opcjonalnie jednego oddziału). Listę kont zobaczysz w zakładce Użytkownicy."), err));
+        table(["Nazwa", "Slug", "Oddziały", "Agenci", "Loginy", "Utworzono", ""], clientRows, "Brak klientów — dodaj pierwszego.")),
+      h("section", { class: "card" }, h("h2", {}, "Oddziały", h("span", { class: "row-actions" }, addBranch)),
+        table(["Klient", "Oddział", "Kod", "Miasto", "Adres", "Status", ""], branchRows, "Brak oddziałów.")),
+      h("section", { class: "card" }, h("h2", {}, "Loginy klientów", h("span", { class: "row-actions" }, addLogin,
+        h("a", { class: "btn sm", href: "#/uzytkownicy" }, "Wszyscy użytkownicy"))),
+        h("p", { class: "note" }, "Rola „client” — tylko odczyt, zakres jednego klienta (opcjonalnie jednego oddziału). Pełna lista kont: widok Użytkownicy."), err));
   }
 
   async function tabUsers(body) {
@@ -1060,10 +1168,19 @@
       h("td", {}, u.id === state.me.id ? h("span", { class: "muted" }, "to Ty") : h("span", {},
         h("button", { class: "btn sm", onclick: act(u, { disabled: !u.disabled }, u.disabled ? "Włącz konto" : "Wyłącz konto") }, u.disabled ? "Włącz" : "Wyłącz"), " ",
         h("button", { class: "btn sm danger", onclick: act(u, { reset_mfa: true }, "Reset TOTP") }, "Reset TOTP")))));
+    const items = r.items || [];
+    const byRole = (role) => items.filter((u) => u.role === role).length;
     body.replaceChildren(
-      h("section", { class: "card" }, h("h2", {}, "Użytkownicy i role"),
+      h("div", { class: "kpis" },
+        h("div", { class: "card kpi" }, h("div", { class: "label" }, "Razem"), h("div", { class: "value" }, String(items.length))),
+        h("div", { class: "card kpi" }, h("div", { class: "label" }, "Admin"), h("div", { class: "value" }, String(byRole("admin")))),
+        h("div", { class: "card kpi" }, h("div", { class: "label" }, "Operator / RO"), h("div", { class: "value" }, String(byRole("operator") + byRole("readonly")))),
+        h("div", { class: "card kpi ok" }, h("div", { class: "label" }, "Klienci"), h("div", { class: "value" }, String(byRole("client"))))),
+      h("section", { class: "card" }, h("h2", {}, "Użytkownicy i role", h("a", { class: "btn sm", href: "#/klienci" }, "Klienci i oddziały")),
         h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["E-mail", "Nazwa", "Rola", "Klient", "Oddział", "MFA", "Status", "Ostatnie logowanie", ""].map((x) => h("th", {}, x)))), h("tbody", {}, rows)))),
-      h("section", { class: "card" }, h("h2", {}, "Nowy użytkownik"), form, err));
+      h("section", { class: "card" }, h("h2", {}, "Nowy użytkownik"),
+        h("p", { class: "note" }, "Personel MSP: bez klienta. Rola „client” wymaga wybranego tenanta (opcjonalnie oddziału)."),
+        form, err));
   }
 
   async function tabAudit(body) {
