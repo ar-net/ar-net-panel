@@ -1,8 +1,8 @@
-# Ar-Net Control Panel 0.2.0 (F2 — agent Windows + mTLS)
+# Ar-Net Control Panel 0.5.0 (podpisane komendy, OTA rollout, sieć, WU, Nakivo)
 
-Panel MSP do monitorowania bezpieczeństwa (Security Event Log), kopii zapasowych (Nakivo), aktualizacji Windows i planowania przywracania —  / Ar-Net.
-Paczka instaluje **kompletny panel (frontend + backend + PostgreSQL + Caddy TLS) w Docker Compose** na **Ubuntu Server 22.04+ LTS (amd64)** — przetestowane założenie: 22.04 / 24.04 / 26.04 (PostgreSQL 16 i Caddy zawsze z obrazów Docker, niezależnie od wersji Ubuntu).
-Od wersji 0.2.0 zawiera także **agenta Windows** (.NET 8) z rejestracją tokenem i kanałem mTLS na porcie 8443.
+Panel MSP do monitorowania bezpieczeństwa (Security Event Log), sieci (ping/TCP/SNMP), kopii zapasowych (Nakivo), aktualizacji Windows i planowania przywracania —  / Ar-Net.
+Paczka instaluje **kompletny panel (frontend + backend + PostgreSQL + Caddy TLS) w Docker Compose** na **Ubuntu Server 22.04+ LTS (amd64)**.
+Agent Windows (.NET 8) łączy się wyłącznie wychodząco po mTLS (:8443); komendy są podpisywane ECDSA P-256. Poza zakresem: inwentaryzacja oprogramowania i zdalne wsparcie (RMM).
 
 ## Instalacja w 5 krokach
 

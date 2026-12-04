@@ -118,10 +118,17 @@ public static class SelfUpdater
             }
             var installDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ArNet", "Agent");
             var target = Path.Combine(installDir, "ArNetAgent.exe");
+            var backup = Path.Combine(installDir, "ArNetAgent.exe.prev");
             Directory.CreateDirectory(installDir);
 
             if (OperatingSystem.IsWindows())
                 RunSc("stop", AgentInfo.ServiceName);
+
+            if (File.Exists(target))
+            {
+                try { File.Copy(target, backup, overwrite: true); }
+                catch (Exception ex) { Console.Error.WriteLine("backup n-1 failed: " + ex.Message); }
+            }
 
             var copied = false;
             for (var i = 0; i < 60; i++)
@@ -140,7 +147,26 @@ public static class SelfUpdater
             if (!copied) return 3;
 
             if (OperatingSystem.IsWindows())
+            {
                 RunSc("start", AgentInfo.ServiceName);
+                Thread.Sleep(3000);
+                if (!ServiceRunning(AgentInfo.ServiceName) && File.Exists(backup))
+                {
+                    Console.Error.WriteLine("new binary failed to stay running — rolling back to n-1");
+                    try
+                    {
+                        RunSc("stop", AgentInfo.ServiceName);
+                        File.Copy(backup, target, overwrite: true);
+                        RunSc("start", AgentInfo.ServiceName);
+                        return 4;
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.Error.WriteLine(ex);
+                        return 5;
+                    }
+                }
+            }
 
             try { File.Delete(newExePath); } catch (Exception) { }
             return 0;
@@ -150,6 +176,27 @@ public static class SelfUpdater
             Console.Error.WriteLine(ex);
             return 1;
         }
+    }
+
+    private static bool ServiceRunning(string service)
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo
+            {
+                FileName = "sc.exe",
+                Arguments = $"query {service}",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            });
+            if (p is null) return false;
+            var output = p.StandardOutput.ReadToEnd();
+            p.WaitForExit(15_000);
+            return output.Contains("RUNNING", StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
     }
 
     private static void RunSc(string action, string service)

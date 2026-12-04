@@ -1,8 +1,8 @@
-// Package nakivo defines the Nakivo Backup & Replication integration contract (phase F4).
+// Package nakivo defines the Nakivo Backup & Replication integration contract.
 //
-// TODO(verify-nakivo-docs): the HTTP adapter is intentionally NOT implemented in this
-// release. Endpoint names, authentication flow, pagination and webhooks must be verified
-// against the Nakivo API documentation for the Director version used by each client.
+// HTTPClient implements Director REST calls. Paths follow common Director API
+// conventions and must be verified against the installed Director version
+// (TODO verify-nakivo-docs) before production cut-over.
 package nakivo
 
 import (
@@ -12,7 +12,7 @@ import (
 )
 
 // ErrNotImplemented is returned by the placeholder adapter.
-var ErrNotImplemented = errors.New("nakivo: adapter not implemented yet (F4) — TODO(verify-nakivo-docs)")
+var ErrNotImplemented = errors.New("nakivo: adapter not implemented yet — configure HTTPClient")
 
 // Job is a backup job.
 type Job struct {

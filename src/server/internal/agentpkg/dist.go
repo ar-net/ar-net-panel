@@ -138,6 +138,21 @@ func Latest(dir string) (*Info, error) {
 	return &p, nil
 }
 
+// FindVersion returns the package matching version, or nil if absent.
+func FindVersion(dir, version string) (*Info, error) {
+	list, err := List(dir)
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		if list[i].Version == version {
+			p := list[i]
+			return &p, nil
+		}
+	}
+	return nil, nil
+}
+
 // FileSHA256 returns hex SHA-256, cached by path+mtime+size.
 func FileSHA256(path string, fi os.FileInfo) (string, error) {
 	if fi == nil {

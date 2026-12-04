@@ -1,5 +1,5 @@
-// Package agentupdate will implement agent OTA (phases F2/F5): agent_releases, Ed25519
-// manifest verification (release key kept offline/HSM — the panel only verifies),
-// rollout plans canary → staged → full, min_agent_version per tenant, rollback n-1.
-// Not implemented in this release.
+// Package agentupdate implements agent OTA rollouts (canary → staged → full),
+// fail-threshold pause, and rollback to the previous published package (n-1).
+// Package authenticity is verified by agents using the publisher ECDSA signature
+// (ZIP.sig); command envelopes are signed separately via cmdsign.
 package agentupdate

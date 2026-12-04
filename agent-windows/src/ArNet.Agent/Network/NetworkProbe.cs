@@ -1,0 +1,177 @@
+using System.Diagnostics;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Text.Json;
+
+namespace ArNet.Agent.Network;
+
+/// <summary>
+/// Site network probe: ICMP ping, TCP port checks, lightweight SNMP GET (sysDescr).
+/// Targets come from the signed command payload (no autonomous aggressive scanning).
+/// </summary>
+public static class NetworkProbe
+{
+    public static async Task<(bool ok, string log, Dictionary<string, object?>? details)> RunAsync(JsonElement payload, CancellationToken ct)
+    {
+        var results = new List<Dictionary<string, object?>>();
+        if (!payload.TryGetProperty("targets", out var targets) || targets.ValueKind != JsonValueKind.Array)
+            return (false, "payload.targets wymagane", null);
+
+        foreach (var t in targets.EnumerateArray())
+        {
+            ct.ThrowIfCancellationRequested();
+            var host = t.TryGetProperty("host", out var h) ? h.GetString() ?? "" : "";
+            var kind = t.TryGetProperty("kind", out var k) ? k.GetString() ?? "icmp" : "icmp";
+            if (string.IsNullOrWhiteSpace(host)) continue;
+            Dictionary<string, object?> row = kind switch
+            {
+                "tcp_port" => await TcpCheckAsync(host, t.TryGetProperty("port", out var p) ? p.GetInt32() : 0, ct),
+                "snmp" => await SnmpSysDescrAsync(host, t, ct),
+                _ => await PingAsync(host, ct),
+            };
+            row["host"] = host;
+            row["kind"] = kind;
+            results.Add(row);
+        }
+
+        var up = results.Count(r => r.TryGetValue("ok", out var o) && o is true);
+        return (true, $"sprawdzono {results.Count}, up={up}", new Dictionary<string, object?> { ["results"] = results, ["up"] = up, ["total"] = results.Count });
+    }
+
+    private static async Task<Dictionary<string, object?>> PingAsync(string host, CancellationToken ct)
+    {
+        try
+        {
+            using var ping = new Ping();
+            var reply = await ping.SendPingAsync(host, 2000);
+            return new Dictionary<string, object?>
+            {
+                ["ok"] = reply.Status == IPStatus.Success,
+                ["latency_ms"] = reply.Status == IPStatus.Success ? (double)reply.RoundtripTime : null,
+                ["message"] = reply.Status.ToString(),
+            };
+        }
+        catch (Exception ex)
+        {
+            return new Dictionary<string, object?> { ["ok"] = false, ["message"] = ex.Message };
+        }
+    }
+
+    private static async Task<Dictionary<string, object?>> TcpCheckAsync(string host, int port, CancellationToken ct)
+    {
+        if (port is < 1 or > 65535)
+            return new Dictionary<string, object?> { ["ok"] = false, ["message"] = "zły port" };
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            using var client = new TcpClient();
+            using var reg = ct.Register(() => { try { client.Dispose(); } catch { /* ignore */ } });
+            var connect = client.ConnectAsync(host, port);
+            var done = await Task.WhenAny(connect, Task.Delay(3000, CancellationToken.None));
+            if (done != connect || !client.Connected)
+                return new Dictionary<string, object?> { ["ok"] = false, ["latency_ms"] = sw.Elapsed.TotalMilliseconds, ["message"] = "timeout/refused", ["port"] = port };
+            await connect;
+            return new Dictionary<string, object?> { ["ok"] = true, ["latency_ms"] = sw.Elapsed.TotalMilliseconds, ["port"] = port, ["message"] = "open" };
+        }
+        catch (Exception ex)
+        {
+            return new Dictionary<string, object?> { ["ok"] = false, ["message"] = ex.Message, ["port"] = port };
+        }
+    }
+
+    private static async Task<Dictionary<string, object?>> SnmpSysDescrAsync(string host, JsonElement t, CancellationToken ct)
+    {
+        var community = t.TryGetProperty("community", out var c) ? c.GetString() ?? "public" : "public";
+        var port = t.TryGetProperty("port", out var p) ? p.GetInt32() : 161;
+        try
+        {
+            var packet = BuildSnmpGet(community);
+            using var udp = new UdpClient();
+            await udp.SendAsync(packet, packet.Length, host, port);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(2000);
+            var resp = await udp.ReceiveAsync(cts.Token);
+            var descr = TryExtractOctetString(resp.Buffer);
+            return new Dictionary<string, object?>
+            {
+                ["ok"] = descr != null,
+                ["message"] = descr ?? "brak sysDescr",
+                ["sysdescr"] = descr ?? "",
+            };
+        }
+        catch (Exception ex)
+        {
+            return new Dictionary<string, object?> { ["ok"] = false, ["message"] = ex.Message };
+        }
+    }
+
+    private static byte[] BuildSnmpGet(string community)
+    {
+        var oid = EncodeOid(new[] { 1, 3, 6, 1, 2, 1, 1, 1, 0 });
+        var varbind = Seq(Oid(oid), Null());
+        var varbindList = Seq(varbind);
+        var pdu = Concat(new byte[] { 0xA0 }, Len(Concat(Int(1), Int(0), Int(0), varbindList)));
+        var body = Concat(Int(1), Octet(community), pdu); // version SNMPv2c=1
+        return Concat(new byte[] { 0x30 }, Len(body));
+    }
+
+    private static byte[] Int(int v) => new byte[] { 0x02, 0x01, (byte)v };
+    private static byte[] Null() => new byte[] { 0x05, 0x00 };
+    private static byte[] Octet(string s)
+    {
+        var b = System.Text.Encoding.ASCII.GetBytes(s);
+        return Concat(new byte[] { 0x04 }, Len(b));
+    }
+    private static byte[] Oid(byte[] oid) => Concat(new byte[] { 0x06 }, Len(oid));
+    private static byte[] Seq(params byte[][] parts)
+    {
+        var inner = Concat(parts);
+        return Concat(new byte[] { 0x30 }, Len(inner));
+    }
+
+    private static byte[] EncodeOid(int[] oid)
+    {
+        var list = new List<byte> { (byte)(40 * oid[0] + oid[1]) };
+        for (int i = 2; i < oid.Length; i++)
+        {
+            int v = oid[i];
+            if (v < 128) { list.Add((byte)v); continue; }
+            var stack = new Stack<byte>();
+            stack.Push((byte)(v & 0x7f));
+            v >>= 7;
+            while (v > 0) { stack.Push((byte)(0x80 | (v & 0x7f))); v >>= 7; }
+            list.AddRange(stack);
+        }
+        return list.ToArray();
+    }
+
+    private static byte[] Len(byte[] content)
+    {
+        int len = content.Length;
+        byte[] l = len < 128 ? new[] { (byte)len } : len < 256 ? new byte[] { 0x81, (byte)len } : new byte[] { 0x82, (byte)(len >> 8), (byte)len };
+        return Concat(l, content);
+    }
+
+    private static byte[] Concat(params byte[][] parts)
+    {
+        var n = parts.Sum(p => p.Length);
+        var buf = new byte[n];
+        int o = 0;
+        foreach (var p in parts) { Buffer.BlockCopy(p, 0, buf, o, p.Length); o += p.Length; }
+        return buf;
+    }
+
+    private static string? TryExtractOctetString(byte[] buf)
+    {
+        for (int i = 0; i < buf.Length - 2; i++)
+        {
+            if (buf[i] != 0x04) continue;
+            int len = buf[i + 1];
+            if (len >= 128 || i + 2 + len > buf.Length) continue;
+            var s = System.Text.Encoding.UTF8.GetString(buf, i + 2, len);
+            if (s.Length > 0 && s.All(ch => !char.IsControl(ch) || ch is '\r' or '\n' or '\t'))
+                return s.Trim();
+        }
+        return null;
+    }
+}

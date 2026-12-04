@@ -18,6 +18,8 @@ public sealed class AgentState
     public bool Revoked { get; set; }
     public DateTimeOffset? RevokedAt { get; set; }
     public DateTimeOffset? LastInventoryAt { get; set; }
+    /// <summary>Base64 SPKI of the panel command-signing ECDSA P-256 public key.</summary>
+    public string? ServerSignPubkey { get; set; }
 
     [JsonIgnore] public bool IsEnrolled => !string.IsNullOrEmpty(AgentId) && !string.IsNullOrEmpty(CertThumbprint);
 }

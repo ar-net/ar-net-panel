@@ -183,7 +183,7 @@
 
   // ---------- shell ----------
   const NAV = [
-    ["przeglad", "Przegląd", null], ["agenci", "Agenci", null], ["zdarzenia", "Zdarzenia", null], ["kopie", "Kopie", null],
+    ["przeglad", "Przegląd", null], ["agenci", "Agenci", null], ["siec", "Sieć", null], ["zdarzenia", "Zdarzenia", null], ["kopie", "Kopie", null],
     ["aktualizacje", "Aktualizacje", null], ["przywracanie", "Przywracanie", null], ["ustawienia", "Ustawienia", null],
   ];
 
@@ -205,7 +205,7 @@
     if (!state.me) return;
     state.route = (location.hash || "#/przeglad").replace(/^#\/?/, "") || "przeglad";
     const r = state.route.split("/")[0];
-    const views = { przeglad: viewOverview, agenci: viewAgents, zdarzenia: viewEvents, kopie: viewBackups,
+    const views = { przeglad: viewOverview, agenci: viewAgents, siec: viewNetwork, zdarzenia: viewEvents, kopie: viewBackups,
       aktualizacje: viewUpdates, przywracanie: viewRestore, ustawienia: viewSettings };
     (views[r] || viewOverview)();
   }
@@ -431,6 +431,61 @@
           (code) => api("POST", "/enrollment-tokens/" + t.id + "/revoke", { totp_code: code })).then((ok) => ok && render()) }, "Unieważnij") : null))), "Brak tokenów."));
   }
 
+  // ---------- Sieć ----------
+  function viewNetwork() {
+    return loadInto(async () => {
+      const [sites, devices, alerts] = await Promise.all([
+        api("GET", "/network/sites"),
+        api("GET", "/network/devices"),
+        api("GET", "/network/alerts"),
+      ]);
+      let map = { devices: [], layout: {} };
+      if ((sites.sites || [])[0]) {
+        try { map = await api("GET", "/network/sites/" + sites.sites[0].id + "/map"); } catch (_) { /* ignore */ }
+      }
+      const create = h("button", { class: "btn primary", onclick: async () => {
+        const a = await ask("Nowa lokalizacja sieci", [
+          { name: "name", label: "Nazwa", placeholder: "Biuro / VLAN 20" },
+          { name: "cidrs", label: "CIDR (przecinki)", placeholder: "192.168.10.0/24" },
+          { name: "probe_agent_id", label: "UUID agenta-sondy (opcjonalnie)" },
+          totpField,
+        ], "Utwórz");
+        if (!a) return;
+        try {
+          await api("POST", "/network/sites", {
+            name: a.name, cidrs: (a.cidrs || "").split(",").map((x) => x.trim()).filter(Boolean),
+            probe_agent_id: a.probe_agent_id || "", totp_code: a.totp_code,
+          });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Dodaj lokalizację");
+      const siteRows = (sites.sites || []).map((s) => h("tr", {},
+        h("td", {}, s.name), h("td", { class: "mono" }, (s.cidrs || []).join(", ") || "—"),
+        h("td", {}, String(s.device_count)), h("td", {}, String(s.open_alerts)),
+        h("td", {}, s.enabled ? h("span", { class: "badge ok" }, "aktywna") : h("span", { class: "badge" }, "wył.")),
+        h("td", {}, h("button", { class: "btn sm", onclick: () => withTotp("Uruchom sondę sieci", s.name, (code) =>
+          api("POST", "/network/sites/" + s.id + "/probe", { totp_code: code }).then((ok) => ok && info("Sonda", h("p", {}, "Komenda network_probe w kolejce."))) }, "Sonda"))));
+      const mapBox = h("div", { class: "net-map", style: "position:relative;min-height:280px;background:linear-gradient(160deg,#0f1c24,#163040);border-radius:8px;overflow:hidden" },
+        (map.devices || []).map((d, i) => {
+          const x = 8 + (i % 8) * 12, y = 12 + Math.floor(i / 8) * 18;
+          return h("div", { style: `position:absolute;left:${x}%;top:${y}%;transform:translate(-50%,-50%);text-align:center` },
+            h("div", { style: `width:14px;height:14px;border-radius:50%;margin:0 auto 4px;background:${d.status === "up" ? "#3dba7a" : d.status === "down" ? "#e35d5d" : "#8aa0b0"}` }),
+            h("div", { class: "mono", style: "font-size:11px;color:#d7e6ef" }, d.hostname || d.ip));
+        }));
+      shell(h("div", {},
+        h("div", { class: "page-head" }, h("h1", {}, "Sieć"), create),
+        h("section", { class: "card" }, h("h2", {}, "Lokalizacje"), table(["Nazwa", "CIDR", "Urządzenia", "Alerty", "Status", ""], siteRows, "Brak lokalizacji — dodaj pierwszą.")),
+        h("section", { class: "card mt" }, h("h2", {}, "Mapa"), mapBox),
+        h("section", { class: "card mt" }, h("h2", {}, "Urządzenia"),
+          table(["IP", "Host", "Typ", "Status", "Ostatnio"], (devices.devices || []).map((d) => h("tr", {},
+            h("td", { class: "mono" }, d.ip), h("td", {}, d.hostname || "—"), h("td", {}, d.device_type),
+            h("td", {}, d.status), h("td", {}, fmtDate(d.last_seen_at)))), "Brak urządzeń.")),
+        h("section", { class: "card mt" }, h("h2", {}, "Alerty sieci"),
+          table(["Czas", "Ważność", "Tytuł", "Status"], (alerts.alerts || []).map((a) => h("tr", {},
+            h("td", {}, fmtDate(a.created_at)), h("td", {}, a.severity), h("td", {}, a.title), h("td", {}, a.status))), "Brak otwartych alertów."))));
+    });
+  }
+
   // ---------- Zdarzenia ----------
   const evState = { event_id: "", host: "", hours: "24", alerts: "" };
   function viewEvents() {
@@ -501,16 +556,27 @@
       if (ok) render();
     } }, field("nk-url", "Adres Director (HTTPS)", url), field("nk-user", "Konto serwisowe (odczyt + restore)", user), field("nk-pass", "Hasło (write-only)", pass), field("nk-fp", "Odcisk TLS (pinning)", fp),
       h("div", {}, h("button", { class: "btn primary", type: "submit" }, "Zapisz połączenie")));
-    return h("section", { class: "card" }, h("h2", {}, "Połączenie z Nakivo Director"), status, form);
+    const sync = conn && c.secret_set ? h("button", { class: "btn", onclick: () => withTotp("Synchronizacja Nakivo", c.base_url,
+      (code) => api("POST", "/settings/nakivo/sync", { totp_code: code }), "Synchronizuj").then((ok) => ok && render()) }, "Synchronizuj joby") : null;
+    const report = can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+      try {
+        const res = await fetch("/api/v1/reports", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-CSRF-Token": state.csrf },
+          body: JSON.stringify({ kind: "backup_rpo", format: "csv" }) });
+        if (!res.ok) throw new Error("Raport: HTTP " + res.status);
+        const blob = await res.blob();
+        const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "backup-rpo.csv"; a.click();
+      } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+    } }, "Raport RPO (CSV)") : null;
+    return h("section", { class: "card" }, h("h2", {}, "Połączenie z Nakivo Director"), status, form, h("div", { class: "row-actions mt" }, sync, report));
   }
 
   // ---------- Aktualizacje ----------
   function viewUpdates() {
     const tab = state.route.split("/")[1] || "kb";
-    const tabs = subTabs("aktualizacje", [["kb", "Brakujące KB"], ["plany", "Plany aktualizacji"], ["ota", "Agenci (OTA)"]], tab);
+    const tabs = subTabs("aktualizacje", [["kb", "Brakujące KB"], ["plany", "Plany aktualizacji"], ["harmonogramy", "Harmonogramy"], ["ota", "Agenci (OTA)"]], tab);
     return loadInto(async () => {
-      const body = tab === "plany" ? await updPlans() : tab === "ota" ? await updOTA() : await updKB();
-      shell(h("div", { class: "stack" }, pageHead("Aktualizacje", "Windows Update w wybranym oknie serwisowym (Europe/Warsaw, maks. 12 h) · potwierdzenie TOTP"), tabs, body));
+      const body = tab === "plany" ? await updPlans() : tab === "harmonogramy" ? await updSchedules() : tab === "ota" ? await updOTA() : await updKB();
+      shell(h("div", { class: "stack" }, pageHead("Aktualizacje", "Windows Update w wybranym oknie serwisowym (Europe/Warsaw, maks. 12 h) · podpisane komendy · TOTP"), tabs, body));
     });
   }
   async function updKB() {
@@ -554,30 +620,65 @@
     const rows = plans.items.map((p) => h("tr", {}, h("td", {}, fmtDate(p.created_at)), h("td", {}, { scan: "skan", dry_run: "dry-run", install: "instalacja" }[p.mode]),
       h("td", { class: "mono" }, p.hosts.join(", ")), h("td", {}, `${p.window_date} ${p.window_start}–${p.window_end}`), h("td", {}, p.allow_reboot ? "tak" : "nie"),
       h("td", { class: "muted" }, p.requested_by), h("td", {}, stB(p.status), p.confirmed_by ? h("div", { class: "muted" }, "✓ " + p.confirmed_by) : null),
-      h("td", {}, can("operator") && ["pending_confirm", "scheduled"].includes(p.status) ? h("span", {},
+      h("td", {}, can("operator") && ["pending_confirm", "scheduled", "running"].includes(p.status) ? h("span", {},
         p.status === "pending_confirm" ? h("button", { class: "btn sm primary", onclick: () => withTotp("Potwierdź plan aktualizacji", `${p.mode} · ${p.hosts.length} host(ów) · ${p.window_date} ${p.window_start}–${p.window_end}`,
           (code) => api("POST", "/updates/plans/" + p.id + "/confirm", { totp_code: code }), "Potwierdź").then((ok) => ok && render()) }, "Potwierdź") : null, " ",
-        h("button", { class: "btn sm danger", onclick: () => act(() => api("POST", "/updates/plans/" + p.id + "/cancel", {})) }, "Anuluj")) : null)));
+        p.status === "scheduled" ? h("button", { class: "btn sm primary", onclick: () => withTotp("Wyślij komendy WU", p.mode + " → agenci",
+          (code) => api("POST", "/updates/plans/" + p.id + "/dispatch", { totp_code: code }), "Wyślij").then((ok) => ok && render()) }, "Wyślij do agentów") : null, " ",
+        ["pending_confirm", "scheduled"].includes(p.status) ? h("button", { class: "btn sm danger", onclick: () => act(() => api("POST", "/updates/plans/" + p.id + "/cancel", {})) }, "Anuluj") : null) : null)));
     return h("div", { class: "stack" },
       can("operator") ? h("section", { class: "card" }, h("h2", {}, "Nowy plan aktualizacji"), live.length ? form : h("div", { class: "empty" }, "Brak agentów — plan wymaga co najmniej jednego hosta.")) : null,
       h("section", { class: "card" }, h("h2", {}, "Plany"), table(["Utworzono", "Tryb", "Hosty", "Okno", "Restart", "Zlecił", "Status", ""], rows, "Brak planów.")),
-      h("p", { class: "note" }, "Okno serwisowe wybierasz dowolnie (maks. 12 h, Europe/Warsaw) — także „teraz”. Wykonanie przez agenta (WUA + podpis Ed25519) wymaga potwierdzenia TOTP."));
+      h("p", { class: "note" }, "Po potwierdzeniu TOTP użyj „Wyślij do agentów” — komendy wu_scan/wu_install są podpisywane ECDSA P-256."));
+  }
+  async function updSchedules() {
+    const r = await api("GET", "/updates/schedules");
+    const form = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
+      const a = await ask("Harmonogram WU", [
+        { name: "name", label: "Nazwa", placeholder: "Nocny skan" },
+        { name: "cron_expr", label: "Cron", placeholder: "0 20 * * 1-5" },
+        { name: "mode", label: "Tryb (scan|install)", placeholder: "scan" },
+        totpField,
+      ], "Utwórz");
+      if (!a) return;
+      try {
+        await api("POST", "/updates/schedules", { name: a.name, cron_expr: a.cron_expr || "0 20 * * 1-5", mode: a.mode || "scan", agent_ids: [], totp_code: a.totp_code });
+        render();
+      } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+    } }, "Nowy harmonogram") : null;
+    return h("div", { class: "stack" },
+      h("section", { class: "card" }, h("h2", {}, "Harmonogramy", form),
+        table(["Nazwa", "Cron", "Tryb", "Okno", "Restart", "Ostatnio", ""], (r.schedules || []).map((s) => h("tr", {},
+          h("td", {}, s.name), h("td", { class: "mono" }, s.cron_expr), h("td", {}, s.mode),
+          h("td", {}, s.window_start + "–" + s.window_end), h("td", {}, s.allow_reboot ? "tak" : "nie"),
+          h("td", {}, fmtDate(s.last_run_at)), h("td", {}, s.enabled ? h("span", { class: "badge ok" }, "on") : h("span", { class: "badge" }, "off")))),
+          "Brak harmonogramów."));
   }
   async function updOTA() {
-    const r = await api("GET", "/agent-updates");
+    const [r, ro] = await Promise.all([api("GET", "/agent-updates"), api("GET", "/agent-rollouts")]);
     const matrix = table(["Klient", "Host", "Wersja", "Wymagana min.", "Status"], r.matrix.map((a) => h("tr", {}, h("td", {}, a.client), h("td", { class: "mono" }, a.hostname),
       h("td", { class: "mono" }, a.agent_version || "—"), h("td", { class: "mono" }, a.min_version),
       h("td", {}, a.status === "revoked" ? h("span", { class: "badge" }, "odwołany") : a.outdated ? h("span", { class: "badge warn" }, "dostępna aktualizacja → " + r.latest) : h("span", { class: "badge ok" }, "aktualny")))), "Brak agentów.");
     const rel = table(["Wersja", "Kanał", "Status", "SHA-256", "Rozmiar", "Wydano", "Agentów"], r.releases.map((x) => h("tr", {}, h("td", { class: "mono" }, x.version), h("td", {}, h("span", { class: "badge " + (x.channel === "canary" ? "warn" : "info") }, x.channel)),
       h("td", {}, x.status), h("td", { class: "mono muted", title: x.sha256 }, x.sha256 ? x.sha256.slice(0, 16) + "…" : "—"), h("td", {}, x.size ? (x.size / 1e6).toFixed(1) + " MB" : "—"), h("td", {}, fmtDate(x.released_at)), h("td", {}, String(x.agents)))),
-      "Brak release'ów agenta. Publikacja podpisanych pakietów (Ed25519 + Authenticode) — wersja F2/F5.");
+      "Brak release'ów agenta. Wymagany ZIP + ZIP.sig (ECDSA wydawcy).");
     const pol = table(["Klient", "Min. wersja agenta", "Kanał", ""], r.policies.map((p) => {
       const v = inp({ value: p.min_agent_version, class: "narrow" }); const ch = sel([["stable", "stable"], ["canary", "canary"]], p.channel);
       return h("tr", {}, h("td", {}, p.tenant), h("td", {}, can("admin") ? v : p.min_agent_version), h("td", {}, can("admin") ? ch : p.channel),
         h("td", {}, can("admin") ? h("button", { class: "btn sm", onclick: () => withTotp("Polityka agentów", `${p.tenant}: min ${v.value}, kanał ${ch.value}`,
           (code) => api("PUT", "/settings/agent-policy/" + p.tenant_id, { min_agent_version: v.value.trim(), channel: ch.value, totp_code: code }), "Zapisz").then((ok) => ok && render()) }, "Zapisz") : null));
     }), "Brak klientów.");
+    const published = (r.releases || []).filter((x) => x.status === "published");
+    const rollCreate = can("admin") && published[0] ? h("button", { class: "btn primary", onclick: () => withTotp("Rollout canary", published[0].version,
+      (code) => api("POST", "/agent-rollouts", { release_id: published[0].id, stage: "canary", start: true, totp_code: code }), "Start canary").then((ok) => ok && render()) }, "Start canary " + published[0].version) : null;
+    const rolls = table(["Wersja", "Etap", "%", "Status", "Fail", "Poprzednia", ""], (ro.rollouts || []).map((x) => h("tr", {},
+      h("td", { class: "mono" }, x.version), h("td", {}, x.stage), h("td", {}, String(x.target_percent)), h("td", {}, x.status),
+      h("td", {}, x.failed + "/" + x.agents), h("td", { class: "mono" }, x.previous_version || "—"),
+      h("td", {}, can("admin") && x.status === "running" ? h("button", { class: "btn sm danger", onclick: () => withTotp("Rollback OTA", x.version,
+        (code) => api("POST", "/agent-rollouts/" + x.id + "/rollback", { totp_code: code }), "Rollback").then((ok) => ok && render()) }, "Rollback") : null))),
+      "Brak rolloutów.");
     return h("div", { class: "stack" }, h("section", { class: "card" }, h("h2", {}, "Macierz host × wersja", h("span", { class: "badge info" }, "najnowsza: " + (r.latest || "—"))), matrix),
+      h("section", { class: "card" }, h("h2", {}, "Rollout OTA", rollCreate), rolls),
       h("div", { class: "cols" }, h("section", { class: "card" }, h("h2", {}, "Release'y agenta"), rel), h("section", { class: "card" }, h("h2", {}, "Polityka per klient"), pol)),
       h("p", { class: "note" }, r.note));
   }

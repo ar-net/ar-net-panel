@@ -28,6 +28,7 @@ import (
 	"github.com/ar-net/ar-net-panel/server/internal/api"
 	"github.com/ar-net/ar-net-panel/server/internal/audit"
 	"github.com/ar-net/ar-net-panel/server/internal/auth"
+	"github.com/ar-net/ar-net-panel/server/internal/cmdsign"
 	"github.com/ar-net/ar-net-panel/server/internal/config"
 	"github.com/ar-net/ar-net-panel/server/internal/ipallow"
 	"github.com/ar-net/ar-net-panel/server/internal/pki"
@@ -193,6 +194,16 @@ func serve() error {
 		}
 	} else {
 		slog.Warn("agent CA not configured (ARNET_AGENT_CA_CERT_FILE/ARNET_AGENT_CA_KEY_FILE) — agent enrollment disabled")
+	}
+	if cfg.CommandSignKeyFile != "" {
+		signer, err := cmdsign.LoadFile(cfg.CommandSignKeyFile)
+		if err != nil {
+			return fmt.Errorf("command sign key: %w", err)
+		}
+		srv.SetCommandSigner(signer)
+		slog.Info("command signing key loaded (ECDSA P-256)")
+	} else {
+		slog.Warn("ARNET_COMMAND_SIGN_KEY_FILE not set — agent commands will be unsigned (modern agents reject them)")
 	}
 	_ = (&audit.Logger{DB: st.DB}).Record(ctx, audit.Entry{ActorType: "system", ActorID: "arnet-server", Action: "system.start", Result: "ok", Details: map[string]any{"version": version, "demo": cfg.DemoData}})
 

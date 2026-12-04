@@ -42,11 +42,11 @@ Panel ma wgląd w zdarzenia bezpieczeństwa, kopie i aktualizacje wielu klientó
 
 ## Znane ograniczenia wersji 0.2.0
 
-- Agent: build w paczce **nie jest podpisany Authenticode** (podpis: `agent-windows/scripts/build.ps1 -SignThumbprint …`, docs/AGENT-F2.md §7). MSI (WiX) przygotowany, niezbudowany na Linuksie. Komendy nie są jeszcze podpisane Ed25519 (F5) — agent obsługuje wyłącznie nieszkodliwe `collect_inventory`.
+- Agent: build w paczce **nie jest podpisany Authenticode** (podpis: `agent-windows/scripts/build.ps1 -SignThumbprint …`). MSI (WiX) przygotowany, niezbudowany na Linuksie.
+- Komendy agentów (≥ 0.5.0) wymagają podpisu ECDSA P-256 (`command_sign.key`) + anti-replay nonce; paczki OTA wymagają ZIP.sig wydawcy.
 - Odwołanie agenta działa w aplikacji (każde żądanie); Caddy nie sprawdza CRL — odwołany certyfikat nadal przejdzie handshake TLS, ale nie uzyska żadnej odpowiedzi poza 403.
-- Klucz CA agentów leży na serwerze panelu (Docker secret 0400) — kompromitacja serwera pozwala wystawiać certyfikaty agentów (nie daje dostępu do samych agentów: agent nie przyjmuje połączeń przychodzących).
-- OTA agentów: tylko `update-check` (204). Publikacja/rollout/rollback — F5.
-- Konektor Nakivo — interfejs i zapis poświadczeń gotowe, bez wywołań API (F4, wymaga weryfikacji z dokumentacją Nakivo).
-- Wykonanie planów aktualizacji i przywracania przez agentów — F5. Panel już teraz waliduje okna, TOTP i zasadę czterech oczu.
+- Klucz CA agentów i klucz podpisu komend leżą na serwerze panelu (Docker secrets 0400) — kompromitacja serwera pozwala wystawiać certyfikaty i komendy (agent nadal nie przyjmuje połączeń przychodzących).
+- Konektor Nakivo: HTTP client z pinowaniem TLS; ścieżki API wymagają weryfikacji względem konkretnego Director (`TODO verify-nakivo-docs`).
+- Przywracanie przez Nakivo nadal wymaga zasady czterech oczu i okna serwisowego.
 - Tryb `internal` TLS = certyfikat własnego CA — trzeba go zaimportować na stacjach administratorów.
 - SIEM/eksport syslog, SSO (Entra ID), WebAuthn — w planie (F6/F7).

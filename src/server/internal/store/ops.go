@@ -427,7 +427,7 @@ func UpsertNakivoTx(ctx context.Context, tx pgx.Tx, baseURL, user, fp string, se
 		VALUES ((SELECT id FROM tenants WHERE slug='default'), $1, $2, $3, $4, $5)
 		ON CONFLICT (tenant_id) DO UPDATE SET base_url=EXCLUDED.base_url, username=EXCLUDED.username, tls_fingerprint=EXCLUDED.tls_fingerprint,
 		secret_enc=COALESCE(EXCLUDED.secret_enc, nakivo_connections.secret_enc), updated_by=EXCLUDED.updated_by, updated_at=now(),
-		last_error='Konektor Nakivo zostanie uruchomiony w wersji F4 (TODO verify-nakivo-docs).'`, baseURL, user, fp, secretEnc, by)
+		last_error=''`, baseURL, user, fp, secretEnc, by)
 	return err
 }
 

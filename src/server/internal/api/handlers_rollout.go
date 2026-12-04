@@ -1,0 +1,322 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/ar-net/ar-net-panel/server/internal/agentupdate"
+	"github.com/ar-net/ar-net-panel/server/internal/audit"
+	"github.com/ar-net/ar-net-panel/server/internal/reports"
+	"github.com/ar-net/ar-net-panel/server/internal/store"
+)
+
+func (s *Server) handleRolloutList(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT ro.id::text, ro.stage, ro.target_percent, ro.status, ro.previous_version, ro.created_at, rel.version,
+			(SELECT count(*) FROM agent_rollout_results x WHERE x.rollout_id=ro.id),
+			(SELECT count(*) FROM agent_rollout_results x WHERE x.rollout_id=ro.id AND x.status='failed')
+		FROM agent_rollouts ro JOIN agent_releases rel ON rel.id=ro.release_id
+		ORDER BY ro.created_at DESC LIMIT 100`)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var id, stage, status, prev, ver string
+		var pct, total, failed int
+		var created time.Time
+		if err := rows.Scan(&id, &stage, &pct, &status, &prev, &created, &ver, &total, &failed); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		list = append(list, map[string]any{
+			"id": id, "stage": stage, "target_percent": pct, "status": status, "previous_version": prev,
+			"created_at": created, "version": ver, "agents": total, "failed": failed,
+		})
+	}
+	if list == nil {
+		list = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"rollouts": list})
+}
+
+func (s *Server) handleRolloutCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ReleaseID     string   `json:"release_id"`
+		Stage         string   `json:"stage"`
+		TargetPercent int      `json:"target_percent"`
+		AgentIDs      []string `json:"agent_ids"`
+		FailThreshold int      `json:"fail_threshold_percent"`
+		Note          string   `json:"note"`
+		TOTPCode      string   `json:"totp_code"`
+		Start         bool     `json:"start"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	if !reUUID.MatchString(req.ReleaseID) {
+		writeErr(w, 400, "bad_release", "Nieprawidłowy release_id.")
+		return
+	}
+	if req.Stage == "" {
+		req.Stage = "canary"
+	}
+	id, err := agentupdate.CreateRollout(r.Context(), s.Store.DB, req.ReleaseID, req.Stage, req.TargetPercent, req.AgentIDs, req.FailThreshold, req.Note, current(r).User.ID)
+	if err != nil {
+		writeErr(w, 400, "rollout_create_failed", err.Error())
+		return
+	}
+	_ = s.Audit.Record(r.Context(), audit.Entry{ActorType: "user", ActorID: current(r).User.ID, Action: "agent.rollout_create", ObjectType: "agent_rollout", ObjectID: id, Result: "ok",
+		Details: map[string]any{"stage": req.Stage, "release_id": req.ReleaseID}})
+	if req.Start {
+		if err := agentupdate.StartRollout(r.Context(), s.Store.DB, s.CmdSigner, s.agentDistDir(), id, current(r).User.ID); err != nil {
+			writeErr(w, 409, "rollout_start_failed", err.Error())
+			return
+		}
+	}
+	writeJSON(w, 201, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) handleRolloutAction(action string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := chi.URLParam(r, "id")
+		var req struct {
+			TOTPCode string `json:"totp_code"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		if !reUUID.MatchString(id) {
+			writeErr(w, 404, "not_found", "Nie znaleziono rolloutu.")
+			return
+		}
+		if !s.reauth(w, r, req.TOTPCode) {
+			return
+		}
+		uid := current(r).User.ID
+		var err error
+		switch action {
+		case "start":
+			err = agentupdate.StartRollout(r.Context(), s.Store.DB, s.CmdSigner, s.agentDistDir(), id, uid)
+		case "rollback":
+			err = agentupdate.Rollback(r.Context(), s.Store.DB, s.CmdSigner, s.agentDistDir(), id, uid)
+		case "evaluate":
+			paused, e := agentupdate.EvaluateFailThreshold(r.Context(), s.Store.DB, id)
+			if e != nil {
+				err = e
+			} else {
+				writeJSON(w, 200, map[string]any{"ok": true, "paused": paused})
+				return
+			}
+		default:
+			writeErr(w, 400, "bad_action", "Nieznana akcja.")
+			return
+		}
+		if err != nil {
+			writeErr(w, 409, "rollout_action_failed", err.Error())
+			return
+		}
+		_ = s.Audit.Record(r.Context(), audit.Entry{ActorType: "user", ActorID: uid, Action: "agent.rollout_" + action, ObjectType: "agent_rollout", ObjectID: id, Result: "ok"})
+		writeJSON(w, 200, map[string]any{"ok": true})
+	}
+}
+
+func (s *Server) handleUpdateScheduleList(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT id::text, name, cron_expr, mode, kb_filter, allow_reboot, window_start::text, window_end::text, enabled, last_run_at
+		FROM update_schedules ORDER BY created_at DESC LIMIT 100`)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var id, name, cron, mode, filter, ws, we string
+		var reboot, enabled bool
+		var last *time.Time
+		if err := rows.Scan(&id, &name, &cron, &mode, &filter, &reboot, &ws, &we, &enabled, &last); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		list = append(list, map[string]any{
+			"id": id, "name": name, "cron_expr": cron, "mode": mode, "kb_filter": filter,
+			"allow_reboot": reboot, "window_start": ws, "window_end": we, "enabled": enabled, "last_run_at": last,
+		})
+	}
+	if list == nil {
+		list = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"schedules": list})
+}
+
+func (s *Server) handleUpdateScheduleCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name        string   `json:"name"`
+		CronExpr    string   `json:"cron_expr"`
+		Mode        string   `json:"mode"`
+		KBFilter    string   `json:"kb_filter"`
+		AgentIDs    []string `json:"agent_ids"`
+		AllowReboot bool     `json:"allow_reboot"`
+		WindowStart string   `json:"window_start"`
+		WindowEnd   string   `json:"window_end"`
+		TOTPCode    string   `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	if req.Mode == "" {
+		req.Mode = "scan"
+	}
+	if req.CronExpr == "" {
+		req.CronExpr = "0 20 * * 1-5"
+	}
+	if req.WindowStart == "" {
+		req.WindowStart = MaintenanceStart
+	}
+	if req.WindowEnd == "" {
+		req.WindowEnd = MaintenanceEnd
+	}
+	uid := current(r).User.ID
+	var id string
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var tenant string
+		if err := tx.QueryRow(r.Context(), `SELECT id::text FROM tenants WHERE slug='default'`).Scan(&tenant); err != nil {
+			return audit.Entry{}, err
+		}
+		err := tx.QueryRow(r.Context(), `INSERT INTO update_schedules
+			(tenant_id, name, cron_expr, mode, kb_filter, agent_ids, allow_reboot, window_start, window_end, created_by)
+			VALUES ($1::uuid,$2,$3,$4,$5,$6::uuid[],$7,$8::time,$9::time,$10::uuid) RETURNING id::text`,
+			tenant, req.Name, req.CronExpr, req.Mode, req.KBFilter, req.AgentIDs, req.AllowReboot, req.WindowStart, req.WindowEnd, uid).Scan(&id)
+		return audit.Entry{Action: "updates.schedule_create", ObjectType: "update_schedule", ObjectID: id, Details: map[string]any{"mode": req.Mode}}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) handleUpdatePlanDispatch(w http.ResponseWriter, r *http.Request) {
+	// After confirm, queue signed wu_scan / wu_install for each agent in the plan.
+	id := chi.URLParam(r, "id")
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono planu.")
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	uid := current(r).User.ID
+	var queued int
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var mode, filter string
+		var agents []string
+		var status string
+		var allowReboot bool
+		if err := tx.QueryRow(r.Context(), `SELECT mode, kb_filter, agent_ids::text[], status, allow_reboot FROM update_plans WHERE id=$1::uuid FOR UPDATE`, id).
+			Scan(&mode, &filter, &agents, &status, &allowReboot); err != nil {
+			return audit.Entry{}, err
+		}
+		if status != "scheduled" && status != "pending_confirm" {
+			return audit.Entry{}, pgx.ErrNoRows
+		}
+		cmdType := "wu_scan"
+		if mode == "install" {
+			cmdType = "wu_install"
+		}
+		for _, agentID := range agents {
+			payload := map[string]any{"plan_id": id, "kb_filter": filter, "allow_reboot": allowReboot, "mode": mode}
+			if _, err := store.EnqueueCommand(r.Context(), tx, s.CmdSigner, agentID, cmdType, payload, 6*time.Hour, &uid, &uid); err != nil {
+				return audit.Entry{}, err
+			}
+			queued++
+		}
+		if _, err := tx.Exec(r.Context(), `UPDATE update_plans SET status='running' WHERE id=$1::uuid`, id); err != nil {
+			return audit.Entry{}, err
+		}
+		return audit.Entry{Action: "updates.plan_dispatch", ObjectType: "update_plan", ObjectID: id, Details: map[string]any{"queued": queued, "type": cmdType}}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "queued": queued})
+}
+
+func (s *Server) handleReportCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Kind     string `json:"kind"`
+		Format   string `json:"format"`
+		TenantID string `json:"tenant_id"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.Format == "" {
+		req.Format = "csv"
+	}
+	if req.TenantID == "" {
+		_ = s.Store.DB.QueryRow(r.Context(), `SELECT id::text FROM tenants WHERE slug='default'`).Scan(&req.TenantID)
+	}
+	uid := current(r).User.ID
+	var jobID string
+	err := s.Store.DB.QueryRow(r.Context(), `INSERT INTO report_jobs (tenant_id, kind, format, requested_by) VALUES ($1::uuid,$2,$3,$4::uuid) RETURNING id::text`,
+		req.TenantID, req.Kind, req.Format, uid).Scan(&jobID)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	path, err := reports.Build(r.Context(), s.Store.DB, "/tmp/arnet-reports", req.Kind, req.Format, req.TenantID)
+	if err != nil {
+		_, _ = s.Store.DB.Exec(r.Context(), `UPDATE report_jobs SET status='failed', error=$2, finished_at=now() WHERE id=$1::uuid`, jobID, err.Error())
+		writeErr(w, 500, "report_failed", err.Error())
+		return
+	}
+	_, _ = s.Store.DB.Exec(r.Context(), `UPDATE report_jobs SET status='succeeded', result_path=$2, finished_at=now() WHERE id=$1::uuid`, jobID, path)
+	http.ServeFile(w, r, path)
+}
+
+func (s *Server) handleNotificationChannels(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT id::text, kind, name, enabled, config_meta, created_at FROM notification_channels ORDER BY created_at DESC`)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var id, kind, name string
+		var enabled bool
+		var meta json.RawMessage
+		var created time.Time
+		if err := rows.Scan(&id, &kind, &name, &enabled, &meta, &created); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		list = append(list, map[string]any{"id": id, "kind": kind, "name": name, "enabled": enabled, "config_meta": meta, "created_at": created})
+	}
+	if list == nil {
+		list = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"channels": list})
+}

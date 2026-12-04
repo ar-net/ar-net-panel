@@ -47,6 +47,7 @@ import (
 	"github.com/ar-net/ar-net-panel/server/internal/agentpkg"
 	"github.com/ar-net/ar-net-panel/server/internal/audit"
 	"github.com/ar-net/ar-net-panel/server/internal/auth"
+	"github.com/ar-net/ar-net-panel/server/internal/cmdsign"
 	"github.com/ar-net/ar-net-panel/server/internal/ipallow"
 	"github.com/ar-net/ar-net-panel/server/internal/pki"
 	"github.com/ar-net/ar-net-panel/server/internal/store"
@@ -77,6 +78,7 @@ type Handler struct {
 	DistDir      string // Windows agent ZIP packages (self_update / package download)
 	CertValidity time.Duration
 	Now          func() time.Time
+	CmdSigner    *cmdsign.Signer // nil => commands queued without signature (rejected by modern agents)
 
 	enrollRL *auth.RateLimiter
 	agentRL  *auth.RateLimiter
@@ -364,10 +366,17 @@ func (h *Handler) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		"ca_chain_pem":           string(h.CA.CertPEM),
 		"cert_serial":            iss.Serial,
 		"cert_not_after":         iss.NotAfter,
-		"server_sign_pubkey":     nil, // Ed25519 command-signing key — F5
+		"server_sign_pubkey":     h.signPub(),
 		"heartbeat_interval_sec": int(HeartbeatInterval / time.Second),
 		"server_version":         h.Version,
 	})
+}
+
+func (h *Handler) signPub() any {
+	if h.CmdSigner == nil {
+		return nil
+	}
+	return h.CmdSigner.PublicKeyB64()
 }
 
 // ---------- heartbeat ----------
@@ -456,6 +465,7 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		"cert_not_after":         a.CertNotAfter,
 		"update_available":       updateAvail,
 		"min_agent_version":      minVer,
+		"server_sign_pubkey":     h.signPub(),
 	})
 }
 

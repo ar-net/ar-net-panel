@@ -1,7 +1,7 @@
 package api
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -17,6 +17,7 @@ import (
 	"github.com/ar-net/ar-net-panel/server/internal/agentpkg"
 	"github.com/ar-net/ar-net-panel/server/internal/audit"
 	"github.com/ar-net/ar-net-panel/server/internal/auth"
+	"github.com/ar-net/ar-net-panel/server/internal/nakivo"
 	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
 
@@ -315,7 +316,7 @@ func (s *Server) handleAgentSelfUpdate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "already_current", "Agent ma już wersję "+ver+" (≥ "+pkg.Version+"). Użyj force, aby wymusić ponowną instalację.")
 		return
 	}
-	payload, _ := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"target_version":    pkg.Version,
 		"package_name":      pkg.Name,
 		"sha256":            pkg.SHA256,
@@ -323,7 +324,8 @@ func (s *Server) handleAgentSelfUpdate(w http.ResponseWriter, r *http.Request) {
 		"size":              pkg.Size,
 		"download_path":     "/agent/v1/package/download",
 		"force":             req.Force,
-	})
+	}
+	uid := current(r).User.ID
 	var cmdID string
 	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		// cancel previous queued self_update for this agent
@@ -331,10 +333,8 @@ func (s *Server) handleAgentSelfUpdate(w http.ResponseWriter, r *http.Request) {
 			WHERE agent_id=$1 AND type='self_update' AND status IN ('queued','delivered')`, id); err != nil {
 			return audit.Entry{}, err
 		}
-		nonce := auth.RandomToken(24)
-		err := tx.QueryRow(r.Context(), `INSERT INTO commands (agent_id, type, payload, nonce, expires_at, requested_by, approved_by)
-			VALUES ($1,'self_update',$2::jsonb,$3, now()+interval '2 hours', $4::uuid, $4::uuid) RETURNING id::text`,
-			id, payload, nonce, current(r).User.ID).Scan(&cmdID)
+		var err error
+		cmdID, err = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, id, "self_update", payload, 2*time.Hour, &uid, &uid)
 		return audit.Entry{
 			Action: "agent.self_update", ObjectType: "agent", ObjectID: id,
 			Details: map[string]any{"hostname": host, "from": ver, "to": pkg.Version, "command_id": cmdID, "sha256": pkg.SHA256, "force": req.Force},
@@ -431,7 +431,15 @@ func (s *Server) handleBackupJobs(w http.ResponseWriter, r *http.Request) {
 			in++
 		}
 	}
-	writeJSON(w, 200, map[string]any{"jobs": nz(jobs), "in_rpo": in, "total": len(jobs), "nakivo": conn, "connector_status": "Konektor Nakivo: wersja F4 (TODO verify-nakivo-docs) — dane jobów pochodzą z bazy panelu."})
+	status := "Konektor Nakivo: skonfiguruj Director i uruchom synchronizację."
+	if conn != nil {
+		if conn.LastError != "" {
+			status = "Nakivo: " + conn.LastError
+		} else if conn.LastPollAt != nil {
+			status = "Nakivo: ostatnia synchronizacja " + conn.LastPollAt.Format(time.RFC3339)
+		}
+	}
+	writeJSON(w, 200, map[string]any{"jobs": nz(jobs), "in_rpo": in, "total": len(jobs), "nakivo": conn, "connector_status": status})
 }
 
 func (s *Server) handleNakivoGet(w http.ResponseWriter, r *http.Request) {
@@ -495,6 +503,78 @@ func (s *Server) handleNakivoPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleNakivoSync(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	var baseURL, user, fp string
+	var secretEnc []byte
+	err := s.Store.DB.QueryRow(r.Context(), `SELECT base_url, username, tls_fingerprint, secret_enc
+		FROM nakivo_connections WHERE tenant_id=(SELECT id FROM tenants WHERE slug='default')`).Scan(&baseURL, &user, &fp, &secretEnc)
+	if errors.Is(err, pgx.ErrNoRows) || len(secretEnc) == 0 {
+		writeErr(w, 409, "nakivo_not_configured", "Najpierw zapisz połączenie Nakivo (URL, konto, hasło).")
+		return
+	}
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	plain, err := s.Box.Open(secretEnc, []byte("nakivo:default"))
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	fpHex := strings.ReplaceAll(strings.ToLower(fp), ":", "")
+	client := nakivo.NewHTTP(baseURL, user, string(plain), fpHex)
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	if err := client.Login(ctx); err != nil {
+		_, _ = s.Store.DB.Exec(r.Context(), `UPDATE nakivo_connections SET last_error=$1, last_poll_at=now() WHERE tenant_id=(SELECT id FROM tenants WHERE slug='default')`, err.Error())
+		writeErr(w, 502, "nakivo_login_failed", err.Error())
+		return
+	}
+	jobs, err := client.ListJobs(ctx)
+	if err != nil {
+		_, _ = s.Store.DB.Exec(r.Context(), `UPDATE nakivo_connections SET last_error=$1, last_poll_at=now() WHERE tenant_id=(SELECT id FROM tenants WHERE slug='default')`, err.Error())
+		writeErr(w, 502, "nakivo_list_failed", err.Error())
+		return
+	}
+	err = pgx.BeginFunc(r.Context(), s.Store.DB, func(tx pgx.Tx) error {
+		var connID string
+		if err := tx.QueryRow(r.Context(), `SELECT id::text FROM nakivo_connections WHERE tenant_id=(SELECT id FROM tenants WHERE slug='default')`).Scan(&connID); err != nil {
+			return err
+		}
+		for _, j := range jobs {
+			_, err := tx.Exec(r.Context(), `INSERT INTO backup_jobs (connection_id, external_id, name, type, last_run_at, last_success_at, last_status)
+				VALUES ($1::uuid,$2,$3,$4,$5,$6,$7)
+				ON CONFLICT DO NOTHING`, // no unique on external_id — upsert manually
+				connID, j.ID, j.Name, j.Type, j.LastRunAt, j.LastSuccessAt, j.LastStatus)
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec(r.Context(), `UPDATE backup_jobs SET name=$3, type=$4, last_run_at=$5, last_success_at=$6, last_status=$7
+				WHERE connection_id=$1::uuid AND external_id=$2`, connID, j.ID, j.Name, j.Type, j.LastRunAt, j.LastSuccessAt, j.LastStatus)
+			if err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(r.Context(), `UPDATE nakivo_connections SET last_error='', last_poll_at=now() WHERE id=$1::uuid`, connID)
+		return err
+	})
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	_ = s.Audit.Record(r.Context(), audit.Entry{ActorType: "user", ActorID: current(r).User.ID, Action: "nakivo.sync", ObjectType: "nakivo_connection", ObjectID: "default", Result: "ok", Details: map[string]any{"jobs": len(jobs)}})
+	writeJSON(w, 200, map[string]any{"ok": true, "jobs": len(jobs)})
 }
 
 // ---------- Windows Update ----------
@@ -640,7 +720,7 @@ func (s *Server) handleAgentUpdates(w http.ResponseWriter, r *http.Request) {
 	}
 	latest, _ := s.Store.LatestRelease(r.Context())
 	writeJSON(w, 200, map[string]any{"releases": nz(rel), "policies": nz(pol), "matrix": nz(agents), "latest": latest,
-		"note": "Publikacja release'ów i rollout OTA (canary → staged → full) — wersje F2/F5. Polityka min_agent_version działa już dziś (oznaczanie agentów do aktualizacji)."})
+		"note": "OTA: podpis wydawcy (ZIP.sig) + podpisane komendy self_update; rollout canary→staged→full z progiem błędów i rollbackiem n-1."})
 }
 
 func (s *Server) handlePolicyPut(w http.ResponseWriter, r *http.Request) {
