@@ -421,12 +421,14 @@
           list.length ? null : "Brak kont — wymagany agent ≥ 0.5.5 z odświeżoną inwentaryzacją."));
       };
       q.oninput = draw; filter.onchange = draw; draw();
-      return pageHead("Users",
-        `${st.accounts || 0} kont · ${st.hosts || 0} hostów · ${st.admins || 0} admin · ${st.logged_on || 0} zalogowanych` +
-        (st.with_password ? ` · ${st.with_password} z hasłem w panelu` : "") +
-        (st.disabled ? ` · ${st.disabled} wyłączonych` : ""),
+      shell(h("div", { class: "stack" },
+        pageHead("Users",
+          `${st.accounts || 0} kont · ${st.hosts || 0} hostów · ${st.admins || 0} admin · ${st.logged_on || 0} zalogowanych` +
+          (st.with_password ? ` · ${st.with_password} z hasłem w panelu` : "") +
+          (st.disabled ? ` · ${st.disabled} wyłączonych` : "")),
         h("p", { class: "note" }, "Konta Windows z agentów (jak Axence). Hasła w panelu są szyfrowane (AES-GCM) i ustawiane przez operatora — Windows nie udostępnia istniejących haseł, agent ich nie wyciąga. Po zapisie z „ustaw na hoście” agent ≥ 0.5.6 zmienia hasło lokalnie, a panel aktualizuje skarbiec."),
-        h("div", { class: "toolbar" }, q, filter), box);
+        h("div", { class: "toolbar" }, q, filter),
+        h("section", { class: "card" }, box)));
     });
   }
 
