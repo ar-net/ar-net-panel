@@ -10,6 +10,26 @@ import (
 	"testing"
 )
 
+func TestVersionAndKindFromName(t *testing.T) {
+	cases := []struct {
+		name, ver, kind string
+	}{
+		{"ArNetAgent-0.5.0-win-x64.zip", "0.5.0", KindZip},
+		{"ArNetAgent-0.5.0-x64.msi", "0.5.0", KindMsi},
+		{"ArNetAgent-1.2.3-x64.MSI", "1.2.3", KindMsi},
+		{"readme.txt", "", ""},
+		{"ArNetAgent-0.5.0.zip", "", ""},
+	}
+	for _, tc := range cases {
+		if got := VersionFromName(tc.name); got != tc.ver {
+			t.Errorf("VersionFromName(%q)=%q want %q", tc.name, got, tc.ver)
+		}
+		if got := KindFromName(tc.name); got != tc.kind {
+			t.Errorf("KindFromName(%q)=%q want %q", tc.name, got, tc.kind)
+		}
+	}
+}
+
 func TestSupportsSignedUpdates(t *testing.T) {
 	for _, tc := range []struct {
 		version string

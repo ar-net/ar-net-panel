@@ -439,19 +439,13 @@ pack_agent_with_ca() {
   rm -rf "$out_dir"
   mkdir -p "$out_dir"
 
-  src_zip=""
-  for cand in \
-    "$SRC_DIR/agent-windows/dist/ArNetAgent-"*-win-x64.zip \
-    "$ARNET_HOME/agent-windows/dist/ArNetAgent-"*-win-x64.zip \
-    "$SRC_DIR/agent-windows/dist/ArNetAgent-"*.zip
-  do
-    [[ -f "$cand" ]] && src_zip="$cand" && break
-  done
+  # Prefer newest ArNetAgent-*-win-x64.zip / dir (sort by version), never the first glob hit.
+  src_zip="$(ls -1 "$SRC_DIR"/agent-windows/dist/ArNetAgent-*-win-x64.zip \
+    "$ARNET_HOME"/agent-windows/dist/ArNetAgent-*-win-x64.zip \
+    "$SRC_DIR"/agent-windows/dist/ArNetAgent-*.zip 2>/dev/null | sort -V | tail -1 || true)"
   src_dir=""
-  for cand in \
-    "$SRC_DIR/agent-windows/dist/ArNetAgent-"*-win-x64 \
-    "$SRC_DIR/agent-windows/dist/build-win-x64"
-  do
+  for cand in $(ls -1d "$SRC_DIR"/agent-windows/dist/ArNetAgent-*-win-x64 \
+      "$SRC_DIR"/agent-windows/dist/build-win-x64 2>/dev/null | sort -V | tac); do
     [[ -d "$cand" && -f "$cand/ArNetAgent.exe" ]] && src_dir="$cand" && break
   done
 
@@ -466,8 +460,10 @@ pack_agent_with_ca() {
       [[ -n "$inner" ]] && cp -a "$(dirname "$inner")/." "$out_dir/"
     fi
     rm -rf "$ARNET_HOME/downloads/_agent_unpack"
+    echo "  źródło paczki: $src_zip"
   elif [[ -n "$src_dir" ]]; then
     cp -a "$src_dir/." "$out_dir/"
+    echo "  źródło katalogu: $src_dir"
   elif [[ -f "$SRC_DIR/agent-windows/scripts/Install-ArNetAgent.ps1" ]]; then
     # Minimalna paczka skryptów — exe może dojść później; CA i tak dołączamy.
     cp -f "$SRC_DIR/agent-windows/scripts/Install-ArNetAgent.ps1" \
@@ -478,10 +474,38 @@ pack_agent_with_ca() {
     return 0
   fi
 
+  # Always refresh installer scripts from source (PS 5.1 needs UTF-8 BOM + ASCII-safe strings).
+  if [[ -f "$SRC_DIR/agent-windows/scripts/Install-ArNetAgent.ps1" ]]; then
+    for name in Install-ArNetAgent.ps1 Uninstall-ArNetAgent.ps1 Set-UpdatePublisherKey.ps1; do
+      [[ -f "$SRC_DIR/agent-windows/scripts/$name" ]] || continue
+      if command -v python3 >/dev/null 2>&1; then
+        python3 -c "from pathlib import Path; bom=bytes.fromhex('efbbbf'); p=Path(r'''$SRC_DIR/agent-windows/scripts/$name'''); d=p.read_bytes(); d=d[3:] if d.startswith(bom) else d; Path(r'''$out_dir/$name''').write_bytes(bom+d)"
+      else
+        cp -f "$SRC_DIR/agent-windows/scripts/$name" "$out_dir/"
+      fi
+    done
+  fi
+
   if [[ -f "$ARNET_HOME/caddy-local-root.crt" ]]; then
     cp -f "$ARNET_HOME/caddy-local-root.crt" "$out_dir/caddy-local-root.crt"
   else
     warn "Brak caddy-local-root.crt — paczka agenta bez CA (TLS publiczny / custom)."
+  fi
+  # Publiczny klucz wydawcy OTA (private zostaje w /opt/arnet/secrets/update-publisher/).
+  local pub=""
+  for cand in \
+    "$ARNET_HOME/secrets/update-publisher/public.pem" \
+    "$ARNET_HOME/downloads/update-publisher.pem" \
+    "$SRC_DIR/agent-windows/update-publisher.pem" \
+    "$SRC_DIR/agent-windows/dist/update-publisher.pem"
+  do
+    [[ -f "$cand" ]] && pub="$cand" && break
+  done
+  if [[ -n "$pub" ]]; then
+    cp -f "$pub" "$out_dir/update-publisher.pem"
+    echo "  klucz wydawcy: $pub → update-publisher.pem"
+  else
+    warn "Brak update-publisher.pem — OTA zablokowane do ręcznej instalacji klucza."
   fi
   # Pin do pliku pomocniczego (opcjonalnie, nie sekret)
   [[ -n "${SERVER_PIN:-}" ]] && printf '%s\n' "$SERVER_PIN" > "$out_dir/server-pin.txt"
@@ -498,6 +522,19 @@ pack_agent_with_ca() {
   )
   chmod 644 "$out_zip" "$out_dir/caddy-local-root.crt" 2>/dev/null || true
   echo "Paczka agenta (z CA): $out_zip"
+
+  # MSI (budowane na Windows: scripts/build.ps1 -Msi) — obok ZIP, z tym samym CA w środku.
+  local out_msi="$ARNET_HOME/downloads/ArNetAgent-${ver}-x64.msi"
+  local src_msi=""
+  src_msi="$(ls -1 "$SRC_DIR"/agent-windows/dist/ArNetAgent-*-x64.msi \
+    "$ARNET_HOME"/agent-windows/dist/ArNetAgent-*-x64.msi 2>/dev/null | sort -V | tail -1 || true)"
+  if [[ -n "$src_msi" && -f "$src_msi" ]]; then
+    cp -f "$src_msi" "$out_msi"
+    chmod 644 "$out_msi" 2>/dev/null || true
+    echo "Paczka MSI: $out_msi (źródło: $src_msi)"
+  else
+    echo "  (brak MSI w dist — zbuduj na Windows: agent-windows/scripts/build.ps1 -Msi)"
+  fi
 }
 if [[ -f "$ARNET_HOME/caddy-local-root.crt" || -d "$SRC_DIR/agent-windows" ]]; then
   step "Buduję paczkę agenta Windows z caddy-local-root.crt"

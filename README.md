@@ -32,12 +32,12 @@ Dane przykładowe na wszystkich ekranach (prezentacja): dodaj `--demo`. Bez dome
 
 ```powershell
 # 1. Panel → Agenci → „Generuj token” (TOTP) — skopiuj token arnet-enr-… (ważny ≤ 24 h, jednorazowy)
-# 2. Na komputerze Windows (PowerShell jako Administrator), w rozpakowanym agent-windows\dist\ArNetAgent-*-win-x64.zip
-#    (build: agent-windows/scripts/build.ps1 — wersja z csproj, obecnie 0.5.0):
+# 2a. MSI (zalecane) — CA osadzone; instalacja do C:\Program Files\ArNet\Agent:
+msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=https://panel.firma.pl:8443 ENROLL_TOKEN=arnet-enr-XXXX
+# 2b. albo ZIP + skrypt (Administrator), w rozpakowanym ArNetAgent-*-win-x64:
 powershell -ExecutionPolicy Bypass -File .\Install-ArNetAgent.ps1 -ServerUrl https://panel.firma.pl:8443 -EnrollToken arnet-enr-XXXX
-#    (TLS internal: dodaj -ServerCaFile .\caddy-local-root.crt -ServerPin <pin z końca install.sh>)
-# 3. Agent pojawia się w panelu (Agenci) w ciągu ~1 minuty; heartbeat co 60 s; „Odwołaj” blokuje go natychmiast.
-# 4. (opcjonalnie) Panel → Agenci → Oddział — przypisz host do oddziału klienta.
+# 3. Agent pojawia się w panelu w ciągu ~1 minuty; heartbeat co 60 s.
+# Budowa: agent-windows/scripts/build.ps1 (ZIP+MSI) lub build.sh (ZIP na Linux).
 ```
 
 ## Portal klienta (podgląd)
@@ -59,7 +59,7 @@ Szczegóły: **docs/AGENT-F2.md**, **agent-windows/README.md**.
 | `src/server/` | pełne źródła Go + `vendor/` (kompilacja offline w multi-stage Dockerfile) |
 | `deploy/` | Caddyfile, skrypty (`arnetctl`, backup, restore), systemd timer, filtr DOCKER-USER, wariant natywny |
 | `docs/` | architektura, zakres faz, mapowanie zgodności |
-| `agent-windows/` | agent Windows (.NET 8 Worker Service): źródła, testy xUnit, skrypty instalacji, projekt MSI (WiX v5); build ZIP przez `scripts/build.ps1` (wersja 0.5.0; niepodpisany Authenticode — docs/AGENT-F2.md §7) |
+| `agent-windows/` | agent Windows (.NET 8): ZIP + MSI (WiX v5, osadzone CA → Program Files\ArNet\Agent); `scripts/build.ps1` / `build.sh` (0.5.0; Authenticode — docs/AGENT-F2.md §7) |
 | `tools/test-agent-enroll.sh` | symulator agenta (openssl + curl): enroll → heartbeat → inventory → komendy → telemetria |
 | `CHANGELOG.md` | zmiany wersji |
 | `INSTALL.md`, `SECURITY.md` | pełna instrukcja i model bezpieczeństwa |

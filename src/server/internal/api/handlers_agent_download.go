@@ -41,10 +41,11 @@ func (s *Server) handleAgentPackages(w http.ResponseWriter, r *http.Request) {
 		item := map[string]any{
 			"name":         p.Name,
 			"version":      p.Version,
+			"kind":         p.Kind,
 			"size":         p.Size,
 			"sha256":       p.SHA256,
 			"modified_at":  p.Modified,
-			"has_ca_in_zip": true,
+			"has_ca":       true,
 			"download_url": "/api/v1/agent-packages/" + p.Name,
 		}
 		if s.Cfg != nil && s.Cfg.AgentServerPin != "" {
@@ -60,7 +61,7 @@ func (s *Server) handleAgentPackages(w http.ResponseWriter, r *http.Request) {
 		"server_pin":   s.Cfg.AgentServerPin,
 		"ca_available": s.caddyRootExists(),
 		"ca_url":       map[bool]string{true: "/api/v1/agent-packages/caddy-local-root.crt"}[s.caddyRootExists()],
-		"note":         "Paczka win-x64 zawiera Install-ArNetAgent.ps1 oraz caddy-local-root.crt (TLS internal). Pobieranie wymaga zalogowania. Aktualizacja zdalna: Agenci → Aktualizuj.",
+		"note":         "ZIP: Install-ArNetAgent.ps1 + caddy-local-root.crt. MSI: instalacja do Program Files\\ArNet\\Agent z osadzonym CA (SERVER_URL, ENROLL_TOKEN, …). OTA używa tylko ZIP.",
 	})
 }
 
@@ -82,13 +83,21 @@ func (s *Server) handleAgentPackageDownload(w http.ResponseWriter, r *http.Reque
 	_ = s.Audit.Record(r.Context(), audit.Entry{
 		ActorType: "user", ActorID: current(r).User.ID, IP: clientIP(r),
 		Action: "agent_package.download", ObjectType: "agent_package", ObjectID: info.Name, Result: "ok",
-		Details: map[string]any{"size": info.Size, "sha256": info.SHA256, "version": info.Version},
+		Details: map[string]any{"size": info.Size, "sha256": info.SHA256, "version": info.Version, "kind": info.Kind},
 	})
-	w.Header().Set("Content-Type", "application/zip")
+	ct := "application/octet-stream"
+	switch info.Kind {
+	case agentpkg.KindZip:
+		ct = "application/zip"
+	case agentpkg.KindMsi:
+		ct = "application/x-msi"
+	}
+	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Disposition", `attachment; filename="`+info.Name+`"`)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-ArNet-Package-SHA256", info.SHA256)
 	w.Header().Set("X-ArNet-Package-Version", info.Version)
+	w.Header().Set("X-ArNet-Package-Kind", info.Kind)
 	w.Header().Set("Cache-Control", "no-store")
 	http.ServeFile(w, r, info.Path)
 }

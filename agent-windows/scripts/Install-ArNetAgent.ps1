@@ -68,6 +68,12 @@ $exe = Join-Path $InstallDir 'ArNetAgent.exe'
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 & icacls.exe $DataDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
 if ($LASTEXITCODE -ne 0) { Fail 'Nie udalo sie ustawic ACL katalogu danych.' }
+if (-not $UpdatePublisherKey) {
+  foreach ($cand in @('update-publisher.pem', 'public.pem')) {
+    $p = Join-Path $ScriptDir $cand
+    if (Test-Path -LiteralPath $p) { $UpdatePublisherKey = $p; break }
+  }
+}
 if ($UpdatePublisherKey) {
   & (Join-Path $ScriptDir 'Set-UpdatePublisherKey.ps1') -PublicKeyFile $UpdatePublisherKey
 } elseif (-not (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'ArNet\Agent\update-publisher.pem'))) {

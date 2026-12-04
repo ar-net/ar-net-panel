@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using ArNet.Agent.Api;
 using ArNet.Agent.Security;
+using Xunit;
 
 namespace ArNet.Agent.Tests;
 

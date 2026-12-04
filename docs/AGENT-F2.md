@@ -87,12 +87,12 @@ Bez certyfikatu: `401 client_cert_required`. Agent .NET działa też na Linuksie
 
 1. Certyfikat **Code Signing** (OV/EV) z kluczem na tokenie/HSM (wymóg CA/B Forum od 2023), zainstalowany w magazynie użytkownika budującego.
 2. Na Windows z .NET SDK 8 i Windows SDK (signtool): `.\agent-windows\scripts\build.ps1 -SignThumbprint <SHA1 certu> -Msi`
-   — podpisuje `ArNetAgent.exe` i `ArNetAgent-0.2.0-x64.msi` (SHA-256, znacznik czasu RFC 3161), weryfikuje `signtool verify /pa`.
-3. `Install-ArNetAgent.ps1` ostrzega, gdy exe nie ma ważnego podpisu. W F5 OTA agent będzie dodatkowo wymagał podpisu Authenticode i manifestu Ed25519.
+   — podpisuje `ArNetAgent.exe` i `ArNetAgent-<wersja>-x64.msi` (SHA-256, znacznik czasu RFC 3161), weryfikuje `signtool verify /pa`.
+3. `Install-ArNetAgent.ps1` ostrzega, gdy exe nie ma ważnego podpisu. OTA (self_update) używa podpisanego ZIP + lokalnego klucza wydawcy.
 
 ## 8. Co jest stubem / TODO
 
 - `update-check` = 204; artefakty i wyniki OTA — F5 (`internal/agentupdate`).
 - Komendy: brak podpisów Ed25519 i okien serwisowych po stronie agenta — F5; agent F2 wykonuje tylko `collect_inventory`, pozostałe zwraca jako `failed (unsupported)`.
 - Telemetria: serwer przyjmuje zdarzenia, ale agent F2 ich nie zbiera (kolektor Event Log — F3).
-- MSI: projekt WiX v5 gotowy, niezbudowany/nieprzetestowany (wymaga Windows). Instalacja F2: `Install-ArNetAgent.ps1`.
+- MSI (WiX v5): `.\scripts\build.ps1 -Msi` na Windows — osadza `caddy-local-root.crt`, instaluje do `C:\Program Files\ArNet\Agent`, parametry `SERVER_URL` / `ENROLL_TOKEN` / `SERVER_PIN` / `USE_TPM` / opcjonalnie `SERVER_CA_FILE`. Panel serwuje MSI jako `/api/v1/agent-packages/latest.msi` (OTA nadal używa ZIP).

@@ -1,33 +1,61 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Ar-Net Agent — MSI (WiX v5). Właściwości instalatora (msiexec ... WŁAŚCIWOŚĆ=wartość):
-    SERVER_URL      https://panel.firma.pl:8443           (wymagane przy pierwszej instalacji)
-    ENROLL_TOKEN    arnet-enr-…  (jednorazowy; Hidden — nie trafia do logu MSI; agent usuwa go po rejestracji)
-    SERVER_CA_FILE  ścieżka do CA serwera (TLS "internal"), np. C:\Temp\caddy-local-root.crt (agent kopiuje do ProgramData)
-    SERVER_PIN      SHA-256 SPKI CA serwera (hex), opcjonalnie
-  Wartości trafiają do HKLM\SOFTWARE\ArNet\Agent z ACL: SYSTEM + Administratorzy.
-  Status: projekt przygotowany pod F2/F5 — NIE był budowany na boxie Linux (WiX wymaga Windows).
+  Ar-Net Agent — MSI (WiX v5) z kreatorem UI.
+  Instalacja: C:\Program Files\ArNet\Agent; dane: %ProgramData%\ArNet\Agent.
+  Osadzone: caddy-local-root.crt, update-publisher.pem, domyslne SERVER_URL / SERVER_PIN.
+
+  UI (msiexec bez /qn): pyta o SERVER_URL, ENROLL_TOKEN, SERVER_PIN (prefill z builda).
+  Silent:
+    msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=https://panel…:8443 ENROLL_TOKEN=arnet-enr-XXXX
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
-     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package Name="Ar-Net Agent" Manufacturer=" / Ar-Net" Version="$(var.ProductVersion)"
-           UpgradeCode="7C3E1F2A-5B8D-4E6F-9A1C-2D4B6E8F0A13" Scope="perMachine" Compressed="yes" InstallerVersion="500">
-    <SummaryInformation Description="Ar-Net Control Panel — agent Windows" />
+           UpgradeCode="7C3E1F2A-5B8D-4E6F-9A1C-2D4B6E8F0A13" Scope="perMachine" Compressed="yes" InstallerVersion="500"
+           Language="1033" Codepage="1252">
+    <SummaryInformation Description="Ar-Net Control Panel - agent Windows (mTLS outbound :8443)" />
     <MajorUpgrade DowngradeErrorMessage="Zainstalowana jest nowsza wersja agenta Ar-Net." Schedule="afterInstallInitialize" />
     <MediaTemplate EmbedCab="yes" />
 
+    <!-- Prefill z builda (DefineConstants). Token zawsze z UI lub msiexec. -->
+    <?if $(var.DefaultServerUrl) != "" ?>
+    <Property Id="SERVER_URL" Secure="yes" Value="$(var.DefaultServerUrl)" />
+    <?else?>
     <Property Id="SERVER_URL" Secure="yes" />
+    <?endif?>
     <Property Id="ENROLL_TOKEN" Secure="yes" Hidden="yes" />
     <Property Id="SERVER_CA_FILE" Secure="yes" />
+    <?if $(var.DefaultServerPin) != "" ?>
+    <Property Id="SERVER_PIN" Secure="yes" Value="$(var.DefaultServerPin)" />
+    <?else?>
     <Property Id="SERVER_PIN" Secure="yes" />
+    <?endif?>
+    <Property Id="USE_TPM" Secure="yes" Value="1" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
     <Property Id="EXISTING_SERVER_URL">
       <RegistrySearch Id="ExistingServerUrl" Root="HKLM" Key="SOFTWARE\ArNet\Agent" Name="ServerUrl" Type="raw" Bitness="always64" />
     </Property>
-    <Launch Condition="Installed OR SERVER_URL OR EXISTING_SERVER_URL" Message="Podaj SERVER_URL=https://HOST:8443 (oraz ENROLL_TOKEN przy pierwszej instalacji)." />
+
+    <!-- Silent bez URL: blad. Interaktywny UI (UILevel>=5) moze uzupelnic w dialogu. -->
+    <Launch Condition="Installed OR SERVER_URL OR EXISTING_SERVER_URL OR UILevel &gt;= 5"
+            Message="Provide SERVER_URL=https://HOST:8443 (and ENROLL_TOKEN on first install), or run MSI without /qn and fill the form." />
+
+    <SetProperty Id="SERVER_CA_FILE" Value="[CommonAppDataFolder]ArNet\Agent\server-ca.crt"
+                 After="CostFinalize" Sequence="execute" Condition="NOT SERVER_CA_FILE" />
+    <!-- Gdy UI/msiexec nie podal URL, a jest stary w rejestrze — zachowaj. -->
+    <SetProperty Id="SERVER_URL" Value="[EXISTING_SERVER_URL]"
+                 After="AppSearch" Sequence="first" Condition="NOT SERVER_URL AND EXISTING_SERVER_URL" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="ArNetDir" Name="ArNet">
         <Directory Id="INSTALLFOLDER" Name="Agent" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="ArNetDataRoot" Name="ArNet">
+        <Directory Id="DATADIR" Name="Agent" />
       </Directory>
     </StandardDirectory>
 
@@ -36,24 +64,53 @@
         <File Id="ArNetAgentExe" Source="$(var.PublishDir)ArNetAgent.exe" KeyPath="yes" />
         <ServiceInstall Id="SvcInstall" Name="ArNetAgent" DisplayName="Ar-Net Agent" Type="ownProcess" Start="auto" ErrorControl="normal"
                         Account="LocalSystem" Vital="yes"
-                        Description="Ar-Net Control Panel — agent (heartbeat, inwentaryzacja; połączenia wyłącznie wychodzące mTLS :8443).">
+                        Description="Ar-Net Control Panel — agent (heartbeat, inwentaryzacja; polaczenia wylacznie wychodzace mTLS :8443).">
           <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart"
                               RestartServiceDelayInSeconds="60" ResetPeriodInDays="1" />
         </ServiceInstall>
         <ServiceControl Id="SvcControl" Name="ArNetAgent" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
       </Component>
 
-      <!-- Konfiguracja zapisywana tylko, gdy podano SERVER_URL (aktualizacja bez parametrów jej nie nadpisuje). -->
-      <Component Id="AgentConfig" Directory="INSTALLFOLDER" Bitness="always64" Condition="SERVER_URL" Transitive="yes">
-        <RegistryKey Root="HKLM" Key="SOFTWARE\ArNet\Agent">
+      <Component Id="AgentCaInstallDir" Directory="INSTALLFOLDER" Bitness="always64">
+        <File Id="CaddyLocalRootCrt" Source="$(var.PublishDir)caddy-local-root.crt" KeyPath="yes" />
+      </Component>
+
+      <?ifdef IncludePublisherKey ?>
+      <Component Id="AgentPublisherKey" Directory="INSTALLFOLDER" Bitness="always64">
+        <File Id="UpdatePublisherPem" Source="$(var.PublishDir)update-publisher.pem" KeyPath="yes" />
+      </Component>
+      <?endif?>
+
+      <Component Id="AgentDataDir" Directory="DATADIR" Bitness="always64" Guid="A1B2C3D4-E5F6-4789-A012-3456789ABCDE">
+        <CreateFolder>
+          <util:PermissionEx User="SYSTEM" GenericAll="yes" />
+          <util:PermissionEx User="Administrators" GenericAll="yes" />
+        </CreateFolder>
+        <RegistryValue Root="HKLM" Key="SOFTWARE\ArNet\Agent" Name="DataDir" Type="string" Value="[DATADIR]" KeyPath="yes" />
+      </Component>
+      <Component Id="AgentServerCa" Directory="DATADIR" Bitness="always64">
+        <File Id="ServerCaCrt" Source="$(var.PublishDir)caddy-local-root.crt" Name="server-ca.crt" KeyPath="yes" />
+      </Component>
+
+      <Component Id="AgentConfig" Directory="INSTALLFOLDER" Bitness="always64" Condition="SERVER_URL" Transitive="yes" Guid="B2C3D4E5-F6A7-4890-B123-456789ABCDEF">
+        <RegistryKey Id="ArNetAgentConfigKey" Root="HKLM" Key="SOFTWARE\ArNet\Agent" ForceCreateOnInstall="yes">
           <util:PermissionEx User="SYSTEM" GenericAll="yes" />
           <util:PermissionEx User="Administrators" GenericAll="yes" />
           <RegistryValue Name="ServerUrl" Type="string" Value="[SERVER_URL]" KeyPath="yes" />
           <RegistryValue Name="EnrollToken" Type="string" Value="[ENROLL_TOKEN]" />
           <RegistryValue Name="ServerCaFile" Type="string" Value="[SERVER_CA_FILE]" />
           <RegistryValue Name="ServerPin" Type="string" Value="[SERVER_PIN]" />
+          <RegistryValue Name="UseTpm" Type="string" Value="[USE_TPM]" />
         </RegistryKey>
       </Component>
     </Feature>
+
+    <ui:WixUI Id="WixUI_InstallDir" />
+    <UIRef Id="AgentConfigUI" />
+    <UI>
+      <!-- Welcome → konfiguracja panelu → katalog → VerifyReady -->
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="AgentConfigDlg" Order="5" />
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="AgentConfigDlg" Order="5" />
+    </UI>
   </Package>
 </Wix>

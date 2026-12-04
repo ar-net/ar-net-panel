@@ -1,21 +1,26 @@
 <#
 .SYNOPSIS
-  Build agenta na Windows: testy, publish win-x64 (self-contained, single-file), podpis Authenticode,
-  opcjonalnie MSI (WiX v5) — również podpisane.
+  Build agenta na Windows: testy, publish win-x64 (self-contained, single-file), ZIP,
+  opcjonalnie podpis Authenticode oraz MSI (WiX v5) z osadzonym caddy-local-root.crt.
 .EXAMPLE
-  .\scripts\build.ps1                                   # bez podpisu (test)
-  .\scripts\build.ps1 -SignThumbprint 0123ABCD… -Msi    # podpis certyfikatem Code Signing z magazynu + MSI
+  .\scripts\build.ps1                                   # exe + zip (+ MSI jeśli WiX/SDK OK)
+  .\scripts\build.ps1 -SkipMsi                          # tylko katalog + zip
+  .\scripts\build.ps1 -SignThumbprint 0123ABCD… -Msi    # podpis + wymuś MSI
 .NOTES
-  Wymagane: .NET SDK 8, (dla -Msi) dostęp do NuGet (WixToolset.Sdk 5.x), (dla podpisu) signtool.exe z Windows SDK.
-  Podpisuj certyfikatem EV/OV Code Signing z timestampem (RFC 3161), klucz na tokenie/HSM.
+  Wymagane: .NET SDK 8, (dla MSI) NuGet WixToolset.Sdk 5.x, (dla podpisu) signtool.exe.
+  MSI instaluje do C:\Program Files\ArNet\Agent; CA → %ProgramData%\ArNet\Agent\server-ca.crt.
 #>
 [CmdletBinding()]
 param(
   [string]$SignThumbprint,
   [string]$TimestampUrl = 'http://timestamp.digicert.com',
-  # CA Caddy (TLS internal) — zawsze kopiowane do paczki jako caddy-local-root.crt
+  # CA Caddy (TLS internal) — zawsze kopiowane do paczki / MSI jako caddy-local-root.crt
   [string]$CaddyRootCrt = $(if ($env:ARNET_CADDY_ROOT_CRT) { $env:ARNET_CADDY_ROOT_CRT } else { '' }),
-  [switch]$Msi
+  # Prefill w kreatorze MSI (oraz msiexec bez podawania URL/PIN)
+  [string]$DefaultServerUrl = $(if ($env:ARNET_PANEL_URL) { $env:ARNET_PANEL_URL } else { 'https://panel.kolbaskowo.local:8443' }),
+  [string]$DefaultServerPin = $(if ($env:ARNET_SERVER_PIN) { $env:ARNET_SERVER_PIN } else { '' }),
+  [switch]$Msi,
+  [switch]$SkipMsi
 )
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
@@ -40,6 +45,7 @@ function Sign($file) {
   if ($LASTEXITCODE) { throw "Weryfikacja podpisu $file nie powiodła się." }
 }
 Sign "$out\ArNetAgent.exe"
+
 # PowerShell 5.1 needs UTF-8 BOM for .ps1 scripts in the package.
 $utf8Bom = New-Object System.Text.UTF8Encoding $true
 foreach ($name in @('Install-ArNetAgent.ps1', 'Uninstall-ArNetAgent.ps1', 'Set-UpdatePublisherKey.ps1')) {
@@ -55,17 +61,75 @@ $caCandidates = @(
   (Join-Path (Get-Location) 'dist\caddy-local-root.crt')
 ) | Where-Object { $_ -and (Test-Path $_) }
 if (-not $caCandidates) {
-  throw "Brak caddy-local-root.crt — podaj -CaddyRootCrt / ARNET_CADDY_ROOT_CRT albo umieść plik w agent-windows\ lub agent-windows\dist\ (wymagany w każdej paczce instalacyjnej)."
+  throw "Brak caddy-local-root.crt — podaj -CaddyRootCrt / ARNET_CADDY_ROOT_CRT albo umieść plik w agent-windows\ lub agent-windows\dist\ (wymagany w ZIP i MSI)."
 }
 Copy-Item -Force $caCandidates[0] (Join-Path $out 'caddy-local-root.crt')
 Write-Host "Dołączono CA serwera: $($caCandidates[0]) → $out\caddy-local-root.crt"
 
-if ($Msi) {
-  dotnet build installer\ArNet.Agent.Installer.wixproj -c Release -p:ProductVersion=$ver -p:PublishDir="$((Resolve-Path $out).Path)\"
-  if ($LASTEXITCODE) { throw 'Budowanie MSI nie powiodło się.' }
-  $msiFile = Get-ChildItem installer\bin\x64\Release\*.msi | Select-Object -First 1
-  Copy-Item $msiFile.FullName "dist\ArNetAgent-$ver-x64.msi"
-  Sign "dist\ArNetAgent-$ver-x64.msi"
+$pubCandidates = @(
+  $env:ARNET_UPDATE_PUBLISHER_PEM,
+  (Join-Path (Get-Location) 'update-publisher.pem'),
+  (Join-Path (Get-Location) 'dist\update-publisher.pem'),
+  (Join-Path (Get-Location) 'public.pem')
+) | Where-Object { $_ -and (Test-Path $_) }
+if ($pubCandidates) {
+  Copy-Item -Force $pubCandidates[0] (Join-Path $out 'update-publisher.pem')
+  Write-Host "Dołączono klucz wydawcy: $($pubCandidates[0]) → $out\update-publisher.pem"
+} else {
+  Write-Warning 'Brak update-publisher.pem — OTA będzie zablokowane do ręcznej instalacji klucza.'
 }
-Get-ChildItem $out, dist\*.msi -File -ErrorAction SilentlyContinue | Get-FileHash -Algorithm SHA256 | Format-Table Hash, Path -AutoSize
+
+# ZIP (obok MSI)
+$zipPath = "dist\ArNetAgent-$ver-win-x64.zip"
+if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+Compress-Archive -Path (Join-Path $out '*') -DestinationPath $zipPath -CompressionLevel Optimal
+Write-Host "ZIP: $zipPath"
+
+# Defaults for MSI wizard (also written into publish dir for inspection)
+if (-not $DefaultServerPin) {
+  foreach ($pinFile in @('server-pin.txt', 'dist\server-pin.txt', (Join-Path $out 'server-pin.txt'))) {
+    if ($pinFile -and (Test-Path $pinFile)) { $DefaultServerPin = (Get-Content -Raw $pinFile).Trim(); break }
+  }
+}
+[IO.File]::WriteAllText((Join-Path $out 'install-defaults.url'), $DefaultServerUrl.Trim(), (New-Object System.Text.UTF8Encoding $false))
+if ($DefaultServerPin) {
+  [IO.File]::WriteAllText((Join-Path $out 'install-defaults.pin'), $DefaultServerPin.Trim(), (New-Object System.Text.UTF8Encoding $false))
+}
+
+$wantMsi = $Msi -or (-not $SkipMsi)
+if ($wantMsi) {
+  $publishAbs = (Resolve-Path $out).Path
+  if (-not $publishAbs.EndsWith('\') -and -not $publishAbs.EndsWith('/')) { $publishAbs += '\' }
+  Write-Host "Buduję MSI (WiX UI) PublishDir=$publishAbs URL=$DefaultServerUrl PIN=$([bool]$DefaultServerPin) ..."
+  $msiArgs = @(
+    'build', 'installer\ArNet.Agent.Installer.wixproj', '-c', 'Release',
+    "-p:ProductVersion=$ver",
+    "-p:PublishDir=$publishAbs",
+    "-p:DefaultServerUrl=$DefaultServerUrl"
+  )
+  if ($DefaultServerPin) { $msiArgs += "-p:DefaultServerPin=$DefaultServerPin" }
+  & dotnet @msiArgs
+  if ($LASTEXITCODE) {
+    if ($Msi) { throw 'Budowanie MSI nie powiodło się.' }
+    Write-Warning "MSI pominięte (błąd WiX / brak .NET SDK obsługującego WixToolset). ZIP jest gotowy. Użyj -Msi aby wymusić błąd."
+  } else {
+    $msiFile = Get-ChildItem installer\bin\x64\Release\*.msi -ErrorAction SilentlyContinue |
+      Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $msiFile) { $msiFile = Get-ChildItem installer\bin -Recurse -Filter *.msi -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    if (-not $msiFile) { throw 'Nie znaleziono pliku .msi po buildzie WiX.' }
+    $msiDest = "dist\ArNetAgent-$ver-x64.msi"
+    Copy-Item -Force $msiFile.FullName $msiDest
+    Sign $msiDest
+    Write-Host "MSI: $msiDest"
+    Write-Host @"
+Instalacja:
+  dwuklik / msiexec /i $msiDest          # kreator: URL i pin wstepnie wypelnione, wklej ENROLL_TOKEN
+  msiexec /i $msiDest /qn SERVER_URL=$DefaultServerUrl ENROLL_TOKEN=arnet-enr-XXXX
+CA + klucz wydawcy sa w MSI. Katalog: C:\Program Files\ArNet\Agent
+"@
+  }
+}
+
+Get-ChildItem $out, dist\*.msi, dist\*.zip -File -ErrorAction SilentlyContinue |
+  Get-FileHash -Algorithm SHA256 | Format-Table Hash, Path -AutoSize
 Write-Host "OK: $out"

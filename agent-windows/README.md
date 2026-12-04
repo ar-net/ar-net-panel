@@ -8,53 +8,87 @@ certyfikat klienta w `LocalMachine\My`, heartbeat co 60 s (±10 s), inwentaryzac
 przy starcie i co 6 h, pobieranie komend (F2: `collect_inventory`), odnowienie certyfikatu 14 dni przed wygaśnięciem,
 reakcja na odwołanie (zatrzymanie pracy). Logi: *Podgląd zdarzeń → Dzienniki aplikacji → źródło ArNetAgent*.
 
-## Instalacja (PowerShell, bez MSI) — zalecana w F2
+## Instalacja — MSI (zalecane) lub PowerShell (ZIP)
+
+Obie ścieżki instalują do **`C:\Program Files\ArNet\Agent`**, dane w **`%ProgramData%\ArNet\Agent`**,
+usługę `ArNetAgent` (LocalSystem). Paczka zawiera `caddy-local-root.crt` (CA panelu).
 
 1. Panel → **Agenci → Generuj token** (TOTP). Token `arnet-enr-…` jest jednorazowy i ważny ≤ 24 h.
-2. Pobierz paczkę z zaufanego źródła i zweryfikuj podpis wydawcy przed rozpakowaniem (patrz niżej). Nie ufaj samemu panelowi przy instalacji kodu LocalSystem. Paczka z `build.sh` zawiera `caddy-local-root.crt`.
-3. PowerShell **jako Administrator**:
+2. Pobierz **MSI** lub **ZIP** z zaufanego źródła i zweryfikuj podpis wydawcy. Nie ufaj samemu panelowi przy instalacji kodu LocalSystem.
+
+### MSI (`ArNetAgent-<wersja>-x64.msi`)
+
+Administrator (cmd / PowerShell):
 
 ```powershell
-cd C:\Temp\ArNetAgent-0.2.0-win-x64
-# CA jest już w paczce — Install-ArNetAgent.ps1 używa .\caddy-local-root.crt domyślnie.
-# Pin: koniec install.sh panelu albo: sudo arnetctl server-pin
-powershell -ExecutionPolicy Bypass -File .\Install-ArNetAgent.ps1 -ServerUrl https://panel.kolbaskowo.local:8443 -EnrollToken arnet-enr-XXXX -ServerPin 375e0cfc…
-# Dodaj -UpdatePublisherKey C:\Zaufane\public.pem (klucz dostarczony niezależnie od panelu).
-# TLS publiczny (bez pliku CA z paczki): -ServerCaFile ''
+# CA jest w MSI → %ProgramData%\ArNet\Agent\server-ca.crt (nie trzeba podawać SERVER_CA_FILE)
+msiexec /i ArNetAgent-0.5.0-x64.msi /qn `
+  SERVER_URL=https://panel.kolbaskowo.local:8443 `
+  ENROLL_TOKEN=arnet-enr-XXXX
+
+# Opcjonalnie pin SPKI i wyłączenie TPM:
+msiexec /i ArNetAgent-0.5.0-x64.msi /qn `
+  SERVER_URL=https://panel.kolbaskowo.local:8443 `
+  ENROLL_TOKEN=arnet-enr-XXXX `
+  SERVER_PIN=375e0cfc… `
+  USE_TPM=0
+
+# Własny plik CA zamiast osadzonego:
+msiexec /i ArNetAgent-0.5.0-x64.msi /qn `
+  SERVER_URL=https://panel.firma.pl:8443 `
+  ENROLL_TOKEN=arnet-enr-XXXX `
+  SERVER_CA_FILE="C:\Temp\other-ca.crt"
 ```
 
-Skrypt: kopiuje exe do `C:\Program Files\ArNet\Agent`, tworzy `C:\ProgramData\ArNet\Agent` (ACL: SYSTEM + Administratorzy),
-zapisuje `agent.json`, rejestruje usługę (LocalSystem, autostart, restart po awarii), uruchamia ją, czeka na rejestrację
-i sprawdza, że proces **nie nasłuchuje** na żadnym porcie. Token jest usuwany z `agent.json` zaraz po udanej rejestracji.
+| Parametr | Wymagany | Opis |
+|---|---|---|
+| `SERVER_URL` | tak (1. instalacja) | `https://HOST:8443` |
+| `ENROLL_TOKEN` | przy rejestracji | `arnet-enr-…` (Hidden w logu MSI) |
+| `SERVER_CA_FILE` | nie | domyślnie osadzony CA w ProgramData; nadpisanie ścieżką zewnętrzną |
+| `SERVER_PIN` | nie | SHA-256 SPKI CA (hex) |
+| `USE_TPM` | nie | `1` (domyślnie) / `0` |
 
-- Aktualizacja binarki: ten sam skrypt bez `-EnrollToken` (tożsamość agenta zostaje).
-- Ponowna rejestracja (np. po odwołaniu): skrypt z nowym `-EnrollToken` — poprzedni wpis w panelu zostanie odwołany automatycznie (ten sam MachineGuid).
-- Odinstalowanie: `.\Uninstall-ArNetAgent.ps1` (usuwa usługę, exe, certyfikat i klucz). Odwołaj agenta także w panelu.
-- Diagnostyka: `& 'C:\Program Files\ArNet\Agent\ArNetAgent.exe' --check-config` (jako Administrator), `--version`.
+MSI zapisuje konfigurację w `HKLM\SOFTWARE\ArNet\Agent` (ACL: SYSTEM + Administratorzy).
+Odinstalowanie: `msiexec /x ArNetAgent-0.5.0-x64.msi /qn` (albo Apps & Features). Odwołaj agenta także w panelu.
+
+Budowa MSI **tylko na Windows** (.NET SDK 8 + WiX via NuGet):
+
+```powershell
+.\scripts\build.ps1                # exe + zip + MSI (gdy WiX OK)
+.\scripts\build.ps1 -Msi -SignThumbprint <SHA1>
+.\scripts\build.ps1 -SkipMsi       # tylko katalog + zip
+```
+
+### ZIP + Install-ArNetAgent.ps1
+
+```powershell
+cd C:\Temp\ArNetAgent-0.5.0-win-x64
+powershell -ExecutionPolicy Bypass -File .\Install-ArNetAgent.ps1 `
+  -ServerUrl https://panel.kolbaskowo.local:8443 `
+  -EnrollToken arnet-enr-XXXX `
+  -ServerPin 375e0cfc…
+# -UpdatePublisherKey C:\Zaufane\public.pem
+# TLS publiczny: -ServerCaFile ''
+```
+
+Skrypt: kopiuje exe, tworzy ProgramData (ACL), `agent.json`, usługę, czeka na rejestrację
+i sprawdza brak nasłuchu na portach. Token usuwany z `agent.json` po udanej rejestracji.
+
+- Aktualizacja binarki: ten sam skrypt/MSI bez `ENROLL_TOKEN` (tożsamość zostaje).
+- Ponowna rejestracja: nowy token — poprzedni wpis w panelu zostanie odwołany (ten sam MachineGuid).
+- Diagnostyka: `& 'C:\Program Files\ArNet\Agent\ArNetAgent.exe' --check-config` (Administrator), `--version`.
 
 ### Wymagania sieciowe
 - Wyjście TCP 8443 do panelu; adres publiczny/NAT komputera w **allowliście agentów** (instalacja panelu `--agent-allow` + *Ustawienia → Allowlist*, zakres `agent`).
 - TLS 1.2 lub 1.3 (Windows Server 2019 / Windows 10 używają TLS 1.2 — serwer to wspiera na 8443).
 - Proxy: używane jest proxy domyślne .NET (zmienne `HTTPS_PROXY`/`NO_PROXY` lub ustawienia systemowe konta SYSTEM).
 
-## MSI (WiX v5) — przygotowane, budowa na Windows
-
-```powershell
-.\scripts\build.ps1 -Msi                               # test, bez podpisu
-.\scripts\build.ps1 -Msi -SignThumbprint <SHA1>         # produkcyjnie: Authenticode exe + msi
-msiexec /i ArNetAgent-0.2.0-x64.msi /qn SERVER_URL=https://panel.firma.pl:8443 ENROLL_TOKEN=arnet-enr-XXXX
-msiexec /i ArNetAgent-0.2.0-x64.msi /qn SERVER_URL=https://10.0.0.5:8443 ENROLL_TOKEN=arnet-enr-XXXX SERVER_CA_FILE="C:\Temp\caddy-local-root.crt" SERVER_PIN=375e0cfc…
-```
-
-MSI zapisuje parametry w `HKLM\SOFTWARE\ArNet\Agent` (ACL: SYSTEM + Administratorzy; `ENROLL_TOKEN` oznaczony jako Hidden — nie trafia do logu MSI).
-**Status: projekt nie był budowany na boxie Linux** (WiX wymaga Windows) — przed wdrożeniem zbuduj i przetestuj na Windows Server 2019/2022 i Windows 10/11.
-
 ## Budowanie
 
 | Gdzie | Polecenie | Wynik |
 |---|---|---|
-| Linux/macOS (.NET SDK 8) | `./scripts/build.sh` | testy xUnit + `dist/ArNetAgent-<wersja>-win-x64/` (exe bez Authenticode) + `.zip` |
-| Windows (.NET SDK 8, Windows SDK) | `.\scripts\build.ps1 [-SignThumbprint …] [-Msi]` | katalog wydania, opcjonalnie Authenticode i MSI; ZIP utwórz osobno |
+| Linux/macOS (.NET SDK 8) | `./scripts/build.sh` | testy + `dist/ArNetAgent-<wersja>-win-x64/` + `.zip` (bez MSI) |
+| Windows (.NET SDK 8) | `.\scripts\build.ps1 [-SignThumbprint …] [-Msi\|-SkipMsi]` | katalog + ZIP + MSI (WiX) + opcjonalnie Authenticode |
 | ręcznie | `dotnet publish src/ArNet.Agent -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o out` | exe |
 
 Podpis Authenticode — patrz `docs/AGENT-F2.md` §7 w paczce panelu.

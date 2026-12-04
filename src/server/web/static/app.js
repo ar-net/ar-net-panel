@@ -411,13 +411,15 @@
       q.addEventListener("input", draw); st.addEventListener("change", draw); draw();
       const counts = { all: r.agents.length, on: r.agents.filter((a) => a.online).length, out: r.agents.filter((a) => a.outdated).length };
       const parts = [pageHead("Agenci", `${counts.all} hostów · ${counts.on} online · ${counts.out} do aktualizacji`,
-        can("admin") ? h("a", { class: "btn primary", href: "/api/v1/agent-packages/latest", download: true }, "Pobierz agenta (ZIP)") : null)];
+        can("admin") ? h("span", { class: "row-actions" },
+          h("a", { class: "btn primary", href: "/api/v1/agent-packages/latest", download: true }, "Pobierz ZIP"),
+          h("a", { class: "btn", href: "/api/v1/agent-packages/latest.msi", download: true }, "Pobierz MSI")) : null)];
       if (can("admin")) parts.push(await agentDownloadCard());
       parts.push(h("section", { class: "card" }, h("div", { class: "filters" }, q, st), box));
       if (can("admin")) parts.push(tokenCard(r));
       if (!isClient()) {
         parts.push(h("p", { class: "note" }, r.enrollment_enabled
-          ? "Agent Windows (.NET 8, usługa ArNetAgent): pobierz ZIP (zawiera caddy-local-root.crt), wygeneruj token, zainstaluj skryptem. Potem wyłącznie mTLS :8443 — heartbeat co 60 s. Brak 3 heartbeatów = offline + alert."
+          ? "Agent Windows (.NET 8, usługa ArNetAgent): pobierz MSI (zalecane) lub ZIP — obie paczki zawierają CA panelu. Instalacja do C:\\Program Files\\ArNet\\Agent. Potem wyłącznie mTLS :8443 — heartbeat co 60 s."
           : "Rejestracja agentów jest wyłączona — serwer nie ma skonfigurowanego CA agentów (ARNET_AGENT_CA_*). Uruchom ponownie install.sh."));
       } else {
         parts.push(h("p", { class: "note" }, "Podgląd agentów Twojej organizacji. Zmiany (odwołanie, OTA, tokeny) wykonuje administrator MSP."));
@@ -428,21 +430,100 @@
   async function agentDownloadCard() {
     let pkg = { items: [], ca_available: false, server_pin: "", note: "" };
     try { pkg = await api("GET", "/agent-packages"); } catch (_) { /* brak paczki / endpointu */ }
-    const latest = (pkg.items || [])[0];
-    const sizeMB = latest ? (latest.size / 1e6).toFixed(1) + " MB" : "—";
-    const pin = pkg.server_pin || (latest && latest.server_pin) || "";
+    const items = pkg.items || [];
+    const latestZip = items.find((p) => p.kind === "zip") || items.find((p) => /\.zip$/i.test(p.name || ""));
+    const latestMsi = items.find((p) => p.kind === "msi") || items.find((p) => /\.msi$/i.test(p.name || ""));
+    const pin = pkg.server_pin || (latestZip && latestZip.server_pin) || (latestMsi && latestMsi.server_pin) || "";
+    const sizeOf = (p) => p ? (p.size / 1e6).toFixed(1) + " MB" : "—";
+    const host = location.hostname.includes(":") ? "[" + location.hostname + "]" : location.hostname;
+    const srv = `https://${host}:8443`;
+    const msiName = (latestMsi && latestMsi.name) || "ArNetAgent-0.5.0-x64.msi";
+    const zipName = (latestZip && latestZip.name) || "ArNetAgent-0.5.0-win-x64.zip";
+    const zipDir = zipName.replace(/\.zip$/i, "");
+    const pinArg = pin ? ` SERVER_PIN=${pin}` : "";
+    const pinPs = pin ? ` -ServerPin ${pin}` : "";
+    if (!latestZip && !latestMsi) {
+      return h("section", { class: "card" },
+        h("h2", {}, "Pobieranie agenta Windows"),
+        h("div", { class: "empty" }, "Brak paczki na serwerze (/opt/arnet/downloads). Wgraj ZIP (build.sh) i/lub MSI (build.ps1 -Msi)."));
+    }
+    const steps = [
+      h("h3", {}, "Instalacja — krok po kroku"),
+      h("ol", { class: "install-steps" },
+        h("li", {}, "Wygeneruj token poniżej (TOTP) — skopiuj ", h("code", {}, "arnet-enr-…"), " (jednorazowy, ≤ 24 h)."),
+        h("li", {}, "Pobierz MSI (zalecane) lub ZIP przyciskami powyżej."),
+        h("li", {}, "Na komputerze Windows uruchom PowerShell / cmd ", h("b", {}, "jako Administrator"), "."),
+        h("li", {}, "Zainstaluj jedną z metod poniżej (wstaw swój token zamiast ", h("code", {}, "arnet-enr-XXXX"), ")."),
+        h("li", {}, "Sprawdź panel → Agenci (heartbeat ~60 s). Katalog: ", h("code", {}, "C:\\Program Files\\ArNet\\Agent"), ".")),
+    ];
+    if (latestMsi) {
+      steps.push(
+        h("h3", {}, "A) MSI — kreator (zalecane)"),
+        h("p", { class: "muted" }, "URL, CA, pin i klucz wydawcy są już w instalatorze. W kreatorze wklej tylko token."),
+        h("div", { class: "secret mono" },
+`# Pobierz: ${msiName}
+# Dwuklik lub:
+msiexec /i "${msiName}"`),
+        h("h3", {}, "B) MSI — silent (bez UI)"),
+        h("div", { class: "secret mono" },
+`msiexec /i "${msiName}" /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr-XXXX${pinArg}
+
+# Aktualizacja (bez ponownej rejestracji) — bez ENROLL_TOKEN:
+msiexec /i "${msiName}" /qn SERVER_URL=${srv}${pinArg}
+
+# Odinstalowanie:
+msiexec /x "${msiName}" /qn`));
+    }
+    if (latestZip) {
+      steps.push(
+        h("h3", {}, latestMsi ? "C) ZIP + PowerShell" : "A) ZIP + PowerShell"),
+        h("div", { class: "secret mono" },
+`# Rozpakuj ${zipName}, potem:
+cd $env:USERPROFILE\\Downloads\\${zipDir}\\${zipDir}
+# (jesli katalog jest jednopoziomowy: cd ...\\${zipDir})
+
+powershell -ExecutionPolicy Bypass -File .\\Install-ArNetAgent.ps1 \`
+  -ServerUrl ${srv} \`
+  -EnrollToken arnet-enr-XXXX \`
+  -ServerCaFile .\\caddy-local-root.crt \`
+  -SourceExe .\\ArNetAgent.exe${pinPs}
+
+# Klucz wydawcy OTA (jesli jest w paczce — Install robi to sam):
+# .\\Set-UpdatePublisherKey.ps1 -PublicKeyFile .\\update-publisher.pem
+
+# Aktualizacja bez tokena:
+powershell -ExecutionPolicy Bypass -File .\\Install-ArNetAgent.ps1 \`
+  -ServerUrl ${srv} -ServerCaFile .\\caddy-local-root.crt -SourceExe .\\ArNetAgent.exe${pinPs}
+
+# Odinstalowanie:
+powershell -ExecutionPolicy Bypass -File .\\Uninstall-ArNetAgent.ps1`));
+    }
+    steps.push(
+      h("h3", {}, "Diagnostyka"),
+      h("div", { class: "secret mono" },
+`& 'C:\\Program Files\\ArNet\\Agent\\ArNetAgent.exe' --version
+& 'C:\\Program Files\\ArNet\\Agent\\ArNetAgent.exe' --check-config
+Get-Service ArNetAgent
+# Logi: Podglad zdarzen → Dzienniki aplikacji Windows → zrodlo ArNetAgent`),
+      pin ? h("p", { class: "muted mono" }, "ServerPin: " + pin) : null,
+      h("p", { class: "note" }, "Wymagania: wyjscie TCP 8443 do panelu, host w allowliscie agentow. Paczka zawiera caddy-local-root.crt",
+        latestMsi || latestZip ? " i update-publisher.pem (OTA)." : "."));
     return h("section", { class: "card" },
       h("h2", {}, "Pobieranie agenta Windows"),
-      latest
-        ? h("div", { class: "stack" },
-            h("p", {}, "Paczka ", h("b", { class: "mono" }, latest.name), " · ", sizeMB,
-              " · zawiera ", h("code", {}, "Install-ArNetAgent.ps1"), " oraz ", h("code", {}, "caddy-local-root.crt"), "."),
-            h("div", { class: "row-actions" },
-              h("a", { class: "btn primary", href: "/api/v1/agent-packages/latest" }, "Pobierz ZIP"),
-              pkg.ca_available ? h("a", { class: "btn", href: "/api/v1/agent-packages/caddy-local-root.crt" }, "Pobierz tylko CA") : null),
-            pin ? h("p", { class: "muted mono" }, "ServerPin: " + pin) : null,
-            h("p", { class: "note" }, "Po pobraniu: rozpakuj → PowerShell jako Administrator → Install-ArNetAgent.ps1 z tokenem z sekcji poniżej (CA jest już w paczce)."))
-        : h("div", { class: "empty" }, "Brak paczki na serwerze (/opt/arnet/downloads). Uruchom ponownie install.sh albo skopiuj ArNetAgent-*-win-x64.zip."));
+      h("div", { class: "stack" },
+        latestMsi
+          ? h("p", {}, "MSI ", h("b", { class: "mono" }, latestMsi.name), " · ", sizeOf(latestMsi),
+              " · ", h("code", {}, "C:\\Program Files\\ArNet\\Agent"), " · CA + pin + klucz wydawcy w paczce.")
+          : h("p", { class: "muted" }, "MSI niedostępne — zbuduj na Windows: ", h("code", {}, ".\\scripts\\build.ps1 -Msi"), "."),
+        latestZip
+          ? h("p", {}, "ZIP ", h("b", { class: "mono" }, latestZip.name), " · ", sizeOf(latestZip),
+              " · ", h("code", {}, "Install-ArNetAgent.ps1"), " (także OTA / self_update).")
+          : null,
+        h("div", { class: "row-actions" },
+          latestMsi ? h("a", { class: "btn primary", href: "/api/v1/agent-packages/latest.msi" }, "Pobierz MSI") : null,
+          latestZip ? h("a", { class: "btn" + (latestMsi ? "" : " primary"), href: "/api/v1/agent-packages/latest" }, "Pobierz ZIP") : null,
+          pkg.ca_available ? h("a", { class: "btn", href: "/api/v1/agent-packages/caddy-local-root.crt" }, "Pobierz tylko CA") : null),
+        ...steps));
   }
   async function agentDetail(id) {
     try {
@@ -474,14 +555,16 @@
       try {
         const res = await api("POST", "/enrollment-tokens", { tenant_id: tenant.value, description: desc.value, ttl_hours: Number(ttl.value), totp_code: a.totp_code });
         const srv = `https://${location.hostname.includes(":") ? "[" + location.hostname + "]" : location.hostname}:8443`;
-        const pin = r.agent_server_pin ? ` -ServerCaFile .\\caddy-local-root.crt -ServerPin ${r.agent_server_pin}` : "";
-        const msiPin = r.agent_server_pin ? ` SERVER_CA_FILE="C:\\Temp\\caddy-local-root.crt" SERVER_PIN=${r.agent_server_pin}` : "";
+        const pin = r.agent_server_pin ? ` -ServerPin ${r.agent_server_pin}` : "";
+        const msiPin = r.agent_server_pin ? ` SERVER_PIN=${r.agent_server_pin}` : "";
         info("Token rejestracji agenta", h("p", {}, "Skopiuj teraz — nie zostanie wyświetlony ponownie. Ważny do " + fmtDate(res.expires_at) + "."), h("div", { class: "secret mono" }, res.token),
-          h("p", { class: "muted" }, "Instalacja agenta (PowerShell jako Administrator, w katalogu paczki ArNetAgent-win-x64):"),
+          h("p", { class: "muted" }, "MSI (zalecane): pobierz z panelu, uruchom jako Administrator — URL/CA/pin są już w instalatorze; wklej tylko token:"),
+          h("div", { class: "secret mono" }, res.token),
+          h("p", { class: "muted" }, "Silent MSI:"),
+          h("div", { class: "secret mono" }, `msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=${res.token}${msiPin}`),
+          h("p", { class: "muted" }, "albo ZIP + PowerShell:"),
           h("div", { class: "secret mono" }, `powershell -ExecutionPolicy Bypass -File .\\Install-ArNetAgent.ps1 -ServerUrl ${srv} -EnrollToken ${res.token}${pin}`),
-          h("p", { class: "muted" }, "lub MSI (gdy zbudowany i podpisany):"),
-          h("div", { class: "secret mono" }, `msiexec /i ArNetAgent.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=${res.token}${msiPin}`),
-          r.agent_server_pin ? h("p", { class: "muted" }, "TLS „internal”: CA jest w pobranej paczce ZIP (albo: ", h("a", { href: "/api/v1/agent-packages/caddy-local-root.crt" }, "pobierz caddy-local-root.crt"), ").") : null);
+          r.agent_server_pin ? h("p", { class: "muted" }, "TLS „internal”: CA/pin są w MSI/ZIP (albo: ", h("a", { href: "/api/v1/agent-packages/caddy-local-root.crt" }, "pobierz caddy-local-root.crt"), ").") : null);
         modal.addEventListener("close", () => render(), { once: true });
       } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
     } }, field("tk-tenant", "Klient", tenant), field("tk-desc", "Opis", desc), field("tk-ttl", "Ważność", ttl), h("button", { class: "btn primary", type: "submit" }, "Generuj token"));

@@ -1,0 +1,18 @@
+﻿# Agent Windows build outputs and local secrets
+agent-windows/dist/
+agent-windows/installer/bin/
+agent-windows/installer/obj/
+agent-windows/**/bin/
+agent-windows/**/obj/
+*.msi
+*.zip
+*.zip.sig
+update-publisher.pem
+**/update-publisher.pem
+**/private.pem
+caddy-local-root.crt
+**/caddy-local-root.crt
+server-pin.txt
+**/server-pin.txt
+tmp-*.py
+tmp-*.sh

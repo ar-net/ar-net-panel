@@ -21,7 +21,13 @@ import (
 )
 
 var reZip = regexp.MustCompile(`(?i)^ArNetAgent-(\d+\.\d+\.\d+)-win-x64\.zip$`)
+var reMsi = regexp.MustCompile(`(?i)^ArNetAgent-(\d+\.\d+\.\d+)-x64\.msi$`)
 var reVersion = regexp.MustCompile(`^(\d{1,3})\.(\d{1,3})\.(\d{1,4})$`)
+
+const (
+	KindZip = "zip"
+	KindMsi = "msi"
+)
 
 // SupportsSignedUpdates only accepts a known release version, not a prerelease or
 // an unparseable value reported by an agent.
@@ -60,6 +66,7 @@ func Signature(path string) (string, error) {
 type Info struct {
 	Name     string    `json:"name"`
 	Version  string    `json:"version"`
+	Kind     string    `json:"kind"` // zip | msi
 	Size     int64     `json:"size"`
 	SHA256   string    `json:"sha256"`
 	Modified time.Time `json:"modified_at"`
@@ -77,17 +84,40 @@ var (
 	shaCache = map[string]cacheEntry{}
 )
 
-// VersionFromName extracts 1.2.3 from ArNetAgent-1.2.3-win-x64.zip.
-func VersionFromName(name string) string {
-	m := reZip.FindStringSubmatch(name)
-	if m == nil {
+// KindFromName returns zip, msi, or empty.
+func KindFromName(name string) string {
+	switch {
+	case reZip.MatchString(name):
+		return KindZip
+	case reMsi.MatchString(name):
+		return KindMsi
+	default:
 		return ""
 	}
-	return m[1]
 }
 
-// List returns packages sorted newest-first (by mtime, then name).
+// VersionFromName extracts 1.2.3 from ArNetAgent-1.2.3-win-x64.zip or ArNetAgent-1.2.3-x64.msi.
+func VersionFromName(name string) string {
+	if m := reZip.FindStringSubmatch(name); m != nil {
+		return m[1]
+	}
+	if m := reMsi.FindStringSubmatch(name); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// List returns ZIP and MSI packages sorted newest-first (by mtime, then name).
 func List(dir string) ([]Info, error) {
+	return listKind(dir, "")
+}
+
+// ListZip returns only win-x64 ZIP packages (OTA / self_update).
+func ListZip(dir string) ([]Info, error) {
+	return listKind(dir, KindZip)
+}
+
+func listKind(dir, kind string) ([]Info, error) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -101,8 +131,12 @@ func List(dir string) ([]Info, error) {
 			continue
 		}
 		name := e.Name()
+		k := KindFromName(name)
 		ver := VersionFromName(name)
-		if ver == "" || strings.Contains(name, "..") {
+		if k == "" || ver == "" || strings.Contains(name, "..") {
+			continue
+		}
+		if kind != "" && k != kind {
 			continue
 		}
 		fi, err := e.Info()
@@ -115,7 +149,7 @@ func List(dir string) ([]Info, error) {
 			continue
 		}
 		out = append(out, Info{
-			Name: name, Version: ver, Size: fi.Size(), SHA256: sha,
+			Name: name, Version: ver, Kind: k, Size: fi.Size(), SHA256: sha,
 			Modified: fi.ModTime().UTC(), Path: path,
 		})
 	}
@@ -128,9 +162,9 @@ func List(dir string) ([]Info, error) {
 	return out, nil
 }
 
-// Latest returns the newest package or nil.
+// Latest returns the newest ZIP package or nil (MSI is for interactive install only).
 func Latest(dir string) (*Info, error) {
-	list, err := List(dir)
+	list, err := ListZip(dir)
 	if err != nil || len(list) == 0 {
 		return nil, err
 	}
@@ -138,9 +172,19 @@ func Latest(dir string) (*Info, error) {
 	return &p, nil
 }
 
-// FindVersion returns the package matching version, or nil if absent.
+// LatestMsi returns the newest MSI package or nil.
+func LatestMsi(dir string) (*Info, error) {
+	list, err := listKind(dir, KindMsi)
+	if err != nil || len(list) == 0 {
+		return nil, err
+	}
+	p := list[0]
+	return &p, nil
+}
+
+// FindVersion returns the ZIP package matching version, or nil if absent.
 func FindVersion(dir, version string) (*Info, error) {
-	list, err := List(dir)
+	list, err := ListZip(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -187,12 +231,16 @@ func FileSHA256(path string, fi os.FileInfo) (string, error) {
 	return sum, nil
 }
 
-// Resolve returns a package by exact name or "latest".
+// Resolve returns a package by exact name, "latest" (ZIP), or "latest.msi".
 func Resolve(dir, name string) (*Info, error) {
-	if name == "" || name == "latest" {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", "latest", "latest.zip":
 		return Latest(dir)
+	case "latest.msi":
+		return LatestMsi(dir)
 	}
-	if VersionFromName(name) == "" || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
+	kind := KindFromName(name)
+	if kind == "" || VersionFromName(name) == "" || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
 		return nil, fmt.Errorf("bad package name")
 	}
 	path := filepath.Join(dir, filepath.Base(name))
@@ -205,7 +253,7 @@ func Resolve(dir, name string) (*Info, error) {
 		return nil, err
 	}
 	return &Info{
-		Name: filepath.Base(name), Version: VersionFromName(name), Size: fi.Size(),
+		Name: filepath.Base(name), Version: VersionFromName(name), Kind: kind, Size: fi.Size(),
 		SHA256: sha, Modified: fi.ModTime().UTC(), Path: path,
 	}, nil
 }
