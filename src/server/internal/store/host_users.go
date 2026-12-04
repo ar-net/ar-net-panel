@@ -181,17 +181,20 @@ func flattenHostUsers(agentID, host, client, branch string, online bool, lastIP 
 }
 
 func asMapSlice(v any) []map[string]any {
-	arr, ok := v.([]any)
-	if !ok {
+	switch arr := v.(type) {
+	case []map[string]any:
+		return arr
+	case []any:
+		out := make([]map[string]any, 0, len(arr))
+		for _, item := range arr {
+			if m, ok := item.(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+		return out
+	default:
 		return nil
 	}
-	out := make([]map[string]any, 0, len(arr))
-	for _, item := range arr {
-		if m, ok := item.(map[string]any); ok {
-			out = append(out, m)
-		}
-	}
-	return out
 }
 
 func str(v any) string {

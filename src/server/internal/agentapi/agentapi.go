@@ -1237,6 +1237,10 @@ func (h *Handler) remoteAuth(r *http.Request) (*remotedesk.Live, string, error) 
 	}
 	a := current(r)
 	live := h.Remote.Get(id)
+	if live == nil {
+		// Hub is process-local; restore durable pending/active rows after server restart.
+		live = h.restoreRemoteLive(r.Context(), id, a.ID, token)
+	}
 	if live == nil || live.AgentID != a.ID {
 		return nil, "", errRemote("not_found", "session not found")
 	}
@@ -1244,6 +1248,33 @@ func (h *Handler) remoteAuth(r *http.Request) (*remotedesk.Live, string, error) 
 		return nil, "", errRemote("unauthorized", "bad session token")
 	}
 	return live, id, nil
+}
+
+// restoreRemoteLive rebuilds an in-memory Live entry from remote_sessions when the hub
+// was cleared (process restart). Frames are empty until the agent uploads again.
+func (h *Handler) restoreRemoteLive(ctx context.Context, sessionID, agentID, plainToken string) *remotedesk.Live {
+	var dbAgent, tokenHash, status string
+	var viewOnly bool
+	var expires time.Time
+	err := h.DB.QueryRow(ctx, `SELECT agent_id::text, view_only, token_hash, status, expires_at
+		FROM remote_sessions WHERE id=$1::uuid`, sessionID).Scan(&dbAgent, &viewOnly, &tokenHash, &status, &expires)
+	if err != nil || dbAgent != agentID {
+		return nil
+	}
+	if status != "pending" && status != "active" {
+		return nil
+	}
+	if !expires.After(time.Now()) {
+		return nil
+	}
+	if remotedesk.HashToken(plainToken) != tokenHash {
+		return nil
+	}
+	live := &remotedesk.Live{
+		SessionID: sessionID, AgentID: dbAgent, ViewOnly: viewOnly, TokenHash: tokenHash,
+	}
+	h.Remote.Put(live)
+	return live
 }
 
 type remoteErr struct{ code, msg string }
