@@ -239,8 +239,10 @@ internal sealed class SessionHelperHost : IDisposable
     private bool CreateHelperProcess(IntPtr primary, string cmd, string? workDir, bool preferUserEnv, out string error)
     {
         error = "";
-        // Prefer Default; helper re-attaches to the current input desktop (Winlogon at login/lock).
-        var si = new STARTUPINFO { cb = Marshal.SizeOf<STARTUPINFO>(), lpDesktop = "winsta0\\default" };
+        // No logged-on user → start on Winlogon (login/lock UI). Otherwise Default, then Winlogon.
+        string[] desktops = preferUserEnv
+            ? ["winsta0\\default", "winsta0\\Winlogon"]
+            : ["winsta0\\Winlogon", "winsta0\\default"];
         var env = IntPtr.Zero;
         if (preferUserEnv)
             _ = CreateEnvironmentBlock(out env, primary, false);
@@ -248,22 +250,23 @@ internal sealed class SessionHelperHost : IDisposable
         {
             const uint createUnicodeEnv = 0x00000400;
             var flags = preferUserEnv && env != IntPtr.Zero ? createUnicodeEnv : 0u;
-            if (!CreateProcessAsUser(primary, null, new StringBuilder(cmd), IntPtr.Zero, IntPtr.Zero, false,
-                    flags, env, workDir, ref si, out var pi))
+            var lastErr = 0;
+            foreach (var desk in desktops)
             {
-                // Login/secure desktop: Default may reject; retry on Winlogon.
-                si.lpDesktop = "winsta0\\Winlogon";
-                if (!CreateProcessAsUser(primary, null, new StringBuilder(cmd), IntPtr.Zero, IntPtr.Zero, false,
-                        flags, env, workDir, ref si, out pi))
+                var si = new STARTUPINFO { cb = Marshal.SizeOf<STARTUPINFO>(), lpDesktop = desk };
+                if (CreateProcessAsUser(primary, null, new StringBuilder(cmd), IntPtr.Zero, IntPtr.Zero, false,
+                        flags, env, workDir, ref si, out var pi))
                 {
-                    error = "CreateProcessAsUser failed: " + Marshal.GetLastWin32Error();
-                    return false;
+                    Note += ";desk=" + desk;
+                    CloseHandle(pi.hThread);
+                    _proc = Process.GetProcessById(pi.dwProcessId);
+                    CloseHandle(pi.hProcess);
+                    return true;
                 }
+                lastErr = Marshal.GetLastWin32Error();
             }
-            CloseHandle(pi.hThread);
-            _proc = Process.GetProcessById(pi.dwProcessId);
-            CloseHandle(pi.hProcess);
-            return true;
+            error = "CreateProcessAsUser failed: " + lastErr;
+            return false;
         }
         finally
         {
@@ -272,18 +275,22 @@ internal sealed class SessionHelperHost : IDisposable
     }
 
     /// <summary>
-    /// Picks the best interactive session: logged-on Active/Connected/Disconnected first,
-    /// then an empty Active/Connected console (login screen) so the operator can sign in remotely.
+    /// Session pick order:
+    /// 1) Active/Connected logged-on user (live desktop),
+    /// 2) Console session (login screen when nobody is interactively present),
+    /// 3) Disconnected logged-on user,
+    /// 4) Any other empty interactive session.
     /// Skips session 0 (services).
     /// </summary>
     private static bool TryResolveInteractiveSession(out uint sessionId, out string note)
     {
         sessionId = 0;
         note = "";
-        uint bestUserId = 0, bestEmptyId = 0;
-        var bestUserScore = -1;
+        uint bestActiveUserId = 0, bestDiscUserId = 0, bestEmptyId = 0;
+        var bestActiveUserScore = -1;
+        var bestDiscUserScore = -1;
         var bestEmptyScore = -1;
-        string bestUserLabel = "", bestEmptyLabel = "";
+        string bestActiveUserLabel = "", bestDiscUserLabel = "", bestEmptyLabel = "";
 
         if (WTSEnumerateSessions(IntPtr.Zero, 0, 1, out var pInfo, out var count) && pInfo != IntPtr.Zero)
         {
@@ -304,20 +311,29 @@ internal sealed class SessionHelperHost : IDisposable
                         WTS_CONNECTSTATE_CLASS.Active => 300,
                         WTS_CONNECTSTATE_CLASS.Connected => 200,
                         WTS_CONNECTSTATE_CLASS.Idle => 150,
-                        _ => 100,
+                        _ => 100, // Disconnected
                     };
                     if (!string.IsNullOrEmpty(station) && station.StartsWith("RDP", StringComparison.OrdinalIgnoreCase))
                         score += 10;
                     if (!string.IsNullOrEmpty(station) && station.StartsWith("Console", StringComparison.OrdinalIgnoreCase))
-                        score += 5; // physical console for login screen
+                        score += 5;
                     var label = $"{s.State}:{station}:sid={s.SessionId}:{(string.IsNullOrWhiteSpace(user) ? "(login)" : user)}";
                     if (!string.IsNullOrWhiteSpace(user))
                     {
-                        if (score > bestUserScore)
+                        if (s.State is WTS_CONNECTSTATE_CLASS.Active or WTS_CONNECTSTATE_CLASS.Connected)
                         {
-                            bestUserScore = score;
-                            bestUserId = (uint)s.SessionId;
-                            bestUserLabel = label;
+                            if (score > bestActiveUserScore)
+                            {
+                                bestActiveUserScore = score;
+                                bestActiveUserId = (uint)s.SessionId;
+                                bestActiveUserLabel = label;
+                            }
+                        }
+                        else if (score > bestDiscUserScore)
+                        {
+                            bestDiscUserScore = score;
+                            bestDiscUserId = (uint)s.SessionId;
+                            bestDiscUserLabel = label;
                         }
                     }
                     else if (s.State is WTS_CONNECTSTATE_CLASS.Active or WTS_CONNECTSTATE_CLASS.Connected
@@ -335,10 +351,22 @@ internal sealed class SessionHelperHost : IDisposable
             finally { WTSFreeMemory(pInfo); }
         }
 
-        if (bestUserScore >= 0)
+        // Live operator session first.
+        if (bestActiveUserScore >= 0)
         {
-            sessionId = bestUserId;
-            note = bestUserLabel;
+            sessionId = bestActiveUserId;
+            note = bestActiveUserLabel;
+            return true;
+        }
+
+        // Nobody interactively present → console/login screen (not a stale disconnected RDP).
+        var consoleId = WTSGetActiveConsoleSessionId();
+        if (consoleId != 0 && consoleId != 0xFFFFFFFF)
+        {
+            sessionId = consoleId;
+            note = bestEmptyScore >= 0 && bestEmptyId == consoleId
+                ? bestEmptyLabel
+                : "console_login:sid=" + consoleId;
             return true;
         }
         if (bestEmptyScore >= 0)
@@ -347,12 +375,10 @@ internal sealed class SessionHelperHost : IDisposable
             note = bestEmptyLabel;
             return true;
         }
-
-        var consoleId = WTSGetActiveConsoleSessionId();
-        if (consoleId != 0 && consoleId != 0xFFFFFFFF)
+        if (bestDiscUserScore >= 0)
         {
-            sessionId = consoleId;
-            note = "console_fallback:sid=" + consoleId;
+            sessionId = bestDiscUserId;
+            note = bestDiscUserLabel;
             return true;
         }
         return false;

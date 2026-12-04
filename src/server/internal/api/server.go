@@ -72,7 +72,8 @@ func New(cfg *config.Config, st *store.Store, box *secretbox.Box, static fs.FS, 
 		trusted:   ipallow.NewMatcher(cfg.TrustedProxies),
 		health:    ipallow.NewMatcher(cfg.HealthAllowedFrom),
 		loginRL:   auth.NewRateLimiter(5, time.Minute),
-		apiRL:     auth.NewRateLimiter(600, time.Minute),
+		// Remote desktop (frame poll + mouse input) easily exceeds a few hundred req/min.
+		apiRL:     auth.NewRateLimiter(3600, time.Minute),
 		denyLogRL: auth.NewRateLimiter(1, time.Minute),
 		now:       time.Now,
 	}
@@ -282,6 +283,12 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 
 func (s *Server) rateLimitAPI(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Live remote desktop traffic is already gated by session cookie + CSRF + session id.
+		path := r.URL.Path
+		if strings.Contains(path, "/remote/") && (strings.HasSuffix(path, "/frame") || strings.HasSuffix(path, "/input")) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		ip := ipallow.FromContext(r.Context())
 		if !s.apiRL.Allow(ip.String()) {
 			w.Header().Set("Retry-After", "60")

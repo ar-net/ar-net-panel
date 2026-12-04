@@ -18,13 +18,17 @@
   let stopped = false;
   let queue = [];
   let sending = false;
-  let fitCover = true;
+  let fitContain = true; // default: fit entire frame into the browser stage
+  let frameW = 0;
+  let frameH = 0;
+  let inputErrAt = 0;
 
   const stage = document.getElementById("rd-stage");
-  const img = document.getElementById("rd-frame");
+  const canvas = document.getElementById("rd-frame");
+  const ctx = canvas.getContext("2d", { alpha: false });
   const placeholder = document.getElementById("rd-placeholder");
   const statusEl = document.getElementById("rd-status");
-  stage.classList.add("fit-cover");
+  const fitBtn = document.getElementById("rd-fit");
 
   async function api(method, path, body) {
     const opts = { method, credentials: "same-origin", headers: { "Accept": "application/json" } };
@@ -52,18 +56,53 @@
     setTimeout(() => window.close(), 400);
   }
 
+  function layoutCanvas() {
+    if (!frameW || !frameH || !canvas.classList.contains("visible")) return;
+    if (!fitContain) {
+      canvas.style.width = frameW + "px";
+      canvas.style.height = frameH + "px";
+      return;
+    }
+    const sw = stage.clientWidth;
+    const sh = stage.clientHeight;
+    if (sw < 2 || sh < 2) return;
+    const scale = Math.min(sw / frameW, sh / frameH);
+    canvas.style.width = Math.max(1, Math.floor(frameW * scale)) + "px";
+    canvas.style.height = Math.max(1, Math.floor(frameH * scale)) + "px";
+  }
+
   const flushInput = async () => {
     if (sending || !queue.length || viewOnly || stopped) return;
     sending = true;
-    const batch = queue.splice(0, 40);
-    try { await api("POST", "/remote/" + sessionId + "/input", { events: batch }); }
-    catch (_) { /* ignore */ }
+    // Coalesce moves so one HTTP POST carries a short batch (~20 Hz).
+    const batch = [];
+    let lastMove = null;
+    while (queue.length && batch.length < 64) {
+      const e = queue.shift();
+      if (e.type === "mouse_move") lastMove = e;
+      else {
+        if (lastMove) { batch.push(lastMove); lastMove = null; }
+        batch.push(e);
+      }
+    }
+    if (lastMove) batch.push(lastMove);
+    try {
+      await api("POST", "/remote/" + sessionId + "/input", { events: batch });
+    } catch (e) {
+      const now = Date.now();
+      if (now - inputErrAt > 2000) {
+        inputErrAt = now;
+        statusEl.textContent = "Wejście zablokowane: " + (e.message || "błąd");
+      }
+    }
     sending = false;
-    if (queue.length) flushInput();
   };
+  // Pace input uploads — mouse-move storms were tripping the panel API rate limit.
+  setInterval(() => { if (queue.length) flushInput(); }, 50);
 
+  /** Map pointer position to 0..1 relative to the visible canvas (letterboxed stage OK). */
   const rel = (ev) => {
-    const r = img.getBoundingClientRect();
+    const r = canvas.getBoundingClientRect();
     if (!r.width || !r.height) return { x: 0, y: 0 };
     return {
       x: Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)),
@@ -71,38 +110,93 @@
     };
   };
 
+  function pushEv(ev) {
+    queue.push(ev);
+    if (queue.length > 120) {
+      const kept = [];
+      let lastMove = null;
+      for (const e of queue) {
+        if (e.type === "mouse_move") lastMove = e;
+        else kept.push(e);
+      }
+      if (lastMove) kept.push(lastMove);
+      queue = kept;
+    }
+  }
+
   if (!viewOnly) {
-    stage.addEventListener("mousemove", (ev) => {
-      const p = rel(ev); queue.push({ type: "mouse_move", x: p.x, y: p.y }); flushInput();
+    const onPointer = (type) => (ev) => {
+      if (ev.button === 1) return; // ignore middle
+      ev.preventDefault();
+      stage.focus({ preventScroll: true });
+      try { stage.setPointerCapture(ev.pointerId); } catch (_) { /* ignore */ }
+      const p = rel(ev);
+      pushEv({ type, x: p.x, y: p.y, button: ev.button });
+    };
+    // Listen on stage so letterboxed margins still drive input (coords clamped to canvas).
+    stage.addEventListener("pointermove", (ev) => {
+      const p = rel(ev);
+      pushEv({ type: "mouse_move", x: p.x, y: p.y });
     });
-    stage.addEventListener("mousedown", (ev) => {
-      ev.preventDefault(); const p = rel(ev);
-      queue.push({ type: "mouse_down", x: p.x, y: p.y, button: ev.button }); flushInput();
-    });
-    stage.addEventListener("mouseup", (ev) => {
-      ev.preventDefault(); const p = rel(ev);
-      queue.push({ type: "mouse_up", x: p.x, y: p.y, button: ev.button }); flushInput();
-    });
+    stage.addEventListener("pointerdown", onPointer("mouse_down"));
+    stage.addEventListener("pointerup", onPointer("mouse_up"));
+    stage.addEventListener("pointercancel", onPointer("mouse_up"));
     stage.addEventListener("wheel", (ev) => {
-      queue.push({ type: "mouse_wheel", x: 0, y: 0, delta_y: -ev.deltaY }); flushInput();
-    }, { passive: true });
+      ev.preventDefault();
+      pushEv({ type: "mouse_wheel", x: 0, y: 0, delta_y: -ev.deltaY });
+    }, { passive: false });
     stage.addEventListener("contextmenu", (ev) => ev.preventDefault());
     stage.addEventListener("keydown", (ev) => {
       ev.preventDefault();
-      queue.push({ type: "key_down", key: ev.key, code: ev.code, x: 0, y: 0 }); flushInput();
+      pushEv({ type: "key_down", key: ev.key, code: ev.code, x: 0, y: 0 });
     });
     stage.addEventListener("keyup", (ev) => {
       ev.preventDefault();
-      queue.push({ type: "key_up", key: ev.key, code: ev.code, x: 0, y: 0 }); flushInput();
+      pushEv({ type: "key_up", key: ev.key, code: ev.code, x: 0, y: 0 });
     });
   }
 
   document.getElementById("rd-end").onclick = () => endSession();
-  document.getElementById("rd-fit").onclick = () => {
-    fitCover = !fitCover;
-    stage.classList.toggle("fit-cover", fitCover);
-    document.getElementById("rd-fit").textContent = fitCover ? "1:1" : "Dopasuj";
+  fitBtn.textContent = "1:1";
+  fitBtn.onclick = () => {
+    fitContain = !fitContain;
+    document.body.classList.toggle("rd-fit-1to1", !fitContain);
+    fitBtn.textContent = fitContain ? "1:1" : "Dopasuj";
+    layoutCanvas();
   };
+  window.addEventListener("resize", layoutCanvas);
+
+  async function paintFrame(blob, hdrW, hdrH) {
+    let bitmap;
+    try {
+      bitmap = await createImageBitmap(blob);
+    } catch (_) {
+      statusEl.textContent = "Klatka " + seq + " — uszkodzony JPEG";
+      return false;
+    }
+    try {
+      frameW = bitmap.width || hdrW || 0;
+      frameH = bitmap.height || hdrH || 0;
+      if (frameW < 2 || frameH < 2) {
+        statusEl.textContent = "Klatka " + seq + " — pusty obraz";
+        return false;
+      }
+      if (canvas.width !== frameW || canvas.height !== frameH) {
+        canvas.width = frameW;
+        canvas.height = frameH;
+      }
+      ctx.drawImage(bitmap, 0, 0);
+      canvas.classList.add("visible");
+      placeholder.classList.add("hidden");
+      layoutCanvas();
+      statusEl.textContent = (viewOnly ? "Podgląd" : "Sterowanie") + " · " + hostname
+        + " · klatka " + seq + " · " + frameW + "×" + frameH
+        + (fitContain ? " · dopasowano" : " · 1:1");
+      return true;
+    } finally {
+      bitmap.close();
+    }
+  }
 
   async function poll() {
     while (!stopped) {
@@ -115,29 +209,20 @@
         }
         if (resp.status === 200) {
           const blob = await resp.blob();
-          if (blob.size < 100 || blob.type && !blob.type.includes("jpeg") && !blob.type.includes("octet-stream")) {
-            statusEl.textContent = "Otrzymano pustą/uszkodzoną klatkę…";
+          if (blob.size < 100) {
+            statusEl.textContent = "Otrzymano pustą klatkę…";
             continue;
           }
           const next = resp.headers.get("X-Frame-Seq");
           if (next) seq = Number(next);
-          const old = img.src;
-          const url = URL.createObjectURL(blob);
-          await new Promise((resolve) => {
-            img.onload = () => resolve(true);
-            img.onerror = () => resolve(false);
-            img.src = url;
-          });
-          if (old && old.startsWith("blob:")) URL.revokeObjectURL(old);
-          if (img.naturalWidth > 0) {
-            img.classList.add("visible");
-            placeholder.classList.add("hidden");
-            statusEl.textContent = (viewOnly ? "Podgląd" : "Sterowanie") + " · " + hostname + " · klatka " + seq
-              + " · " + img.naturalWidth + "×" + img.naturalHeight;
-          } else {
-            statusEl.textContent = "Klatka " + seq + " — obraz nieczytelny (czarny/uszkodzony)";
+          const hdrW = Number(resp.headers.get("X-Frame-Width") || 0);
+          const hdrH = Number(resp.headers.get("X-Frame-Height") || 0);
+          await paintFrame(blob, hdrW, hdrH);
+          // Focus stage once so keyboard works; avoid stealing focus every frame.
+          if (document.activeElement !== stage && document.activeElement !== fitBtn
+              && document.activeElement !== document.getElementById("rd-end")) {
+            stage.focus({ preventScroll: true });
           }
-          stage.focus();
         } else {
           const st = await api("GET", "/remote/" + sessionId).catch(() => null);
           if (st) {
@@ -166,7 +251,7 @@
       return;
     }
     statusEl.textContent = "Oczekiwanie na agenta…";
-    stage.focus();
+    stage.focus({ preventScroll: true });
     poll();
   })();
 })();

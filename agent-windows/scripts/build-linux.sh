@@ -149,4 +149,34 @@ fi
 
 echo "==> SHA256"
 sha256sum "$out"/ArNetAgent.exe "$zip_path" dist/ArNetAgent-${ver}-x64.msi 2>/dev/null || true
+
+# Optional: install into panel downloads and refresh stable/latest names.
+# Example: ARNET_DOWNLOADS_DIR=/opt/arnet/downloads ARNET_UPDATE_PUBLISHER_KEY=... ./scripts/build-linux.sh
+DOWNLOADS_DIR="${ARNET_DOWNLOADS_DIR:-}"
+if [[ -n "$DOWNLOADS_DIR" && -d "$DOWNLOADS_DIR" ]]; then
+  echo "==> Install into ${DOWNLOADS_DIR}"
+  install -m 0644 "$zip_path" "${DOWNLOADS_DIR}/ArNetAgent-${ver}-win-x64.zip"
+  install -m 0644 "$zip_path" "${DOWNLOADS_DIR}/ArNetAgent-win-x64.zip"
+  if [[ -f "dist/ArNetAgent-${ver}-x64.msi" ]]; then
+    install -m 0644 "dist/ArNetAgent-${ver}-x64.msi" "${DOWNLOADS_DIR}/ArNetAgent-${ver}-x64.msi"
+    install -m 0644 "dist/ArNetAgent-${ver}-x64.msi" "${DOWNLOADS_DIR}/ArNetAgent-x64.msi"
+    ln -sfn "ArNetAgent-${ver}-x64.msi" "${DOWNLOADS_DIR}/ArNetAgent-latest-x64.msi"
+  fi
+  PUB_KEY="${ARNET_UPDATE_PUBLISHER_KEY:-}"
+  if [[ -z "$PUB_KEY" && -d /opt/arnet/secrets/update-publisher ]]; then
+    PUB_KEY="$(ls /opt/arnet/secrets/update-publisher/* 2>/dev/null | head -1 || true)"
+  fi
+  if [[ -n "$PUB_KEY" && -f "$PUB_KEY" ]]; then
+    openssl dgst -sha256 -sign "$PUB_KEY" -out "${DOWNLOADS_DIR}/ArNetAgent-${ver}-win-x64.zip.sig" \
+      "${DOWNLOADS_DIR}/ArNetAgent-${ver}-win-x64.zip"
+    install -m 0644 "${DOWNLOADS_DIR}/ArNetAgent-${ver}-win-x64.zip.sig" \
+      "${DOWNLOADS_DIR}/ArNetAgent-win-x64.zip.sig"
+    ln -sfn "ArNetAgent-${ver}-win-x64.zip.sig" "${DOWNLOADS_DIR}/ArNetAgent-latest-win-x64.zip.sig"
+  fi
+  ln -sfn "ArNetAgent-${ver}-win-x64.zip" "${DOWNLOADS_DIR}/ArNetAgent-latest-win-x64.zip"
+  touch "${DOWNLOADS_DIR}/ArNetAgent-${ver}-win-x64.zip" \
+        "${DOWNLOADS_DIR}/ArNetAgent-${ver}-win-x64.zip.sig" 2>/dev/null || true
+  echo "Updated latest -> ${ver}"
+fi
+
 echo "OK: $out"

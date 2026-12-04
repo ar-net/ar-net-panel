@@ -126,13 +126,37 @@ public static class DesktopSession
             var w = helper.Width;
             var h = helper.Height;
             var frames = 0;
+            using var inputCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            // Pump input independently of frame capture so mouse/keyboard stay responsive.
+            var inputPump = Task.Run(async () =>
+            {
+                if (viewOnly) return;
+                while (!inputCts.IsCancellationRequested)
+                {
+                    try
+                    {
+                        var ev = await client.RemoteEventsAsync(sessionId, token, after, inputCts.Token).ConfigureAwait(false);
+                        if (ev.Ended) { inputCts.Cancel(); return; }
+                        if (ev.Events is { Count: > 0 })
+                        {
+                            foreach (var e in ev.Events)
+                            {
+                                after = Math.Max(after, e.Seq);
+                                helper.SendInput(e);
+                            }
+                        }
+                        else
+                            await Task.Delay(25, inputCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) { return; }
+                    catch { await Task.Delay(100, CancellationToken.None).ConfigureAwait(false); }
+                }
+            }, inputCts.Token);
             try
             {
-                while (!ct.IsCancellationRequested)
+                while (!ct.IsCancellationRequested && !inputCts.IsCancellationRequested)
                 {
-                    // Frame read is blocking; poll events on a short timeout via Task.Run.
-                    var frameTask = Task.Run(() => helper.ReadFrame(ct), ct);
-                    var jpeg = await frameTask.ConfigureAwait(false);
+                    var jpeg = await Task.Run(() => helper.ReadFrame(ct), ct).ConfigureAwait(false);
                     if (jpeg == null)
                     {
                         if (frames == 0)
@@ -144,17 +168,6 @@ public static class DesktopSession
                     }
                     frames++;
                     await client.RemoteFrameAsync(sessionId, token, jpeg, w, h, ct).ConfigureAwait(false);
-
-                    var ev = await client.RemoteEventsAsync(sessionId, token, after, ct).ConfigureAwait(false);
-                    if (ev.Ended) break;
-                    if (!viewOnly && ev.Events is { Count: > 0 })
-                    {
-                        foreach (var e in ev.Events)
-                        {
-                            after = Math.Max(after, e.Seq);
-                            helper.SendInput(e);
-                        }
-                    }
                 }
                 await client.RemoteByeAsync(sessionId, token, "", ct).ConfigureAwait(false);
                 return (true, "session ended (helper), frames=" + frames);
@@ -168,6 +181,11 @@ public static class DesktopSession
             {
                 try { await client.RemoteByeAsync(sessionId, token, ex.Message, CancellationToken.None).ConfigureAwait(false); } catch { /* ignore */ }
                 return (false, ex.Message);
+            }
+            finally
+            {
+                inputCts.Cancel();
+                try { await inputPump.ConfigureAwait(false); } catch { /* ignore */ }
             }
         }
     }
