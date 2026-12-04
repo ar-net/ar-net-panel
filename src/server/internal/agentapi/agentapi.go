@@ -465,12 +465,17 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if pubStr, ok := pub.(string); ok && pubStr != "" && pending > 0 {
 		slog.Info("agent heartbeat with pending commands", "agent", a.ID, "hostname", a.Hostname, "pending", pending, "sign_pubkey_len", len(pubStr))
 	}
+	// LAN control-panel: keep agents snappy for remote desktop / commands (was 60s).
+	hbSec := 5
+	if pending > 0 {
+		hbSec = 3
+	}
 	writeJSON(w, 200, map[string]any{
 		"status":                 "active",
 		"agent_id":               a.ID,
 		"server_time":            now.UTC(),
 		"server_version":         h.Version,
-		"heartbeat_interval_sec": int(HeartbeatInterval / time.Second),
+		"heartbeat_interval_sec": hbSec,
 		"commands_pending":       pending,
 		"renew_recommended":      a.CertNotAfter.Sub(now) < RenewBefore,
 		"cert_not_after":         a.CertNotAfter,

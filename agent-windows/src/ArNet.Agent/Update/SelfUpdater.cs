@@ -52,24 +52,89 @@ public static class SelfUpdater
         var (verified, error) = VerifyAndExtract(zipPath, Path.Combine(trustDir, PublisherKeyFile), signature, newExe, newHelper);
         if (!verified) return (false, error);
 
-        var currentExe = Environment.ProcessPath
-            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ArNet", "Agent", AgentExeName);
-        var psi = new ProcessStartInfo
-        {
-            FileName = currentExe,
-            Arguments = $"{ApplyArg} \"{newExe}\"",
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            WorkingDirectory = Path.GetDirectoryName(currentExe) ?? options.DataDir,
-        };
-        Process.Start(psi);
-        log.LogInformation("Uruchomiono helper aktualizacji; kończę proces usługi.");
+        // Run apply from the *new* binary in the update staging dir — never from the
+        // installed service exe (that lock prevented File.Copy and left the service stopped).
+        if (!LaunchApplyHelper(newExe, log))
+            return (false, "nie udało się uruchomić helpera aktualizacji");
+        // Belt-and-suspenders: detached delayed sc start in case apply races with SCM.
+        LaunchServiceStartSafetyNet(log);
+        log.LogInformation("Uruchomiono helper aktualizacji z paczki; kończę proces usługi.");
         _ = Task.Run(async () =>
         {
-            await Task.Delay(1500, CancellationToken.None).ConfigureAwait(false);
+            await Task.Delay(800, CancellationToken.None).ConfigureAwait(false);
             Environment.Exit(0);
         });
         return (true, $"pobrano {target}, podpis wydawcy poprawny, sha={shaActual[..12]}…, helper uruchomiony");
+    }
+
+    /// <summary>
+    /// Starts <paramref name="stagedExe"/> with <see cref="ApplyArg"/> in a detached process
+    /// so it survives when the service host exits.
+    /// </summary>
+    private static bool LaunchApplyHelper(string stagedExe, ILogger log)
+    {
+        try
+        {
+            var workDir = Path.GetDirectoryName(stagedExe) ?? Path.GetTempPath();
+            var args = $"{ApplyArg} \"{stagedExe}\"";
+            if (OperatingSystem.IsWindows())
+            {
+                // cmd start detaches from the service process tree / job object.
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = $"/c start \"ArNetApply\" /b \"{stagedExe}\" {args}",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WorkingDirectory = workDir,
+                };
+                using var p = Process.Start(psi);
+                if (p is null) return false;
+                p.WaitForExit(15_000);
+                return true;
+            }
+
+            using var proc = Process.Start(new ProcessStartInfo
+            {
+                FileName = stagedExe,
+                Arguments = args,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = workDir,
+            });
+            return proc is not null;
+        }
+        catch (Exception ex)
+        {
+            log.LogError(ex, "LaunchApplyHelper failed");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Detached watchdog: <c>sc start ArNetAgent</c> after 45s and 120s so the service
+    /// comes back even if the apply helper's first start raced with STOP_PENDING.
+    /// </summary>
+    private static void LaunchServiceStartSafetyNet(ILogger log)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        try
+        {
+            var svc = AgentInfo.ServiceName;
+            var psi = new ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = "/c start \"ArNetSvcNet\" /b cmd /c "
+                    + $"\"timeout /t 45 /nobreak >nul & sc start {svc} & timeout /t 75 /nobreak >nul & sc start {svc}\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            Process.Start(psi)?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "service start safety net not launched");
+        }
     }
 
     internal static bool VerifyPackage(string zipPath, string publicKeyPath, string signatureBase64)
@@ -112,11 +177,19 @@ public static class SelfUpdater
     /// <summary>Separate process: wait for exe unlock, replace binary (+ remote helper), start Windows service.</summary>
     public static int ApplyUpdate(string newExePath)
     {
+        var logPath = Path.Combine(Path.GetDirectoryName(newExePath) ?? Path.GetTempPath(), "apply-update.log");
+        void Log(string msg)
+        {
+            var line = $"{DateTime.UtcNow:O} {msg}";
+            try { File.AppendAllText(logPath, line + Environment.NewLine); } catch { /* best-effort */ }
+            Console.Error.WriteLine(line);
+        }
+
         try
         {
             if (!File.Exists(newExePath))
             {
-                Console.Error.WriteLine("Brak pliku: " + newExePath);
+                Log("Brak pliku: " + newExePath);
                 return 2;
             }
             var installDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ArNet", "Agent");
@@ -125,68 +198,139 @@ public static class SelfUpdater
             var helperSrc = Path.Combine(Path.GetDirectoryName(newExePath) ?? "", RemoteHelperExeName);
             var helperDst = Path.Combine(installDir, RemoteHelperExeName);
             Directory.CreateDirectory(installDir);
+            Log($"apply from {newExePath} -> {target}");
 
             if (OperatingSystem.IsWindows())
+            {
                 RunSc("stop", AgentInfo.ServiceName);
+                if (!WaitUntilNotRunning(AgentInfo.ServiceName, 90))
+                    Log("WARNING: service still RUNNING after stop — will retry replace");
+            }
 
             if (File.Exists(target))
             {
                 try { File.Copy(target, backup, overwrite: true); }
-                catch (Exception ex) { Console.Error.WriteLine("backup n-1 failed: " + ex.Message); }
+                catch (Exception ex) { Log("backup n-1 failed: " + ex.Message); }
             }
 
             var copied = false;
-            for (var i = 0; i < 60; i++)
+            for (var i = 0; i < 90; i++)
             {
                 try
                 {
-                    File.Copy(newExePath, target, overwrite: true);
+                    // Prefer replace via temp+move when the target is still briefly locked.
+                    var tmp = target + ".new";
+                    File.Copy(newExePath, tmp, overwrite: true);
+                    if (File.Exists(target))
+                    {
+                        try { File.Replace(tmp, target, backup, ignoreMetadataErrors: true); }
+                        catch (IOException)
+                        {
+                            File.Delete(target);
+                            File.Move(tmp, target);
+                        }
+                    }
+                    else
+                    {
+                        File.Move(tmp, target);
+                    }
                     if (File.Exists(helperSrc))
                         File.Copy(helperSrc, helperDst, overwrite: true);
                     copied = true;
+                    Log("binaries replaced");
                     break;
                 }
-                catch (IOException) when (i < 59)
+                catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && i < 89)
                 {
                     Thread.Sleep(1000);
                 }
             }
-            if (!copied) return 3;
+            if (!copied)
+            {
+                Log("FAILED: could not replace binaries");
+                return 3;
+            }
 
+            // Ensure SCM will auto-restart on future crashes after this apply.
             if (OperatingSystem.IsWindows())
             {
-                RunSc("start", AgentInfo.ServiceName);
-                Thread.Sleep(3000);
-                if (!ServiceRunning(AgentInfo.ServiceName) && File.Exists(backup))
+                RunScRaw($"failure {AgentInfo.ServiceName} reset= 86400 actions= restart/5000/restart/15000/restart/60000");
+                RunScRaw($"config {AgentInfo.ServiceName} start= auto");
+
+                var started = false;
+                for (var i = 0; i < 15; i++)
                 {
-                    Console.Error.WriteLine("new binary failed to stay running — rolling back to n-1");
+                    RunSc("start", AgentInfo.ServiceName);
+                    Thread.Sleep(2000);
+                    if (ServiceRunning(AgentInfo.ServiceName))
+                    {
+                        started = true;
+                        Log($"service RUNNING after start attempt {i + 1}");
+                        break;
+                    }
+                    Log($"start attempt {i + 1} — not RUNNING yet");
+                }
+
+                if (!started && File.Exists(backup))
+                {
+                    Log("new binary failed to stay running — rolling back to n-1");
                     try
                     {
                         RunSc("stop", AgentInfo.ServiceName);
+                        WaitUntilNotRunning(AgentInfo.ServiceName, 60);
                         File.Copy(backup, target, overwrite: true);
-                        RunSc("start", AgentInfo.ServiceName);
-                        return 4;
+                        for (var i = 0; i < 10; i++)
+                        {
+                            RunSc("start", AgentInfo.ServiceName);
+                            Thread.Sleep(2000);
+                            if (ServiceRunning(AgentInfo.ServiceName))
+                                return 4;
+                        }
+                        return 5;
                     }
                     catch (Exception ex)
                     {
-                        Console.Error.WriteLine(ex);
+                        Log(ex.ToString());
                         return 5;
                     }
+                }
+                if (!started)
+                {
+                    Log("FAILED: service did not start");
+                    return 6;
                 }
             }
 
             try { File.Delete(newExePath); } catch (Exception) { }
             try { if (File.Exists(helperSrc)) File.Delete(helperSrc); } catch (Exception) { }
+            AgentInfo.RefreshWindowsServiceDescription();
+            Log("apply OK");
             return 0;
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine(ex);
+            Log(ex.ToString());
             return 1;
         }
     }
 
-    private static bool ServiceRunning(string service)
+    private static bool ServiceRunning(string service) =>
+        QueryService(service).Contains("RUNNING", StringComparison.OrdinalIgnoreCase);
+
+    private static bool WaitUntilNotRunning(string service, int timeoutSec)
+    {
+        for (var i = 0; i < timeoutSec; i++)
+        {
+            var q = QueryService(service);
+            if (!q.Contains("RUNNING", StringComparison.OrdinalIgnoreCase)
+                && !q.Contains("STOP_PENDING", StringComparison.OrdinalIgnoreCase))
+                return true;
+            Thread.Sleep(1000);
+        }
+        return !ServiceRunning(service);
+    }
+
+    private static string QueryService(string service)
     {
         try
         {
@@ -199,22 +343,24 @@ public static class SelfUpdater
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             });
-            if (p is null) return false;
+            if (p is null) return "";
             var output = p.StandardOutput.ReadToEnd();
             p.WaitForExit(15_000);
-            return output.Contains("RUNNING", StringComparison.OrdinalIgnoreCase);
+            return output;
         }
-        catch { return false; }
+        catch { return ""; }
     }
 
-    private static void RunSc(string action, string service)
+    private static void RunSc(string action, string service) => RunScRaw($"{action} {service}");
+
+    private static void RunScRaw(string arguments)
     {
         try
         {
             using var p = Process.Start(new ProcessStartInfo
             {
                 FileName = "sc.exe",
-                Arguments = $"{action} {service}",
+                Arguments = arguments,
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,

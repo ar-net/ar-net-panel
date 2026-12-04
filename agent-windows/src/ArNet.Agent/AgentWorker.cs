@@ -67,10 +67,10 @@ public sealed class AgentWorker : BackgroundService
                 if (hb.CommandsPending > 0) await ProcessCommandsAsync(ct);
                 if (hb.RenewRecommended) await RenewAsync(ct);
 
-                var interval = TimeSpan.FromSeconds(Math.Clamp(hb.HeartbeatIntervalSec, 15, 3600));
+                // Responsive remote desktop: never sleep longer than 5s between cycles.
+                var interval = TimeSpan.FromSeconds(Math.Clamp(hb.HeartbeatIntervalSec > 0 ? hb.HeartbeatIntervalSec : 5, 3, 5));
                 if (_o.HeartbeatInterval < interval) interval = _o.HeartbeatInterval; // dev override
-                var jitter = interval.TotalSeconds >= 30 ? TimeSpan.FromSeconds(Random.Shared.Next(-10, 11)) : TimeSpan.Zero;
-                await Task.Delay(interval + jitter, ct);
+                await Task.Delay(interval, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (AgentApiException ex) when (ex.IsRevoked)

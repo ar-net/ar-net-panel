@@ -69,9 +69,9 @@ func (s *Server) handleRemoteStart(w http.ResponseWriter, r *http.Request) {
 			"session_id": sessionID,
 			"token":      plain,
 			"view_only":  req.ViewOnly,
-			"fps":        4,
-			"quality":    55,
-			"max_width":  1600,
+			"fps":        8,
+			"quality":    60,
+			"max_width":  1920,
 		}
 		var err error
 		cmdID, err = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, agentID, "remote_desktop", payload, 35*time.Minute, &uid, &uid)
@@ -102,13 +102,9 @@ func (s *Server) handleRemoteStop(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not_found", "Nie znaleziono sesji.")
 		return
 	}
-	var req struct {
-		TOTPCode string `json:"totp_code"`
-	}
-	if !decode(w, r, &req) {
-		return
-	}
-	if !s.reauth(w, r, req.TOTPCode) {
+	// Ending a live session only needs an authenticated panel session (no TOTP step).
+	if current(r) == nil {
+		writeErr(w, 401, "unauthorized", "Wymagane zalogowanie.")
 		return
 	}
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
@@ -120,6 +116,10 @@ func (s *Server) handleRemoteStop(w http.ResponseWriter, r *http.Request) {
 		if tag.RowsAffected() == 0 {
 			return audit.Entry{}, userErr{409, "bad_state", "Sesja nie jest aktywna."}
 		}
+		// Avoid agent hello→404 after the operator cancels while still waiting.
+		_, _ = tx.Exec(r.Context(), `UPDATE commands SET status='cancelled', finished_at=now()
+			WHERE id = (SELECT command_id FROM remote_sessions WHERE id=$1::uuid)
+			  AND type='remote_desktop' AND status IN ('queued','delivered')`, id)
 		return audit.Entry{Action: "remote.stop", ObjectType: "remote_session", ObjectID: id}, nil
 	})
 	if err != nil {

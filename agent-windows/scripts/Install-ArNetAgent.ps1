@@ -101,11 +101,16 @@ if ($EnrollToken) { $cfg.enroll_token = $EnrollToken }
 $state = Join-Path $DataDir 'state.json'
 if (-not $EnrollToken -and -not (Test-Path -LiteralPath $state)) { Fail 'Agent nie jest zarejestrowany - podaj -EnrollToken (panel -> Agenci -> Tokeny rejestracji).' }
 
+$agentVer = try { [Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion } catch { '' }
+if (-not $agentVer) { $agentVer = try { [Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion } catch { 'unknown' } }
+$svcDescription = "Ar-Net Control Panel - agent $agentVer (heartbeat, inventory; outbound mTLS :8443 only)."
+
 if (-not [Diagnostics.EventLog]::SourceExists($ServiceName)) { New-EventLog -LogName Application -Source $ServiceName }
 if (-not $svc) {
   New-Service -Name $ServiceName -BinaryPathName "`"$exe`"" -DisplayName 'Ar-Net Agent' -StartupType Automatic `
-    -Description 'Ar-Net Control Panel - agent (heartbeat, inventory; outbound mTLS :8443 only).' | Out-Null
+    -Description $svcDescription | Out-Null
 }
+& sc.exe description $ServiceName "$svcDescription" | Out-Null
 & sc.exe failure $ServiceName reset= 86400 actions= restart/60000/restart/60000/restart/300000 | Out-Null
 & sc.exe sidtype $ServiceName unrestricted | Out-Null
 $prevId = $null

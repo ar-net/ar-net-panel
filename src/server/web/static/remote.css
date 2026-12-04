@@ -1,0 +1,63 @@
+/* Full-viewport remote desktop viewer (VMware-like new tab). */
+:root {
+  --bg: #07090f;
+  --bar: #0e131c;
+  --line: #243044;
+  --text: #e8eef8;
+  --muted: #8b9bb4;
+  --accent: #3b82f6;
+  --danger: #ef4444;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; height: 100%; overflow: hidden;
+  background: var(--bg); color: var(--text);
+  font: 14px/1.4 system-ui, Segoe UI, sans-serif;
+}
+.rd-bar {
+  display: flex; align-items: center; gap: 12px;
+  height: 44px; padding: 0 12px;
+  background: var(--bar); border-bottom: 1px solid var(--line);
+}
+.rd-title { font-weight: 650; white-space: nowrap; }
+.rd-status { flex: 1; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rd-actions { display: flex; gap: 8px; }
+.rd-btn {
+  border: 1px solid var(--line); background: #162033; color: var(--text);
+  border-radius: 8px; padding: 6px 12px; cursor: pointer;
+}
+.rd-btn:hover { border-color: var(--accent); }
+.rd-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.rd-btn.danger { background: #3a1520; border-color: #7f1d1d; }
+.rd-stage {
+  position: relative;
+  height: calc(100% - 44px); width: 100%;
+  display: flex; align-items: center; justify-content: center;
+  background: #000; outline: none; cursor: crosshair; overflow: hidden;
+}
+.rd-placeholder {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  color: var(--muted); pointer-events: none; z-index: 1;
+}
+.rd-placeholder.hidden { display: none; }
+.rd-frame {
+  display: none; max-width: 100%; max-height: 100%;
+  width: auto; height: auto; object-fit: contain;
+  user-select: none; -webkit-user-drag: none; position: relative; z-index: 2;
+}
+.rd-frame.visible { display: block; }
+.rd-stage.fit-cover .rd-frame {
+  width: 100%; height: 100%; object-fit: contain;
+}
+dialog {
+  border: 1px solid var(--line); border-radius: 12px; background: var(--bar); color: var(--text);
+  padding: 18px; min-width: min(360px, 92vw);
+}
+dialog::backdrop { background: rgba(0,0,0,.55); }
+#rd-totp-form { display: grid; gap: 10px; }
+#rd-totp-form input {
+  background: #0a0e14; border: 1px solid var(--line); border-radius: 8px;
+  color: var(--text); padding: 10px 12px; font-size: 16px;
+}
+.rd-hint { margin: 0; color: var(--muted); }
+.rd-err { margin: 0; color: var(--danger); min-height: 1.2em; }

@@ -637,7 +637,7 @@ Get-Service ArNetAgent
   }
   async function openRemoteDesktop(agentId, hostname, viewOnly) {
     const a = await ask(viewOnly ? "Podgląd pulpitu — " + hostname : "Pulpit zdalny — " + hostname, [
-      { text: "Sesja jak w Axence: obraz z agenta w przeglądarce" + (viewOnly ? " (bez sterowania)." : " z myszą i klawiaturą.") + " Agent ≥ 0.5.1, online." },
+      { text: "Otworzy się nowa zakładka z pulpitem dopasowanym do okna przeglądarki" + (viewOnly ? " (bez sterowania)." : " — mysz i klawiatura.") },
     ], "Połącz");
     if (!a) return;
     let sessionId;
@@ -648,83 +648,14 @@ Get-Service ArNetAgent
       sessionId = res.session_id;
     } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); return; }
 
-    const statusEl = h("p", { class: "muted" }, "Oczekiwanie na agenta (do ~60 s)…");
-    const img = h("img", { class: "remote-frame", alt: "Pulpit " + hostname, draggable: false });
-    const stage = h("div", { class: "remote-stage", tabindex: "0" }, img);
-    let seq = 0, stopped = false, queue = [], sending = false;
-    const stop = async () => {
-      if (stopped) return;
-      stopped = true;
-      try {
-        await withTotp("Zakończ sesję pulpitu", hostname, (code) => api("POST", "/remote/" + sessionId + "/stop", { totp_code: code }));
-      } catch (_) { /* ignore */ }
-      modal.close();
-    };
-    const flushInput = async () => {
-      if (sending || !queue.length || viewOnly || stopped) return;
-      sending = true;
-      const batch = queue.splice(0, 40);
-      try { await api("POST", "/remote/" + sessionId + "/input", { events: batch }); }
-      catch (_) { /* ignore */ }
-      sending = false;
-      if (queue.length) flushInput();
-    };
-    const rel = (ev) => {
-      const r = img.getBoundingClientRect();
-      if (!r.width || !r.height) return { x: 0, y: 0 };
-      return { x: Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height)) };
-    };
-    if (!viewOnly) {
-      stage.onmousemove = (ev) => { const p = rel(ev); queue.push({ type: "mouse_move", x: p.x, y: p.y }); flushInput(); };
-      stage.onmousedown = (ev) => { ev.preventDefault(); const p = rel(ev); queue.push({ type: "mouse_down", x: p.x, y: p.y, button: ev.button }); flushInput(); };
-      stage.onmouseup = (ev) => { ev.preventDefault(); const p = rel(ev); queue.push({ type: "mouse_up", x: p.x, y: p.y, button: ev.button }); flushInput(); };
-      stage.onwheel = (ev) => { queue.push({ type: "mouse_wheel", x: 0, y: 0, delta_y: -ev.deltaY }); flushInput(); };
-      stage.oncontextmenu = (ev) => ev.preventDefault();
-      stage.onkeydown = (ev) => { ev.preventDefault(); queue.push({ type: "key_down", key: ev.key, code: ev.code, x: 0, y: 0 }); flushInput(); };
-      stage.onkeyup = (ev) => { ev.preventDefault(); queue.push({ type: "key_up", key: ev.key, code: ev.code, x: 0, y: 0 }); flushInput(); };
+    const url = "/remote.html?id=" + encodeURIComponent(sessionId)
+      + "&host=" + encodeURIComponent(hostname)
+      + "&view_only=" + (viewOnly ? "1" : "0");
+    const win = window.open(url, "arnet-remote-" + sessionId, "noopener,noreferrer");
+    if (!win) {
+      info("Pulpit", h("p", {}, "Przeglądarka zablokowała nową kartę. "),
+        h("p", {}, h("a", { href: url, target: "_blank", rel: "noopener" }, "Otwórz pulpit ręcznie")));
     }
-    const poll = async () => {
-      while (!stopped) {
-        try {
-          const url = "/api/v1/remote/" + sessionId + "/frame?since=" + seq + "&wait_ms=2000";
-          const resp = await fetch(url, { credentials: "same-origin", headers: { "Accept": "image/jpeg" } });
-          if (resp.status === 410) { statusEl.textContent = "Sesja zakończona."; break; }
-          if (resp.status === 200) {
-            const blob = await resp.blob();
-            const next = resp.headers.get("X-Frame-Seq");
-            if (next) seq = Number(next);
-            const old = img.src;
-            img.src = URL.createObjectURL(blob);
-            if (old && old.startsWith("blob:")) URL.revokeObjectURL(old);
-            statusEl.textContent = (viewOnly ? "Podgląd" : "Sterowanie") + " · " + hostname + " · klatka " + seq;
-          } else {
-            const st = await api("GET", "/remote/" + sessionId).catch(() => null);
-            if (st) {
-              if (st.status === "failed" || st.status === "ended") {
-                statusEl.textContent = "Sesja: " + st.status + (st.error ? " — " + st.error : "");
-                break;
-              }
-              statusEl.textContent = st.agent_connected ? "Agent połączony, oczekiwanie na klatkę…" : ("Status: " + (st.status || "?") + " — czekam na agenta…");
-            }
-          }
-        } catch (e) {
-          statusEl.textContent = "Błąd strumienia: " + e.message;
-          await new Promise((r) => setTimeout(r, 1000));
-        }
-      }
-    };
-    document.getElementById("modal-title").textContent = (viewOnly ? "Podgląd" : "Pulpit") + " — " + hostname;
-    document.getElementById("modal-body").replaceChildren(
-      statusEl, stage,
-      h("p", { class: "note" }, "Zamknięcie okna nie kończy sesji po stronie agenta — użyj „Zakończ”. Kliknij w obraz, aby przechwycić klawiaturę."));
-    document.getElementById("modal-err").textContent = "";
-    document.getElementById("modal-ok").textContent = "Zakończ";
-    document.getElementById("modal-cancel").classList.add("hidden");
-    const form = document.getElementById("modal-form");
-    form.onsubmit = (ev) => { ev.preventDefault(); stop(); };
-    modal.showModal();
-    stage.focus();
-    poll();
   }
 
   async function agentDetail(id) {

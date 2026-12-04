@@ -40,6 +40,7 @@ internal static class Program
 
         try
         {
+            AttachInputDesktop();
             // Agent service owns the pipe (SYSTEM); helper connects as client from the interactive session.
             using var client = new NamedPipeClientStream(".", pipe, PipeDirection.InOut, PipeOptions.Asynchronous);
             client.Connect(15_000);
@@ -55,17 +56,16 @@ internal static class Program
 
     private static void Run(PipeStream pipe, int fps, int quality, int maxW)
     {
-        var left = GetSystemMetrics(76);
-        var top = GetSystemMetrics(77);
-        var width = GetSystemMetrics(78);
-        var height = GetSystemMetrics(79);
-        WriteMsg(pipe, MsgHello, Encoding.UTF8.GetBytes($"{{\"width\":{width},\"height\":{height}}}"));
+        RefreshScreenMetrics(out var left, out var top, out var width, out var height);
+        WriteMsg(pipe, MsgHello, Encoding.UTF8.GetBytes($"{{\"width\":{Math.Max(width, 0)},\"height\":{Math.Max(height, 0)}}}"));
 
         var encoder = ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid);
         using var encParams = new EncoderParameters(1);
         encParams.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)quality);
         var interval = TimeSpan.FromMilliseconds(1000.0 / fps);
         using var cts = new CancellationTokenSource();
+        var screenW = width;
+        var screenH = height;
 
         var reader = Task.Run(() =>
         {
@@ -75,7 +75,11 @@ internal static class Program
                 {
                     var (type, payload) = ReadMsg(pipe);
                     if (type == MsgQuit) { cts.Cancel(); break; }
-                    if (type == MsgInput) ApplyInput(payload, width, height);
+                    if (type == MsgInput)
+                    {
+                        AttachInputDesktop();
+                        ApplyInput(payload, screenW, screenH);
+                    }
                 }
             }
             catch { cts.Cancel(); }
@@ -85,12 +89,35 @@ internal static class Program
         {
             while (!cts.IsCancellationRequested && pipe.IsConnected)
             {
-                using var frame = Capture(left, top, width, height, maxW, out var w, out var h);
-                if (frame == null) break;
-                using var ms = new MemoryStream();
-                frame.Save(ms, encoder, encParams);
-                WriteMsg(pipe, MsgFrame, ms.ToArray());
-                _ = w; _ = h;
+                // Login / lock screen switches WinSta desktops; re-attach every tick.
+                AttachInputDesktop();
+                RefreshScreenMetrics(out left, out top, out width, out height);
+                screenW = width;
+                screenH = height;
+                Bitmap? frame = null;
+                try
+                {
+                    frame = Capture(left, top, width, height, maxW, out var w, out var h);
+                    if (frame != null)
+                    {
+                        using var ms = new MemoryStream();
+                        frame.Save(ms, encoder, encParams);
+                        var jpeg = ms.ToArray();
+                        // Guard against corrupt payloads (browser shows alt text on black stage).
+                        if (jpeg.Length > 100 && jpeg[0] == 0xFF && jpeg[1] == 0xD8)
+                            WriteMsg(pipe, MsgFrame, jpeg);
+                        _ = w; _ = h;
+                    }
+                    // Locked/secure desktop: keep retrying until the panel sends MsgQuit.
+                }
+                catch (Exception)
+                {
+                    // Invalid handle / desktop switch races — retry next tick.
+                }
+                finally
+                {
+                    frame?.Dispose();
+                }
                 Thread.Sleep(interval);
             }
         }
@@ -102,13 +129,80 @@ internal static class Program
         }
     }
 
+    private static void RefreshScreenMetrics(out int left, out int top, out int width, out int height)
+    {
+        left = GetSystemMetrics(76);
+        top = GetSystemMetrics(77);
+        width = GetSystemMetrics(78);
+        height = GetSystemMetrics(79);
+        if (width >= 16 && height >= 16) return;
+        // Fallback to primary monitor when virtual-screen metrics are unavailable.
+        left = 0;
+        top = 0;
+        width = GetSystemMetrics(0);
+        height = GetSystemMetrics(1);
+    }
+
+    private static IntPtr _inputDesktop;
+
+    /// <summary>
+    /// Switch this thread onto the interactive input desktop (needed after CreateProcessAsUser).
+    /// At the login/lock screen the input desktop is Winlogon; after sign-in it becomes Default.
+    /// </summary>
+    private static void AttachInputDesktop()
+    {
+        try
+        {
+            // DESKTOP_GENERIC_ALL — read/write/switch
+            const uint access = 0x10000000 | 0x0001 | 0x0080 | 0x0100;
+            var h = OpenInputDesktop(0, true, access);
+            if (h == IntPtr.Zero)
+                h = OpenDesktop("Winlogon", 0, true, access);
+            if (h == IntPtr.Zero)
+                h = OpenDesktop("Default", 0, true, access);
+            if (h == IntPtr.Zero) return;
+            if (!SetThreadDesktop(h))
+            {
+                CloseDesktop(h);
+                return;
+            }
+            if (_inputDesktop != IntPtr.Zero && _inputDesktop != h)
+                CloseDesktop(_inputDesktop);
+            _inputDesktop = h;
+        }
+        catch { /* best-effort */ }
+    }
+
     private static Bitmap? Capture(int left, int top, int width, int height, int maxW, out int outW, out int outH)
     {
         outW = width; outH = height;
         if (width < 16 || height < 16) return null;
-        var bmp = new Bitmap(width, height, PixelFormat.Format24bppRgb);
-        using (var g = Graphics.FromImage(bmp))
-            g.CopyFromScreen(left, top, 0, 0, new Size(width, height), CopyPixelOperation.SourceCopy);
+
+        // Prefer primary-monitor bounds when virtual-screen blit yields a black frame (common on RDP).
+        Bitmap? bmp = CaptureBitBlt(left, top, width, height)
+                      ?? CapturePrintWindow(width, height)
+                      ?? CaptureCopyFromScreen(left, top, width, height);
+        if (bmp == null) return null;
+
+        // If the frame is essentially black, retry primary-monitor + PrintWindow once.
+        if (IsMostlyBlack(bmp))
+        {
+            var pw = GetSystemMetrics(0);
+            var ph = GetSystemMetrics(1);
+            var alt = CapturePrintWindow(pw, ph) ?? CaptureBitBlt(0, 0, pw, ph);
+            if (alt != null && !IsMostlyBlack(alt))
+            {
+                bmp.Dispose();
+                bmp = alt;
+                width = pw;
+                height = ph;
+            }
+            else
+            {
+                alt?.Dispose();
+            }
+        }
+
         if (width > maxW)
         {
             var nh = Math.Max(1, height * maxW / width);
@@ -117,7 +211,80 @@ internal static class Program
             outW = maxW; outH = nh;
             return scaled;
         }
+        outW = width; outH = height;
         return bmp;
+    }
+
+    private static Bitmap? CaptureBitBlt(int left, int top, int width, int height)
+    {
+        var hdcScreen = GetDC(IntPtr.Zero);
+        if (hdcScreen == IntPtr.Zero) return null;
+        try
+        {
+            var bmp = new Bitmap(width, height, PixelFormat.Format24bppRgb);
+            using var g = Graphics.FromImage(bmp);
+            var hdcDest = g.GetHdc();
+            try
+            {
+                // SRCCOPY | CAPTUREBLT — include layered windows; plain SRCCOPY is often black under DWM/RDP.
+                if (!BitBlt(hdcDest, 0, 0, width, height, hdcScreen, left, top, unchecked((int)0x40CC0020)))
+                {
+                    bmp.Dispose();
+                    return null;
+                }
+            }
+            finally { g.ReleaseHdc(hdcDest); }
+            return bmp;
+        }
+        finally { ReleaseDC(IntPtr.Zero, hdcScreen); }
+    }
+
+    private static Bitmap? CapturePrintWindow(int width, int height)
+    {
+        var hwnd = GetDesktopWindow();
+        if (hwnd == IntPtr.Zero) return null;
+        var bmp = new Bitmap(width, height, PixelFormat.Format24bppRgb);
+        using var g = Graphics.FromImage(bmp);
+        var hdc = g.GetHdc();
+        try
+        {
+            // PW_RENDERFULLCONTENT (0x2) — renders DWM composition instead of a blank buffer.
+            if (!PrintWindow(hwnd, hdc, 2))
+            {
+                bmp.Dispose();
+                return null;
+            }
+        }
+        finally { g.ReleaseHdc(hdc); }
+        return bmp;
+    }
+
+    private static Bitmap? CaptureCopyFromScreen(int left, int top, int width, int height)
+    {
+        try
+        {
+            var bmp = new Bitmap(width, height, PixelFormat.Format24bppRgb);
+            using var g = Graphics.FromImage(bmp);
+            g.CopyFromScreen(left, top, 0, 0, new Size(width, height),
+                CopyPixelOperation.SourceCopy | (CopyPixelOperation)0x40000000);
+            return bmp;
+        }
+        catch { return null; }
+    }
+
+    private static bool IsMostlyBlack(Bitmap bmp)
+    {
+        // Sample a grid; treat as black if mean luminance is very low.
+        long sum = 0;
+        var n = 0;
+        for (var y = 0; y < bmp.Height; y += Math.Max(1, bmp.Height / 16))
+        for (var x = 0; x < bmp.Width; x += Math.Max(1, bmp.Width / 16))
+        {
+            var c = bmp.GetPixel(x, y);
+            sum += c.R + c.G + c.B;
+            n++;
+        }
+        return n > 0 && sum / (double)(n * 3) < 8.0;
     }
 
     private static void ApplyInput(byte[] payload, int screenW, int screenH)
@@ -226,6 +393,16 @@ internal static class Program
     }
 
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);
+    [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr OpenInputDesktop(uint dwFlags, bool fInherit, uint dwDesiredAccess);
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr OpenDesktop(string lpszDesktop, uint dwFlags, bool fInherit, uint dwDesiredAccess);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool SetThreadDesktop(IntPtr hDesktop);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool CloseDesktop(IntPtr hDesktop);
+    [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+    [DllImport("user32.dll")] private static extern IntPtr GetDesktopWindow();
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
+    [DllImport("gdi32.dll", SetLastError = true)] private static extern bool BitBlt(IntPtr hdcDest, int x, int y, int cx, int cy, IntPtr hdcSrc, int x1, int y1, int rop);
     [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
     [StructLayout(LayoutKind.Sequential)] private struct INPUT { public uint type; public InputUnion U; }
     [StructLayout(LayoutKind.Explicit)] private struct InputUnion

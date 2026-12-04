@@ -64,7 +64,7 @@
         <File Id="ArNetAgentExe" Source="$(var.PublishDir)ArNetAgent.exe" KeyPath="yes" />
         <ServiceInstall Id="SvcInstall" Name="ArNetAgent" DisplayName="Ar-Net Agent" Type="ownProcess" Start="auto" ErrorControl="normal"
                         Account="LocalSystem" Vital="yes"
-                        Description="Ar-Net Control Panel — agent (heartbeat, inwentaryzacja; polaczenia wylacznie wychodzace mTLS :8443).">
+                        Description="Ar-Net Control Panel — agent $(var.ProductVersion) (heartbeat, inwentaryzacja; polaczenia wylacznie wychodzace mTLS :8443).">
           <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart"
                               RestartServiceDelayInSeconds="60" ResetPeriodInDays="1" />
         </ServiceInstall>

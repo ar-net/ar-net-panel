@@ -17,7 +17,11 @@ if (args.Length >= 2 && args[0] == SelfUpdater.ApplyArg)
 
 var builder = Host.CreateApplicationBuilder(args);
 builder.Services.AddWindowsService(o => o.ServiceName = AgentInfo.ServiceName);
-if (OperatingSystem.IsWindows()) AddEventLog(builder.Logging);
+if (OperatingSystem.IsWindows())
+{
+    AddEventLog(builder.Logging);
+    AgentInfo.RefreshWindowsServiceDescription();
+}
 
 var options = AgentOptions.Load(builder.Configuration);
 builder.Services.AddSingleton(options);

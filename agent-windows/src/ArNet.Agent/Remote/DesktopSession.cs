@@ -125,6 +125,7 @@ public static class DesktopSession
             long after = 0;
             var w = helper.Width;
             var h = helper.Height;
+            var frames = 0;
             try
             {
                 while (!ct.IsCancellationRequested)
@@ -132,7 +133,16 @@ public static class DesktopSession
                     // Frame read is blocking; poll events on a short timeout via Task.Run.
                     var frameTask = Task.Run(() => helper.ReadFrame(ct), ct);
                     var jpeg = await frameTask.ConfigureAwait(false);
-                    if (jpeg == null) break;
+                    if (jpeg == null)
+                    {
+                        if (frames == 0)
+                        {
+                            await client.RemoteByeAsync(sessionId, token, "helper exited before first frame", CancellationToken.None).ConfigureAwait(false);
+                            return (false, "helper exited before first frame (session/desktop capture?)");
+                        }
+                        break;
+                    }
+                    frames++;
                     await client.RemoteFrameAsync(sessionId, token, jpeg, w, h, ct).ConfigureAwait(false);
 
                     var ev = await client.RemoteEventsAsync(sessionId, token, after, ct).ConfigureAwait(false);
@@ -147,7 +157,7 @@ public static class DesktopSession
                     }
                 }
                 await client.RemoteByeAsync(sessionId, token, "", ct).ConfigureAwait(false);
-                return (true, "session ended (helper)");
+                return (true, "session ended (helper), frames=" + frames);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {

@@ -1,0 +1,6 @@
+<Project>
+  <!-- Allow building net8.0-windows (RemoteHelper) and win-x64 publish on Linux CI/build hosts. -->
+  <PropertyGroup>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+</Project>
