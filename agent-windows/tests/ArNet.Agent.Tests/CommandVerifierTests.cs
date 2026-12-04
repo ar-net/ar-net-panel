@@ -21,8 +21,8 @@ public class CommandVerifierTests
         var id = "11111111-1111-1111-1111-111111111111";
         var agent = "22222222-2222-2222-2222-222222222222";
         var nonce = "nonce-" + Guid.NewGuid().ToString("N");
-        var notBefore = DateTimeOffset.Parse("2026-12-04T10:00:00Z");
-        var expires = notBefore.AddHours(2);
+        var notBefore = DateTimeOffset.UtcNow.AddMinutes(-5);
+        var expires = DateTimeOffset.UtcNow.AddHours(2);
         var canonical = CommandVerifier.Canonical(id, "wu_scan", agent, notBefore, expires, nonce, Encoding.UTF8.GetBytes(payloadJson));
         var digest = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));
         var sig = Convert.ToBase64String(ecdsa.SignHash(digest, DSASignatureFormat.Rfc3279DerSequence));

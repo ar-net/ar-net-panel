@@ -109,6 +109,48 @@ public sealed class AgentApiClient : IDisposable
         File.Move(tmp, destPath, overwrite: true);
     }
 
+    public async Task RemoteHelloAsync(string sessionId, string token, int width, int height, string note, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"agent/v1/remote/{Uri.EscapeDataString(sessionId)}/hello");
+        req.Headers.TryAddWithoutValidation("X-Arnet-Remote-Token", token);
+        req.Content = JsonContent.Create(new { width, height, note }, options: ApiJson.Options);
+        await SendOkAsync(req, ct).ConfigureAwait(false);
+    }
+
+    public async Task RemoteFrameAsync(string sessionId, string token, byte[] jpeg, int width, int height, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"agent/v1/remote/{Uri.EscapeDataString(sessionId)}/frame");
+        req.Headers.TryAddWithoutValidation("X-Arnet-Remote-Token", token);
+        req.Headers.TryAddWithoutValidation("X-Frame-Width", width.ToString());
+        req.Headers.TryAddWithoutValidation("X-Frame-Height", height.ToString());
+        req.Content = new ByteArrayContent(jpeg);
+        req.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/jpeg");
+        await SendOkAsync(req, ct).ConfigureAwait(false);
+    }
+
+    public async Task<Remote.RemoteEventsResponse> RemoteEventsAsync(string sessionId, string token, long after, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, $"agent/v1/remote/{Uri.EscapeDataString(sessionId)}/events?after={after}");
+        req.Headers.TryAddWithoutValidation("X-Arnet-Remote-Token", token);
+        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        await EnsureOk(resp, ct).ConfigureAwait(false);
+        return (await resp.Content.ReadFromJsonAsync<Remote.RemoteEventsResponse>(ApiJson.Options, ct).ConfigureAwait(false))!;
+    }
+
+    public async Task RemoteByeAsync(string sessionId, string token, string error, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"agent/v1/remote/{Uri.EscapeDataString(sessionId)}/bye");
+        req.Headers.TryAddWithoutValidation("X-Arnet-Remote-Token", token);
+        req.Content = JsonContent.Create(new { error }, options: ApiJson.Options);
+        await SendOkAsync(req, ct).ConfigureAwait(false);
+    }
+
+    private async Task SendOkAsync(HttpRequestMessage req, CancellationToken ct)
+    {
+        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        await EnsureOk(resp, ct).ConfigureAwait(false);
+    }
+
     private async Task<T> PostAsync<T>(string path, object body, CancellationToken ct)
     {
         using var resp = await _http.PostAsJsonAsync(path, body, ApiJson.Options, ct).ConfigureAwait(false);

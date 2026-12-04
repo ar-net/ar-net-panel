@@ -29,8 +29,16 @@
 - Admin UI **Ustawienia → Klienci i oddziały**: create client, branch, client login; assign agent to branch.
 - Client logins: MFA + password change like MSP staff; read-only views scoped to own tenant (optional single branch).
 
-### Out of scope (unchanged)
-- Software/hardware inventory product features, remote assistance/RMM.
+### Remote desktop (Axence-like)
+- Browser view/control: `POST /agents/{id}/remote/start` + live JPEG frames + input events.
+- Agent command `remote_desktop` (0.5.1+): screen capture over mTLS, mouse/keyboard injection.
+- UI: Agenci → **Pulpit** / **Podgląd**.
+
+### Auth UX
+- TOTP only at login; step-up TOTP for panel actions removed (session + RBAC + CSRF remain).
+
+### Still out of scope
+- Deep hardware/software inventory product features.
 
 ## 0.4.2 — Zdalna aktualizacja agenta (self_update) (2026-11-18)
 

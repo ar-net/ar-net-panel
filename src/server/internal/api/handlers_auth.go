@@ -325,30 +325,13 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
-// reauth verifies a fresh TOTP code for critical actions (replay-protected).
-func (s *Server) reauth(w http.ResponseWriter, r *http.Request, code string) bool {
+// reauth used to require a fresh TOTP for sensitive panel actions. TOTP is only
+// required at login; an authenticated session is enough for subsequent API calls.
+// The code argument is ignored (kept so call sites and request JSON stay stable).
+func (s *Server) reauth(w http.ResponseWriter, r *http.Request, _ string) bool {
 	c := current(r)
-	u, err := s.Store.UserByID(r.Context(), c.User.ID)
-	if err != nil {
-		s.internalErr(w, r, err)
-		return false
-	}
-	secret, err := s.userSecret(u)
-	if err != nil {
-		writeErr(w, 403, "reauth_required", "Wymagane potwierdzenie kodem TOTP.")
-		return false
-	}
-	step, ok := auth.VerifyTOTP(secret, code, s.now(), u.TOTPLastStep)
-	if ok {
-		ok, err = s.Store.MarkTOTPStep(r.Context(), u.ID, step, false)
-		if err != nil {
-			s.internalErr(w, r, err)
-			return false
-		}
-	}
-	if !ok {
-		s.failure(r, u, "bad_reauth_totp")
-		writeErr(w, 403, "reauth_failed", "Nieprawidłowy lub już użyty kod TOTP.")
+	if c == nil || c.User == nil || c.Sess == nil {
+		writeErr(w, 401, "unauthorized", "Wymagane zalogowanie.")
 		return false
 	}
 	return true

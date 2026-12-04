@@ -47,7 +47,7 @@ public sealed class AgentWorker : BackgroundService
                 _client ??= CreateClient();
 
                 var hb = await _client.HeartbeatAsync(new HeartbeatRequest(AgentInfo.Version, InventoryCollector.UptimeSec(),
-                    new() { ["heartbeat"] = "ok", ["inventory"] = "ok", ["commands"] = "pull", ["telemetry"] = "ok", ["patches"] = "ok", ["network"] = "probe" },
+                    new() { ["heartbeat"] = "ok", ["inventory"] = "ok", ["commands"] = "pull", ["telemetry"] = "ok", ["patches"] = "ok", ["network"] = "probe", ["remote"] = "desktop" },
                     InventoryCollector.Hostname(), InventoryCollector.OsVersion()), ct);
                 if (!string.IsNullOrEmpty(hb.ServerSignPubkey) && hb.ServerSignPubkey != _state.ServerSignPubkey)
                 {
@@ -222,6 +222,26 @@ public sealed class AgentWorker : BackgroundService
                     await _client.AckAsync(c.Id, ct);
                     var (netOk, netMsg, netDet) = await Network.NetworkProbe.RunAsync(c.Payload, ct);
                     await _client.ResultAsync(c.Id, new CommandResult(netOk ? "succeeded" : "failed", netOk ? 0 : 1, netMsg, netDet), ct);
+                    break;
+                case "remote_desktop":
+                    await _client.AckAsync(c.Id, ct);
+                    // Run in background so heartbeat continues; command result when session ends.
+                    var remoteClient = _client;
+                    var remotePayload = c.Payload;
+                    var remoteId = c.Id;
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            var (rdOk, rdMsg) = await Remote.DesktopSession.RunAsync(remoteClient, remotePayload, _log, ct);
+                            await remoteClient.ResultAsync(remoteId, new CommandResult(rdOk ? "succeeded" : "failed", rdOk ? 0 : 1, rdMsg, null), CancellationToken.None);
+                        }
+                        catch (Exception ex)
+                        {
+                            _log.LogError(ex, "remote_desktop failed");
+                            try { await remoteClient.ResultAsync(remoteId, new CommandResult("failed", 1, ex.Message, null), CancellationToken.None); } catch { /* ignore */ }
+                        }
+                    }, ct);
                     break;
                 default:
                     _log.LogWarning("Komenda {Type} nieobsługiwana w agencie {Version}.", c.Type, AgentInfo.Version);

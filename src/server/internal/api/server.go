@@ -25,6 +25,7 @@ import (
 	"github.com/ar-net/ar-net-panel/server/internal/config"
 	"github.com/ar-net/ar-net-panel/server/internal/ipallow"
 	"github.com/ar-net/ar-net-panel/server/internal/pki"
+	"github.com/ar-net/ar-net-panel/server/internal/remotedesk"
 	"github.com/ar-net/ar-net-panel/server/internal/secretbox"
 	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
@@ -54,6 +55,7 @@ type Server struct {
 	Agents     *agentapi.Handler
 	CA         *pki.CA
 	CmdSigner  *cmdsign.Signer
+	Remote     *remotedesk.Hub
 	trusted    *ipallow.Matcher
 	health     *ipallow.Matcher
 	loginRL    *auth.RateLimiter
@@ -66,6 +68,7 @@ type Server struct {
 func New(cfg *config.Config, st *store.Store, box *secretbox.Box, static fs.FS, version string) *Server {
 	s := &Server{
 		Cfg: cfg, Store: st, Audit: &audit.Logger{DB: st.DB}, Box: box, Static: static, Version: version,
+		Remote:    remotedesk.NewHub(),
 		trusted:   ipallow.NewMatcher(cfg.TrustedProxies),
 		health:    ipallow.NewMatcher(cfg.HealthAllowedFrom),
 		loginRL:   auth.NewRateLimiter(5, time.Minute),
@@ -74,6 +77,7 @@ func New(cfg *config.Config, st *store.Store, box *secretbox.Box, static fs.FS, 
 		now:       time.Now,
 	}
 	s.Agents = agentapi.New(st.DB, nil, s.trusted, version)
+	s.Agents.Remote = s.Remote
 	if cfg != nil {
 		s.Agents.DistDir = cfg.AgentDistDir
 	}
@@ -166,6 +170,11 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/network/devices", s.handleNetworkDeviceCreate)
 						r.Post("/network/alerts/{id}/ack", s.handleNetworkAlertAck)
 						r.Post("/network/sites/{id}/probe", s.handleNetworkProbeRun)
+						r.Post("/agents/{id}/remote/start", s.handleRemoteStart)
+						r.Post("/remote/{id}/stop", s.handleRemoteStop)
+						r.Get("/remote/{id}", s.handleRemoteStatus)
+						r.Get("/remote/{id}/frame", s.handleRemoteFrame)
+						r.Post("/remote/{id}/input", s.handleRemoteInput)
 					})
 					r.Group(func(r chi.Router) {
 						r.Use(requireRole(auth.RoleAdmin))

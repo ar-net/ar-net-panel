@@ -7,8 +7,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>ArNetAgent</AssemblyName>
     <RootNamespace>ArNet.Agent</RootNamespace>
-    <Version>0.5.0</Version>
-    <InformationalVersion>0.5.0</InformationalVersion>
+    <Version>0.5.1</Version>
+    <InformationalVersion>0.5.1</InformationalVersion>
     <Company> / Ar-Net</Company>
     <Product>Ar-Net Agent</Product>
     <Copyright></Copyright>
@@ -25,10 +25,17 @@
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="8.0.1" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="8.0.1" />
     <PackageReference Include="System.Diagnostics.EventLog" Version="8.0.1" />
+    <PackageReference Include="System.Drawing.Common" Version="8.0.11" />
+    <PackageReference Include="System.IO.Pipes.AccessControl" Version="5.0.0" />
   </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="ArNet.Agent.Tests" />
+  </ItemGroup>
+
+  <!-- Built by scripts/build.ps1 before publish; optional so `dotnet test` works without helper. -->
+  <ItemGroup Condition="Exists('Embedded\ArNetRemoteHelper.exe')">
+    <EmbeddedResource Include="Embedded\ArNetRemoteHelper.exe" LogicalName="ArNetRemoteHelper.exe" />
   </ItemGroup>
 
 </Project>

@@ -36,6 +36,7 @@ import (
 	"net/http"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -50,6 +51,7 @@ import (
 	"github.com/ar-net/ar-net-panel/server/internal/cmdsign"
 	"github.com/ar-net/ar-net-panel/server/internal/ipallow"
 	"github.com/ar-net/ar-net-panel/server/internal/pki"
+	"github.com/ar-net/ar-net-panel/server/internal/remotedesk"
 	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
 
@@ -79,6 +81,7 @@ type Handler struct {
 	CertValidity time.Duration
 	Now          func() time.Time
 	CmdSigner    *cmdsign.Signer // nil => commands queued without signature (rejected by modern agents)
+	Remote       *remotedesk.Hub
 
 	enrollRL *auth.RateLimiter
 	agentRL  *auth.RateLimiter
@@ -88,7 +91,7 @@ type Handler struct {
 // New creates the handler.
 func New(db *pgxpool.Pool, ca *pki.CA, trusted *ipallow.Matcher, version string) *Handler {
 	return &Handler{DB: db, CA: ca, Trusted: trusted, Version: version, CertValidity: pki.DefaultValidity, Now: time.Now,
-		enrollRL: auth.NewRateLimiter(10, time.Minute), agentRL: auth.NewRateLimiter(120, time.Minute), denyRL: auth.NewRateLimiter(1, time.Minute)}
+		enrollRL: auth.NewRateLimiter(10, time.Minute), agentRL: auth.NewRateLimiter(900, time.Minute), denyRL: auth.NewRateLimiter(1, time.Minute)}
 }
 
 // Mount registers the routes on r (r is already behind the agent IP allowlist).
@@ -108,6 +111,10 @@ func (h *Handler) Mount(r chi.Router) {
 			r.Get("/update-check", h.handleUpdateCheck)
 			r.Get("/package", h.handlePackageMeta)
 			r.Get("/package/download", h.handlePackageDownload)
+			r.Post("/remote/{id}/hello", h.handleRemoteHello)
+			r.Post("/remote/{id}/frame", h.handleRemoteFrameUpload)
+			r.Get("/remote/{id}/events", h.handleRemoteEvents)
+			r.Post("/remote/{id}/bye", h.handleRemoteBye)
 			r.Get("/update/{id}/artifact", func(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, 404, "no_active_plan", "Brak aktywnego planu aktualizacji dla tego agenta (OTA — faza F5).")
 			})
@@ -684,6 +691,11 @@ func cleanTextKeepNL(s string, max int) string {
 	return s
 }
 
+// ApplyNetworkProbeResult persists probe results (from an agent or the panel host itself).
+func ApplyNetworkProbeResult(ctx context.Context, tx pgx.Tx, agentID string, payload json.RawMessage, details map[string]any) error {
+	return applyNetworkProbeResult(ctx, tx, agentID, payload, details)
+}
+
 func applyNetworkProbeResult(ctx context.Context, tx pgx.Tx, agentID string, payload json.RawMessage, details map[string]any) error {
 	var siteID string
 	var meta struct {
@@ -1177,4 +1189,139 @@ func decode(w http.ResponseWriter, r *http.Request, v any, max int64) bool {
 		return false
 	}
 	return true
+}
+
+func (h *Handler) remoteAuth(r *http.Request) (*remotedesk.Live, string, error) {
+	if h.Remote == nil {
+		return nil, "", errRemote("unavailable", "remote hub unavailable")
+	}
+	id := chi.URLParam(r, "id")
+	token := strings.TrimSpace(r.Header.Get("X-Arnet-Remote-Token"))
+	if token == "" {
+		token = strings.TrimSpace(r.URL.Query().Get("token"))
+	}
+	if id == "" || token == "" {
+		return nil, "", errRemote("unauthorized", "session token required")
+	}
+	a := current(r)
+	live := h.Remote.Get(id)
+	if live == nil || live.AgentID != a.ID {
+		return nil, "", errRemote("not_found", "session not found")
+	}
+	if remotedesk.HashToken(token) != live.TokenHash {
+		return nil, "", errRemote("unauthorized", "bad session token")
+	}
+	return live, id, nil
+}
+
+type remoteErr struct{ code, msg string }
+
+func errRemote(code, msg string) error { return remoteErr{code, msg} }
+func (e remoteErr) Error() string      { return e.msg }
+
+func (h *Handler) writeRemoteErr(w http.ResponseWriter, err error) {
+	if re, ok := err.(remoteErr); ok {
+		status := 400
+		switch re.code {
+		case "unauthorized":
+			status = 401
+		case "not_found":
+			status = 404
+		case "unavailable":
+			status = 503
+		case "ended":
+			status = 410
+		}
+		writeErr(w, status, re.code, re.msg)
+		return
+	}
+	writeErr(w, 500, "internal", "internal error")
+}
+
+func (h *Handler) handleRemoteHello(w http.ResponseWriter, r *http.Request) {
+	live, id, err := h.remoteAuth(r)
+	if err != nil {
+		h.writeRemoteErr(w, err)
+		return
+	}
+	var req struct {
+		Width  int    `json:"width"`
+		Height int    `json:"height"`
+		Note   string `json:"note"`
+	}
+	if !decode(w, r, &req, MaxJSONBody) {
+		return
+	}
+	live.TouchAgent()
+	_, _ = h.DB.Exec(r.Context(), `UPDATE remote_sessions SET status='active', width=$2, height=$3, error=$4 WHERE id=$1::uuid AND status IN ('pending','active')`,
+		id, req.Width, req.Height, cleanText(req.Note, 500))
+	writeJSON(w, 200, map[string]any{"ok": true, "view_only": live.ViewOnly})
+}
+
+func (h *Handler) handleRemoteFrameUpload(w http.ResponseWriter, r *http.Request) {
+	live, id, err := h.remoteAuth(r)
+	if err != nil {
+		h.writeRemoteErr(w, err)
+		return
+	}
+	if live.IsEnded() {
+		h.writeRemoteErr(w, errRemote("ended", "session ended"))
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 3<<20)
+	body, err := io.ReadAll(r.Body)
+	if err != nil || len(body) < 100 {
+		writeErr(w, 400, "bad_frame", "JPEG frame required")
+		return
+	}
+	w0, _ := strconv.Atoi(r.Header.Get("X-Frame-Width"))
+	h0, _ := strconv.Atoi(r.Header.Get("X-Frame-Height"))
+	live.SetFrame(body, w0, h0)
+	_, _ = h.DB.Exec(r.Context(), `UPDATE remote_sessions SET last_frame_at=now(), width=CASE WHEN $2>0 THEN $2 ELSE width END, height=CASE WHEN $3>0 THEN $3 ELSE height END, status='active' WHERE id=$1::uuid`, id, w0, h0)
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (h *Handler) handleRemoteEvents(w http.ResponseWriter, r *http.Request) {
+	live, id, err := h.remoteAuth(r)
+	if err != nil {
+		h.writeRemoteErr(w, err)
+		return
+	}
+	_ = id
+	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	// Check DB ended
+	var status string
+	_ = h.DB.QueryRow(r.Context(), `SELECT status FROM remote_sessions WHERE id=$1::uuid`, id).Scan(&status)
+	if status == "ended" || status == "expired" || status == "failed" {
+		live.MarkEnded()
+		writeJSON(w, 200, map[string]any{"ended": true, "events": []any{}})
+		return
+	}
+	evs := live.TakeEvents(after)
+	if evs == nil {
+		evs = []remotedesk.InputEvent{}
+	}
+	writeJSON(w, 200, map[string]any{"ended": false, "events": evs, "view_only": live.ViewOnly})
+}
+
+func (h *Handler) handleRemoteBye(w http.ResponseWriter, r *http.Request) {
+	live, id, err := h.remoteAuth(r)
+	if err != nil {
+		h.writeRemoteErr(w, err)
+		return
+	}
+	var req struct {
+		Error string `json:"error"`
+	}
+	_ = decode(w, r, &req, MaxJSONBody)
+	st := "ended"
+	if req.Error != "" {
+		st = "failed"
+	}
+	_, _ = h.DB.Exec(r.Context(), `UPDATE remote_sessions SET status=$2, ended_at=now(), error=$3 WHERE id=$1::uuid`, id, st, cleanText(req.Error, 500))
+	if h.Remote != nil {
+		h.Remote.End(id)
+	}
+	_ = live
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }

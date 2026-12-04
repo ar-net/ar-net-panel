@@ -4,6 +4,7 @@ agent-windows/installer/bin/
 agent-windows/installer/obj/
 agent-windows/**/bin/
 agent-windows/**/obj/
+agent-windows/src/ArNet.Agent/Embedded/*.exe
 *.msi
 *.zip
 *.zip.sig

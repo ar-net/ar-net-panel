@@ -1,0 +1,245 @@
+package api
+
+import (
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/ar-net/ar-net-panel/server/internal/audit"
+	"github.com/ar-net/ar-net-panel/server/internal/remotedesk"
+	"github.com/ar-net/ar-net-panel/server/internal/store"
+)
+
+func (s *Server) handleRemoteStart(w http.ResponseWriter, r *http.Request) {
+	agentID := chi.URLParam(r, "id")
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+		ViewOnly bool   `json:"view_only"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !reUUID.MatchString(agentID) {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	if s.Remote == nil {
+		writeErr(w, 503, "unavailable", "Moduł pulpitu zdalnego niedostępny.")
+		return
+	}
+	var host, status string
+	err := s.Store.DB.QueryRow(r.Context(), `SELECT hostname, status::text FROM agents WHERE id=$1::uuid`, agentID).Scan(&host, &status)
+	if err == pgx.ErrNoRows {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	if status == "revoked" {
+		writeErr(w, 409, "revoked", "Agent jest odwołany.")
+		return
+	}
+	plain, hash, err := remotedesk.NewToken()
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	expires := time.Now().Add(30 * time.Minute)
+	uid := current(r).User.ID
+	var sessionID, cmdID string
+	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		// End previous active sessions for this agent.
+		_, _ = tx.Exec(r.Context(), `UPDATE remote_sessions SET status='ended', ended_at=now()
+			WHERE agent_id=$1::uuid AND status IN ('pending','active')`, agentID)
+		if err := tx.QueryRow(r.Context(), `
+			INSERT INTO remote_sessions (agent_id, started_by, view_only, status, token_hash, expires_at)
+			VALUES ($1::uuid,$2::uuid,$3,'pending',$4,$5) RETURNING id::text`,
+			agentID, uid, req.ViewOnly, hash, expires).Scan(&sessionID); err != nil {
+			return audit.Entry{}, err
+		}
+		payload := map[string]any{
+			"session_id": sessionID,
+			"token":      plain,
+			"view_only":  req.ViewOnly,
+			"fps":        4,
+			"quality":    55,
+			"max_width":  1600,
+		}
+		var err error
+		cmdID, err = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, agentID, "remote_desktop", payload, 35*time.Minute, &uid, &uid)
+		if err != nil {
+			return audit.Entry{}, err
+		}
+		_, _ = tx.Exec(r.Context(), `UPDATE remote_sessions SET command_id=$2::uuid WHERE id=$1::uuid`, sessionID, cmdID)
+		return audit.Entry{Action: "remote.start", ObjectType: "remote_session", ObjectID: sessionID,
+			Details: map[string]any{"agent_id": agentID, "hostname": host, "view_only": req.ViewOnly, "command_id": cmdID}}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	s.Remote.Put(&remotedesk.Live{
+		SessionID: sessionID, AgentID: agentID, ViewOnly: req.ViewOnly, TokenHash: hash,
+	})
+	writeJSON(w, 200, map[string]any{
+		"ok": true, "session_id": sessionID, "hostname": host, "view_only": req.ViewOnly,
+		"expires_at": expires, "command_id": cmdID,
+		"note": "Agent połączy się w następnym cyklu (~60 s jeśli online). Podgląd w oknie pulpitu.",
+	})
+}
+
+func (s *Server) handleRemoteStop(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono sesji.")
+		return
+	}
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		tag, err := tx.Exec(r.Context(), `UPDATE remote_sessions SET status='ended', ended_at=now()
+			WHERE id=$1::uuid AND status IN ('pending','active')`, id)
+		if err != nil {
+			return audit.Entry{}, err
+		}
+		if tag.RowsAffected() == 0 {
+			return audit.Entry{}, userErr{409, "bad_state", "Sesja nie jest aktywna."}
+		}
+		return audit.Entry{Action: "remote.stop", ObjectType: "remote_session", ObjectID: id}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	if s.Remote != nil {
+		s.Remote.End(id)
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleRemoteStatus(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono sesji.")
+		return
+	}
+	var agentID, status, errMsg string
+	var viewOnly bool
+	var w0, h0 int
+	var expires, created time.Time
+	var lastFrame *time.Time
+	err := s.Store.DB.QueryRow(r.Context(), `
+		SELECT agent_id::text, view_only, status, width, height, error, created_at, expires_at, last_frame_at
+		FROM remote_sessions WHERE id=$1::uuid`, id).
+		Scan(&agentID, &viewOnly, &status, &w0, &h0, &errMsg, &created, &expires, &lastFrame)
+	if err == pgx.ErrNoRows {
+		writeErr(w, 404, "not_found", "Nie znaleziono sesji.")
+		return
+	}
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	frameSeq := int64(0)
+	agentSeen := false
+	if s.Remote != nil {
+		if live := s.Remote.Get(id); live != nil {
+			_, frameSeq, w0, h0, _ = live.SnapshotFrame()
+			agentSeen = live.AgentConnected()
+		}
+	}
+	writeJSON(w, 200, map[string]any{
+		"session_id": id, "agent_id": agentID, "status": status, "view_only": viewOnly,
+		"width": w0, "height": h0, "error": errMsg, "created_at": created, "expires_at": expires,
+		"last_frame_at": lastFrame, "frame_seq": frameSeq, "agent_connected": agentSeen,
+	})
+}
+
+func (s *Server) handleRemoteFrame(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) || s.Remote == nil {
+		writeErr(w, 404, "not_found", "Nie znaleziono sesji.")
+		return
+	}
+	live := s.Remote.Get(id)
+	if live == nil {
+		writeErr(w, 404, "not_found", "Sesja wygasła lub nieaktywna.")
+		return
+	}
+	wait, _ := strconv.Atoi(r.URL.Query().Get("wait_ms"))
+	if wait < 0 {
+		wait = 0
+	}
+	if wait > 5000 {
+		wait = 5000
+	}
+	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
+	deadline := time.Now().Add(time.Duration(wait) * time.Millisecond)
+	for {
+		jpeg, seq, width, height, ended := live.SnapshotFrame()
+		if ended {
+			writeErr(w, 410, "ended", "Sesja zakończona.")
+			return
+		}
+		if len(jpeg) > 0 && seq > since {
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Header().Set("X-Frame-Seq", strconv.FormatInt(seq, 10))
+			w.Header().Set("X-Frame-Width", strconv.Itoa(width))
+			w.Header().Set("X-Frame-Height", strconv.Itoa(height))
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(200)
+			_, _ = w.Write(jpeg)
+			return
+		}
+		if wait == 0 || time.Now().After(deadline) {
+			w.Header().Set("X-Frame-Seq", strconv.FormatInt(seq, 10))
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(204)
+			return
+		}
+		time.Sleep(80 * time.Millisecond)
+	}
+}
+
+func (s *Server) handleRemoteInput(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) || s.Remote == nil {
+		writeErr(w, 404, "not_found", "Nie znaleziono sesji.")
+		return
+	}
+	live := s.Remote.Get(id)
+	if live == nil {
+		writeErr(w, 404, "not_found", "Sesja wygasła lub nieaktywna.")
+		return
+	}
+	if live.ViewOnly {
+		writeErr(w, 403, "view_only", "Sesja tylko do podglądu.")
+		return
+	}
+	var req struct {
+		Events []remotedesk.InputEvent `json:"events"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if len(req.Events) > 100 {
+		req.Events = req.Events[:100]
+	}
+	live.PushInput(req.Events)
+	writeJSON(w, 200, map[string]any{"ok": true, "queued": len(req.Events)})
+}

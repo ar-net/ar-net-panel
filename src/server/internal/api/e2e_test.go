@@ -223,28 +223,22 @@ func TestE2E(t *testing.T) {
 		t.Fatalf("me => %d", code)
 	}
 
-	// 5) allowlist change requires fresh TOTP (replay rejected)
-	if code, b := c.do("POST", "/api/v1/settings/ip-allowlist", map[string]string{"scope": "panel", "cidr": "198.51.100.0/24", "description": "e2e", "totp_code": totp()}, nil); code != 403 || errCode(b) != "reauth_failed" {
-		t.Fatalf("replayed totp => %d %v", code, b)
-	}
-	clock = clock.Add(31 * time.Second)
-	if code, b := c.do("POST", "/api/v1/settings/ip-allowlist", map[string]string{"scope": "panel", "cidr": "0.0.0.0/0", "totp_code": totp()}, nil); code != 400 {
+	// 5) allowlist mutations need admin session only (TOTP is login-only)
+	if code, b := c.do("POST", "/api/v1/settings/ip-allowlist", map[string]string{"scope": "panel", "cidr": "0.0.0.0/0"}, nil); code != 400 {
 		t.Fatalf("world-open accepted => %d %v", code, b)
 	}
-	code, body = c.do("POST", "/api/v1/settings/ip-allowlist", map[string]string{"scope": "panel", "cidr": "198.51.100.7/24", "description": "e2e", "totp_code": totp()}, nil)
+	code, body = c.do("POST", "/api/v1/settings/ip-allowlist", map[string]string{"scope": "panel", "cidr": "198.51.100.7/24", "description": "e2e"}, nil)
 	if code != 201 || body["cidr"] != "198.51.100.0/24" {
 		t.Fatalf("allow add => %d %v", code, body)
 	}
 	newID := body["id"].(string)
-	clock = clock.Add(31 * time.Second)
-	if code, b := c.do("DELETE", "/api/v1/settings/ip-allowlist/"+newID, map[string]string{"totp_code": totp()}, nil); code != 200 {
+	if code, b := c.do("DELETE", "/api/v1/settings/ip-allowlist/"+newID, map[string]any{}, nil); code != 200 {
 		t.Fatalf("allow delete => %d %v", code, b)
 	}
 	// anti-lockout: deleting the rule covering own IP is refused
 	var selfID string
 	_ = st.DB.QueryRow(ctx, `SELECT id::text FROM ip_allowlist WHERE scope='panel' AND cidr='127.0.0.0/8'`).Scan(&selfID)
-	clock = clock.Add(31 * time.Second)
-	if code, b := c.do("DELETE", "/api/v1/settings/ip-allowlist/"+selfID, map[string]string{"totp_code": totp()}, nil); code != 409 && !strings.Contains(fmt.Sprint(b), "would_lock_out") {
+	if code, b := c.do("DELETE", "/api/v1/settings/ip-allowlist/"+selfID, map[string]any{}, nil); code != 409 && !strings.Contains(fmt.Sprint(b), "would_lock_out") {
 		// 409 unless another rule (e.g. 127.0.0.1/32 bootstrap) still covers us
 		var n int
 		_ = st.DB.QueryRow(ctx, `SELECT count(*) FROM ip_allowlist WHERE scope='panel' AND '127.0.0.1'::inet <<= cidr`).Scan(&n)
@@ -456,11 +450,7 @@ func TestOperationsFlow(t *testing.T) {
 		t.Fatalf("plan %d %v", code, b)
 	}
 	planID := b["id"].(string)
-	if code, _ := op.do("POST", "/api/v1/updates/plans/"+planID+"/confirm", map[string]string{"totp_code": "000000"}, nil); code != 403 {
-		t.Fatal("confirm without valid totp")
-	}
-	tick()
-	if code, b := adm2.do("POST", "/api/v1/updates/plans/"+planID+"/confirm", map[string]string{"totp_code": code2()}, nil); code != 200 {
+	if code, b := op.do("POST", "/api/v1/updates/plans/"+planID+"/confirm", map[string]any{}, nil); code != 200 {
 		t.Fatalf("confirm %d %v", code, b)
 	}
 	// agent policy

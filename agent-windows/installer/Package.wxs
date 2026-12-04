@@ -6,7 +6,7 @@
 
   UI (msiexec bez /qn): pyta o SERVER_URL, ENROLL_TOKEN, SERVER_PIN (prefill z builda).
   Silent:
-    msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=https://panel…:8443 ENROLL_TOKEN=arnet-enr-XXXX
+    msiexec /i ArNetAgent-0.5.1-x64.msi /qn SERVER_URL=https://panel…:8443 ENROLL_TOKEN=arnet-enr-XXXX
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"
@@ -69,6 +69,10 @@
                               RestartServiceDelayInSeconds="60" ResetPeriodInDays="1" />
         </ServiceInstall>
         <ServiceControl Id="SvcControl" Name="ArNetAgent" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+      </Component>
+
+      <Component Id="RemoteHelperExe" Directory="INSTALLFOLDER" Bitness="always64">
+        <File Id="ArNetRemoteHelperExe" Source="$(var.PublishDir)ArNetRemoteHelper.exe" KeyPath="yes" />
       </Component>
 
       <Component Id="AgentCaInstallDir" Directory="INSTALLFOLDER" Bitness="always64">

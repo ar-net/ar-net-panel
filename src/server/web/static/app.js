@@ -53,7 +53,7 @@
       document.getElementById("modal-title").textContent = title;
       const body = document.getElementById("modal-body");
       const inputs = {};
-      body.replaceChildren(...fields.map((f) => {
+      body.replaceChildren(...fields.filter((f) => f && !f.skip).map((f) => {
         if (f.text) return h("p", { class: "muted" }, f.text);
         const inp = f.options
           ? h("select", { id: "m-" + f.name }, f.options.map(([v, l]) => h("option", { value: v, selected: f.value != null && String(f.value) === String(v) ? true : null }, l)))
@@ -73,7 +73,8 @@
       const first = Object.values(inputs)[0]; if (first) first.focus();
     });
   }
-  const totpField = { name: "totp_code", label: "Kod TOTP z aplikacji uwierzytelniającej", inputmode: "numeric", maxlength: 6, autocomplete: "one-time-code", placeholder: "123456" };
+  // TOTP only at login — step-up prompts removed; keep a skippable marker so call sites stay stable.
+  const totpField = { skip: true };
   function info(title, ...nodes) {
     document.getElementById("modal-title").textContent = title;
     document.getElementById("modal-body").replaceChildren(...nodes.filter((n) => n !== null && n !== undefined && n !== false));
@@ -361,9 +362,9 @@
   function sevBadge(sev) { const c = { critical: "critical", high: "high", warning: "warning", medium: "warn", info: "info", Critical: "critical", Important: "high", Moderate: "warn", Low: "info" }[sev] || ""; return h("span", { class: "badge " + c }, sev); }
   function subTabs(base, tabs, active) { return h("div", { class: "tabs" }, tabs.map(([id, l]) => h("a", { href: "#/" + base + "/" + id, class: active === id ? "active" : "" }, l))); }
   async function withTotp(title, text, fn, okLabel) {
-    const a = await ask(title, [{ text }, totpField], okLabel);
+    const a = await ask(title, [{ text }], okLabel || "Potwierdź");
     if (!a) return false;
-    try { await fn(a.totp_code); return true; } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); return false; }
+    try { await fn(""); return true; } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); return false; }
   }
   async function act(fn) { try { await fn(); render(); } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); } }
 
@@ -382,8 +383,10 @@
           h("td", {}, a.client), h("td", {}, a.branch || "—"), h("td", { class: "mono" }, h("a", { href: "#", title: "Szczegóły agenta", onclick: (ev) => { ev.preventDefault(); agentDetail(a.id); } }, a.hostname)), h("td", {}, a.os || "—"),
           h("td", { class: "mono" }, a.agent_version || "—", " ", a.outdated ? h("span", { class: "badge warn", title: "min. " + a.min_version }, "do aktualizacji") : null),
           h("td", {}, ago(a.last_heartbeat)), h("td", { class: "mono" }, a.last_ip || "—"), h("td", {}, String(a.missing_kb)), h("td", {}, statusBadge(a.status, a.online)),
-          h("td", {}, can("admin") && a.status !== "revoked" ? h("span", { class: "row-actions" },
-            h("button", { class: "btn sm", title: "Przypisz oddział", onclick: async () => {
+          h("td", {}, a.status !== "revoked" && can("operator") ? h("span", { class: "row-actions" },
+            h("button", { class: "btn sm primary", title: "Pulpit zdalny (sterowanie)", onclick: () => openRemoteDesktop(a.id, a.hostname, false) }, "Pulpit"),
+            h("button", { class: "btn sm", title: "Tylko podgląd", onclick: () => openRemoteDesktop(a.id, a.hostname, true) }, "Podgląd"),
+            can("admin") ? h("button", { class: "btn sm", title: "Przypisz oddział", onclick: async () => {
               let clients = { branches: [] };
               try { clients = await api("GET", "/clients"); } catch (_) { /* ignore */ }
               const opts = [["", "— bez oddziału"]].concat(
@@ -398,15 +401,15 @@
                 await api("POST", "/agents/" + encodeURIComponent(a.id) + "/branch", { branch_id: ans.branch_id || "", totp_code: ans.totp_code });
                 render();
               } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-            } }, "Oddział"),
-            a.outdated ? h("button", { class: "btn sm primary", title: "Zleć self_update — agent pobierze najnowszy ZIP po mTLS", onclick: () => withTotp("Aktualizuj agenta",
+            } }, "Oddział") : null,
+            can("admin") && a.outdated ? h("button", { class: "btn sm primary", title: "Zleć self_update — agent pobierze najnowszy ZIP po mTLS", onclick: () => withTotp("Aktualizuj agenta",
               `Wysłanie komendy self_update do ${a.hostname} (obecnie ${a.agent_version || "?"} → ${r.latest_package || "najnowsza paczka"}). Wymagany agent ≥ 0.4.3 i podpis ZIP.sig.`,
               async (code) => {
                 const res = await api("POST", "/agents/" + encodeURIComponent(a.id) + "/update", { totp_code: code });
                 info("Aktualizacja zlecona", h("p", {}, `${res.hostname}: ${res.from_version || "?"} → ${res.target_version}`), h("p", { class: "muted" }, res.note || ""));
               }).then((ok) => ok && setTimeout(render, 500)) }, "Aktualizuj") : null,
-            h("button", { class: "btn sm danger", onclick: () => withTotp("Odwołaj agenta", `Odwołanie ${a.hostname} — certyfikat zostanie unieważniony, agent przestanie wykonywać komendy.`,
-            (code) => api("POST", "/agents/" + encodeURIComponent(a.id) + "/revoke", { totp_code: code, reason: "panel" })).then((ok) => ok && render()) }, "Odwołaj")) : null))),
+            can("admin") ? h("button", { class: "btn sm danger", onclick: () => withTotp("Odwołaj agenta", `Odwołanie ${a.hostname} — certyfikat zostanie unieważniony, agent przestanie wykonywać komendy.`,
+            (code) => api("POST", "/agents/" + encodeURIComponent(a.id) + "/revoke", { totp_code: code, reason: "panel" })).then((ok) => ok && render()) }, "Odwołaj") : null) : null))),
           "Brak agentów spełniających kryteria."));
       };
       q.addEventListener("input", draw); st.addEventListener("change", draw); draw();
@@ -463,7 +466,7 @@
     const steps = [
       h("h3", {}, "Instalacja — krok po kroku"),
       h("ol", { class: "install-steps" },
-        h("li", {}, "Wygeneruj token poniżej (TOTP) — skopiuj ", h("code", {}, "arnet-enr-…"), " (jednorazowy, ≤ 24 h)."),
+        h("li", {}, "Wygeneruj token poniżej — skopiuj ", h("code", {}, "arnet-enr-…"), " (jednorazowy, ≤ 24 h)."),
         h("li", {}, "Pobierz MSI (zalecane) lub ZIP przyciskami powyżej."),
         h("li", {}, "Na komputerze Windows uruchom PowerShell / cmd ", h("b", {}, "jako Administrator"), "."),
         h("li", {}, "Zainstaluj jedną z metod poniżej (wstaw swój token zamiast ", h("code", {}, "arnet-enr-XXXX"), ")."),
@@ -538,6 +541,92 @@ Get-Service ArNetAgent
           pkg.ca_available ? h("a", { class: "btn", href: "/api/v1/agent-packages/caddy-local-root.crt" }, "Pobierz tylko CA") : null),
         ...steps));
   }
+  async function openRemoteDesktop(agentId, hostname, viewOnly) {
+    const a = await ask(viewOnly ? "Podgląd pulpitu — " + hostname : "Pulpit zdalny — " + hostname, [
+      { text: "Sesja jak w Axence: obraz z agenta w przeglądarce" + (viewOnly ? " (bez sterowania)." : " z myszą i klawiaturą.") + " Agent ≥ 0.5.1, online." },
+    ], "Połącz");
+    if (!a) return;
+    let sessionId;
+    try {
+      const res = await api("POST", "/agents/" + encodeURIComponent(agentId) + "/remote/start", {
+        totp_code: a.totp_code, view_only: !!viewOnly,
+      });
+      sessionId = res.session_id;
+    } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); return; }
+
+    const statusEl = h("p", { class: "muted" }, "Oczekiwanie na agenta (do ~60 s)…");
+    const img = h("img", { class: "remote-frame", alt: "Pulpit " + hostname, draggable: false });
+    const stage = h("div", { class: "remote-stage", tabindex: "0" }, img);
+    let seq = 0, stopped = false, queue = [], sending = false;
+    const stop = async () => {
+      if (stopped) return;
+      stopped = true;
+      try {
+        await withTotp("Zakończ sesję pulpitu", hostname, (code) => api("POST", "/remote/" + sessionId + "/stop", { totp_code: code }));
+      } catch (_) { /* ignore */ }
+      modal.close();
+    };
+    const flushInput = async () => {
+      if (sending || !queue.length || viewOnly || stopped) return;
+      sending = true;
+      const batch = queue.splice(0, 40);
+      try { await api("POST", "/remote/" + sessionId + "/input", { events: batch }); }
+      catch (_) { /* ignore */ }
+      sending = false;
+      if (queue.length) flushInput();
+    };
+    const rel = (ev) => {
+      const r = img.getBoundingClientRect();
+      if (!r.width || !r.height) return { x: 0, y: 0 };
+      return { x: Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height)) };
+    };
+    if (!viewOnly) {
+      stage.onmousemove = (ev) => { const p = rel(ev); queue.push({ type: "mouse_move", x: p.x, y: p.y }); flushInput(); };
+      stage.onmousedown = (ev) => { ev.preventDefault(); const p = rel(ev); queue.push({ type: "mouse_down", x: p.x, y: p.y, button: ev.button }); flushInput(); };
+      stage.onmouseup = (ev) => { ev.preventDefault(); const p = rel(ev); queue.push({ type: "mouse_up", x: p.x, y: p.y, button: ev.button }); flushInput(); };
+      stage.onwheel = (ev) => { queue.push({ type: "mouse_wheel", x: 0, y: 0, delta_y: -ev.deltaY }); flushInput(); };
+      stage.oncontextmenu = (ev) => ev.preventDefault();
+      stage.onkeydown = (ev) => { ev.preventDefault(); queue.push({ type: "key_down", key: ev.key, code: ev.code, x: 0, y: 0 }); flushInput(); };
+      stage.onkeyup = (ev) => { ev.preventDefault(); queue.push({ type: "key_up", key: ev.key, code: ev.code, x: 0, y: 0 }); flushInput(); };
+    }
+    const poll = async () => {
+      while (!stopped) {
+        try {
+          const url = "/api/v1/remote/" + sessionId + "/frame?since=" + seq + "&wait_ms=2000";
+          const resp = await fetch(url, { credentials: "same-origin", headers: { "Accept": "image/jpeg" } });
+          if (resp.status === 410) { statusEl.textContent = "Sesja zakończona."; break; }
+          if (resp.status === 200) {
+            const blob = await resp.blob();
+            const next = resp.headers.get("X-Frame-Seq");
+            if (next) seq = Number(next);
+            const old = img.src;
+            img.src = URL.createObjectURL(blob);
+            if (old && old.startsWith("blob:")) URL.revokeObjectURL(old);
+            statusEl.textContent = (viewOnly ? "Podgląd" : "Sterowanie") + " · " + hostname + " · klatka " + seq;
+          } else {
+            const st = await api("GET", "/remote/" + sessionId).catch(() => null);
+            if (st) statusEl.textContent = st.agent_connected ? "Agent połączony, oczekiwanie na klatkę…" : ("Status: " + (st.status || "?") + " — czekam na agenta…");
+          }
+        } catch (e) {
+          statusEl.textContent = "Błąd strumienia: " + e.message;
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+      }
+    };
+    document.getElementById("modal-title").textContent = (viewOnly ? "Podgląd" : "Pulpit") + " — " + hostname;
+    document.getElementById("modal-body").replaceChildren(
+      statusEl, stage,
+      h("p", { class: "note" }, "Zamknięcie okna nie kończy sesji po stronie agenta — użyj „Zakończ”. Kliknij w obraz, aby przechwycić klawiaturę."));
+    document.getElementById("modal-err").textContent = "";
+    document.getElementById("modal-ok").textContent = "Zakończ";
+    document.getElementById("modal-cancel").classList.add("hidden");
+    const form = document.getElementById("modal-form");
+    form.onsubmit = (ev) => { ev.preventDefault(); stop(); };
+    modal.showModal();
+    stage.focus();
+    poll();
+  }
+
   async function agentDetail(id) {
     try {
       const d = await api("GET", "/agents/" + encodeURIComponent(id));
@@ -635,9 +724,9 @@ Get-Service ArNetAgent
           return [a.id, `${a.hostname || a.id.slice(0, 8)} (${a.last_ip || "brak IP"})${inNet ? " · w CIDR" : ""}${a.online ? " · online" : ""}`];
         });
       };
-      const agentOpts = [["", "— bez sondy"]].concat(agentOptsFor([]));
+      const agentOpts = [["panel", "Panel (ten serwer) · TCP"]].concat(agentOptsFor([]));
       const probeLabel = (id) => {
-        if (!id) return "—";
+        if (!id) return "Panel";
         const a = agentsLive.find((x) => x.id === id);
         return a ? (a.hostname || id.slice(0, 8)) : id.slice(0, 8);
       };
@@ -649,7 +738,7 @@ Get-Service ArNetAgent
         const fields = [
           { name: "name", label: "Nazwa", placeholder: "Biuro / VLAN 20" },
           { name: "cidrs", label: "CIDR (przecinki)", placeholder: "192.168.10.0/24" },
-          { name: "probe_agent_id", label: "Agent-sonda (host z tej sieci)", options: agentOpts },
+          { name: "probe_agent_id", label: "Sonda", options: agentOpts, value: "panel" },
         ];
         if (tenantOpts.length) fields.unshift({ name: "tenant_id", label: "Klient", options: tenantOpts }, { name: "branch_id", label: "Oddział", options: branchOpts });
         fields.push(totpField);
@@ -657,9 +746,10 @@ Get-Service ArNetAgent
         if (!a) return;
         try {
           const cidrs = (a.cidrs || "").split(",").map((x) => x.trim()).filter(Boolean);
+          const probe = (!a.probe_agent_id || a.probe_agent_id === "panel") ? "" : a.probe_agent_id;
           await api("POST", "/network/sites", {
             name: a.name, cidrs,
-            probe_agent_id: a.probe_agent_id || "", tenant_id: a.tenant_id || "", branch_id: a.branch_id || "", totp_code: a.totp_code,
+            probe_agent_id: probe, tenant_id: a.tenant_id || "", branch_id: a.branch_id || "", totp_code: a.totp_code,
           });
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
@@ -681,40 +771,35 @@ Get-Service ArNetAgent
         h("td", {}, String(s.device_count)), h("td", {}, String(s.open_alerts)),
         h("td", {}, s.probe_agent_id
           ? h("span", { class: "mono", title: s.probe_agent_id }, probeLabel(s.probe_agent_id))
-          : h("span", { class: "badge warn" }, "brak")),
+          : h("span", { class: "badge ok" }, "Panel")),
         h("td", {}, s.enabled ? h("span", { class: "badge ok" }, "aktywna") : h("span", { class: "badge" }, "wył.")),
         h("td", {}, h("span", { class: "row-actions" },
           can("admin") ? h("button", { class: "btn sm", onclick: async () => {
-            const opts = [["", "— bez sondy"]].concat(agentOptsFor(s.cidrs || []));
+            const opts = [["panel", "Panel (ten serwer) · TCP"]].concat(agentOptsFor(s.cidrs || []));
             const a = await ask("Edytuj lokalizację " + s.name, [
               { name: "name", label: "Nazwa", value: s.name },
               { name: "cidrs", label: "CIDR (przecinki)", value: (s.cidrs || []).join(", ") },
-              { name: "probe_agent_id", label: "Agent-sonda", options: opts, value: s.probe_agent_id || "" },
+              { name: "probe_agent_id", label: "Sonda", options: opts, value: s.probe_agent_id || "panel" },
               totpField,
             ], "Zapisz");
             if (!a) return;
             try {
+              const probe = (!a.probe_agent_id || a.probe_agent_id === "panel") ? "" : a.probe_agent_id;
               await api("PATCH", "/network/sites/" + s.id, {
                 name: a.name,
                 cidrs: (a.cidrs || "").split(",").map((x) => x.trim()).filter(Boolean),
-                probe_agent_id: a.probe_agent_id || "",
+                probe_agent_id: probe,
                 totp_code: a.totp_code,
               });
               render();
             } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
           } }, "Edytuj") : null,
-          can("operator") ? h("button", { class: "btn sm" + (s.probe_agent_id ? "" : " primary"), onclick: async () => {
-            const opts = agentOptsFor(s.cidrs || []);
-            if (!opts.length) {
-              info("Brak agentów", h("p", {}, "Nie ma zarejestrowanego agenta do roli sondy. Zainstaluj agenta na hoście w tej sieci (np. brama / serwer), potem uruchom Sondę ponownie."));
-              return;
-            }
-            const preferred = s.probe_agent_id || (opts.find(([, l]) => l.includes("· w CIDR")) || opts[0])[0];
+          can("operator") ? h("button", { class: "btn sm primary", onclick: async () => {
+            const opts = [["panel", "Panel (ten serwer) · TCP — gdy panel jest w tej sieci"]].concat(agentOptsFor(s.cidrs || []));
+            const preferred = s.probe_agent_id || "panel";
             const fields = [
-              { text: s.probe_agent_id
-                ? `${s.name}: sonda sprawdzi gateway i pierwsze hosty z CIDR (~60 s).`
-                : `${s.name}: wybierz agenta z tej sieci — zostanie zapisany jako sonda lokalizacji.` },
-              { name: "probe_agent_id", label: "Agent-sonda", options: opts, value: preferred },
+              { text: `${s.name}: domyślnie sonda z panelu (TCP do hostów z CIDR). Agent tylko gdy panel nie widzi tej sieci (oddział zdalny).` },
+              { name: "probe_agent_id", label: "Sonda", options: opts, value: preferred },
               totpField,
             ];
             const a = await ask("Uruchom sondę sieci", fields, "Uruchom");
@@ -722,10 +807,15 @@ Get-Service ArNetAgent
             try {
               const res = await api("POST", "/network/sites/" + s.id + "/probe", {
                 totp_code: a.totp_code,
-                probe_agent_id: a.probe_agent_id || "",
+                probe_agent_id: a.probe_agent_id || "panel",
                 persist: true,
               });
-              info("Sonda", h("p", {}, `Komenda network_probe w kolejce (${res.targets || "?"} celów) — wyniki po cyklu agenta (~60 s).`));
+              if (res.source === "panel") {
+                info("Sonda (panel)", h("p", {}, `Sprawdzono ${res.targets || "?"} celów, up=${res.up ?? "?"}. Wyniki zapisane od razu.`),
+                  h("p", { class: "muted" }, res.note || ""));
+              } else {
+                info("Sonda (agent)", h("p", {}, `Komenda network_probe w kolejce (${res.targets || "?"} celów) — wyniki ~60 s.`));
+              }
               render();
             } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
           } }, "Sonda") : null))));
@@ -910,7 +1000,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       else body = await updKB();
       shell(h("div", { class: "stack" }, pageHead("Aktualizacje", isClient()
         ? "Podgląd brakujących KB i planów Twojej organizacji"
-        : "Windows Update w wybranym oknie serwisowym (Europe/Warsaw, maks. 12 h) · podpisane komendy · TOTP"), tabs, body));
+        : "Windows Update w wybranym oknie serwisowym (Europe/Warsaw, maks. 12 h) · podpisane komendy"), tabs, body));
     });
   }
   async function updKB() {
@@ -948,7 +1038,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         h("button", { type: "button", class: "btn sm", onclick: () => { date.value = todayWarsaw(); ws.value = "20:00"; we.value = "02:00"; }, title: "Domyślne okno nocne" }, "Okno: 20:00–02:00")),
       h("div", { class: "grid2" }, field("up-kb", "Filtr KB", kb), field("up-note", "Notatka", note)),
       h("label", { class: "check" }, reboot, " Zezwól na restart (tylko tryb instalacji, w oknie)"), err,
-      h("div", {}, h("button", { class: "btn primary", type: "submit" }, "Utwórz plan (wymaga potwierdzenia TOTP)")));
+      h("div", {}, h("button", { class: "btn primary", type: "submit" }, "Utwórz plan")));
     const stB = (s) => h("span", { class: "badge " + ({ pending_confirm: "warn", scheduled: "info", succeeded: "ok", failed: "hot", cancelled: "" }[s] || "") },
       { pending_confirm: "czeka na potwierdzenie", scheduled: "zaplanowany", running: "w toku", succeeded: "sukces", failed: "błąd", cancelled: "anulowany" }[s] || s);
     const rows = plans.items.map((p) => h("tr", {}, h("td", {}, fmtDate(p.created_at)), h("td", {}, { scan: "skan", dry_run: "dry-run", install: "instalacja" }[p.mode]),
@@ -963,7 +1053,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     return h("div", { class: "stack" },
       can("operator") ? h("section", { class: "card" }, h("h2", {}, "Nowy plan aktualizacji"), live.length ? form : h("div", { class: "empty" }, "Brak agentów — plan wymaga co najmniej jednego hosta.")) : null,
       h("section", { class: "card" }, h("h2", {}, "Plany"), table(["Utworzono", "Tryb", "Hosty", "Okno", "Restart", "Zlecił", "Status", ""], rows, "Brak planów.")),
-      h("p", { class: "note" }, "Po potwierdzeniu TOTP użyj „Wyślij do agentów” — komendy wu_scan/wu_install są podpisywane ECDSA P-256."));
+      h("p", { class: "note" }, "Po potwierdzeniu użyj „Wyślij do agentów” — komendy wu_scan/wu_install są podpisywane ECDSA P-256."));
   }
   async function updSchedules() {
     const r = await api("GET", "/updates/schedules");
@@ -1081,7 +1171,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               (code) => api("POST", "/restore/plans/" + p.id + "/approve", { totp_code: code }), "Zatwierdź").then((ok) => ok && render()) }, "Zatwierdź"), " ",
             h("button", { class: "btn sm danger", onclick: () => withTotp("Odrzuć plan przywracania", p.job_name, (code) => api("POST", "/restore/plans/" + p.id + "/reject", { totp_code: code }), "Odrzuć").then((ok) => ok && render()) }, "Odrzuć")) : null));
       });
-      shell(h("div", { class: "stack" }, pageHead("Planer przywracania", "Job → punkt → cel → okno → uzasadnienie → akceptacja dwóch różnych administratorów (TOTP)"),
+      shell(h("div", { class: "stack" }, pageHead("Planer przywracania", "Job → punkt → cel → okno → uzasadnienie → akceptacja dwóch różnych administratorów"),
         can("operator") ? h("section", { class: "card" }, h("h2", {}, "Nowy plan przywracania"), r.jobs.length ? form : h("div", { class: "empty" }, "Brak jobów kopii — skonfiguruj Nakivo w zakładce Kopie.")) : null,
         h("section", { class: "card" }, h("h2", {}, "Plany przywracania"), table(["Utworzono", "Job", "Punkt", "Cel", "Okno", "Zlecił / uzasadnienie", "Status", ""], rows, "Brak planów.")),
         h("p", { class: "note" }, "Zatwierdzony plan zostanie wykonany przez API Nakivo w wyznaczonym oknie — konektor w wersji F4/F5. Każdy krok trafia do audytu.")));
@@ -1119,10 +1209,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     return adminPage("Użytkownicy", "Konta personelu MSP i loginów klientów. Role: admin · operator · readonly · client.", tabUsers);
   }
   function viewAuditAdmin() {
-    return adminPage("Audyt", "Append-only hash chain — każda krytyczna operacja z TOTP.", tabAudit);
+    return adminPage("Audyt", "Append-only hash chain — krytyczne operacje są zapisywane w łańcuchu.", tabAudit);
   }
   function viewSecurityAdmin() {
-    return adminPage("Bezpieczeństwo", "IP allowlist panelu i agentów (fail-closed). Zmiany wymagają TOTP.", tabAllowlist);
+    return adminPage("Bezpieczeństwo", "IP allowlist panelu i agentów (fail-closed).", tabAllowlist);
   }
 
   function viewSettings() {
@@ -1234,7 +1324,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       } }, "Usuń"))));
     body.replaceChildren(
       h("section", { class: "card" }, h("h2", {}, "Lista dozwolonych adresów IP", h("span", { class: "badge ok" }, "Twój adres: " + r.your_ip)),
-        h("p", { class: "note" }, "Fail-closed: pusta lista lub błąd bazy = brak dostępu. Zakres „panel” chroni panel WWW, „agent” — API agentów (8443). Każda zmiana wymaga kodu TOTP i trafia do audytu."),
+        h("p", { class: "note" }, "Fail-closed: pusta lista lub błąd bazy = brak dostępu. Zakres „panel” chroni panel WWW, „agent” — API agentów (8443). Zmiany trafiają do audytu."),
         h("p", { class: "note hot" }, "Warstwa zewnętrzna (Caddy / DOCKER-USER / nftables) ma własną listę z instalatora (.env → ARNET_ALLOWLIST_CIDRS). Nowy adres musi być dozwolony w obu warstwach."),
         h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Zakres", "CIDR", "Opis", "Dodał", "Data", ""].map((x) => h("th", {}, x)))), h("tbody", {}, rows))),
         r.items.length ? null : h("div", { class: "empty" }, "Lista pusta — panel jest zablokowany dla wszystkich adresów.")),

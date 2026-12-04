@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/ar-net/ar-net-panel/server/internal/agentapi"
 	"github.com/ar-net/ar-net-panel/server/internal/audit"
 	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
@@ -424,8 +427,8 @@ func (s *Server) handleNetworkProbeRun(w http.ResponseWriter, r *http.Request) {
 	siteID := chi.URLParam(r, "id")
 	var req struct {
 		TOTPCode     string `json:"totp_code"`
-		ProbeAgentID string `json:"probe_agent_id"` // assign/override when site has none (or replace)
-		Persist      *bool  `json:"persist"`        // default true — save probe on site
+		ProbeAgentID string `json:"probe_agent_id"` // "" / "panel" = this server; UUID = agent on remote LAN
+		Persist      *bool  `json:"persist"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -449,97 +452,247 @@ func (s *Server) handleNetworkProbeRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	chosen := strings.TrimSpace(req.ProbeAgentID)
-	if chosen == "" && probeID != nil {
-		chosen = strings.TrimSpace(*probeID)
+	if chosen == "" {
+		if probeID != nil && strings.TrimSpace(*probeID) != "" {
+			chosen = strings.TrimSpace(*probeID)
+		} else {
+			chosen = "panel" // default: panel host probes the LAN it sits on
+		}
 	}
-	if !reUUID.MatchString(chosen) {
-		writeErr(w, 409, "no_probe", "Wybierz agenta-sondę (host z tej sieci z zainstalowanym agentem) i uruchom ponownie.")
-		return
-	}
-	// Verify agent exists and is not revoked.
-	var st string
-	err = s.Store.DB.QueryRow(r.Context(), `SELECT status::text FROM agents WHERE id=$1::uuid`, chosen).Scan(&st)
-	if err == pgx.ErrNoRows {
-		writeErr(w, 400, "bad_probe", "Wybrany agent-sonda nie istnieje.")
-		return
-	}
-	if err != nil {
-		s.internalErr(w, r, err)
-		return
-	}
-	if st == "revoked" {
-		writeErr(w, 409, "revoked", "Wybrany agent-sonda jest odwołany.")
-		return
-	}
+	usePanel := chosen == "panel" || strings.EqualFold(chosen, "local") || chosen == "-"
 	persist := true
 	if req.Persist != nil {
 		persist = *req.Persist
 	}
-	if persist && (probeID == nil || *probeID != chosen) {
-		if _, err := s.Store.DB.Exec(r.Context(), `UPDATE network_sites SET probe_agent_id=$2::uuid WHERE id=$1::uuid`, siteID, chosen); err != nil {
+	if !usePanel {
+		if !reUUID.MatchString(chosen) {
+			writeErr(w, 400, "bad_probe", "Nieprawidłowy agent-sonda.")
+			return
+		}
+		var st string
+		err = s.Store.DB.QueryRow(r.Context(), `SELECT status::text FROM agents WHERE id=$1::uuid`, chosen).Scan(&st)
+		if err == pgx.ErrNoRows {
+			writeErr(w, 400, "bad_probe", "Wybrany agent-sonda nie istnieje.")
+			return
+		}
+		if err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		if st == "revoked" {
+			writeErr(w, 409, "revoked", "Wybrany agent-sonda jest odwołany.")
+			return
+		}
+		if persist && (probeID == nil || *probeID != chosen) {
+			if _, err := s.Store.DB.Exec(r.Context(), `UPDATE network_sites SET probe_agent_id=$2::uuid WHERE id=$1::uuid`, siteID, chosen); err != nil {
+				s.internalErr(w, r, err)
+				return
+			}
+		}
+	} else if persist && probeID != nil && *probeID != "" {
+		// Panel probe: clear agent binding so next run stays local.
+		if _, err := s.Store.DB.Exec(r.Context(), `UPDATE network_sites SET probe_agent_id=NULL WHERE id=$1::uuid`, siteID); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
 	}
-	probeIDVal := chosen
-	// Build targets from known devices + ICMP defaults for site (devices already discovered).
-	drows, err := s.Store.DB.Query(r.Context(), `SELECT host(ip) FROM network_devices WHERE site_id=$1::uuid LIMIT 200`, siteID)
+
+	targets, err := s.buildProbeTargets(r.Context(), siteID, cidrs)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
+	}
+	if len(targets) == 0 {
+		writeErr(w, 409, "no_targets", "Brak urządzeń i CIDR do sondowania — dodaj urządzenie lub CIDR lokalizacji.")
+		return
+	}
+
+	if usePanel {
+		results := runPanelProbe(r.Context(), targets)
+		payload, _ := json.Marshal(map[string]any{"site_id": siteID, "cidrs": cidrs, "targets": targets, "source": "panel"})
+		details := map[string]any{"results": results, "up": countProbeUp(results), "total": len(results), "source": "panel"}
+		err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+			if err := agentapi.ApplyNetworkProbeResult(r.Context(), tx, "", payload, details); err != nil {
+				return audit.Entry{}, err
+			}
+			return audit.Entry{Action: "network.probe_run", ObjectType: "network_site", ObjectID: siteID,
+				Details: map[string]any{"source": "panel", "targets": len(targets), "up": details["up"]}}, nil
+		})
+		if err != nil {
+			s.txErr(w, r, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"ok": true, "source": "panel", "targets": len(targets), "up": details["up"], "results": len(results),
+			"note": "Sonda wykonana z serwera panelu (TCP). ICMP wymaga CAP_NET_RAW — w kontenerze używamy TCP 445/443/80.",
+		})
+		return
+	}
+
+	uid := current(r).User.ID
+	var cmdID string
+	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var err error
+		cmdID, err = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, chosen, "network_probe",
+			map[string]any{"site_id": siteID, "cidrs": cidrs, "targets": targets}, 30*time.Minute, &uid, &uid)
+		return audit.Entry{Action: "network.probe_run", ObjectType: "network_site", ObjectID: siteID,
+			Details: map[string]any{"command_id": cmdID, "targets": len(targets), "probe_agent_id": chosen}}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "command_id": cmdID, "targets": len(targets), "probe_agent_id": chosen, "source": "agent"})
+}
+
+func (s *Server) buildProbeTargets(ctx context.Context, siteID string, cidrs []string) ([]map[string]any, error) {
+	drows, err := s.Store.DB.Query(ctx, `SELECT host(ip) FROM network_devices WHERE site_id=$1::uuid LIMIT 200`, siteID)
+	if err != nil {
+		return nil, err
 	}
 	defer drows.Close()
 	var targets []map[string]any
 	for drows.Next() {
 		var ip string
 		if err := drows.Scan(&ip); err != nil {
-			s.internalErr(w, r, err)
-			return
+			return nil, err
 		}
 		targets = append(targets, map[string]any{"host": ip, "kind": "icmp"})
 		targets = append(targets, map[string]any{"host": ip, "kind": "tcp_port", "port": 445})
 	}
-	if len(targets) == 0 {
-		_ = s.seedSiteDevices(r.Context(), siteID, cidrs)
-		// Limited signed target list from CIDR (gateway + first usable hosts). Not a free-form sweep.
-		seen := map[string]bool{}
-		for _, c := range cidrs {
-			for _, host := range cidrSeedHosts(c, 32) {
-				if seen[host] {
-					continue
-				}
-				seen[host] = true
-				targets = append(targets, map[string]any{"host": host, "kind": "icmp"})
-				if host == gatewayGuess(c) {
-					targets = append(targets, map[string]any{"host": host, "kind": "tcp_port", "port": 443})
-					targets = append(targets, map[string]any{"host": host, "kind": "snmp", "community": "public"})
-				} else {
-					targets = append(targets, map[string]any{"host": host, "kind": "tcp_port", "port": 445})
-				}
+	if len(targets) > 0 {
+		return targets, nil
+	}
+	_ = s.seedSiteDevices(ctx, siteID, cidrs)
+	seen := map[string]bool{}
+	for _, c := range cidrs {
+		for _, host := range cidrSeedHosts(c, 32) {
+			if seen[host] {
+				continue
 			}
-			if len(seen) > 0 {
-				break
+			seen[host] = true
+			targets = append(targets, map[string]any{"host": host, "kind": "icmp"})
+			if host == gatewayGuess(c) {
+				targets = append(targets, map[string]any{"host": host, "kind": "tcp_port", "port": 443})
+				targets = append(targets, map[string]any{"host": host, "kind": "tcp_port", "port": 80})
+			} else {
+				targets = append(targets, map[string]any{"host": host, "kind": "tcp_port", "port": 445})
 			}
 		}
+		if len(seen) > 0 {
+			break
+		}
 	}
-	if len(targets) == 0 {
-		writeErr(w, 409, "no_targets", "Brak urządzeń i CIDR do sondowania — dodaj urządzenie lub CIDR lokalizacji.")
-		return
+	return targets, nil
+}
+
+func countProbeUp(results []map[string]any) int {
+	n := 0
+	for _, r := range results {
+		if ok, _ := r["ok"].(bool); ok {
+			n++
+		}
 	}
-	uid := current(r).User.ID
-	var cmdID string
-	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
-		var err error
-		cmdID, err = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, probeIDVal, "network_probe",
-			map[string]any{"site_id": siteID, "cidrs": cidrs, "targets": targets}, 30*time.Minute, &uid, &uid)
-		return audit.Entry{Action: "network.probe_run", ObjectType: "network_site", ObjectID: siteID,
-			Details: map[string]any{"command_id": cmdID, "targets": len(targets), "probe_agent_id": probeIDVal}}, err
-	})
+	return n
+}
+
+// runPanelProbe checks targets from the panel host (TCP). ICMP is emulated via common TCP ports
+// because the distroless container has no CAP_NET_RAW.
+func runPanelProbe(ctx context.Context, targets []map[string]any) []map[string]any {
+	const workers = 16
+	type job struct {
+		idx int
+		t   map[string]any
+	}
+	jobs := make(chan job, len(targets))
+	out := make([]map[string]any, len(targets))
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := range jobs {
+				out[j.idx] = probeOneTarget(ctx, j.t)
+			}
+		}()
+	}
+	for i, t := range targets {
+		jobs <- job{i, t}
+	}
+	close(jobs)
+	wg.Wait()
+	return out
+}
+
+func probeOneTarget(ctx context.Context, t map[string]any) map[string]any {
+	host, _ := t["host"].(string)
+	kind, _ := t["kind"].(string)
+	row := map[string]any{"host": host, "kind": kind}
+	if host == "" {
+		row["ok"] = false
+		row["message"] = "empty host"
+		return row
+	}
+	switch kind {
+	case "tcp_port":
+		port := 0
+		switch p := t["port"].(type) {
+		case float64:
+			port = int(p)
+		case int:
+			port = p
+		case string:
+			port, _ = strconv.Atoi(p)
+		}
+		ok, lat, msg := tcpProbe(ctx, host, port)
+		row["ok"] = ok
+		row["latency_ms"] = lat
+		row["message"] = msg
+		row["port"] = port
+	case "snmp":
+		// UDP SNMP needs more than TCP; treat as soft fail from panel (agent can do real SNMP).
+		ok, lat, msg := tcpProbe(ctx, host, 161)
+		row["ok"] = ok
+		row["latency_ms"] = lat
+		row["message"] = msg
+		if !ok {
+			row["message"] = "snmp skipped on panel (UDP); " + msg
+		}
+	default: // icmp → TCP liveness on common ports (no raw ICMP in container)
+		ports := []int{445, 443, 80, 22, 3389}
+		var lastMsg string
+		var lastLat float64
+		for _, port := range ports {
+			ok, lat, msg := tcpProbe(ctx, host, port)
+			lastMsg, lastLat = msg, lat
+			if ok {
+				row["ok"] = true
+				row["latency_ms"] = lat
+				row["message"] = fmt.Sprintf("tcp/%d open (icmp substitute)", port)
+				row["port"] = port
+				return row
+			}
+		}
+		row["ok"] = false
+		row["latency_ms"] = lastLat
+		row["message"] = "no common TCP ports open: " + lastMsg
+	}
+	return row
+}
+
+func tcpProbe(ctx context.Context, host string, port int) (bool, float64, string) {
+	if port < 1 || port > 65535 {
+		return false, 0, "bad port"
+	}
+	d := net.Dialer{Timeout: 2 * time.Second}
+	start := time.Now()
+	c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	lat := float64(time.Since(start).Milliseconds())
 	if err != nil {
-		s.txErr(w, r, err)
-		return
+		return false, lat, err.Error()
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "command_id": cmdID, "targets": len(targets), "probe_agent_id": probeIDVal})
+	_ = c.Close()
+	return true, lat, "open"
 }
 
 func (s *Server) handleNetworkDeviceCreate(w http.ResponseWriter, r *http.Request) {
