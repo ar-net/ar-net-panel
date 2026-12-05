@@ -85,7 +85,8 @@ public static class ServicesCollector
         if (!OperatingSystem.IsWindows()) return list;
         try
         {
-            using var searcher = new ManagementObjectSearcher("SELECT Model, Status, Size FROM Win32_DiskDrive");
+            using var searcher = new ManagementObjectSearcher(
+                "SELECT Model, Status, Size, DeviceID, SerialNumber FROM Win32_DiskDrive");
             using var results = searcher.Get();
             foreach (ManagementBaseObject obj in results)
             {
@@ -94,13 +95,57 @@ public static class ServicesCollector
                     list.Add(new Dictionary<string, object?>
                     {
                         ["model"] = Convert.ToString(obj["Model"])?.Trim() ?? "",
+                        ["serial"] = Convert.ToString(obj["SerialNumber"])?.Trim() ?? "",
+                        ["device_id"] = Convert.ToString(obj["DeviceID"])?.Trim() ?? "",
                         ["status"] = Convert.ToString(obj["Status"])?.Trim() ?? "",
                         ["size_gb"] = obj["Size"] != null ? Math.Round(Convert.ToInt64(obj["Size"]) / 1e9, 1) : null,
+                        ["predict_failure"] = null,
+                        ["predict_reason"] = null,
                     });
                 }
             }
         }
         catch { /* ignore */ }
+
+        // Failure prediction from storage miniport (when driver exposes MSStorageDriver_*).
+        try
+        {
+            using var pred = new ManagementObjectSearcher(
+                @"root\wmi",
+                "SELECT InstanceName, PredictFailure, Reason FROM MSStorageDriver_FailurePredictStatus");
+            var preds = new List<(string Instance, bool Fail, uint Reason)>();
+            foreach (ManagementBaseObject obj in pred.Get())
+            {
+                using (obj)
+                {
+                    var inst = Convert.ToString(obj["InstanceName"])?.Trim() ?? "";
+                    var fail = obj["PredictFailure"] is bool b && b;
+                    var reason = obj["Reason"] is null ? 0u : Convert.ToUInt32(obj["Reason"]);
+                    if (inst.Length > 0)
+                        preds.Add((inst, fail, reason));
+                }
+            }
+
+            if (preds.Count > 0 && list.Count > 0)
+            {
+                // Best-effort match by serial/model fragment in InstanceName; else zip by index.
+                for (var i = 0; i < list.Count; i++)
+                {
+                    var serial = (list[i]["serial"] as string) ?? "";
+                    var model = (list[i]["model"] as string) ?? "";
+                    var hit = preds.FirstOrDefault(p =>
+                        (serial.Length >= 4 && p.Instance.Contains(serial, StringComparison.OrdinalIgnoreCase)) ||
+                        (model.Length >= 4 && p.Instance.Contains(model, StringComparison.OrdinalIgnoreCase)));
+                    if (hit.Instance is null && i < preds.Count)
+                        hit = preds[i];
+                    if (hit.Instance is null) continue;
+                    list[i]["predict_failure"] = hit.Fail;
+                    list[i]["predict_reason"] = hit.Reason;
+                }
+            }
+        }
+        catch { /* WMI class may be absent on VMs / some controllers */ }
+
         return list;
     }
 }

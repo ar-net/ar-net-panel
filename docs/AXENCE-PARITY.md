@@ -8,8 +8,8 @@
 - [Przegląd PL](https://axence.net/help/nVision17/pl/program_overview.html)
 
 **Zakres produktu Ar-Net:** pełna kompatybilność operacyjna z modułami Network, Inventory, Users, DataGuard i SmartTime **bez** modułu HelpDesk.
-**Agent docelowy:** ≥ **0.10.4** · Migracje goose: **00016–00021**.  
-**Ostatnia fala:** per-user productivity/activity stats, DELETE site/device, network uptime %, Nakivo JSON-RPC + edge LAN, print cost / shares / allow_list.
+**Agent docelowy:** ≥ **0.10.5** · Migracje goose: **00016–00022**.  
+**Ostatnia fala:** AgentProtect ACL (service + install dir), Office/M365 partial keys, SMART FailurePredictStatus, license_key + HW disk/RAM diff.
 
 Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie) · **HD** = wyłącznie HelpDesk (nie wdrażamy)
 
@@ -39,9 +39,9 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Funkcja Axence | Status | Implementacja Ar-Net |
 |---|---|---|
 | Lista aplikacji + Windows Update | OK | Inventory SW + WUA |
-| Numery seryjne / klucze | Partial | HW S/N + Windows Product ID/OEM key (≥ 0.10.3); bez kluczy Office/Uninstall |
+| Numery seryjne / klucze | Partial | HW S/N + Windows Product ID/OEM key (≥ 0.10.3) + Office/M365 partial (≥ 0.10.5); bez pełnych retail / Uninstall |
 | Szczegóły HW (CPU, RAM, dyski…) | OK | Inventory collectors |
-| SMART | Partial | `Win32_DiskDrive.Status` (nie atrybuty SMART) |
+| SMART | Partial | `Win32_DiskDrive.Status` + `MSStorageDriver_FailurePredictStatus` (≥ 0.10.5); bez pełnych atrybutów vendor SMART |
 | Udziały SMB | OK | `Win32_Share` w inventory (`shares`, agent ≥ 0.10.4) + UI Sprzęt |
 | Konta lokalne | OK | Users / admins |
 | Historia zmian HW/SW | Partial | SW + MB/CPU/RAM + dyski (add/remove); bez pełnej historii per atrybut SMART |
@@ -93,7 +93,7 @@ Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 | Funkcja Axence | Status | Implementacja Ar-Net |
 |---|---|---|
 | Agent Windows | OK | .NET 8, mTLS, OTA podpisane |
-| Ochrona agenta przed usunięciem | Partial | Auto-start + `sc failure` / failureflag (`AgentProtect`); bez ACL uninstall |
+| Ochrona agenta przed usunięciem | OK | Auto-start + `sc failure` / failureflag + service SDDL (IU bez stop/delete) + `icacls` RX Users na katalogu instalacji (≥ 0.10.5); admin/SYSTEM nadal może odinstalować |
 | Axence netTools / app Android | Out | — |
 | Backup panelu | OK | `arnetctl backup` |
 | Nakivo | Extra | JSON-RPC `/c/router`; auto-sync 10 min; RPO edycja; restore result/task w UI; `JobManagement.run` przy `recovery_job_id` |
@@ -111,6 +111,7 @@ Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 | 0.10.2 | DNS WWW PL (`Nazwa rekordu`) + displaydns fallback; UI filtr WWW / Zbierz teraz |
 | 0.10.3 | LAN/Internet NIC heuristic; Windows Product ID/key; DataGuard Deny_Write WPD/CD; AgentProtect auto+failureflag; UI system-errors |
 | 0.10.4 | DataGuard allow_list (DeviceInstall); Win32_Share inventory; print cost w UI |
+| 0.10.5 | AgentProtect service+install ACL; Office/M365 partial keys; SMART FailurePredictStatus |
 
 ## Świadomie poza zakresem (nie-HelpDesk)
 

@@ -86,6 +86,7 @@ public static class InventoryCollector
             ["collected_by"] = "ArNetAgent",
         };
         WindowsKeyCollector.Enrich(d);
+        OfficeKeyCollector.Enrich(d);
         // Promote CPU name for dashboard metrics.
         if (d["hardware"] is Dictionary<string, object?> hw &&
             hw.TryGetValue("cpu", out var cpuObj) && cpuObj is Dictionary<string, object?> cpu &&

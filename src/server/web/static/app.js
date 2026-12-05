@@ -1851,10 +1851,16 @@ Get-Service ArNetAgent
               h("td", {}, p.name || "—"), h("td", { class: "mono" }, String(p.pid || "")),
               h("td", {}, p.ws_mb != null ? p.ws_mb + " MB" : "—"))), "Brak.")),
           h("section", { class: "card" }, h("h2", {}, "SMART / status dysków"),
-            table(["Model", "Status", "Rozmiar"], smart.map((disk) => h("tr", {},
-              h("td", {}, disk.model || "—"),
-              h("td", {}, h("span", { class: "badge " + (/ok/i.test(disk.status || "") ? "ok" : "warn") }, disk.status || "—")),
-              h("td", {}, disk.size_gb != null ? disk.size_gb + " GB" : "—"))), "Brak danych SMART.")));
+            table(["Model", "S/N", "Status", "Predykcja awarii", "Rozmiar"], smart.map((disk) => {
+              const pred = disk.predict_failure === true ? "TAK" : disk.predict_failure === false ? "nie" : "—";
+              const predCls = disk.predict_failure === true ? "critical" : disk.predict_failure === false ? "ok" : "muted";
+              return h("tr", {},
+                h("td", {}, disk.model || "—"),
+                h("td", { class: "mono" }, disk.serial || "—"),
+                h("td", {}, h("span", { class: "badge " + (/ok/i.test(disk.status || "") ? "ok" : "warn") }, disk.status || "—")),
+                h("td", {}, h("span", { class: "badge " + predCls }, pred + (disk.predict_reason ? " (" + disk.predict_reason + ")" : ""))),
+                h("td", {}, disk.size_gb != null ? disk.size_gb + " GB" : "—"));
+            }), "Brak danych SMART.")));
       } else if (tab === "logi") {
         let se = { items: [] };
         try { se = await api("GET", "/system-errors?agent_id=" + encodeURIComponent(id) + "&hours=168"); } catch (_) { /* ignore */ }
@@ -2025,6 +2031,14 @@ Get-Service ArNetAgent
               kv("Klucz Windows (OEM/Digital)", inv.windows_product_key || "—"),
               kv("ID", d.id),
               d.primary_user ? kv("Główny użytkownik", d.primary_user.account) : null))),
+          Array.isArray(inv.office_keys) && inv.office_keys.length
+            ? h("section", { class: "card" }, h("h2", {}, "Klucze Office / M365 (partial)"),
+              table(["Produkt", "Klucz (ostatnie 5)", "Status"], inv.office_keys.map((o) => h("tr", {},
+                h("td", {}, o.name || "—"),
+                h("td", { class: "mono" }, o.partial_key || "—"),
+                h("td", {}, h("span", { class: "badge " + (o.licensed ? "ok" : "warn") }, o.licensed ? "licensed" : ("status " + (o.license_status ?? "—"))))),
+                "Brak."))
+            : null,
           scalarRows.length ? h("section", { class: "card" },
             h("h2", {}, "Inwentaryzacja" + (d.inventory_at ? " (" + fmtDate(d.inventory_at) + ")" : "")),
             h("table", { class: "kv" }, h("tbody", {}, scalarRows))) : null);
