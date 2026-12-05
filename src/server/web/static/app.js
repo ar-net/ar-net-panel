@@ -2138,8 +2138,9 @@ Get-Service ArNetAgent
               table(["Produkt", "Klucz (ostatnie 5)", "Status"], inv.office_keys.map((o) => h("tr", {},
                 h("td", {}, o.name || "—"),
                 h("td", { class: "mono" }, o.partial_key || "—"),
-                h("td", {}, h("span", { class: "badge " + (o.licensed ? "ok" : "warn") }, o.licensed ? "licensed" : ("status " + (o.license_status ?? "—"))))),
-                "Brak."))
+                h("td", {}, h("span", { class: "badge " + (o.licensed ? "ok" : "warn") },
+                  o.licensed ? "licensed" : ("status " + (o.license_status ?? "—"))))
+              )), "Brak."))
             : null,
           scalarRows.length ? h("section", { class: "card" },
             h("h2", {}, "Inwentaryzacja" + (d.inventory_at ? " (" + fmtDate(d.inventory_at) + ")" : "")),
@@ -3929,7 +3930,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         h("button", { class: "btn sm", onclick: setWinAccts(u) }, "Windows"),
         u.id === state.me.id ? h("span", { class: "muted" }, "to Ty") : h("span", {},
           h("button", { class: "btn sm", onclick: act(u, { disabled: !u.disabled }, u.disabled ? "Włącz konto" : "Wyłącz konto") }, u.disabled ? "Włącz" : "Wyłącz"), " ",
-          h("button", { class: "btn sm danger", onclick: act(u, { reset_mfa: true }, "Reset TOTP") }, "Reset TOTP")))));
+          h("button", { class: "btn sm danger", onclick: act(u, { reset_mfa: true }, "Reset TOTP") }, "Reset TOTP"))))));
     const byRole = (role) => items.filter((u) => u.role === role).length;
     body.replaceChildren(
       h("div", { class: "kpis" },
