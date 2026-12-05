@@ -326,8 +326,8 @@ public static class NetworkProbe
     {
         for (int i = 0; i < buf.Length - 2; i++)
         {
-            // Integer (0x02) or TimeTicks (0x43)
-            if (buf[i] is not (0x02 or 0x43)) continue;
+            // Integer (0x02), TimeTicks (0x43), Counter32 (0x41), Gauge32 (0x42), Counter64 (0x46)
+            if (buf[i] is not (0x02 or 0x41 or 0x42 or 0x43 or 0x46)) continue;
             int len = buf[i + 1];
             if (len is < 1 or > 8 || i + 2 + len > buf.Length) continue;
             long v = 0;
@@ -335,5 +335,93 @@ public static class NetworkProbe
             return v.ToString();
         }
         return null;
+    }
+
+    // ---- SNMP interface counter polling (ifIn/ifOut trends for Axence parity) ----
+
+    /// <summary>
+    /// Polls a device for interface traffic counters (ifInOctets / ifOutOctets).
+    /// Returns a list of interface records; called by snmp_poll_interfaces command.
+    /// </summary>
+    public static async Task<(bool ok, List<Dictionary<string, object?>> interfaces)> PollInterfacesAsync(
+        string host, string community, int port, CancellationToken ct)
+    {
+        var result = new List<Dictionary<string, object?>>();
+        try
+        {
+            using var udp = new UdpClient();
+            udp.Connect(host, port);
+
+            // 1. Get ifNumber.0 (1.3.6.1.2.1.2.1.0)
+            var ifNumOid = new[] { 1, 3, 6, 1, 2, 1, 2, 1, 0 };
+            int ifCount = 0;
+            {
+                var pkt = BuildSnmpGet(community, ifNumOid);
+                await udp.SendAsync(pkt, pkt.Length).ConfigureAwait(false);
+                using var cts2 = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts2.CancelAfter(2000);
+                var resp = await udp.ReceiveAsync(cts2.Token).ConfigureAwait(false);
+                var n = TryExtractNumber(resp.Buffer);
+                if (!int.TryParse(n, out ifCount) || ifCount < 1 || ifCount > 64) ifCount = 0;
+            }
+            if (ifCount == 0) return (false, result);
+
+            // 2. For each interface: GET ifDescr, ifInOctets, ifOutOctets, ifSpeed
+            for (int idx = 1; idx <= ifCount; idx++)
+            {
+                async Task<long?> GetCounter(int[] oid)
+                {
+                    try
+                    {
+                        var pkt = BuildSnmpGet(community, oid);
+                        await udp.SendAsync(pkt, pkt.Length).ConfigureAwait(false);
+                        using var cts3 = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        cts3.CancelAfter(1500);
+                        var resp = await udp.ReceiveAsync(cts3.Token).ConfigureAwait(false);
+                        var s = TryExtractNumber(resp.Buffer);
+                        return s != null && long.TryParse(s, out var v) ? v : null;
+                    }
+                    catch { return null; }
+                }
+                async Task<string?> GetString(int[] oid)
+                {
+                    try
+                    {
+                        var pkt = BuildSnmpGet(community, oid);
+                        await udp.SendAsync(pkt, pkt.Length).ConfigureAwait(false);
+                        using var cts4 = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        cts4.CancelAfter(1500);
+                        var resp = await udp.ReceiveAsync(cts4.Token).ConfigureAwait(false);
+                        return TryExtractOctetString(resp.Buffer);
+                    }
+                    catch { return null; }
+                }
+
+                var descr   = await GetString(new[] { 1, 3, 6, 1, 2, 1, 2, 2, 1, 2, idx }).ConfigureAwait(false);
+                var speed   = await GetCounter(new[] { 1, 3, 6, 1, 2, 1, 2, 2, 1, 5, idx }).ConfigureAwait(false);
+                var inOct   = await GetCounter(new[] { 1, 3, 6, 1, 2, 1, 2, 2, 1, 10, idx }).ConfigureAwait(false);
+                var outOct  = await GetCounter(new[] { 1, 3, 6, 1, 2, 1, 2, 2, 1, 16, idx }).ConfigureAwait(false);
+                var inErr   = await GetCounter(new[] { 1, 3, 6, 1, 2, 1, 2, 2, 1, 14, idx }).ConfigureAwait(false);
+                var outErr  = await GetCounter(new[] { 1, 3, 6, 1, 2, 1, 2, 2, 1, 20, idx }).ConfigureAwait(false);
+
+                if (inOct == null && outOct == null) continue; // skip empty/non-responding
+                result.Add(new Dictionary<string, object?>
+                {
+                    ["if_index"]  = idx,
+                    ["if_descr"]  = descr ?? "",
+                    ["if_speed"]  = speed,
+                    ["in_octets"] = inOct  ?? 0L,
+                    ["out_octets"]= outOct ?? 0L,
+                    ["in_errors"] = inErr  ?? 0L,
+                    ["out_errors"]= outErr ?? 0L,
+                });
+            }
+            return (result.Count > 0, result);
+        }
+        catch (Exception ex)
+        {
+            _ = ex; // log externally
+            return (false, result);
+        }
     }
 }

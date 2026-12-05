@@ -43,6 +43,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
@@ -253,6 +254,62 @@ func cleanText(s string, max int) string {
 		s = string([]rune(s)[:max])
 	}
 	return s
+}
+
+// cleanWindowsAccount strips WTS ANSI→UTF-16LE mojibake (StraZ→瑓慲Z) and rejects leftover CJK SAM tokens.
+func cleanWindowsAccount(s string, max int) string {
+	s = cleanText(s, max)
+	if s == "" {
+		return ""
+	}
+	cjk := 0
+	for _, r := range s {
+		if r >= 0x3400 && r <= 0x9FFF {
+			cjk++
+		}
+	}
+	if cjk > 0 && cjk*2 >= len([]rune(s)) {
+		if repaired := repairUTF8AsUTF16LE(s); repaired != "" {
+			s = cleanText(repaired, max)
+		} else {
+			return ""
+		}
+	}
+	for _, r := range s {
+		if r >= 0x3400 && r <= 0x9FFF {
+			return ""
+		}
+	}
+	return s
+}
+
+func repairUTF8AsUTF16LE(s string) string {
+	raw := make([]byte, 0, len(s)*2)
+	for _, r := range s {
+		if r > 0xFFFF {
+			return ""
+		}
+		raw = append(raw, byte(r&0xff), byte(r>>8))
+	}
+	for len(raw) > 0 && raw[len(raw)-1] == 0 {
+		raw = raw[:len(raw)-1]
+	}
+	if len(raw) == 0 || !utf8.Valid(raw) {
+		return ""
+	}
+	out := strings.TrimSpace(string(raw))
+	if out == "" {
+		return ""
+	}
+	// WTS SAM/domain: letters, digits, and a few separators only.
+	for _, r := range out {
+		ok := (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') ||
+			r == '.' || r == '_' || r == '-' || r == '+' || r == '\\' || r == '@'
+		if !ok {
+			return ""
+		}
+	}
+	return out
 }
 
 type apiErr struct {
@@ -758,6 +815,10 @@ func (h *Handler) handleCommandResult(w http.ResponseWriter, r *http.Request) {
 				if err := applyNetworkCheckResultsTx(r.Context(), tx, results); err != nil {
 					return err
 				}
+			case "snmp_poll_interfaces":
+				if err := applySnmpInterfaceResult(r.Context(), tx, payload, req.Details); err != nil {
+					slog.Warn("snmp_poll_interfaces result apply", "err", err)
+				}
 			case "wu_scan":
 				if err := applyWuScanResult(r.Context(), tx, a.ID, req.Details); err != nil {
 					return err
@@ -1242,6 +1303,10 @@ func (h *Handler) handlePackageMeta(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not_found", "Brak paczki agenta na serwerze.")
 		return
 	}
+	if err := agentpkg.EnsureSHA256(pkg); err != nil {
+		internalErr(w, r, err)
+		return
+	}
 	writeJSON(w, 200, map[string]any{
 		"name":          pkg.Name,
 		"version":       pkg.Version,
@@ -1284,6 +1349,10 @@ func (h *Handler) handlePackageDownload(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 404, "not_found", "Brak paczki agenta na serwerze.")
 		return
 	}
+	if err := agentpkg.EnsureSHA256(pkg); err != nil {
+		internalErr(w, r, err)
+		return
+	}
 	_ = pgx.BeginFunc(r.Context(), h.DB, func(tx pgx.Tx) error {
 		return audit.RecordTx(r.Context(), tx, audit.Entry{
 			ActorType: "agent", ActorID: a.ID, IP: clientIP(r),
@@ -1310,6 +1379,10 @@ func (h *Handler) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if pkg == nil || cur == "" || store.CompareVersions(cur, pkg.Version) >= 0 {
 		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if err := agentpkg.EnsureSHA256(pkg); err != nil {
+		internalErr(w, r, err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{
@@ -1742,4 +1815,71 @@ func (h *Handler) handleRemoteBye(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = live
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// applySnmpInterfaceResult stores per-interface SNMP counter results from snmp_poll_interfaces command.
+// details["interfaces"] is []map with if_index, if_descr, if_speed, in_octets, out_octets.
+// payload contains device_id so counters are associated with the right network device.
+func applySnmpInterfaceResult(ctx context.Context, tx pgx.Tx, payload json.RawMessage, details map[string]any) error {
+	var pl struct {
+		DeviceID string `json:"device_id"`
+	}
+	_ = json.Unmarshal(payload, &pl)
+	if pl.DeviceID == "" {
+		return nil // no device binding — skip silently
+	}
+	ifaces, _ := details["interfaces"].([]any)
+	if len(ifaces) == 0 {
+		return nil
+	}
+	for _, item := range ifaces {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		idx := int64(0)
+		switch v := m["if_index"].(type) {
+		case float64:
+			idx = int64(v)
+		case int64:
+			idx = v
+		case int:
+			idx = int64(v)
+		}
+		if idx <= 0 {
+			continue
+		}
+		name, _ := m["if_name"].(string)
+		descr, _ := m["if_descr"].(string)
+		if name == "" {
+			name = descr
+		}
+		toInt64 := func(key string) int64 {
+			switch v := m[key].(type) {
+			case float64:
+				return int64(v)
+			case int64:
+				return v
+			case int:
+				return int64(v)
+			}
+			return 0
+		}
+		inOct := toInt64("in_octets")
+		outOct := toInt64("out_octets")
+		inErr := toInt64("in_errors")
+		outErr := toInt64("out_errors")
+		var speed *int64
+		if sv, ok := m["if_speed"]; ok && sv != nil {
+			s := toInt64("if_speed")
+			speed = &s
+		}
+		_, _ = tx.Exec(ctx, `
+			INSERT INTO snmp_interface_counters (device_id, if_index, if_name, if_descr, if_speed, in_octets, out_octets, in_errors, out_errors)
+			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9)`,
+			pl.DeviceID, idx, name, descr, speed, inOct, outOct, inErr, outErr)
+	}
+	// Housekeeping: drop samples older than 7 days (soft purge, non-blocking).
+	_, _ = tx.Exec(ctx, `DELETE FROM snmp_interface_counters WHERE sampled_at < now() - interval '7 days' AND device_id=$1::uuid`, pl.DeviceID)
+	return nil
 }

@@ -17,8 +17,9 @@ import (
 func (s *Server) handleRemoteStart(w http.ResponseWriter, r *http.Request) {
 	agentID := chi.URLParam(r, "id")
 	var req struct {
-		TOTPCode string `json:"totp_code"`
-		ViewOnly bool   `json:"view_only"`
+		TOTPCode       string `json:"totp_code"`
+		ViewOnly       bool   `json:"view_only"`
+		RequireConsent bool   `json:"require_consent"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -28,6 +29,13 @@ func (s *Server) handleRemoteStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	if ok, err := s.agentVisible(r, agentID); err != nil {
+		s.internalErr(w, r, err)
+		return
+	} else if !ok {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
 		return
 	}
 	if s.Remote == nil {
@@ -67,12 +75,13 @@ func (s *Server) handleRemoteStart(w http.ResponseWriter, r *http.Request) {
 			return audit.Entry{}, err
 		}
 		payload := map[string]any{
-			"session_id": sessionID,
-			"token":      plain,
-			"view_only":  req.ViewOnly,
-			"fps":        12,
-			"quality":    72,
-			"max_width":  1920,
+			"session_id":      sessionID,
+			"token":           plain,
+			"view_only":       req.ViewOnly,
+			"require_consent": req.RequireConsent, // agent ≥ 0.10.16: show consent dialog to logged-on user
+			"fps":             12,
+			"quality":         72,
+			"max_width":       1920,
 		}
 		var err error
 		cmdID, err = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, agentID, "remote_desktop", payload, 35*time.Minute, &uid, &uid)
@@ -103,6 +112,9 @@ func (s *Server) handleRemoteStop(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if !reUUID.MatchString(id) {
 		writeErr(w, 404, "not_found", "Nie znaleziono sesji.")
+		return
+	}
+	if !s.remoteSessionVisible(w, r, id) {
 		return
 	}
 	// Ending a live session only needs an authenticated panel session (no TOTP step).
@@ -139,6 +151,9 @@ func (s *Server) handleRemoteStatus(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if !reUUID.MatchString(id) {
 		writeErr(w, 404, "not_found", "Nie znaleziono sesji.")
+		return
+	}
+	if !s.remoteSessionVisible(w, r, id) {
 		return
 	}
 	var agentID, status, errMsg string
@@ -189,6 +204,9 @@ func (s *Server) handleRemoteFrame(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not_found", "Nie znaleziono sesji.")
 		return
 	}
+	if !s.remoteSessionVisible(w, r, id) {
+		return
+	}
 	live := s.Remote.Get(id)
 	if live == nil {
 		writeErr(w, 404, "not_found", "Sesja wygasła lub nieaktywna.")
@@ -228,6 +246,9 @@ func (s *Server) handleRemoteInput(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not_found", "Nie znaleziono sesji.")
 		return
 	}
+	if !s.remoteSessionVisible(w, r, id) {
+		return
+	}
 	live := s.Remote.Get(id)
 	if live == nil {
 		writeErr(w, 404, "not_found", "Sesja wygasła lub nieaktywna.")
@@ -256,6 +277,9 @@ func (s *Server) handleRemoteWS(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if !reUUID.MatchString(id) || s.Remote == nil {
 		writeErr(w, 404, "not_found", "Nie znaleziono sesji.")
+		return
+	}
+	if !s.remoteSessionVisible(w, r, id) {
 		return
 	}
 	if current(r) == nil {
@@ -336,6 +360,30 @@ func (s *Server) handleRemoteWS(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+// remoteSessionVisible hides another client's desktop session when MSP context is set.
+func (s *Server) remoteSessionVisible(w http.ResponseWriter, r *http.Request, sessionID string) bool {
+	var agentID string
+	err := s.Store.DB.QueryRow(r.Context(), `SELECT agent_id::text FROM remote_sessions WHERE id=$1::uuid`, sessionID).Scan(&agentID)
+	if err == pgx.ErrNoRows {
+		writeErr(w, 404, "not_found", "Nie znaleziono sesji.")
+		return false
+	}
+	if err != nil {
+		s.internalErr(w, r, err)
+		return false
+	}
+	ok, err := s.agentVisible(r, agentID)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return false
+	}
+	if !ok {
+		writeErr(w, 404, "not_found", "Nie znaleziono sesji.")
+		return false
+	}
+	return true
 }
 
 func mustJSON(v any) []byte {

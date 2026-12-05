@@ -2,6 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,7 +19,7 @@ import (
 )
 
 func (s *Server) handleLicenseList(w http.ResponseWriter, r *http.Request) {
-	tid, _ := tenantScope(current(r).User)
+	tid, _ := requestScope(r)
 	q := `
 		SELECT l.id::text, l.tenant_id::text, t.name, l.name, l.product_pattern, l.seats,
 			l.notes, COALESCE(l.license_key,''), l.enabled, l.created_at
@@ -256,6 +259,152 @@ func (s *Server) handleMSIPackages(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"packages": list})
 }
 
+const maxDeployUploadBytes = 512 << 20 // 512 MiB
+
+func (s *Server) deployDistDir() string {
+	if s.Cfg != nil && s.Cfg.AgentDistDir != "" {
+		return s.Cfg.AgentDistDir
+	}
+	return "/opt/arnet/downloads"
+}
+
+func validateOperatorPackageName(name string) (string, error) {
+	pkg := filepath.Base(strings.TrimSpace(name))
+	if pkg == "" || pkg != strings.TrimSpace(name) || strings.ContainsAny(pkg, `/\`) {
+		return "", userErr{400, "bad_package", "Nieprawidłowa nazwa pakietu."}
+	}
+	low := strings.ToLower(pkg)
+	if !strings.HasSuffix(low, ".msi") && !strings.HasSuffix(low, ".exe") {
+		return "", userErr{400, "bad_package", "Dozwolone tylko .msi / .exe."}
+	}
+	if strings.HasPrefix(low, "arnetagent") {
+		return "", userErr{400, "bad_package", "Paczki Agenta OTA zostają w przepływie self_update."}
+	}
+	return pkg, nil
+}
+
+func (s *Server) handleMSIPackageUpload(w http.ResponseWriter, r *http.Request) {
+	totp := strings.TrimSpace(r.Header.Get("X-ArNet-TOTP"))
+	if totp == "" {
+		totp = strings.TrimSpace(r.URL.Query().Get("totp_code"))
+	}
+	if !s.reauth(w, r, totp) {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxDeployUploadBytes+1<<20)
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) || errors.Is(err, http.ErrBodyReadAfterClose) {
+			writeErr(w, http.StatusRequestEntityTooLarge, "body_too_large", "Plik za duży (max 512 MiB).")
+			return
+		}
+		writeErr(w, 400, "bad_request", "Oczekiwano multipart/form-data z polem file.")
+		return
+	}
+	f, hdr, err := r.FormFile("file")
+	if err != nil {
+		writeErr(w, 400, "bad_request", "Brak pliku (pole file).")
+		return
+	}
+	defer f.Close()
+	pkg, err := validateOperatorPackageName(hdr.Filename)
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	dir := s.deployDistDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	dst := filepath.Join(dir, pkg)
+	tmp, err := os.CreateTemp(dir, ".upload-*")
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	n, copyErr := io.Copy(tmp, io.LimitReader(f, maxDeployUploadBytes+1))
+	_ = tmp.Close()
+	if copyErr != nil {
+		s.internalErr(w, r, copyErr)
+		return
+	}
+	if n > maxDeployUploadBytes {
+		writeErr(w, http.StatusRequestEntityTooLarge, "body_too_large", "Plik za duży (max 512 MiB).")
+		return
+	}
+	if n == 0 {
+		writeErr(w, 400, "empty_file", "Pusty plik.")
+		return
+	}
+	if err := os.Rename(tmpName, dst); err != nil {
+		_ = os.Remove(dst)
+		if err2 := os.Rename(tmpName, dst); err2 != nil {
+			s.internalErr(w, r, err2)
+			return
+		}
+	}
+	_ = s.Audit.Record(r.Context(), audit.Entry{
+		ActorType: "user", ActorID: current(r).User.ID, IP: clientIP(r),
+		Action: "msi_package.upload", ObjectType: "msi_package", ObjectID: pkg, Result: "ok",
+		Details: map[string]any{"size": n},
+	})
+	writeJSON(w, 201, map[string]any{"ok": true, "name": pkg, "size": n})
+}
+
+func (s *Server) handleMSIPackageDelete(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	pkg, err := validateOperatorPackageName(chi.URLParam(r, "name"))
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	full := filepath.Join(s.deployDistDir(), pkg)
+	if err := os.Remove(full); err != nil {
+		if os.IsNotExist(err) {
+			writeErr(w, 404, "not_found", "Pakiet nie istnieje.")
+			return
+		}
+		s.internalErr(w, r, err)
+		return
+	}
+	_ = s.Audit.Record(r.Context(), audit.Entry{
+		ActorType: "user", ActorID: current(r).User.ID, IP: clientIP(r),
+		Action: "msi_package.delete", ObjectType: "msi_package", ObjectID: pkg, Result: "ok",
+	})
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) enqueueDeployMSI(r *http.Request, agentID, pkg, args string, size int64) (string, error) {
+	d, err := s.Store.GetAgentDetail(r.Context(), agentID)
+	if err != nil {
+		return "", err
+	}
+	if store.CompareVersions(d.AgentVersion, "0.7.0") < 0 {
+		return "", userErr{409, "agent_too_old", "Wymagany agent ≥ 0.7.0 do deploy_msi (" + d.Hostname + ")."}
+	}
+	uid := current(r).User.ID
+	var cmdID string
+	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var e error
+		cmdID, e = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, agentID, "deploy_msi", map[string]any{
+			"package": pkg,
+			"args":    cleanText(args, 400),
+			"size":    size,
+		}, 2*time.Hour, &uid, &uid)
+		return audit.Entry{Action: "agent.deploy_msi", ObjectType: "agent", ObjectID: agentID,
+			Details: map[string]any{"package": pkg, "hostname": d.Hostname}}, e
+	})
+	return cmdID, err
+}
+
 func (s *Server) handleAgentDeployMSI(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if !reUUID.MatchString(id) {
@@ -270,54 +419,226 @@ func (s *Server) handleAgentDeployMSI(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
 		return
 	}
-	pkg := filepath.Base(strings.TrimSpace(req.Package))
-	if pkg == "" || pkg != req.Package && strings.Contains(req.Package, "..") {
-		writeErr(w, 400, "bad_package", "Nieprawidłowa nazwa pakietu.")
+	pkg, err := validateOperatorPackageName(req.Package)
+	if err != nil {
+		s.txErr(w, r, err)
 		return
 	}
-	if pkg != filepath.Base(pkg) || strings.ContainsAny(pkg, `/\`) {
-		writeErr(w, 400, "bad_package", "Nieprawidłowa nazwa pakietu.")
-		return
-	}
-	low := strings.ToLower(pkg)
-	if !strings.HasSuffix(low, ".msi") && !strings.HasSuffix(low, ".exe") {
-		writeErr(w, 400, "bad_package", "Dozwolone tylko .msi / .exe.")
-		return
-	}
-	dir := "/opt/arnet/downloads"
-	if s.Cfg != nil && s.Cfg.AgentDistDir != "" {
-		dir = s.Cfg.AgentDistDir
-	}
-	full := filepath.Join(dir, pkg)
+	full := filepath.Join(s.deployDistDir(), pkg)
 	st, err := os.Stat(full)
 	if err != nil || st.IsDir() {
 		writeErr(w, 404, "not_found", "Pakiet nie istnieje w downloads.")
 		return
 	}
-	d, err := s.Store.GetAgentDetail(r.Context(), id)
-	if err != nil {
-		s.txErr(w, r, err)
-		return
-	}
-	if store.CompareVersions(d.AgentVersion, "0.7.0") < 0 {
-		writeErr(w, 409, "agent_too_old", "Wymagany agent ≥ 0.7.0 do deploy_msi.")
-		return
-	}
-	uid := current(r).User.ID
-	var cmdID string
-	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
-		var e error
-		cmdID, e = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, id, "deploy_msi", map[string]any{
-			"package": pkg,
-			"args":    cleanText(req.Args, 400),
-			"size":    st.Size(),
-		}, 2*time.Hour, &uid, &uid)
-		return audit.Entry{Action: "agent.deploy_msi", ObjectType: "agent", ObjectID: id,
-			Details: map[string]any{"package": pkg}}, e
-	})
+	cmdID, err := s.enqueueDeployMSI(r, id, pkg, req.Args, st.Size())
 	if err != nil {
 		s.txErr(w, r, err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "command_id": cmdID, "note": "Zlecono instalację " + pkg})
+}
+
+func (s *Server) handleAgentsDeployMSIBulk(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Package  string   `json:"package"`
+		Args     string   `json:"args"`
+		AgentIDs []string `json:"agent_ids"`
+		TOTPCode string   `json:"totp_code"`
+	}
+	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	pkg, err := validateOperatorPackageName(req.Package)
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	if len(req.AgentIDs) == 0 || len(req.AgentIDs) > 200 {
+		writeErr(w, 400, "bad_agents", "Podaj 1–200 agentów.")
+		return
+	}
+	full := filepath.Join(s.deployDistDir(), pkg)
+	st, err := os.Stat(full)
+	if err != nil || st.IsDir() {
+		writeErr(w, 404, "not_found", "Pakiet nie istnieje w downloads.")
+		return
+	}
+	queued := []map[string]string{}
+	skipped := []map[string]string{}
+	for _, id := range req.AgentIDs {
+		id = strings.TrimSpace(id)
+		if !reUUID.MatchString(id) {
+			skipped = append(skipped, map[string]string{"agent_id": id, "reason": "bad_id"})
+			continue
+		}
+		cmdID, err := s.enqueueDeployMSI(r, id, pkg, req.Args, st.Size())
+		if err != nil {
+			skipped = append(skipped, map[string]string{"agent_id": id, "reason": err.Error()})
+			continue
+		}
+		queued = append(queued, map[string]string{"agent_id": id, "command_id": cmdID})
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok": true, "package": pkg, "queued": queued, "skipped": skipped,
+		"note": fmt.Sprintf("Zlecono %d, pominięto %d", len(queued), len(skipped)),
+	})
+}
+
+// ---- Kiosk self-service catalog (Inventory parity) ----
+
+func (s *Server) handleMSICatalog(w http.ResponseWriter, r *http.Request) {
+	tid, _ := requestScope(r)
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT id::text, pkg_name, display_name, description, version, default_args, enabled, created_at
+		FROM msi_catalog
+		WHERE enabled
+		  AND (tenant_id IS NULL OR ($1='' OR tenant_id=$1::uuid))
+		ORDER BY display_name, pkg_name`, tid)
+	if err != nil {
+		writeJSON(w, 200, map[string]any{"catalog": []any{}, "note": "Tabela msi_catalog nie istnieje — uruchom migracje."})
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var id, name, dname, desc, ver, args string
+		var enabled bool
+		var created time.Time
+		if err := rows.Scan(&id, &name, &dname, &desc, &ver, &args, &enabled, &created); err != nil {
+			continue
+		}
+		// Only include catalog items whose package file actually exists on disk.
+		full := filepath.Join(s.deployDistDir(), name)
+		if _, ferr := os.Stat(full); ferr != nil {
+			continue
+		}
+		list = append(list, map[string]any{
+			"id": id, "pkg_name": name, "display_name": dname, "description": desc,
+			"version": ver, "default_args": args, "created_at": created,
+		})
+	}
+	if list == nil {
+		list = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"catalog": list})
+}
+
+func (s *Server) handleMSICatalogCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		PkgName     string `json:"pkg_name"`
+		DisplayName string `json:"display_name"`
+		Description string `json:"description"`
+		Version     string `json:"version"`
+		DefaultArgs string `json:"default_args"`
+		TOTPCode    string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	pkg, err := validateOperatorPackageName(req.PkgName)
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	full := filepath.Join(s.deployDistDir(), pkg)
+	if _, ferr := os.Stat(full); ferr != nil {
+		writeErr(w, 404, "not_found", "Pakiet nie istnieje w downloads — najpierw wgraj plik.")
+		return
+	}
+	tid, _ := requestScope(r)
+	var id string
+	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		e := tx.QueryRow(r.Context(), `
+			INSERT INTO msi_catalog (tenant_id, pkg_name, display_name, description, version, default_args, created_by)
+			VALUES (NULLIF($1,'')::uuid, $2, $3, $4, $5, $6, $7::uuid)
+			ON CONFLICT (tenant_id, pkg_name) DO UPDATE
+			  SET display_name=EXCLUDED.display_name, description=EXCLUDED.description,
+			      version=EXCLUDED.version, default_args=EXCLUDED.default_args, enabled=true, updated_at=now()
+			RETURNING id::text`,
+			tid, pkg, trunc(req.DisplayName, 200), trunc(req.Description, 1000),
+			trunc(req.Version, 50), trunc(req.DefaultArgs, 400), current(r).User.ID).Scan(&id)
+		return audit.Entry{Action: "msi_catalog.upsert", ObjectType: "msi_catalog", ObjectID: id,
+			Details: map[string]any{"pkg_name": pkg, "tenant_id": tid}}, e
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) handleMSICatalogDelete(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	tid, _ := requestScope(r)
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		tag, e := tx.Exec(r.Context(), `UPDATE msi_catalog SET enabled=false WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)`, id, tid)
+		if e == nil && tag.RowsAffected() == 0 {
+			e = store.ErrNotFound
+		}
+		return audit.Entry{Action: "msi_catalog.disable", ObjectType: "msi_catalog", ObjectID: id}, e
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// handleAgentCatalogDeploy allows client/operator users to deploy a catalog item to a specific agent
+// without TOTP (self-service flow); the package must exist in msi_catalog for the tenant.
+func (s *Server) handleAgentCatalogDeploy(w http.ResponseWriter, r *http.Request) {
+	agentID := chi.URLParam(r, "id")
+	if !reUUID.MatchString(agentID) {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	var req struct {
+		CatalogID string `json:"catalog_id"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !reUUID.MatchString(req.CatalogID) {
+		writeErr(w, 400, "bad_catalog", "Podaj catalog_id.")
+		return
+	}
+	tid, _ := requestScope(r)
+	// Verify catalog item belongs to tenant and package exists on disk.
+	var pkg, args string
+	err := s.Store.DB.QueryRow(r.Context(), `
+		SELECT pkg_name, default_args FROM msi_catalog
+		WHERE id=$1::uuid AND enabled
+		  AND ($2='' OR tenant_id IS NULL OR tenant_id=$2::uuid)`, req.CatalogID, tid).Scan(&pkg, &args)
+	if err != nil {
+		writeErr(w, 404, "not_found", "Pozycja katalogu niedostępna lub nie należy do Twojej organizacji.")
+		return
+	}
+	full := filepath.Join(s.deployDistDir(), pkg)
+	st, ferr := os.Stat(full)
+	if ferr != nil || st.IsDir() {
+		writeErr(w, 404, "not_found", "Plik pakietu niedostępny.")
+		return
+	}
+	// Verify agent belongs to tenant scope.
+	ok, err := s.agentVisible(r, agentID)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	if !ok {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	cmdID, err := s.enqueueDeployMSI(r, agentID, pkg, args, st.Size())
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "command_id": cmdID, "note": "Zlecono instalację " + pkg + " (kiosk)."})
 }

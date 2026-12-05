@@ -33,6 +33,7 @@ Ar-Net Control Panel ${VERSION} — instalator Docker (Ubuntu 22.04 / 24.04 / 26
 Użycie: sudo ./install.sh [opcje]
 
   --domain NAZWA          domena lub adres IP panelu (np. panel.firma.pl)          [ARNET_DOMAIN]
+  --domain-alias LISTA    dodatkowe hosty (IP/domeny) po przecinku, ten sam panel  [ARNET_DOMAIN_ALIASES]
   --admin-email E         login pierwszego administratora                         [ARNET_ADMIN_EMAIL]
   --allow CIDRY           dozwolone adresy panelu, np. "203.0.113.10/32,10.0.0.0/8" [ARNET_ALLOWLIST_CIDRS]
   --agent-allow CIDRY     dozwolone adresy agentów (port 8443, F2)                [ARNET_AGENT_ALLOWLIST_CIDRS]
@@ -60,6 +61,7 @@ USAGE
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --domain) DOMAIN="$2"; shift 2 ;;
+    --domain-alias) DOMAIN_ALIASES="$2"; shift 2 ;;
     --admin-email) ADMIN_EMAIL="$2"; shift 2 ;;
     --allow) ALLOW="$2"; shift 2 ;;
     --agent-allow) AGENT_ALLOW="$2"; shift 2 ;;
@@ -180,6 +182,7 @@ fi
 # ---------- 1. parametry ----------
 step "Parametry instalacji"
 DOMAIN="${DOMAIN:-$(env_get ARNET_DOMAIN)}"
+DOMAIN_ALIASES="${DOMAIN_ALIASES:-$(env_get ARNET_DOMAIN_ALIASES)}"
 ALLOW="${ALLOW:-$(env_get ARNET_ALLOWLIST_CIDRS)}"
 AGENT_ALLOW="${AGENT_ALLOW:-$(env_get ARNET_AGENT_ALLOWLIST_CIDRS)}"
 TLS_MODE="${TLS_MODE:-$(env_get ARNET_TLS_MODE)}"; TLS_MODE="${TLS_MODE:-internal}"
@@ -193,6 +196,19 @@ if [[ -z "$DOMAIN" ]]; then
 fi
 [[ -n "$DOMAIN" ]] || die "Podaj --domain."
 [[ "$DOMAIN" =~ ^[A-Za-z0-9.:-]+$ ]] || die "Nieprawidłowa domena/adres: $DOMAIN"
+# Gdy podano nazwę hosta (nie sam IP), domyślnie dodaj LAN IP jako alias — panel działa też po https://IP/.
+if [[ -z "$DOMAIN_ALIASES" && "$DOMAIN" =~ [A-Za-z] ]]; then
+  lan_ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+  if [[ "$lan_ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ && "$lan_ip" != "$DOMAIN" ]]; then
+    DOMAIN_ALIASES="$lan_ip"
+  fi
+fi
+DOMAIN_ALIASES="$(normalize_list "${DOMAIN_ALIASES:-}")"
+if [[ -n "$DOMAIN_ALIASES" ]]; then
+  for _a in $(echo "$DOMAIN_ALIASES" | tr ',' ' '); do
+    [[ "$_a" =~ ^[A-Za-z0-9.:-]+$ ]] || die "Nieprawidłowy alias domeny/IP: $_a"
+  done
+fi
 
 if [[ -z "$ALLOW" ]]; then
   ssh_ip="${SSH_CLIENT:-}"; ssh_ip="${ssh_ip%% *}"
@@ -337,6 +353,7 @@ cat > "$ARNET_HOME/.env" <<ENV
 # Ar-Net Control Panel — konfiguracja (wygenerowano $(date -Is)). Plik 0600.
 ARNET_VERSION=${ARNET_IMAGE_TAG}
 ARNET_DOMAIN=${DOMAIN}
+ARNET_DOMAIN_ALIASES=${DOMAIN_ALIASES}
 ARNET_ALLOWLIST_CIDRS=${ALLOW}
 ARNET_AGENT_ALLOWLIST_CIDRS=${AGENT_ALLOW}
 ARNET_TLS_MODE=${TLS_MODE}
@@ -352,13 +369,32 @@ chmod 600 "$ARNET_HOME/.env"
 caddy_list() { echo "$1" | tr ',' ' '; }
 PANEL_C="$(caddy_list "$ALLOW")"
 AGENT_C="$(caddy_list "${AGENT_ALLOW:-127.0.0.1/32}")"
-SITE="$DOMAIN"; [[ "$DOMAIN" == *:* ]] && SITE="[$DOMAIN]"
-# Adres IP zamiast domeny: klienci nie wysyłają SNI — default_sni pozwala Caddy dobrać
-# certyfikat i politykę mTLS (client_auth) na 8443.
+# Format hosta Caddy: IPv6 w nawiasach.
+caddy_host() { local h="$1"; [[ "$h" == *:* && "$h" != \[* ]] && echo "[$h]" || echo "$h"; }
+SITE_BLOCK="https://$(caddy_host "$DOMAIN")"
+SITE_BLOCK_8443="https://$(caddy_host "$DOMAIN"):8443"
+DEFAULT_SNI=""
 if [[ "$DOMAIN" =~ ^[0-9.]+$ || "$DOMAIN" == *:* ]]; then
-  GLOBAL_OPTS="${GLOBAL_OPTS:+$GLOBAL_OPTS\n\t}default_sni $DOMAIN"
+  DEFAULT_SNI="$DOMAIN"
 fi
-sed -e "s|__GLOBAL_OPTIONS__|${GLOBAL_OPTS}|" -e "s|__SITE__|${SITE}|g" -e "s|__TLS__|${TLS_DIRECTIVE}|g" \
+for _a in $(echo "$DOMAIN_ALIASES" | tr ',' ' '); do
+  [[ -z "$_a" || "$_a" == "$DOMAIN" ]] && continue
+  SITE_BLOCK+=", https://$(caddy_host "$_a")"
+  SITE_BLOCK_8443+=", https://$(caddy_host "$_a"):8443"
+  # Preferuj IPv4 alias jako default_sni (klient bez SNI / połączenie po IP).
+  if [[ -z "$DEFAULT_SNI" && "$_a" =~ ^[0-9.]+$ ]]; then
+    DEFAULT_SNI="$_a"
+  fi
+done
+# default_sni: połączenia bez SNI (często agenci po IP) trafiają w właściwą witrynę + mTLS.
+if [[ -n "$DEFAULT_SNI" ]]; then
+  GLOBAL_OPTS="${GLOBAL_OPTS:+$GLOBAL_OPTS\n\t}default_sni $DEFAULT_SNI"
+fi
+# Escape & for sed replacement safety on site blocks (no & expected in hosts).
+sed -e "s|__GLOBAL_OPTIONS__|${GLOBAL_OPTS}|" \
+    -e "s|__SITE_BLOCK__|${SITE_BLOCK}|g" \
+    -e "s|__SITE_BLOCK_8443__|${SITE_BLOCK_8443}|g" \
+    -e "s|__TLS__|${TLS_DIRECTIVE}|g" \
     -e "s|__PANEL_CIDRS__|${PANEL_C}|" -e "s|__AGENT_CIDRS__|${AGENT_C}|" \
     "$ARNET_HOME/deploy/caddy/Caddyfile.tmpl" > "$ARNET_HOME/Caddyfile"
 chmod 644 "$ARNET_HOME/Caddyfile"

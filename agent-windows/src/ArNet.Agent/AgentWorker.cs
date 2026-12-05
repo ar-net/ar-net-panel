@@ -288,10 +288,37 @@ public sealed class AgentWorker : BackgroundService
                     var (msiOk, msiMsg) = await Update.MsiDeployer.RunAsync(_client, c.Payload, ct);
                     await _client.ResultAsync(c.Id, new CommandResult(msiOk ? "succeeded" : "failed", msiOk ? 0 : 1, msiMsg, null), ct);
                     break;
+                case "snmp_poll_interfaces":
+                {
+                    await _client.AckAsync(c.Id, ct);
+                    var host = c.Payload.TryGetProperty("host", out var hprop) ? hprop.GetString() ?? "" : "";
+                    var community = c.Payload.TryGetProperty("community", out var cp) ? cp.GetString() ?? "public" : "public";
+                    var port = c.Payload.TryGetProperty("port", out var pp) ? pp.GetInt32() : 161;
+                    if (string.IsNullOrWhiteSpace(host))
+                    {
+                        await _client.ResultAsync(c.Id, new CommandResult("failed", 1, "snmp_poll_interfaces: host wymagany", null), ct);
+                        break;
+                    }
+                    var (ifOk, ifaces) = await Network.NetworkProbe.PollInterfacesAsync(host, community, port, ct);
+                    var det = new System.Collections.Generic.Dictionary<string, object?> { ["interfaces"] = ifaces, ["host"] = host };
+                    await _client.ResultAsync(c.Id, new CommandResult(ifOk ? "succeeded" : "failed", ifOk ? 0 : 1,
+                        ifOk ? $"Zebrano {ifaces.Count} interfejs(ów) z {host}" : $"Brak danych SNMP z {host}", det), ct);
+                    break;
+                }
                 case "set_local_password":
                     await _client.AckAsync(c.Id, ct);
                     var (pwOk, pwMsg) = Inventory.LocalPasswordSetter.Apply(c.Payload);
                     await _client.ResultAsync(c.Id, new CommandResult(pwOk ? "succeeded" : "failed", pwOk ? 0 : 1, pwMsg, null), ct);
+                    break;
+                case "restart_service":
+                    await _client.AckAsync(c.Id, ct);
+                    var (rsOk, rsMsg) = Commands.CorrectiveActions.RestartService(c.Payload);
+                    await _client.ResultAsync(c.Id, new CommandResult(rsOk ? "succeeded" : "failed", rsOk ? 0 : 1, rsMsg, null), ct);
+                    break;
+                case "run_command":
+                    await _client.AckAsync(c.Id, ct);
+                    var (rcOk, rcMsg) = Commands.CorrectiveActions.RunCommand(c.Payload);
+                    await _client.ResultAsync(c.Id, new CommandResult(rcOk ? "succeeded" : "failed", rcOk ? 0 : 1, rcMsg, null), ct);
                     break;
                 case "remote_desktop":
                     await _client.AckAsync(c.Id, ct);

@@ -35,12 +35,18 @@ public static class SelfUpdater
         if (!force && !string.IsNullOrEmpty(target) && CompareVersion(AgentInfo.Version, target) >= 0)
             return (true, $"już na {AgentInfo.Version} (≥ {target}) — pominięto");
 
+        // Staging may fall back to DataDir when Program Files is not writable, but the
+        // publisher trust anchor is resolved independently (Program Files, DataDir, exe dir).
         var trustDir = ResolveTrustDir(options.DataDir);
         var updateDir = Path.Combine(trustDir, "update");
         Directory.CreateDirectory(updateDir);
         var zipPath = Path.Combine(updateDir, "package.zip");
         var newExe = Path.Combine(updateDir, AgentExeName);
         var newHelper = Path.Combine(updateDir, RemoteHelperExeName);
+
+        var publisherKeyPath = ResolvePublisherKeyPath(options.DataDir);
+        if (publisherKeyPath is null)
+            return (false, $"brak lokalnego klucza wydawcy ({PublisherKeyFile}) — zainstaluj klucz (Install-ArNetAgent / Set-UpdatePublisherKey / MSI) lub ponów OTA po deploy_msi");
 
         log.LogInformation("Pobieram paczkę aktualizacji ({Target})…", target);
         await client.DownloadToFileAsync("agent/v1/package/download", zipPath, ct).ConfigureAwait(false);
@@ -49,8 +55,13 @@ public static class SelfUpdater
         if (!string.Equals(shaActual, shaExpect, StringComparison.OrdinalIgnoreCase))
             return (false, $"SHA-256 niezgodne: oczekiwano {shaExpect}, otrzymano {shaActual}");
 
-        var (verified, error) = VerifyAndExtract(zipPath, Path.Combine(trustDir, PublisherKeyFile), signature, newExe, newHelper);
+        var (verified, error) = VerifyAndExtract(zipPath, publisherKeyPath, signature, newExe, newHelper);
         if (!verified) return (false, error);
+
+        // After a verified package, refresh the trust anchor into both install roots so
+        // hosts that previously only had the key in one location keep working.
+        try { InstallPublisherKeyFromPackage(zipPath, options.DataDir, log); }
+        catch (Exception ex) { log.LogWarning(ex, "Could not refresh publisher key from package"); }
 
         // Run apply from the *new* binary in the update staging dir — never from the
         // installed service exe (that lock prevented File.Copy and left the service stopped).
@@ -195,8 +206,10 @@ public static class SelfUpdater
             var installDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ArNet", "Agent");
             var target = Path.Combine(installDir, AgentExeName);
             var backup = Path.Combine(installDir, AgentExeName + ".prev");
-            var helperSrc = Path.Combine(Path.GetDirectoryName(newExePath) ?? "", RemoteHelperExeName);
+            var stageDir = Path.GetDirectoryName(newExePath) ?? "";
+            var helperSrc = Path.Combine(stageDir, RemoteHelperExeName);
             var helperDst = Path.Combine(installDir, RemoteHelperExeName);
+            var pemSrc = Path.Combine(stageDir, PublisherKeyFile);
             Directory.CreateDirectory(installDir);
             Log($"apply from {newExePath} -> {target}");
 
@@ -236,6 +249,28 @@ public static class SelfUpdater
                     }
                     if (File.Exists(helperSrc))
                         File.Copy(helperSrc, helperDst, overwrite: true);
+                    // Publisher key refresh is best-effort: locked Program Files ACLs must not
+                    // abort binary replace / service restart (that left hosts offline after OTA).
+                    if (File.Exists(pemSrc))
+                    {
+                        try
+                        {
+                            File.Copy(pemSrc, Path.Combine(installDir, PublisherKeyFile), overwrite: true);
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            Log("publisher key ProgramFiles copy: " + ex.Message);
+                        }
+                        try
+                        {
+                            var dataDir = Path.Combine(
+                                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                                "ArNet", "Agent");
+                            Directory.CreateDirectory(dataDir);
+                            File.Copy(pemSrc, Path.Combine(dataDir, PublisherKeyFile), overwrite: true);
+                        }
+                        catch (Exception ex) { Log("publisher key DataDir copy: " + ex.Message); }
+                    }
                     copied = true;
                     Log("binaries replaced");
                     break;
@@ -389,10 +424,82 @@ public static class SelfUpdater
             if (helper != null)
                 helper.ExtractToFile(destHelper, overwrite: true);
         }
+        // Stage publisher key next to extracted binaries so ApplyUpdate can install it.
+        var destDir = Path.GetDirectoryName(destExe);
+        if (!string.IsNullOrEmpty(destDir))
+        {
+            var pem = zip.Entries.FirstOrDefault(e =>
+                e.Name.Equals(PublisherKeyFile, StringComparison.OrdinalIgnoreCase) && e.Length > 0);
+            if (pem != null)
+                pem.ExtractToFile(Path.Combine(destDir, PublisherKeyFile), overwrite: true);
+        }
         return true;
     }
 
-    /// <summary>Install dir on Windows (SYSTEM/service); falls back to <paramref name="dataDir"/> when not writable (tests/dev).</summary>
+    /// <summary>
+    /// Looks up the publisher trust anchor independently of the OTA staging directory.
+    /// Older hosts may have the key only under Program Files while staging falls back to ProgramData.
+    /// </summary>
+    internal static string? ResolvePublisherKeyPath(string dataDir)
+    {
+        foreach (var dir in PublisherKeySearchDirs(dataDir))
+        {
+            var path = Path.Combine(dir, PublisherKeyFile);
+            if (File.Exists(path)) return path;
+        }
+        return null;
+    }
+
+    private static IEnumerable<string> PublisherKeySearchDirs(string dataDir)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            if (!string.IsNullOrEmpty(pf))
+                yield return Path.Combine(pf, "ArNet", "Agent");
+            var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+            if (!string.IsNullOrEmpty(pf86))
+                yield return Path.Combine(pf86, "ArNet", "Agent");
+        }
+        if (!string.IsNullOrEmpty(dataDir))
+            yield return dataDir;
+        var exeDir = Path.GetDirectoryName(Environment.ProcessPath);
+        if (!string.IsNullOrEmpty(exeDir))
+            yield return exeDir;
+    }
+
+    /// <summary>Copy publisher key from a verified ZIP into Program Files and ProgramData.</summary>
+    private static void InstallPublisherKeyFromPackage(string zipPath, string dataDir, ILogger log)
+    {
+        using var zip = ZipFile.OpenRead(zipPath);
+        var pem = zip.Entries.FirstOrDefault(e =>
+            e.Name.Equals(PublisherKeyFile, StringComparison.OrdinalIgnoreCase) && e.Length > 0);
+        if (pem is null) return;
+
+        var tmp = Path.Combine(Path.GetTempPath(), "arnet-publisher-" + Guid.NewGuid().ToString("N") + ".pem");
+        try
+        {
+            pem.ExtractToFile(tmp, overwrite: true);
+            foreach (var dir in PublisherKeySearchDirs(dataDir).Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    Directory.CreateDirectory(dir);
+                    File.Copy(tmp, Path.Combine(dir, PublisherKeyFile), overwrite: true);
+                }
+                catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+                {
+                    log.LogDebug(ex, "Skip publisher key install under {Dir}", dir);
+                }
+            }
+        }
+        finally
+        {
+            try { File.Delete(tmp); } catch { /* best-effort */ }
+        }
+    }
+
+    /// <summary>OTA staging dir on Windows (SYSTEM/service); falls back to <paramref name="dataDir"/> when not writable (tests/dev).</summary>
     private static string ResolveTrustDir(string dataDir)
     {
         if (!OperatingSystem.IsWindows()) return dataDir;

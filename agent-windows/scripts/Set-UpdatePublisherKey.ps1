@@ -5,12 +5,17 @@ param([Parameter(Mandatory = $true)][string]$PublicKeyFile)
 
 $ErrorActionPreference = 'Stop'
 $trustDir = Join-Path $env:ProgramFiles 'ArNet\Agent'
+$dataDir = Join-Path $env:ProgramData 'ArNet\Agent'
 $updateDir = Join-Path $trustDir 'update'
 $destination = Join-Path $trustDir 'update-publisher.pem'
+$dataDestination = Join-Path $dataDir 'update-publisher.pem'
 $service = Get-Service -Name 'ArNetAgent' -ErrorAction SilentlyContinue
 if ($service -and $service.Status -ne 'Stopped') { throw 'Zatrzymaj usluge ArNetAgent przed instalacja klucza.' }
 if (-not (Test-Path -LiteralPath $PublicKeyFile -PathType Leaf)) { throw 'Brak pliku klucza publicznego.' }
-if ([IO.Path]::GetFullPath($PublicKeyFile) -eq [IO.Path]::GetFullPath($destination)) { throw 'Zrodlo klucza musi byc innym plikiem niz plik docelowy.' }
+$srcFull = [IO.Path]::GetFullPath($PublicKeyFile)
+if ($srcFull -eq [IO.Path]::GetFullPath($destination) -or $srcFull -eq [IO.Path]::GetFullPath($dataDestination)) {
+  throw 'Zrodlo klucza musi byc innym plikiem niz plik docelowy.'
+}
 
 function Set-PrivateAcl([string]$Path, [bool]$Directory) {
   if ((Get-Item -Force -LiteralPath $Path).Attributes -band [IO.FileAttributes]::ReparsePoint) {
@@ -42,4 +47,8 @@ if (Test-Path -LiteralPath $updateDir) {
 if (Test-Path -LiteralPath $destination) { Set-PrivateAcl $destination $false }
 Copy-Item -LiteralPath $PublicKeyFile -Destination $destination -Force
 Set-PrivateAcl $destination $false
-Write-Host "Zainstalowano lokalny klucz wydawcy: $destination"
+# Mirror into ProgramData so OTA staging fallback (ResolveTrustDir → DataDir) still finds the key.
+New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+Copy-Item -LiteralPath $PublicKeyFile -Destination $dataDestination -Force
+try { Set-PrivateAcl $dataDestination $false } catch { Write-Warning "ACL ProgramData dla klucza wydawcy: $_" }
+Write-Host "Zainstalowano lokalny klucz wydawcy: $destination (kopia: $dataDestination)"

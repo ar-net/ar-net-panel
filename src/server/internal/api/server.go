@@ -70,10 +70,10 @@ type Server struct {
 func New(cfg *config.Config, st *store.Store, box *secretbox.Box, static fs.FS, version string) *Server {
 	s := &Server{
 		Cfg: cfg, Store: st, Audit: &audit.Logger{DB: st.DB}, Box: box, Static: static, Version: version,
-		Remote:    remotedesk.NewHub(),
-		trusted:   ipallow.NewMatcher(cfg.TrustedProxies),
-		health:    ipallow.NewMatcher(cfg.HealthAllowedFrom),
-		loginRL:   auth.NewRateLimiter(5, time.Minute),
+		Remote:  remotedesk.NewHub(),
+		trusted: ipallow.NewMatcher(cfg.TrustedProxies),
+		health:  ipallow.NewMatcher(cfg.HealthAllowedFrom),
+		loginRL: auth.NewRateLimiter(5, time.Minute),
 		// Remote desktop (frame poll + mouse input) easily exceeds a few hundred req/min.
 		apiRL:     auth.NewRateLimiter(3600, time.Minute),
 		denyLogRL: auth.NewRateLimiter(1, time.Minute),
@@ -149,6 +149,8 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/agent-packages", s.handleAgentPackages)
 					r.Get("/licenses", s.handleLicenseList)
 					r.Get("/msi-packages", s.handleMSIPackages)
+					r.Get("/msi-catalog", s.handleMSICatalog)
+					r.Get("/settings/options", s.handlePanelOptionsGet)
 					r.Get("/agent-packages/{name}", s.handleAgentPackageDownload)
 					r.Get("/security-events", s.handleSecurityEvents)
 					r.Get("/system-errors", s.handleSystemErrors)
@@ -164,6 +166,7 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/network/devices", s.handleNetworkDevices)
 					r.Get("/network/devices/{id}/checks", s.handleDeviceChecks)
 					r.Get("/network/devices/{id}/status-history", s.handleDeviceStatusHistory)
+					r.Get("/network/devices/{id}/snmp-interfaces", s.handleSnmpInterfaces)
 					r.Get("/network/checks/{id}/results", s.handleCheckResults)
 					r.Get("/network/discovery", s.handleNetworkDiscovery)
 					r.Get("/network/sites/{id}/map", s.handleNetworkMap)
@@ -179,11 +182,13 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/activity/work-time", s.handleActivityWorkTime)
 					r.Get("/activity/apps", s.handleActivityApps)
 					r.Get("/activity/websites", s.handleActivityWebsites)
+					r.Get("/activity/website-pages", s.handleActivityWebsitePages)
 					r.Get("/activity/prints", s.handleActivityPrints)
 					r.Get("/activity/bandwidth", s.handleActivityBandwidth)
 					r.Get("/activity/screenshots", s.handleActivityScreenshots)
 					r.Get("/activity/emails", s.handleActivityEmails)
 					r.Get("/activity/blocks", s.handleActivityBlocks)
+					r.Get("/activity/web-filter-lists", s.handleWebFilterLists)
 					r.Get("/activity/productivity", s.handleProductivityCategories)
 					r.Get("/activity/policy", s.handleActivityPolicyGet)
 					r.Get("/dataguard/file-events", s.handleDataGuardFileEvents)
@@ -196,6 +201,8 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/updates/plans/{id}/cancel", s.handleUpdatePlanAction("cancel"))
 						r.Post("/updates/plans/{id}/dispatch", s.handleUpdatePlanDispatch)
 						r.Post("/updates/schedules", s.handleUpdateScheduleCreate)
+						r.Patch("/updates/schedules/{id}", s.handleUpdateSchedulePatch)
+						r.Delete("/updates/schedules/{id}", s.handleUpdateScheduleDelete)
 						r.Post("/updates/scan-all", s.handleUpdatesScanAll)
 						r.Post("/updates/install-missing", s.handleUpdatesInstallMissing)
 						r.Post("/restore/plans", s.handleRestoreCreate)
@@ -212,8 +219,10 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Put("/network/sites/{id}/map", s.handleNetworkMapPut)
 						r.Post("/network/alerts/{id}/ack", s.handleNetworkAlertAck)
 						r.Post("/network/sites/{id}/probe", s.handleNetworkProbeRun)
+						r.Post("/agents/deploy-msi-bulk", s.handleAgentsDeployMSIBulk)
 						r.Post("/agents/{id}/inventory-refresh", s.handleAgentInventoryRefresh)
 						r.Post("/agents/{id}/deploy-msi", s.handleAgentDeployMSI)
+						r.Post("/agents/{id}/catalog-deploy", s.handleAgentCatalogDeploy)
 						r.Post("/agents/{id}/wu/scan", s.handleAgentWuScan)
 						r.Post("/agents/{id}/wu/install", s.handleAgentWuInstall)
 						r.Post("/agents/{id}/host-credentials", s.handleHostCredentialSet)
@@ -228,6 +237,7 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Group(func(r chi.Router) {
 						r.Use(requireRole(auth.RoleAdmin))
 						r.Get("/settings/ip-allowlist", s.handleAllowList)
+						r.Put("/settings/options", s.handlePanelOptionsPut)
 						r.Post("/enrollment-tokens", s.handleTokenCreate)
 						r.Post("/enrollment-tokens/{id}/revoke", s.handleTokenRevoke)
 						r.Delete("/enrollment-tokens/{id}", s.handleTokenDelete)
@@ -247,6 +257,10 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/licenses", s.handleLicenseCreate)
 						r.Patch("/licenses/{id}", s.handleLicensePatch)
 						r.Delete("/licenses/{id}", s.handleLicenseDelete)
+						r.Post("/msi-packages/upload", s.handleMSIPackageUpload)
+						r.Delete("/msi-packages/{name}", s.handleMSIPackageDelete)
+						r.Post("/msi-catalog", s.handleMSICatalogCreate)
+						r.Delete("/msi-catalog/{id}", s.handleMSICatalogDelete)
 						r.Post("/notifications/channels", s.handleNotificationChannelCreate)
 						r.Post("/notifications/channels/{id}/test", s.handleNotificationChannelTest)
 						r.Delete("/notifications/channels/{id}", s.handleNotificationChannelDelete)
@@ -258,6 +272,10 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Put("/activity/branch-policy", s.handleActivityBranchPolicyPut)
 						r.Post("/activity/blocks", s.handleActivityBlockCreate)
 						r.Delete("/activity/blocks/{id}", s.handleActivityBlockDelete)
+						r.Post("/activity/web-filter-lists", s.handleWebFilterListCreate)
+						r.Put("/activity/web-filter-lists/{id}", s.handleWebFilterListUpdate)
+						r.Delete("/activity/web-filter-lists/{id}", s.handleWebFilterListDelete)
+						r.Post("/activity/web-filter-lists/{id}/fetch", s.handleWebFilterListFetch)
 						r.Post("/activity/productivity/categories", s.handleProductivityCategoryCreate)
 						r.Post("/activity/productivity/rules", s.handleProductivityRuleCreate)
 						r.Delete("/activity/productivity/rules/{id}", s.handleProductivityRuleDelete)

@@ -106,6 +106,12 @@ func (d *Dispatcher) deliver(ctx context.Context, kind string, enc []byte, ev Ev
 			return err
 		}
 		return SendWebhook(ctx, cfg, ev)
+	case "teams":
+		var cfg TeamsConfig
+		if err := json.Unmarshal(plain, &cfg); err != nil {
+			return err
+		}
+		return SendTeams(ctx, cfg, ev)
 	default:
 		return fmt.Errorf("unknown channel kind %q", kind)
 	}
@@ -115,6 +121,7 @@ func (d *Dispatcher) deliver(ctx context.Context, kind string, enc []byte, ev Ev
 var KnownEventTypes = []string{
 	"agent_offline", "check_down", "network_down", "missing_kb", "wu_failed",
 	"usb_connect", "usb", "backup_rpo", "patch_critical",
+	"live_cpu_high", "live_mem_high", "live_disk_high",
 	"productivity_daily", "report_ready",
 }
 
@@ -122,6 +129,7 @@ var KnownEventTypes = []string{
 var DefaultSubscribeEvents = []string{
 	"agent_offline", "check_down", "network_down", "missing_kb", "wu_failed",
 	"usb_connect", "usb", "backup_rpo", "patch_critical",
+	"live_cpu_high", "live_mem_high", "live_disk_high",
 	"productivity_daily", "report_ready",
 }
 

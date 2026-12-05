@@ -21,11 +21,22 @@ public static class DesktopSession
         var sessionId = payload.TryGetProperty("session_id", out var sid) ? sid.GetString() ?? "" : "";
         var token = payload.TryGetProperty("token", out var tok) ? tok.GetString() ?? "" : "";
         var viewOnly = payload.TryGetProperty("view_only", out var vo) && vo.ValueKind == JsonValueKind.True;
+        var requireConsent = payload.TryGetProperty("require_consent", out var rc)
+            && (rc.ValueKind == JsonValueKind.True
+                || (rc.ValueKind == JsonValueKind.String && rc.GetString() is "1" or "true" or "yes"));
+        var operatorHint = payload.TryGetProperty("operator", out var op) ? op.GetString()
+            : payload.TryGetProperty("requested_by", out var rb) ? rb.GetString() : null;
         var fps = payload.TryGetProperty("fps", out var f) && f.TryGetInt32(out var fi) ? Math.Clamp(fi, 1, 15) : 8;
         var quality = payload.TryGetProperty("quality", out var q) && q.TryGetInt32(out var qi) ? Math.Clamp(qi, 20, 90) : 70;
         var maxW = payload.TryGetProperty("max_width", out var mw) && mw.TryGetInt32(out var mwi) ? Math.Clamp(mwi, 640, 2560) : 1920;
         if (string.IsNullOrWhiteSpace(sessionId) || string.IsNullOrWhiteSpace(token))
             return (false, "payload.session_id/token required");
+
+        if (requireConsent && OperatingSystem.IsWindows())
+        {
+            if (!UserConsent.RequestRemoteDesktop(operatorHint, log))
+                return (false, "user declined remote desktop (or consent timed out)");
+        }
 
         // Prefer interactive-session helper when service is in Session 0 (or GDI capture is empty).
         var needHelper = ProcessSessionId() == 0 || ScreenLooksEmpty();

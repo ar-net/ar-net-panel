@@ -67,8 +67,9 @@ public static class AgentProtect
                 return;
             }
 
-            // Reset inheritance, then grant SYSTEM/Administrators full and Users RX.
-            RunTool("icacls.exe", $"\"{dir}\" /inheritance:r", log);
+            // Keep inheritance; only add RX for Users. Stripping inheritance previously left
+            // Program Files so tight that OTA helpers could not refresh update-publisher.pem
+            // and ApplyUpdate could strand the service Stopped.
             RunTool("icacls.exe", $"\"{dir}\" /grant:r \"NT AUTHORITY\\SYSTEM:(OI)(CI)F\" \"BUILTIN\\Administrators:(OI)(CI)F\" \"BUILTIN\\Users:(OI)(CI)RX\"", log);
             log.LogDebug("AgentProtect: hardened install directory ACL at {Dir}", dir);
         }

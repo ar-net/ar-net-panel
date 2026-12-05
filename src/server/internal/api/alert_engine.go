@@ -11,6 +11,7 @@ import (
 
 	"github.com/ar-net/ar-net-panel/server/internal/notify"
 	"github.com/ar-net/ar-net-panel/server/internal/reports"
+	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
 
 // RunAlertNotify delivers notifications for recent open alerts / network check downs / USB events.
@@ -25,7 +26,88 @@ func (s *Server) RunAlertNotify(ctx context.Context) (int, error) {
 	n += s.notifyMissingKB(ctx)
 	n += s.notifyBackupRPO(ctx)
 	n += s.notifyProductivityDigest(ctx)
+	n += s.notifyLiveMetricThresholds(ctx)
 	return n, nil
+}
+
+// notifyLiveMetricThresholds raises Axence-style WMI load alerts from heartbeat live_*_pct.
+// alert_rules.threshold is percent (default 90 when 0). Dedupes open alerts for 30 minutes.
+func (s *Server) notifyLiveMetricThresholds(ctx context.Context) int {
+	type metric struct {
+		event, col, label string
+	}
+	metrics := []metric{
+		{"live_cpu_high", "live_cpu_pct", "CPU"},
+		{"live_mem_high", "live_mem_pct", "RAM"},
+		{"live_disk_high", "live_disk_pct", "dysk"},
+	}
+	n := 0
+	for _, m := range metrics {
+		rows, err := s.Store.DB.Query(ctx, `
+			SELECT g.id::text, g.hostname, COALESCE(g.tenant_id::text,''), COALESCE(`+m.col+`, 0)
+			FROM agents g
+			WHERE g.status = 'active'
+			  AND `+m.col+` IS NOT NULL
+			  AND g.last_heartbeat_at > now() - interval '5 minutes'`)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var agentID, host, tid string
+			var pct float64
+			if rows.Scan(&agentID, &host, &tid, &pct) != nil {
+				continue
+			}
+			pctI := int(pct + 0.5)
+			threshold := s.liveMetricThreshold(ctx, m.event, tid)
+			if pctI < threshold {
+				continue
+			}
+			title := fmt.Sprintf("%s · %s ≥ %d%% (teraz %d%%)", host, m.label, threshold, pctI)
+			det := map[string]any{
+				"agent_id": agentID, "hostname": host, "metric": m.col,
+				"value": pctI, "count": pctI, "threshold": threshold,
+			}
+			if tid != "" {
+				_, _ = s.Store.DB.Exec(ctx, `
+					INSERT INTO alerts (tenant_id, agent_id, kind, severity, title, details)
+					SELECT $1::uuid, $2::uuid, $3, 'warning', $4, $5::jsonb
+					WHERE NOT EXISTS (
+						SELECT 1 FROM alerts
+						WHERE agent_id=$2::uuid AND kind=$3 AND status<>'closed'
+						  AND created_at > now() - interval '30 minutes'
+					)`, tid, agentID, m.event, title, mustJSONMap(det))
+			}
+			if s.Notify != nil {
+				s.Notify.Send(ctx, notify.Event{
+					Type: m.event, Severity: "warning", Title: title, TenantID: tid,
+					Details: det, At: time.Now().UTC(),
+				})
+				s.dispatchAlertRules(ctx, m.event, tid, "warning", title, det)
+			}
+			n++
+		}
+		rows.Close()
+	}
+	return n
+}
+
+func (s *Server) liveMetricThreshold(ctx context.Context, eventType, tenantID string) int {
+	var th int
+	_ = s.Store.DB.QueryRow(ctx, `
+		SELECT COALESCE(NULLIF(threshold,0), 90)
+		FROM alert_rules
+		WHERE enabled AND event_type=$1
+		  AND (tenant_id IS NULL OR ($2<>'' AND tenant_id=$2::uuid))
+		ORDER BY CASE WHEN tenant_id IS NULL THEN 1 ELSE 0 END
+		LIMIT 1`, eventType, tenantID).Scan(&th)
+	if th <= 0 {
+		return 90
+	}
+	if th > 100 {
+		return 100
+	}
+	return th
 }
 
 // notifyProductivityDigest sends a daily Axence-style productivity alert (work time + top apps)
@@ -207,9 +289,12 @@ func (s *Server) notifyUSBEvents(ctx context.Context) int {
 }
 
 func (s *Server) notifyMissingKB(ctx context.Context) int {
-	// one digest per tenant for critical missing KB newly detected
+	// one digest per tenant for critical missing KB newly detected (+ compliance posture)
 	rows, err := s.Store.DB.Query(ctx, `
-		SELECT COALESCE(g.tenant_id::text,''), count(*)
+		SELECT COALESCE(g.tenant_id::text,''),
+			count(*)::int,
+			count(DISTINCT p.agent_id)::int,
+			COALESCE(array_agg(DISTINCT g.hostname ORDER BY g.hostname), '{}')
 		FROM patch_status p JOIN agents g ON g.id=p.agent_id
 		WHERE NOT p.installed AND lower(p.severity) IN ('critical','important')
 		  AND p.detected_at > now() - interval '15 minutes'
@@ -222,12 +307,16 @@ func (s *Server) notifyMissingKB(ctx context.Context) int {
 	n := 0
 	for rows.Next() {
 		var tid string
-		var cnt int
-		if err := rows.Scan(&tid, &cnt); err != nil || cnt == 0 {
+		var cnt, hosts int
+		var hostnames []string
+		if err := rows.Scan(&tid, &cnt, &hosts, &hostnames); err != nil || cnt == 0 {
 			continue
 		}
-		title := fmt.Sprintf("Brakujące krytyczne KB: %d", cnt)
-		det := map[string]any{"count": cnt}
+		if len(hostnames) > 8 {
+			hostnames = hostnames[:8]
+		}
+		title := fmt.Sprintf("Brakujące krytyczne KB: %d na %d host(ach)", cnt, hosts)
+		det := map[string]any{"count": cnt, "hosts": hosts, "hostnames": hostnames}
 		s.Notify.Send(ctx, notify.Event{
 			Type: "missing_kb", Severity: "warning",
 			Title: title, TenantID: tid,
@@ -283,13 +372,18 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 		}
 		var actions []string
 		_ = json.Unmarshal(actionsRaw, &actions)
-		wantEmail, wantAlert := false, false
+		wantNotify, wantAlert := false, false
+		var wantRestartService, wantRunCommand bool
 		for _, a := range actions {
-			switch strings.ToLower(a) {
-			case "email":
-				wantEmail = true
+			switch strings.ToLower(strings.TrimSpace(a)) {
+			case "email", "webhook", "teams", "notify":
+				wantNotify = true
 			case "create_alert", "alert":
 				wantAlert = true
+			case "restart_service":
+				wantRestartService = true
+			case "run_command":
+				wantRunCommand = true
 			}
 		}
 		if wantAlert && tenantID != "" {
@@ -301,7 +395,7 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 					  AND title=$4 AND created_at > now() - interval '30 minutes'
 				)`, tenantID, eventType, sev, title, mustJSONMap(details))
 		}
-		if wantEmail {
+		if wantNotify {
 			ev := notify.Event{Type: eventType, Severity: sev, Title: title, TenantID: tenantID, Details: details, At: time.Now().UTC()}
 			if channelID != "" {
 				s.Notify.SendToChannel(ctx, channelID, ev)
@@ -309,7 +403,56 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 				s.Notify.Send(ctx, ev)
 			}
 		}
+		if wantRestartService || wantRunCommand {
+			s.enqueueCorrective(ctx, details, wantRestartService, wantRunCommand)
+		}
 	}
+}
+
+// enqueueCorrective queues signed agent commands from alert_rules actions.
+// Requires details.agent_id; restart_service uses details.service (default Spooler);
+// run_command uses details.path (+ optional args).
+func (s *Server) enqueueCorrective(ctx context.Context, details map[string]any, restart, run bool) {
+	if s.CmdSigner == nil || s.Store == nil || details == nil {
+		return
+	}
+	agentID, _ := details["agent_id"].(string)
+	if strings.TrimSpace(agentID) == "" {
+		slog.Debug("corrective skipped: no agent_id in details")
+		return
+	}
+	tx, err := s.Store.DB.Begin(ctx)
+	if err != nil {
+		return
+	}
+	defer tx.Rollback(ctx)
+
+	if restart {
+		svc, _ := details["service"].(string)
+		svc = strings.TrimSpace(svc)
+		if svc == "" {
+			svc = "Spooler"
+		}
+		if _, err := store.EnqueueCommand(ctx, tx, s.CmdSigner, agentID, "restart_service",
+			map[string]any{"service": svc}, 30*time.Minute, nil, nil); err != nil {
+			slog.Warn("corrective restart_service enqueue", "agent", agentID, "err", err)
+		}
+	}
+	if run {
+		path, _ := details["path"].(string)
+		path = strings.TrimSpace(path)
+		if path == "" {
+			slog.Debug("corrective run_command skipped: no path")
+		} else {
+			args, _ := details["args"].(string)
+			payload := map[string]any{"path": path, "args": args, "timeout_sec": 120}
+			if _, err := store.EnqueueCommand(ctx, tx, s.CmdSigner, agentID, "run_command",
+				payload, 30*time.Minute, nil, nil); err != nil {
+				slog.Warn("corrective run_command enqueue", "agent", agentID, "err", err)
+			}
+		}
+	}
+	_ = tx.Commit(ctx)
 }
 
 func mustJSONMap(m map[string]any) []byte {

@@ -81,16 +81,55 @@ type AgentRow struct {
 	MissingKB     int        `json:"missing_kb"`
 	MinVersion    string     `json:"min_version"`
 	Outdated      bool       `json:"outdated"`
+	// OTA status (variant B): current | outdated | updating | failed
+	UpdateStatus  string `json:"update_status"`
+	TargetVersion string `json:"target_version,omitempty"`
+	UpdateError   string `json:"update_error,omitempty"`
+	// Raw self_update command fields from JOIN (not exported as primary API; filled before Derive).
+	SelfUpdateActiveStatus string `json:"-"`
+	SelfUpdateLastStatus   string `json:"-"`
+	SelfUpdateTarget       string `json:"-"`
+	SelfUpdateLogTail      string `json:"-"`
 }
 
 // ListAgents returns agents with derived fields, optionally scoped to tenant/branch.
 func (s *Store) ListAgents(ctx context.Context, tenantID, branchID string) ([]AgentRow, error) {
+	// Aggregate missing patches once (LEFT JOIN) instead of a correlated subquery per agent.
+	// Active + latest self_update via LATERAL for OTA status (variant B).
 	q := `SELECT g.id::text, COALESCE(g.tenant_id::text,''), COALESCE(g.branch_id::text,''), COALESCE(t.name,'—'), COALESCE(b.name,''),
 		g.hostname, g.os_version, g.agent_version, g.status::text, g.enrolled_at, g.revoked_at,
 		COALESCE(g.status='active' AND g.last_heartbeat_at > now() - interval '3 minutes', false), g.last_heartbeat_at, COALESCE(host(g.last_ip),''), g.cert_not_after,
-		(SELECT count(*) FROM patch_status p WHERE p.agent_id=g.id AND NOT p.installed), COALESCE(pol.min_agent_version,'0.0.0')
-		FROM agents g LEFT JOIN tenants t ON t.id=g.tenant_id LEFT JOIN branches b ON b.id=g.branch_id
-		LEFT JOIN tenant_agent_policy pol ON pol.tenant_id=g.tenant_id WHERE true`
+		COALESCE(ps.missing_kb, 0), COALESCE(pol.min_agent_version,'0.0.0'),
+		COALESCE(su_active.status,''), COALESCE(su_last.status,''),
+		COALESCE(NULLIF(su_active.target_version,''), NULLIF(su_last.target_version,''), ''),
+		COALESCE(su_last.log_tail,'')
+		FROM agents g
+		LEFT JOIN tenants t ON t.id=g.tenant_id
+		LEFT JOIN branches b ON b.id=g.branch_id
+		LEFT JOIN tenant_agent_policy pol ON pol.tenant_id=g.tenant_id
+		LEFT JOIN (
+			SELECT agent_id, count(*)::int AS missing_kb
+			FROM patch_status WHERE NOT installed
+			GROUP BY agent_id
+		) ps ON ps.agent_id = g.id
+		LEFT JOIN LATERAL (
+			SELECT c.status::text AS status, COALESCE(c.payload->>'target_version','') AS target_version
+			FROM commands c
+			WHERE c.agent_id = g.id AND c.type = 'self_update'
+			  AND c.status IN ('queued','delivered','running')
+			ORDER BY c.created_at DESC
+			LIMIT 1
+		) su_active ON true
+		LEFT JOIN LATERAL (
+			SELECT c.status::text AS status,
+				COALESCE(c.payload->>'target_version','') AS target_version,
+				COALESCE(c.result->>'log_tail','') AS log_tail
+			FROM commands c
+			WHERE c.agent_id = g.id AND c.type = 'self_update'
+			ORDER BY c.created_at DESC
+			LIMIT 1
+		) su_last ON true
+		WHERE true`
 	var args []any
 	if tenantID != "" {
 		args = append(args, tenantID)
@@ -107,7 +146,8 @@ func (s *Store) ListAgents(ctx context.Context, tenantID, branchID string) ([]Ag
 	}
 	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (AgentRow, error) {
 		var a AgentRow
-		return a, r.Scan(&a.ID, &a.TenantID, &a.BranchID, &a.Client, &a.Branch, &a.Hostname, &a.OS, &a.AgentVersion, &a.Status, &a.EnrolledAt, &a.RevokedAt, &a.Online, &a.LastHeartbeat, &a.LastIP, &a.CertNotAfter, &a.MissingKB, &a.MinVersion)
+		return a, r.Scan(&a.ID, &a.TenantID, &a.BranchID, &a.Client, &a.Branch, &a.Hostname, &a.OS, &a.AgentVersion, &a.Status, &a.EnrolledAt, &a.RevokedAt, &a.Online, &a.LastHeartbeat, &a.LastIP, &a.CertNotAfter, &a.MissingKB, &a.MinVersion,
+			&a.SelfUpdateActiveStatus, &a.SelfUpdateLastStatus, &a.SelfUpdateTarget, &a.SelfUpdateLogTail)
 	})
 	if err != nil {
 		return nil, err
@@ -123,8 +163,41 @@ func (s *Store) ListAgents(ctx context.Context, tenantID, branchID string) ([]Ag
 	}
 	for i := range list {
 		list[i].Outdated = list[i].Status != "revoked" && (CompareVersions(list[i].AgentVersion, latest) < 0 || CompareVersions(list[i].AgentVersion, list[i].MinVersion) < 0)
+		DeriveAgentUpdateStatus(&list[i])
 	}
 	return list, nil
+}
+
+// DeriveAgentUpdateStatus sets update_status / target_version / update_error (OTA variant B).
+// Call after Outdated is finalized (including package annotation).
+func DeriveAgentUpdateStatus(a *AgentRow) {
+	if a == nil {
+		return
+	}
+	a.UpdateStatus = ""
+	a.TargetVersion = ""
+	a.UpdateError = ""
+	if a.Status == "revoked" {
+		a.UpdateStatus = "current"
+		return
+	}
+	if a.SelfUpdateActiveStatus != "" {
+		a.UpdateStatus = "updating"
+		a.TargetVersion = a.SelfUpdateTarget
+		return
+	}
+	if a.SelfUpdateLastStatus == "failed" && a.Outdated {
+		a.UpdateStatus = "failed"
+		a.TargetVersion = a.SelfUpdateTarget
+		a.UpdateError = strings.TrimSpace(a.SelfUpdateLogTail)
+		return
+	}
+	if a.Outdated {
+		a.UpdateStatus = "outdated"
+		a.TargetVersion = a.SelfUpdateTarget
+		return
+	}
+	a.UpdateStatus = "current"
 }
 
 // LatestRelease returns the highest published release version.
@@ -207,34 +280,39 @@ func DeleteUnpairedRevokedAgentTx(ctx context.Context, tx pgx.Tx, id string) (ho
 
 // AgentDetail is the agent view with the latest inventory and certificate history.
 type AgentDetail struct {
-	ID            string           `json:"id"`
-	TenantID      string           `json:"tenant_id,omitempty"`
-	BranchID      string           `json:"branch_id,omitempty"`
-	Client        string           `json:"client"`
-	Branch        string           `json:"branch,omitempty"`
-	Hostname      string           `json:"hostname"`
-	MachineGUID   string           `json:"machine_guid"`
-	OS            string           `json:"os"`
-	AgentVersion  string           `json:"agent_version"`
-	Status        string           `json:"status"`
-	EnrolledAt    *time.Time       `json:"enrolled_at"`
-	RevokedAt     *time.Time       `json:"revoked_at"`
-	RevokeReason  string           `json:"revoke_reason"`
-	LastHeartbeat *time.Time       `json:"last_heartbeat"`
-	LastIP        string           `json:"last_ip"`
-	UptimeSec     int64            `json:"uptime_sec"`
-	Modules       map[string]any   `json:"modules_status"`
-	LiveCpuPct    *float64         `json:"live_cpu_pct,omitempty"`
-	LiveMemPct    *float64         `json:"live_mem_pct,omitempty"`
-	LiveDiskPct   *float64         `json:"live_disk_pct,omitempty"`
-	LiveMetricsAt *time.Time       `json:"live_metrics_at,omitempty"`
-	Inventory     map[string]any   `json:"inventory"`
-	InventoryAt   *time.Time       `json:"inventory_at"`
-	Certs           []AgentCert      `json:"certs"`
-	Commands        []map[string]any `json:"commands"`
-	PendingPatches  []Patch          `json:"pending_patches"`
-	PendingKBCount  int              `json:"pending_kb_count"`
-	PrimaryUser     *HostUserRow     `json:"primary_user,omitempty"`
+	ID             string           `json:"id"`
+	TenantID       string           `json:"tenant_id,omitempty"`
+	BranchID       string           `json:"branch_id,omitempty"`
+	Client         string           `json:"client"`
+	Branch         string           `json:"branch,omitempty"`
+	Hostname       string           `json:"hostname"`
+	MachineGUID    string           `json:"machine_guid"`
+	OS             string           `json:"os"`
+	AgentVersion   string           `json:"agent_version"`
+	Status         string           `json:"status"`
+	EnrolledAt     *time.Time       `json:"enrolled_at"`
+	RevokedAt      *time.Time       `json:"revoked_at"`
+	RevokeReason   string           `json:"revoke_reason"`
+	LastHeartbeat  *time.Time       `json:"last_heartbeat"`
+	LastIP         string           `json:"last_ip"`
+	UptimeSec      int64            `json:"uptime_sec"`
+	Modules        map[string]any   `json:"modules_status"`
+	LiveCpuPct     *float64         `json:"live_cpu_pct,omitempty"`
+	LiveMemPct     *float64         `json:"live_mem_pct,omitempty"`
+	LiveDiskPct    *float64         `json:"live_disk_pct,omitempty"`
+	LiveMetricsAt  *time.Time       `json:"live_metrics_at,omitempty"`
+	Inventory      map[string]any   `json:"inventory"`
+	InventoryAt    *time.Time       `json:"inventory_at"`
+	Certs          []AgentCert      `json:"certs"`
+	Commands       []map[string]any `json:"commands"`
+	PendingPatches []Patch          `json:"pending_patches"`
+	PendingKBCount int              `json:"pending_kb_count"`
+	PrimaryUser    *HostUserRow     `json:"primary_user,omitempty"`
+	MinVersion     string           `json:"min_version,omitempty"`
+	Outdated       bool             `json:"outdated"`
+	UpdateStatus   string           `json:"update_status"`
+	TargetVersion  string           `json:"target_version,omitempty"`
+	UpdateError    string           `json:"update_error,omitempty"`
 }
 
 // AgentCert is one issued client certificate.
@@ -318,21 +396,67 @@ func (s *Store) GetAgentDetail(ctx context.Context, id string) (*AgentDetail, er
 			d.PrimaryUser = &cp
 		}
 	}
+	if err := s.attachAgentOTAStatus(ctx, d); err != nil {
+		return nil, err
+	}
 	return d, nil
+}
+
+// attachAgentOTAStatus fills outdated + update_status from policy/release + latest self_update.
+func (s *Store) attachAgentOTAStatus(ctx context.Context, d *AgentDetail) error {
+	if d == nil {
+		return nil
+	}
+	_ = s.DB.QueryRow(ctx, `SELECT COALESCE(pol.min_agent_version,'0.0.0')
+		FROM agents g LEFT JOIN tenant_agent_policy pol ON pol.tenant_id=g.tenant_id WHERE g.id=$1::uuid`, d.ID).Scan(&d.MinVersion)
+	latest := d.AgentVersion
+	if rel, _ := s.LatestRelease(ctx); CompareVersions(rel, latest) > 0 {
+		latest = rel
+	}
+	d.Outdated = d.Status != "revoked" && (CompareVersions(d.AgentVersion, latest) < 0 || CompareVersions(d.AgentVersion, d.MinVersion) < 0)
+	row := AgentRow{Status: d.Status, Outdated: d.Outdated}
+	err := s.DB.QueryRow(ctx, `
+		SELECT COALESCE(su_active.status,''), COALESCE(su_last.status,''),
+			COALESCE(NULLIF(su_active.target_version,''), NULLIF(su_last.target_version,''), ''),
+			COALESCE(su_last.log_tail,'')
+		FROM (SELECT $1::uuid AS id) g
+		LEFT JOIN LATERAL (
+			SELECT c.status::text AS status, COALESCE(c.payload->>'target_version','') AS target_version
+			FROM commands c
+			WHERE c.agent_id = g.id AND c.type = 'self_update'
+			  AND c.status IN ('queued','delivered','running')
+			ORDER BY c.created_at DESC LIMIT 1
+		) su_active ON true
+		LEFT JOIN LATERAL (
+			SELECT c.status::text AS status,
+				COALESCE(c.payload->>'target_version','') AS target_version,
+				COALESCE(c.result->>'log_tail','') AS log_tail
+			FROM commands c
+			WHERE c.agent_id = g.id AND c.type = 'self_update'
+			ORDER BY c.created_at DESC LIMIT 1
+		) su_last ON true`, d.ID).Scan(&row.SelfUpdateActiveStatus, &row.SelfUpdateLastStatus, &row.SelfUpdateTarget, &row.SelfUpdateLogTail)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	DeriveAgentUpdateStatus(&row)
+	d.UpdateStatus = row.UpdateStatus
+	d.TargetVersion = row.TargetVersion
+	d.UpdateError = row.UpdateError
+	return nil
 }
 
 // EnrollmentToken row (hash only — plaintext never stored after create).
 type EnrollmentToken struct {
-	ID              string     `json:"id"`
-	Tenant          string     `json:"tenant"`
-	Description     string     `json:"description"`
-	ExpiresAt       time.Time  `json:"expires_at"`
-	UsedAt          *time.Time `json:"used_at"`
-	UsedByAgentID   string     `json:"used_by_agent_id,omitempty"`
-	UsedByHostname  string     `json:"used_by_hostname,omitempty"`
-	RevokedAt       *time.Time `json:"revoked_at"`
-	CreatedBy       string     `json:"created_by"`
-	CreatedAt       time.Time  `json:"created_at"`
+	ID             string     `json:"id"`
+	Tenant         string     `json:"tenant"`
+	Description    string     `json:"description"`
+	ExpiresAt      time.Time  `json:"expires_at"`
+	UsedAt         *time.Time `json:"used_at"`
+	UsedByAgentID  string     `json:"used_by_agent_id,omitempty"`
+	UsedByHostname string     `json:"used_by_hostname,omitempty"`
+	RevokedAt      *time.Time `json:"revoked_at"`
+	CreatedBy      string     `json:"created_by"`
+	CreatedAt      time.Time  `json:"created_at"`
 }
 
 // ListEnrollmentTokens returns recent tokens with used-by agent info when available.
@@ -700,15 +824,16 @@ type RestorePlan struct {
 	CreatedAt        time.Time      `json:"created_at"`
 }
 
-// ListRestorePlans returns restore plans.
-func (s *Store) ListRestorePlans(ctx context.Context) ([]RestorePlan, error) {
+// ListRestorePlans returns restore plans, optionally limited to one tenant.
+func (s *Store) ListRestorePlans(ctx context.Context, tenantID string) ([]RestorePlan, error) {
 	rows, err := s.DB.Query(ctx, `SELECT r.id::text, r.job_id::text, j.name, r.recovery_point_ref, r.target, to_char(r.window_date,'YYYY-MM-DD'),
 		to_char(r.window_start,'HH24:MI'), to_char(r.window_end,'HH24:MI'), r.justification, r.status, r.requested_by::text, ru.email,
 		COALESCE(r.approved_by_1::text,''), COALESCE(a1.email,''), COALESCE(a2.email,''), COALESCE(rj.email,''),
 		COALESCE(r.external_task_id,''), COALESCE(r.result,'{}'::jsonb), r.created_at
 		FROM restore_plans r JOIN backup_jobs j ON j.id=r.job_id JOIN users ru ON ru.id=r.requested_by
 		LEFT JOIN users a1 ON a1.id=r.approved_by_1 LEFT JOIN users a2 ON a2.id=r.approved_by_2 LEFT JOIN users rj ON rj.id=r.rejected_by
-		ORDER BY r.created_at DESC LIMIT 100`)
+		WHERE ($1 = '' OR j.tenant_id = $1::uuid)
+		ORDER BY r.created_at DESC LIMIT 100`, tenantID)
 	if err != nil {
 		return nil, err
 	}

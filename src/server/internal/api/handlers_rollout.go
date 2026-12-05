@@ -158,7 +158,7 @@ func (s *Server) handleRolloutAction(action string) http.HandlerFunc {
 }
 
 func (s *Server) handleUpdateScheduleList(w http.ResponseWriter, r *http.Request) {
-	tid, _ := tenantScope(current(r).User)
+	tid, _ := requestScope(r)
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT id::text, name, cron_expr, mode, kb_filter, allow_reboot, window_start::text, window_end::text, enabled, last_run_at
 		FROM update_schedules WHERE ($1 = '' OR tenant_id = $1::uuid) ORDER BY created_at DESC LIMIT 100`, tid)
@@ -218,11 +218,14 @@ func (s *Server) handleUpdateScheduleCreate(w http.ResponseWriter, r *http.Reque
 		req.WindowEnd = MaintenanceEnd
 	}
 	uid := current(r).User.ID
+	scopeTid, _ := requestScope(r)
 	var id string
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
-		var tenant string
-		if err := tx.QueryRow(r.Context(), `SELECT id::text FROM tenants WHERE slug='default'`).Scan(&tenant); err != nil {
-			return audit.Entry{}, err
+		tenant := scopeTid
+		if tenant == "" {
+			if err := tx.QueryRow(r.Context(), `SELECT id::text FROM tenants WHERE slug='default'`).Scan(&tenant); err != nil {
+				return audit.Entry{}, err
+			}
 		}
 		err := tx.QueryRow(r.Context(), `INSERT INTO update_schedules
 			(tenant_id, name, cron_expr, mode, kb_filter, agent_ids, allow_reboot, window_start, window_end, created_by)
@@ -235,6 +238,109 @@ func (s *Server) handleUpdateScheduleCreate(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, 201, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) handleUpdateSchedulePatch(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req struct {
+		Name        *string `json:"name"`
+		CronExpr    *string `json:"cron_expr"`
+		Mode        *string `json:"mode"`
+		KBFilter    *string `json:"kb_filter"`
+		AllowReboot *bool   `json:"allow_reboot"`
+		WindowStart *string `json:"window_start"`
+		WindowEnd   *string `json:"window_end"`
+		Enabled     *bool   `json:"enabled"`
+		TOTPCode    string  `json:"totp_code"`
+	}
+	if !decode(w, r, &req) || !reUUID.MatchString(id) {
+		if !reUUID.MatchString(id) {
+			writeErr(w, 404, "not_found", "Nie znaleziono harmonogramu.")
+		}
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	tid, _ := requestScope(r)
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var name, cron, mode, filter, ws, we string
+		var reboot, enabled bool
+		err := tx.QueryRow(r.Context(), `
+			SELECT name, cron_expr, mode, kb_filter, allow_reboot, window_start::text, window_end::text, enabled
+			FROM update_schedules WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)`, id, tid).
+			Scan(&name, &cron, &mode, &filter, &reboot, &ws, &we, &enabled)
+		if err != nil {
+			return audit.Entry{}, err
+		}
+		if req.Name != nil {
+			name = strings.TrimSpace(*req.Name)
+		}
+		if req.CronExpr != nil && strings.TrimSpace(*req.CronExpr) != "" {
+			cron = strings.TrimSpace(*req.CronExpr)
+		}
+		if req.Mode != nil && (*req.Mode == "scan" || *req.Mode == "install") {
+			mode = *req.Mode
+		}
+		if req.KBFilter != nil {
+			filter = strings.TrimSpace(*req.KBFilter)
+		}
+		if req.AllowReboot != nil {
+			reboot = *req.AllowReboot
+		}
+		if req.WindowStart != nil && *req.WindowStart != "" {
+			ws = *req.WindowStart
+		}
+		if req.WindowEnd != nil && *req.WindowEnd != "" {
+			we = *req.WindowEnd
+		}
+		if req.Enabled != nil {
+			enabled = *req.Enabled
+		}
+		_, err = tx.Exec(r.Context(), `
+			UPDATE update_schedules SET name=$2, cron_expr=$3, mode=$4, kb_filter=$5,
+				allow_reboot=$6, window_start=$7::time, window_end=$8::time, enabled=$9
+			WHERE id=$1::uuid`, id, name, cron, mode, filter, reboot, ws, we, enabled)
+		return audit.Entry{Action: "updates.schedule_patch", ObjectType: "update_schedule", ObjectID: id,
+			Details: map[string]any{"enabled": enabled, "mode": mode}}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleUpdateScheduleDelete(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	_ = decode(w, r, &req)
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono harmonogramu.")
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	tid, _ := requestScope(r)
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		tag, err := tx.Exec(r.Context(), `
+			DELETE FROM update_schedules WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)`, id, tid)
+		if err != nil {
+			return audit.Entry{}, err
+		}
+		if tag.RowsAffected() == 0 {
+			return audit.Entry{}, store.ErrNotFound
+		}
+		return audit.Entry{Action: "updates.schedule_delete", ObjectType: "update_schedule", ObjectID: id}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleUpdatePlanDispatch(w http.ResponseWriter, r *http.Request) {
@@ -457,8 +563,8 @@ func (s *Server) handleNotificationChannelCreate(w http.ResponseWriter, r *http.
 	if !decode(w, r, &req) {
 		return
 	}
-	if req.Kind != "email" && req.Kind != "webhook" {
-		writeErr(w, 400, "bad_kind", "kind: email|webhook")
+	if req.Kind != "email" && req.Kind != "webhook" && req.Kind != "teams" {
+		writeErr(w, 400, "bad_kind", "kind: email|webhook|teams")
 		return
 	}
 	if !s.reauth(w, r, req.TOTPCode) {

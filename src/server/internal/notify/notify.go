@@ -135,3 +135,73 @@ func SendWebhook(ctx context.Context, cfg WebhookConfig, ev Event) error {
 	}
 	return nil
 }
+
+// TeamsConfig holds an MS Teams Incoming Webhook URL.
+type TeamsConfig struct {
+	URL string `json:"url"`
+}
+
+// SendTeams posts an Adaptive Card notification to a Microsoft Teams channel via Incoming Webhook.
+func SendTeams(ctx context.Context, cfg TeamsConfig, ev Event) error {
+	if cfg.URL == "" || !strings.HasPrefix(cfg.URL, "https://") {
+		return fmt.Errorf("notify: Teams URL must be https")
+	}
+	color := "0078D4"
+	switch ev.Severity {
+	case "critical", "error":
+		color = "D13438"
+	case "warning", "warn":
+		color = "FFB900"
+	}
+	// MS Teams Incoming Webhook — Adaptive Card 1.4
+	card := map[string]any{
+		"type": "message",
+		"attachments": []map[string]any{
+			{
+				"contentType": "application/vnd.microsoft.card.adaptive",
+				"content": map[string]any{
+					"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+					"type":    "AdaptiveCard",
+					"version": "1.4",
+					"body": []map[string]any{
+						{
+							"type":  "TextBlock",
+							"size":  "Medium",
+							"weight": "Bolder",
+							"text":  ev.Title,
+							"color": "Accent",
+							"wrap":  true,
+						},
+						{
+							"type": "FactSet",
+							"facts": []map[string]string{
+								{"title": "Typ", "value": ev.Type},
+								{"title": "Ważność", "value": ev.Severity},
+								{"title": "Czas", "value": ev.At.Format("2006-01-02 15:04:05 MST")},
+							},
+						},
+					},
+					"msteams": map[string]any{"width": "Full"},
+				},
+			},
+		},
+	}
+	// Fallback: legacy MessageCard for older tenants (send both; Teams ignores duplicates)
+	_ = color
+	body, _ := json.Marshal(card)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("notify: Teams webhook status %d", resp.StatusCode)
+	}
+	return nil
+}

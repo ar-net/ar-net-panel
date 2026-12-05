@@ -59,6 +59,8 @@ services:
       ARNET_AGENT_CA_CERT_FILE: /run/secrets/agent_ca_cert
       ARNET_AGENT_CA_KEY_FILE: /run/secrets/agent_ca_key
       ARNET_COMMAND_SIGN_KEY_FILE: /run/secrets/command_sign_key
+      # Integracje (Nakivo, harmonogram WU, sondy, alerty) lecą w usłudze worker.
+      ARNET_WORKERS: external
       ARNET_AGENT_SERVER_PIN: ${ARNET_AGENT_SERVER_PIN:-}
       ARNET_AGENT_DIST_DIR: /opt/arnet/downloads
       ARNET_CADDY_ROOT_CRT: /opt/arnet/caddy-local-root.crt
@@ -79,6 +81,35 @@ services:
     tmpfs: ["/tmp:size=16m,mode=1777"]
     pids_limit: 256
     mem_limit: 512m
+    logging: *logging
+
+  # Osobny proces integracji: Nakivo, Windows Update, discovery/checki, alerty, raporty, restore.
+  # Panel (server) zostaje HTTP-only (ARNET_WORKERS=external), żeby restart UI nie przerywał syncu.
+  worker:
+    image: arnet/server:${ARNET_VERSION:-0.5.0}
+    command: ["worker"]
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+      server: { condition: service_healthy }
+    environment:
+      ARNET_LISTEN: "127.0.0.1:8082"
+      ARNET_DB_DSN: "postgres://arnet_app@db:5432/arnet?sslmode=disable"
+      ARNET_DB_PASSWORD_FILE: /run/secrets/db_app_password
+      ARNET_MASTER_KEY_FILE: /run/secrets/master_key
+      ARNET_COMMAND_SIGN_KEY_FILE: /run/secrets/command_sign_key
+      ARNET_AUTO_MIGRATE: "false"
+      TZ: Europe/Warsaw
+    secrets: [db_app_password, master_key, command_sign_key]
+    networks:
+      backend: {}
+      edge: {}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    pids_limit: 128
+    mem_limit: 256m
     logging: *logging
 
   caddy:

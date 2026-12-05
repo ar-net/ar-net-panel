@@ -21,7 +21,7 @@ import (
 )
 
 func (s *Server) handleNetworkSites(w http.ResponseWriter, r *http.Request) {
-	tid, bid := tenantScope(current(r).User)
+	tid, bid := requestScope(r)
 	// Backfill seed devices for empty sites (e.g. created before auto-seed).
 	seedRows, err := s.Store.DB.Query(r.Context(), `
 		SELECT s.id::text, s.cidrs FROM network_sites s
@@ -158,6 +158,9 @@ func (s *Server) handleNetworkSiteUpdate(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 404, "not_found", "Nie znaleziono lokalizacji.")
 		return
 	}
+	if !s.requireSite(w, r, siteID) {
+		return
+	}
 	if !s.reauth(w, r, req.TOTPCode) {
 		return
 	}
@@ -225,6 +228,9 @@ func (s *Server) handleNetworkSiteDelete(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 404, "not_found", "Nie znaleziono lokalizacji.")
 		return
 	}
+	if !s.requireSite(w, r, siteID) {
+		return
+	}
 	if !s.reauth(w, r, req.TOTPCode) {
 		return
 	}
@@ -249,7 +255,7 @@ func (s *Server) handleNetworkSiteDelete(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleNetworkDevices(w http.ResponseWriter, r *http.Request) {
 	siteID := r.URL.Query().Get("site_id")
-	tid, bid := tenantScope(current(r).User)
+	tid, bid := requestScope(r)
 	q := `
 		SELECT d.id::text, d.site_id::text, host(d.ip), COALESCE(d.mac::text,''), d.hostname, d.vendor, d.device_type, d.status,
 			d.last_seen_at, d.snmp_sysdescr
@@ -290,7 +296,7 @@ func (s *Server) handleNetworkDevices(w http.ResponseWriter, r *http.Request) {
 // handleNetworkDiscovery returns enrolled agents vs discovered hosts without an agent (Axence-style gap list).
 func (s *Server) handleNetworkDiscovery(w http.ResponseWriter, r *http.Request) {
 	siteID := strings.TrimSpace(r.URL.Query().Get("site_id"))
-	tid, bid := tenantScope(current(r).User)
+	tid, bid := requestScope(r)
 	agents, err := s.Store.ListAgents(r.Context(), tid, bid)
 	if err != nil {
 		s.internalErr(w, r, err)
@@ -373,7 +379,7 @@ func (s *Server) handleNetworkDiscovery(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) annotateDevicesWithAgents(r *http.Request, devices []map[string]any) {
-	tid, bid := tenantScope(current(r).User)
+	tid, bid := requestScope(r)
 	agents, err := s.Store.ListAgents(r.Context(), tid, bid)
 	if err != nil {
 		return
@@ -418,11 +424,7 @@ func (s *Server) handleNetworkMap(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not_found", "Nie znaleziono lokalizacji.")
 		return
 	}
-	if ok, err := s.siteVisible(r.Context(), current(r).User, siteID); err != nil {
-		s.internalErr(w, r, err)
-		return
-	} else if !ok {
-		writeErr(w, 404, "not_found", "Nie znaleziono lokalizacji.")
+	if !s.requireSite(w, r, siteID) {
 		return
 	}
 	var nodes json.RawMessage
@@ -475,6 +477,9 @@ func (s *Server) handleNetworkProbeRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if !reUUID.MatchString(siteID) {
 		writeErr(w, 404, "not_found", "Nie znaleziono lokalizacji.")
+		return
+	}
+	if !s.requireSite(w, r, siteID) {
 		return
 	}
 	if !s.reauth(w, r, req.TOTPCode) {
@@ -639,7 +644,6 @@ func (s *Server) runPanelProbeJob(siteID string, cidrs []string, targets []map[s
 	}
 	slog.Info("panel probe done", "site", siteID, "targets", len(targets), "up", details["up"])
 }
-
 
 func countProbeUp(results []map[string]any) int {
 	n := 0
@@ -849,6 +853,9 @@ func (s *Server) handleNetworkMapPut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not_found", "Nie znaleziono lokalizacji.")
 		return
 	}
+	if !s.requireSite(w, r, siteID) {
+		return
+	}
 	if !s.reauth(w, r, req.TOTPCode) {
 		return
 	}
@@ -887,7 +894,7 @@ func (s *Server) handleNetworkAlertAck(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleNetworkAlerts(w http.ResponseWriter, r *http.Request) {
-	tid, bid := tenantScope(current(r).User)
+	tid, bid := requestScope(r)
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT a.id::text, a.site_id::text, COALESCE(a.device_id::text,''), a.severity, a.title, a.status, a.created_at
 		FROM network_alerts a JOIN network_sites s ON s.id=a.site_id
@@ -1053,4 +1060,130 @@ func incIP(ip net.IP) {
 			break
 		}
 	}
+}
+
+// handleSnmpInterfaces returns stored ifIn/ifOut counter deltas for a network device.
+// Data is populated by probe agents executing snmp_poll_interfaces commands (agent ≥ 0.10.16).
+func (s *Server) handleSnmpInterfaces(w http.ResponseWriter, r *http.Request) {
+	deviceID := chi.URLParam(r, "id")
+	if !reUUID.MatchString(deviceID) {
+		writeErr(w, 404, "not_found", "Nie znaleziono urządzenia.")
+		return
+	}
+	q := r.URL.Query()
+	hours, _ := strconv.Atoi(q.Get("hours"))
+	if hours <= 0 || hours > 24*7 {
+		hours = 24
+	}
+
+	// Verify device visibility (tenant scope).
+	tid, bid := requestScope(r)
+	var devCheck int
+	err := s.Store.DB.QueryRow(r.Context(), `
+		SELECT count(*) FROM network_devices d
+		JOIN network_sites s ON s.id=d.site_id
+		WHERE d.id=$1::uuid
+		  AND ($2='' OR s.tenant_id=$2::uuid)
+		  AND ($3='' OR s.branch_id=$3::uuid)`, deviceID, tid, bid).Scan(&devCheck)
+	if err != nil || devCheck == 0 {
+		writeErr(w, 404, "not_found", "Nie znaleziono urządzenia.")
+		return
+	}
+
+	// Retrieve raw counter samples; compute per-interval rates in Go.
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT if_index, if_name, if_descr, if_speed, in_octets, out_octets, in_errors, out_errors, sampled_at
+		FROM snmp_interface_counters
+		WHERE device_id=$1::uuid AND sampled_at > now() - ($2::int * interval '1 hour')
+		ORDER BY if_index, sampled_at ASC
+		LIMIT 10000`, deviceID, hours)
+	if err != nil {
+		// Pre-migrate: return empty.
+		writeJSON(w, 200, map[string]any{"interfaces": []any{}, "hours": hours, "note": "Wymaga agenta sondy ≥ 0.10.16 (snmp_poll_interfaces)."})
+		return
+	}
+	defer rows.Close()
+
+	type sample struct {
+		at                             time.Time
+		inOct, outOct, inErr, outErr   int64
+	}
+	type ifData struct {
+		name, descr    string
+		speed          *int64
+		samples        []sample
+	}
+	byIface := map[int]*ifData{}
+	ifOrder := []int{}
+
+	for rows.Next() {
+		var idx int
+		var name, descr string
+		var speed *int64
+		var inOct, outOct, inErr, outErr int64
+		var at time.Time
+		if err := rows.Scan(&idx, &name, &descr, &speed, &inOct, &outOct, &inErr, &outErr, &at); err != nil {
+			continue
+		}
+		if _, ok := byIface[idx]; !ok {
+			byIface[idx] = &ifData{name: name, descr: descr, speed: speed}
+			ifOrder = append(ifOrder, idx)
+		}
+		byIface[idx].samples = append(byIface[idx].samples, sample{at: at, inOct: inOct, outOct: outOct, inErr: inErr, outErr: outErr})
+	}
+
+	// Calculate per-interval rates (bps = octets_delta * 8 / seconds_delta).
+	type ratePoint struct {
+		T      time.Time `json:"t"`
+		InBps  float64   `json:"in_bps"`
+		OutBps float64   `json:"out_bps"`
+	}
+	type ifaceResult struct {
+		Index  int         `json:"if_index"`
+		Name   string      `json:"if_name"`
+		Descr  string      `json:"if_descr"`
+		Speed  *int64      `json:"if_speed,omitempty"`
+		Points []ratePoint `json:"points"`
+	}
+
+	var result []ifaceResult
+	for _, idx := range ifOrder {
+		d := byIface[idx]
+		var pts []ratePoint
+		for i := 1; i < len(d.samples); i++ {
+			prev, cur := d.samples[i-1], d.samples[i]
+			secs := cur.at.Sub(prev.at).Seconds()
+			if secs <= 0 {
+				continue
+			}
+			// Handle 32-bit counter wrap (mod 2^32).
+			inDelta := cur.inOct - prev.inOct
+			if inDelta < 0 {
+				inDelta += 1 << 32
+			}
+			outDelta := cur.outOct - prev.outOct
+			if outDelta < 0 {
+				outDelta += 1 << 32
+			}
+			pts = append(pts, ratePoint{
+				T:      cur.at,
+				InBps:  float64(inDelta) * 8 / secs,
+				OutBps: float64(outDelta) * 8 / secs,
+			})
+		}
+		if pts == nil {
+			pts = []ratePoint{}
+		}
+		result = append(result, ifaceResult{
+			Index: idx, Name: d.name, Descr: d.descr, Speed: d.speed, Points: pts,
+		})
+	}
+	if result == nil {
+		result = []ifaceResult{}
+	}
+	writeJSON(w, 200, map[string]any{
+		"interfaces": result,
+		"hours":      hours,
+		"note":       "Dane z agenta sondy (snmp_poll_interfaces); 1 próbka / 5 min; prędkość w bps.",
+	})
 }

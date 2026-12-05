@@ -42,6 +42,9 @@ type Config struct {
 	CaddyRootCrt string
 	// ECDSA P-256 private key PEM used to sign agent commands (Docker secret).
 	CommandSignKeyFile string
+	// Workers is "embed" (background loops inside serve) or "external"
+	// (serve is HTTP-only; run `arnet-server worker` as a separate process).
+	Workers string
 }
 
 func env(k, def string) string {
@@ -106,6 +109,10 @@ func Load(needMasterKey bool) (*Config, error) {
 		AutoMigrate: envBool("ARNET_AUTO_MIGRATE", false),
 		// Only for local development over plain HTTP. Never in production.
 		CookieInsecure: envBool("ARNET_COOKIE_INSECURE", false),
+		Workers:        strings.ToLower(env("ARNET_WORKERS", "embed")),
+	}
+	if c.Workers != "embed" && c.Workers != "external" {
+		return nil, fmt.Errorf("config: ARNET_WORKERS must be embed or external")
 	}
 	var err error
 	if c.DBDSN, err = secret("ARNET_DB_DSN", "db-dsn"); err != nil {

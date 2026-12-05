@@ -7,6 +7,10 @@
 	}
 	# :8443 obsługuje JEDNĄ witrynę (API agentów), więc wymuszanie SNI==Host nie chroni tu
 	# przed obejściem client_auth, a blokowałoby agentów łączących się po adresie IP (bez SNI).
+	servers :443 {
+		protocols h1 h2
+		strict_sni_host insecure_off
+	}
 	servers :8443 {
 		protocols h1 h2
 		strict_sni_host insecure_off
@@ -24,8 +28,8 @@
 	}
 }
 
-# Panel WWW (443)
-https://__SITE__ {
+# Panel WWW (443) — domena + opcjonalne aliasy IP.
+__SITE_BLOCK__ {
 	import security_headers
 	tls __TLS__ {
 		protocols tls1.3
@@ -53,7 +57,7 @@ https://__SITE__ {
 # zostanie przedstawiony. Bez certyfikatu dostępny jest wyłącznie POST /agent/v1/enroll
 # (jednorazowy token). Backend dodatkowo sprawdza odcisk certyfikatu w bazie przy KAŻDYM
 # żądaniu (revoke działa natychmiast) oraz allowlistę IP scope "agent".
-https://__SITE__:8443 {
+__SITE_BLOCK_8443__ {
 	# TLS 1.2+ (nie tylko 1.3): Windows Server 2019 / Windows 10 nie obsługują TLS 1.3 w SChannel.
 	tls __TLS__ {
 		protocols tls1.2 tls1.3

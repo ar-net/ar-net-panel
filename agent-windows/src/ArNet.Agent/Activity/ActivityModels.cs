@@ -11,6 +11,10 @@ public sealed class ActivityPolicy
     public bool Emails { get; set; }
     public bool BlockApps { get; set; }
     public bool BlockWebsites { get; set; }
+    /// <summary>HTML landing page for hosts-file WWW blocks (Axence-style).</summary>
+    public string BlockPageHtml { get; set; } = "";
+    public string BlockAppMessage { get; set; } = "";
+    public List<string> LocalNetworks { get; set; } = new(); // CIDRs from panel Options
     public int IdleBreakMinutes { get; set; } = 5;
     public int ScreenshotIntervalMin { get; set; } = 15;
     public List<BlockRule> BlockRules { get; set; } = new();
@@ -30,6 +34,7 @@ public sealed class ActivityBatch
     public List<ActivitySessionDto> Sessions { get; set; } = new();
     public List<ActivityAppDto> Apps { get; set; } = new();
     public List<ActivityWebsiteDto> Websites { get; set; } = new();
+    public List<ActivityWebsitePageDto> WebsitePages { get; set; } = new();
     public List<ActivityPrintDto> Prints { get; set; } = new();
     public ActivityBandwidthDto? Bandwidth { get; set; }
     public List<ActivityScreenshotDto> Screenshots { get; set; } = new();
@@ -58,12 +63,25 @@ public sealed class ActivityAppDto
 public sealed class ActivityWebsiteDto
 {
     public string Day { get; set; } = "";
+    public string Account { get; set; } = "";
     public string Host { get; set; } = "";
     public int Visits { get; set; }
     public int ActiveSeconds { get; set; }
     public string LastSeenAt { get; set; } = "";
     public string LastTitle { get; set; } = "";
     public string LastUrl { get; set; } = "";
+}
+
+public sealed class ActivityWebsitePageDto
+{
+    public string Day { get; set; } = "";
+    public string Account { get; set; } = "";
+    public string Host { get; set; } = "";
+    public string Url { get; set; } = "";
+    public string Title { get; set; } = "";
+    public int Visits { get; set; }
+    public int ActiveSeconds { get; set; }
+    public string LastSeenAt { get; set; } = "";
 }
 
 public sealed class ActivityPrintDto

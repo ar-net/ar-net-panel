@@ -7,6 +7,10 @@ Internet ──► :443 Caddy (TLS 1.3, allowlist #1) ──proxy (internal)─�
             :8443 Caddy (agenci, mTLS verify_if_given, allowlist #1) ─X-Arnet-Client-Cert-Fingerprint─► server :8081 (Agent API /agent/v1, allowlist #2, revoke check)
 
 Agent Windows (.NET 8, usługa ArNetAgent) ──wyłącznie wychodząco──► :8443   (enroll bez certu → potem tylko mTLS)
+
+worker (ten sam obraz, `arnet-server worker`) ──backend──► PostgreSQL
+        Nakivo Director, harmonogram Windows Update, discovery/checki, alerty, raporty, restore
+        Panel HTTP nie wykonuje tych pętli, gdy ARNET_WORKERS=external.
 ```
 
 - **server** — jedna statyczna binarka Go (`chi`, `pgx`, `goose`), SPA (HTML/CSS/JS bez frameworka, bez zależności npm) osadzone przez `embed`. Migracje osadzone, wykonywane przy starcie przez rolę właściciela.
@@ -31,6 +35,7 @@ Agent Windows (.NET 8, usługa ArNetAgent) ──wyłącznie wychodząco──�
 | 12 | Usługa agenta jako LocalSystem w F2 | WUA (F5) wymaga uprawnień systemowych; rozdział na virtual account + uprzywilejowany updater — ADR-004 w F5 |
 | 13 | Portal klienta: rola `client` + `tenant_id`/`branch_id` na użytkowniku i agencie | MSP tworzy oddziały i loginy; izolacja odczytu bez osobnej aplikacji |
 | 14 | Podpis komend ECDSA P-256 (`command_sign.key`) + nonce | agent nie wykonuje niepodpisanych zleceń; rotacja klucza = nowy secret + restart |
+| 15 | Integracje w osobnym procesie `arnet-server worker` | Nakivo, WU, sondy i alerty restartują się niezależnie od panelu HTTP; `ARNET_WORKERS=embed` zostawia je w `serve` (systemd / dev) |
 
 ## Fazy (stan wersji 0.5.0)
 

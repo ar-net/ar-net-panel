@@ -3,11 +3,14 @@ package agentapi
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/ar-net/ar-net-panel/server/internal/webfilter"
 )
 
 // handleActivity accepts an hourly activity batch from the agent (Users/SmartTime + compat extras).
@@ -32,6 +35,7 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 		} `json:"apps"`
 		Websites []struct {
 			Day           string `json:"day"`
+			Account       string `json:"account"`
 			Host          string `json:"host"`
 			Visits        int    `json:"visits"`
 			ActiveSeconds int    `json:"active_seconds"`
@@ -39,6 +43,16 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 			LastTitle     string `json:"last_title"`
 			LastUrl       string `json:"last_url"`
 		} `json:"websites"`
+		WebsitePages []struct {
+			Day           string `json:"day"`
+			Account       string `json:"account"`
+			Host          string `json:"host"`
+			URL           string `json:"url"`
+			Title         string `json:"title"`
+			Visits        int    `json:"visits"`
+			ActiveSeconds int    `json:"active_seconds"`
+			LastSeenAt    string `json:"last_seen_at"`
+		} `json:"website_pages"`
 		Prints []struct {
 			ObservedAt   string `json:"observed_at"`
 			Printer      string `json:"printer"`
@@ -82,7 +96,7 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req, 12<<20) {
 		return
 	}
-	account := cleanText(req.Account, 120)
+	account := cleanWindowsAccount(req.Account, 120)
 	tid := a.TenantID
 	err := pgx.BeginFunc(r.Context(), h.DB, func(tx pgx.Tx) error {
 		for _, s := range req.Sessions {
@@ -132,6 +146,10 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 			if day == "" || host == "" {
 				continue
 			}
+			siteAcct := cleanWindowsAccount(site.Account, 120)
+			if siteAcct == "" {
+				siteAcct = account
+			}
 			last, _ := parseTime(site.LastSeenAt)
 			if last.IsZero() {
 				last = time.Now().UTC()
@@ -147,7 +165,39 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 					last_seen_at=GREATEST(activity_websites.last_seen_at, EXCLUDED.last_seen_at),
 					last_title=COALESCE(NULLIF(EXCLUDED.last_title,''), activity_websites.last_title),
 					last_url=COALESCE(NULLIF(EXCLUDED.last_url,''), activity_websites.last_url)`,
-				a.ID, tid, day, account, host, max0i(site.Visits), max0i(site.ActiveSeconds), last, title, url); err != nil {
+				a.ID, tid, day, siteAcct, host, max0i(site.Visits), max0i(site.ActiveSeconds), last, title, url); err != nil {
+				return err
+			}
+		}
+		for _, page := range req.WebsitePages {
+			day := strings.TrimSpace(page.Day)
+			host := strings.ToLower(cleanText(page.Host, 253))
+			url := cleanText(page.URL, 500)
+			if day == "" || host == "" || url == "" {
+				continue
+			}
+			pageAcct := cleanWindowsAccount(page.Account, 120)
+			if pageAcct == "" {
+				pageAcct = account
+			}
+			last, _ := parseTime(page.LastSeenAt)
+			if last.IsZero() {
+				last = time.Now().UTC()
+			}
+			title := cleanText(page.Title, 180)
+			if _, err := tx.Exec(r.Context(), `
+				INSERT INTO activity_website_pages (agent_id, tenant_id, day, account, host, url, title, visits, active_seconds, last_seen_at)
+				VALUES ($1::uuid, NULLIF($2,'')::uuid, $3::date, $4, $5, $6, $7, $8, $9, $10)
+				ON CONFLICT (agent_id, day, account, url) DO UPDATE SET
+					visits=activity_website_pages.visits + EXCLUDED.visits,
+					active_seconds=activity_website_pages.active_seconds + EXCLUDED.active_seconds,
+					last_seen_at=GREATEST(activity_website_pages.last_seen_at, EXCLUDED.last_seen_at),
+					title=COALESCE(NULLIF(EXCLUDED.title,''), activity_website_pages.title),
+					host=EXCLUDED.host`,
+				a.ID, tid, day, pageAcct, host, url, title, max0i(page.Visits), max0i(page.ActiveSeconds), last); err != nil {
+				if strings.Contains(err.Error(), "activity_website_pages") {
+					continue
+				}
 				return err
 			}
 		}
@@ -192,7 +242,7 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 			if ct == "" {
 				ct = "image/jpeg"
 			}
-			acc := cleanText(sh.Account, 120)
+			acc := cleanWindowsAccount(sh.Account, 120)
 			if acc == "" {
 				acc = account
 			}
@@ -212,7 +262,7 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 			if dir != "in" && dir != "out" {
 				dir = "out"
 			}
-			acc := cleanText(em.Account, 120)
+			acc := cleanWindowsAccount(em.Account, 120)
 			if acc == "" {
 				acc = account
 			}
@@ -236,7 +286,7 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 			default:
 				op = "write"
 			}
-			acc := cleanText(uf.Account, 120)
+			acc := cleanWindowsAccount(uf.Account, 120)
 			if acc == "" {
 				acc = account
 			}
@@ -299,7 +349,7 @@ func loadActivityPolicyForAgent(ctx context.Context, db interface {
 		"work_time": true, "apps": true, "websites": true, "prints": true, "bandwidth": true,
 		"screenshots": false, "emails": false, "block_apps": false, "block_websites": false,
 		"idle_break_minutes": 5, "screenshot_interval_min": 15,
-		"block_rules": []any{},
+		"block_page_html": "", "block_rules": []any{},
 	}
 	if tenantID == "" {
 		return out
@@ -309,13 +359,14 @@ func loadActivityPolicyForAgent(ctx context.Context, db interface {
 
 	var work, apps, sites, prints, bw, shots, emails, blockApps, blockSites bool
 	var idle, shotInterval int
+	var blockHTML string
 	loaded := false
 	if branchID != "" {
 		err := db.QueryRow(ctx, `
 			SELECT work_time, apps, websites, prints, bandwidth, screenshots, emails, block_apps, block_websites,
-				idle_break_minutes, screenshot_interval_min
+				idle_break_minutes, screenshot_interval_min, COALESCE(block_page_html,'')
 			FROM activity_branch_policies WHERE branch_id=$1::uuid`, branchID).
-			Scan(&work, &apps, &sites, &prints, &bw, &shots, &emails, &blockApps, &blockSites, &idle, &shotInterval)
+			Scan(&work, &apps, &sites, &prints, &bw, &shots, &emails, &blockApps, &blockSites, &idle, &shotInterval, &blockHTML)
 		loaded = err == nil
 	}
 	if !loaded {
@@ -323,18 +374,21 @@ func loadActivityPolicyForAgent(ctx context.Context, db interface {
 			SELECT work_time, apps, websites, prints, bandwidth,
 				COALESCE(screenshots,false), COALESCE(emails,false),
 				COALESCE(block_apps,false), COALESCE(block_websites,false),
-				idle_break_minutes, COALESCE(screenshot_interval_min,15)
+				idle_break_minutes, COALESCE(screenshot_interval_min,15),
+				COALESCE(block_page_html,'')
 			FROM activity_policies WHERE tenant_id=$1::uuid`, tenantID).
-			Scan(&work, &apps, &sites, &prints, &bw, &shots, &emails, &blockApps, &blockSites, &idle, &shotInterval)
+			Scan(&work, &apps, &sites, &prints, &bw, &shots, &emails, &blockApps, &blockSites, &idle, &shotInterval, &blockHTML)
 		if err != nil {
 			work, apps, sites, prints, bw = true, true, true, true, true
 			idle, shotInterval = 5, 15
+			blockHTML = ""
 		}
 	}
 	out = map[string]any{
 		"work_time": work, "apps": apps, "websites": sites, "prints": prints, "bandwidth": bw,
 		"screenshots": shots, "emails": emails, "block_apps": blockApps, "block_websites": blockSites,
 		"idle_break_minutes": idle, "screenshot_interval_min": shotInterval,
+		"block_page_html": blockHTML,
 	}
 
 	rules := []any{}
@@ -353,6 +407,105 @@ func loadActivityPolicyForAgent(ctx context.Context, db interface {
 			}
 		}
 	}
+	// Expand Axence-style static/dynamic WWW lists into website block_rules.
+	// Allow patterns are emitted first so agent-side allow precedence stays clear.
+	rules = append(rules, expandWebFilterLists(ctx, db, tenantID, branchID)...)
+	if len(rules) > webfilter.MaxPatternsToAgent+500 {
+		rules = rules[:webfilter.MaxPatternsToAgent+500]
+	}
 	out["block_rules"] = rules
+
+	// Merge Axence-style global Options (panel_options) into agent policy.
+	var optRaw []byte
+	if err := db.QueryRow(ctx, `SELECT data FROM panel_options WHERE id=1`).Scan(&optRaw); err == nil && len(optRaw) > 0 {
+		var opts map[string]any
+		if json.Unmarshal(optRaw, &opts) == nil {
+			if ua, ok := opts["user_activity"].(map[string]any); ok {
+				if ln, ok := ua["local_networks"]; ok {
+					out["local_networks"] = ln
+				}
+				if pp, ok := ua["proxy_ports"].(string); ok {
+					out["proxy_ports"] = pp
+				}
+			}
+			if bm, ok := opts["block_messages"].(map[string]any); ok {
+				if msg, ok := bm["app_message"].(string); ok && msg != "" {
+					out["block_app_message"] = msg
+				}
+				if msg, ok := bm["dataguard_message"].(string); ok && msg != "" {
+					out["block_dataguard_message"] = msg
+				}
+				// Tenant block_page_html wins; else global website_html.
+				if cur, _ := out["block_page_html"].(string); strings.TrimSpace(cur) == "" {
+					if html, ok := bm["website_html"].(string); ok && strings.TrimSpace(html) != "" {
+						out["block_page_html"] = html
+					}
+				}
+			}
+			if inv, ok := opts["inventory"].(map[string]any); ok {
+				if ep, ok := inv["exclude_paths"]; ok {
+					out["inventory_exclude_paths"] = ep
+				}
+			}
+		}
+	}
+	return out
+}
+
+// expandWebFilterLists flattens enabled static/dynamic WWW lists into agent block_rules.
+// Outside an optional schedule window, block lists are skipped (allow lists stay active).
+func expandWebFilterLists(ctx context.Context, db interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, tenantID, branchID string) []any {
+	rows, err := db.Query(ctx, `
+		SELECT list_type, action, patterns_text, cached_patterns,
+			schedule_enabled, schedule_days, schedule_start_min, schedule_end_min
+		FROM activity_web_filter_lists
+		WHERE tenant_id=$1::uuid AND enabled
+		  AND (branch_id IS NULL OR branch_id=NULLIF($2,'')::uuid)
+		ORDER BY CASE WHEN action='allow' THEN 0 ELSE 1 END,
+			CASE WHEN branch_id IS NOT NULL THEN 0 ELSE 1 END,
+			name
+		LIMIT 200`, tenantID, branchID)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+
+	loc, err := time.LoadLocation("Europe/Warsaw")
+	if err != nil {
+		loc = time.Local
+	}
+	now := time.Now()
+	out := make([]any, 0, 256)
+	seen := make(map[string]struct{}, 256)
+	for rows.Next() {
+		var listType, action, patternsText, cached string
+		var schedEnabled bool
+		var days string
+		var startMin, endMin int
+		if rows.Scan(&listType, &action, &patternsText, &cached, &schedEnabled, &days, &startMin, &endMin) != nil {
+			continue
+		}
+		if action != "allow" {
+			action = "block"
+		}
+		// Schedule gates block lists only (Axence: hours when the site is blocked).
+		if action == "block" && !webfilter.InSchedule(schedEnabled, days, startMin, endMin, now, loc) {
+			continue
+		}
+		patterns := webfilter.ExpandActivePatterns(listType, patternsText, cached)
+		for _, p := range patterns {
+			key := action + "|" + strings.ToLower(p)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, map[string]any{"kind": "website", "pattern": p, "action": action})
+			if len(out) >= webfilter.MaxPatternsToAgent {
+				return out
+			}
+		}
+	}
 	return out
 }

@@ -77,6 +77,8 @@ for cand in "$PUB_PEM" ./update-publisher.pem ./dist/update-publisher.pem ./publ
 done
 if [[ -n "$pub" ]]; then
   cp -f "$pub" "$out/update-publisher.pem"
+  # Distinct path for WiX DATADIR component (same bytes as update-publisher.pem).
+  cp -f "$pub" "$out/update-publisher-data.pem"
 else
   echo "WARN: missing update-publisher.pem" >&2
 fi

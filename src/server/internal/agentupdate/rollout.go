@@ -70,6 +70,9 @@ func StartRollout(ctx context.Context, db *pgxpool.Pool, signer *cmdsign.Signer,
 	if err != nil || pkg == nil {
 		return fmt.Errorf("no agent package in dist dir")
 	}
+	if err := agentpkg.EnsureSHA256(pkg); err != nil {
+		return fmt.Errorf("package sha256: %w", err)
+	}
 	sig, err := agentpkg.Signature(pkg.Path)
 	if err != nil {
 		return fmt.Errorf("package signature: %w", err)
@@ -184,6 +187,9 @@ func Rollback(ctx context.Context, db *pgxpool.Pool, signer *cmdsign.Signer, dis
 		pkg, err := agentpkg.FindVersion(distDir, prev)
 		if err != nil || pkg == nil {
 			return fmt.Errorf("previous package %s not on disk", prev)
+		}
+		if err := agentpkg.EnsureSHA256(pkg); err != nil {
+			return err
 		}
 		sig, err := agentpkg.Signature(pkg.Path)
 		if err != nil {

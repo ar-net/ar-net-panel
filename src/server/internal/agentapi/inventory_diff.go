@@ -20,6 +20,9 @@ func recordInventoryDiff(ctx context.Context, tx pgx.Tx, agentID, tenantID strin
 	if err := diffHardwareSummary(ctx, tx, agentID, asMap(prev["hardware"]), asMap(curr["hardware"])); err != nil {
 		return err
 	}
+	if err := diffSmart(ctx, tx, agentID, prev, curr); err != nil {
+		return err
+	}
 	return recordUSBDiff(ctx, tx, agentID, tenantID, securityUSB(prev), securityUSB(curr))
 }
 
@@ -107,37 +110,115 @@ func asMapSlice(v any) []map[string]any {
 	return out
 }
 
-func softwareKey(m map[string]any) string {
+func softwareIdentity(m map[string]any) string {
 	name, _ := m["name"].(string)
-	ver, _ := m["version"].(string)
 	pub, _ := m["publisher"].(string)
-	return strings.ToLower(strings.TrimSpace(name)) + "|" + strings.ToLower(strings.TrimSpace(ver)) + "|" + strings.ToLower(strings.TrimSpace(pub))
+	return strings.ToLower(strings.TrimSpace(name)) + "|" + strings.ToLower(strings.TrimSpace(pub))
+}
+
+func softwareVersion(m map[string]any) string {
+	ver, _ := m["version"].(string)
+	return strings.TrimSpace(ver)
 }
 
 func diffSoftware(ctx context.Context, tx pgx.Tx, agentID string, prev, curr []map[string]any) error {
 	old := map[string]map[string]any{}
 	for _, m := range prev {
-		old[softwareKey(m)] = m
+		old[softwareIdentity(m)] = m
 	}
-	newKeys := map[string]bool{}
+	seen := map[string]bool{}
 	for _, m := range curr {
-		k := softwareKey(m)
-		newKeys[k] = true
-		if _, ok := old[k]; !ok {
-			name, _ := m["name"].(string)
-			ver, _ := m["version"].(string)
+		k := softwareIdentity(m)
+		seen[k] = true
+		name, _ := m["name"].(string)
+		ver := softwareVersion(m)
+		prevRow, ok := old[k]
+		if !ok {
 			if err := insertChange(ctx, tx, agentID, "software", "added", k,
 				fmt.Sprintf("Dodano: %s %s", name, ver), m); err != nil {
+				return err
+			}
+			continue
+		}
+		prevVer := softwareVersion(prevRow)
+		if prevVer != ver && (prevVer != "" || ver != "") {
+			if err := insertChange(ctx, tx, agentID, "software", "changed", k,
+				fmt.Sprintf("Aktualizacja: %s %s → %s", name, prevVer, ver),
+				map[string]any{"before": prevVer, "after": ver, "name": name}); err != nil {
 				return err
 			}
 		}
 	}
 	for k, m := range old {
-		if !newKeys[k] {
-			name, _ := m["name"].(string)
-			ver, _ := m["version"].(string)
-			if err := insertChange(ctx, tx, agentID, "software", "removed", k,
-				fmt.Sprintf("Usunięto: %s %s", name, ver), m); err != nil {
+		if seen[k] {
+			continue
+		}
+		name, _ := m["name"].(string)
+		ver := softwareVersion(m)
+		if err := insertChange(ctx, tx, agentID, "software", "removed", k,
+			fmt.Sprintf("Usunięto: %s %s", name, ver), m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func smartRows(inv map[string]any) []map[string]any {
+	snap := asMap(inv["services_snapshot"])
+	if snap == nil {
+		return nil
+	}
+	return asMapSlice(snap["smart"])
+}
+
+func smartKey(m map[string]any) string {
+	serial, _ := m["serial"].(string)
+	model, _ := m["model"].(string)
+	dev, _ := m["device_id"].(string)
+	k := strings.ToLower(strings.TrimSpace(serial))
+	if k == "" {
+		k = strings.ToLower(strings.TrimSpace(dev))
+	}
+	if k == "" {
+		k = strings.ToLower(strings.TrimSpace(model))
+	}
+	return k
+}
+
+func diffSmart(ctx context.Context, tx pgx.Tx, agentID string, prev, curr map[string]any) error {
+	pRows, cRows := smartRows(prev), smartRows(curr)
+	if len(pRows) == 0 && len(cRows) == 0 {
+		return nil
+	}
+	old := map[string]map[string]any{}
+	for _, m := range pRows {
+		if k := smartKey(m); k != "" {
+			old[k] = m
+		}
+	}
+	for _, m := range cRows {
+		k := smartKey(m)
+		if k == "" {
+			continue
+		}
+		model, _ := m["model"].(string)
+		status, _ := m["status"].(string)
+		pred := fmt.Sprint(m["predict_failure"])
+		prevRow, ok := old[k]
+		if !ok {
+			if err := insertChange(ctx, tx, agentID, "smart", "added", k,
+				fmt.Sprintf("SMART: nowy dysk %s (status %s)", firstNonEmpty(model, k), status), m); err != nil {
+				return err
+			}
+			continue
+		}
+		prevStatus, _ := prevRow["status"].(string)
+		prevPred := fmt.Sprint(prevRow["predict_failure"])
+		if prevStatus != status || prevPred != pred {
+			if err := insertChange(ctx, tx, agentID, "smart", "changed", k,
+				fmt.Sprintf("SMART: %s status %s→%s, predict %s→%s",
+					firstNonEmpty(model, k), prevStatus, status, prevPred, pred),
+				map[string]any{"before": prevRow, "after": m}); err != nil {
 				return err
 			}
 		}

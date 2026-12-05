@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -251,11 +252,11 @@ func (s *Server) handleUserPatch(w http.ResponseWriter, r *http.Request) {
 	c := current(r)
 	id := chi.URLParam(r, "id")
 	var req struct {
-		Disabled         *bool    `json:"disabled"`
-		ResetMFA         bool     `json:"reset_mfa"`
-		WindowsAccounts  []string `json:"windows_accounts"`
-		SetWindowsAccts  bool     `json:"-"`
-		TOTPCode         string   `json:"totp_code"`
+		Disabled        *bool    `json:"disabled"`
+		ResetMFA        bool     `json:"reset_mfa"`
+		WindowsAccounts []string `json:"windows_accounts"`
+		SetWindowsAccts bool     `json:"-"`
+		TOTPCode        string   `json:"totp_code"`
 	}
 	var raw map[string]json.RawMessage
 	if !decode(w, r, &raw) {
@@ -433,6 +434,148 @@ func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"version": s.Version, "schema_version": v, "demo": s.Cfg.DemoData, "public_url": s.Cfg.PublicURL,
 		"session_idle_min": SessionIdle.Minutes(), "session_max_h": SessionAbsolute.Hours(), "lockout_after": MaxFailedAttempts, "lockout_min": LockoutDuration.Minutes(),
 		"agent_enrollment": s.CA != nil, "agent_ca_not_after": caNotAfter(s)})
+}
+
+// defaultPanelOptions mirrors Axence Main → Options tabs (without HelpDesk).
+func defaultPanelOptions() map[string]any {
+	return map[string]any{
+		"general": map[string]any{
+			"tree_device_status": true,
+			"tree_alerts":        true,
+			"logout_idle_min":    15, // display / soft preference; hard limit still from server session config
+		},
+		"monitoring": map[string]any{
+			"tcp_services":           []any{"22", "80", "443", "445", "3389", "161", "9100"},
+			"detect_all_interfaces":  true,
+			"dns_resolve_minutes":    15,
+			"max_agent_inbound":      50,
+		},
+		"maintenance": map[string]any{
+			"retain_activity_days":    90,
+			"retain_screenshots_days": 30,
+			"retain_alerts_days":      180,
+			"retain_audit_days":       365,
+			"auto_backup_note":        "Użyj arnetctl backup / systemd timer arnet-backup.",
+		},
+		"block_messages": map[string]any{
+			"website_html":  "", // empty → agent default; tenant activity_policies.block_page_html overrides when set
+			"app_message":   "Uruchomienie tej aplikacji zostało zablokowane przez administratora.",
+			"dataguard_message": "Operacja na nośniku zewnętrznym została zablokowana przez administratora (DataGuard).",
+			"file_ext_message":  "Pobranie pliku o tym rozszerzeniu zostało zablokowane przez administratora.",
+		},
+		"user_activity": map[string]any{
+			"local_networks": []any{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"},
+			"proxy_ports":    "8080,3128,8888",
+			"app_groups":     []any{},
+			"domain_groups":  []any{},
+		},
+		"inventory": map[string]any{
+			"exclude_paths": []any{
+				`C:\Windows\WinSxS`,
+				`C:\Windows\Installer`,
+				`C:\$Recycle.Bin`,
+			},
+			"extension_categories": []any{
+				map[string]any{"name": "Dokumenty", "exts": ".doc,.docx,.xls,.xlsx,.ppt,.pptx,.pdf,.odt"},
+				map[string]any{"name": "Archiwa", "exts": ".zip,.rar,.7z,.tar,.gz"},
+			},
+		},
+	}
+}
+
+func mergePanelOptions(stored map[string]any) map[string]any {
+	out := defaultPanelOptions()
+	if stored == nil {
+		return out
+	}
+	for k, v := range stored {
+		if m, ok := v.(map[string]any); ok {
+			base, _ := out[k].(map[string]any)
+			if base == nil {
+				out[k] = m
+				continue
+			}
+			for kk, vv := range m {
+				base[kk] = vv
+			}
+			out[k] = base
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func (s *Server) loadPanelOptions(ctx context.Context) (map[string]any, error) {
+	var raw []byte
+	err := s.Store.DB.QueryRow(ctx, `SELECT data FROM panel_options WHERE id=1`).Scan(&raw)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return defaultPanelOptions(), nil
+		}
+		// Table may not exist yet on old deploys mid-migration.
+		if strings.Contains(err.Error(), "panel_options") {
+			return defaultPanelOptions(), nil
+		}
+		return nil, err
+	}
+	var stored map[string]any
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &stored)
+	}
+	return mergePanelOptions(stored), nil
+}
+
+func (s *Server) handlePanelOptionsGet(w http.ResponseWriter, r *http.Request) {
+	opts, err := s.loadPanelOptions(r.Context())
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"options": opts,
+		"axence_tabs": []string{"ogólne", "monitorowanie", "akcje", "konserwacja", "komunikaty blokady", "aktywność użytkowników", "zasoby"},
+		"note":        "Odpowiednik Główne → Opcje w Axence nVision (bez HelpDesk / aplikacji mobilnej).",
+	})
+}
+
+func (s *Server) handlePanelOptionsPut(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Options  map[string]any `json:"options"`
+		TOTPCode string         `json:"totp_code"`
+	}
+	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	if req.Options == nil {
+		writeErr(w, 400, "bad_request", "Brak options.")
+		return
+	}
+	merged := mergePanelOptions(req.Options)
+	raw, err := json.Marshal(merged)
+	if err != nil {
+		writeErr(w, 400, "bad_request", "Nieprawidłowy JSON opcji.")
+		return
+	}
+	if len(raw) > 512<<10 {
+		writeErr(w, 400, "too_large", "Opcje za duże (max 512 KiB).")
+		return
+	}
+	uid := current(r).User.ID
+	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		_, err := tx.Exec(r.Context(), `
+			INSERT INTO panel_options (id, data, updated_at, updated_by)
+			VALUES (1, $1::jsonb, now(), $2::uuid)
+			ON CONFLICT (id) DO UPDATE SET data=EXCLUDED.data, updated_at=now(), updated_by=EXCLUDED.updated_by`,
+			raw, uid)
+		return audit.Entry{Action: "panel_options.put", ObjectType: "panel_options", ObjectID: "1",
+			Details: map[string]any{"bytes": len(raw)}}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "options": merged})
 }
 
 func caNotAfter(s *Server) any {

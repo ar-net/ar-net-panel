@@ -11,7 +11,7 @@ internal static class ChromiumHistorySampler
     // Chrome/WebKit epoch: microseconds since 1601-01-01 UTC.
     private static readonly DateTime WebkitEpoch = new(1601, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
-    public sealed record Hit(string Host, string Title, string Url, int Visits, DateTimeOffset LastSeen);
+    public sealed record Hit(string Host, string Title, string Url, int Visits, DateTimeOffset LastSeen, string WindowsUser);
 
     public static IReadOnlyList<Hit> SampleRecent(TimeSpan lookback, int limit = 120)
     {
@@ -19,11 +19,11 @@ internal static class ChromiumHistorySampler
         if (!OperatingSystem.IsWindows()) return hits;
 
         var sinceWebkit = (long)(DateTime.UtcNow.Subtract(lookback) - WebkitEpoch).TotalMicroseconds;
-        foreach (var db in DiscoverHistoryDbs().Take(8))
+        foreach (var (db, windowsUser) in DiscoverHistoryDbs().Take(12))
         {
             try
             {
-                foreach (var h in QueryDb(db, sinceWebkit, Math.Max(20, limit / 2)))
+                foreach (var h in QueryDb(db, windowsUser, sinceWebkit, Math.Max(20, limit / 2)))
                 {
                     hits.Add(h);
                     if (hits.Count >= limit) return hits;
@@ -37,39 +37,45 @@ internal static class ChromiumHistorySampler
         return hits;
     }
 
-    private static IEnumerable<string> DiscoverHistoryDbs()
+    /// <summary>Yields History DB paths with the Windows profile folder name (Users\{name}).</summary>
+    private static IEnumerable<(string Path, string WindowsUser)> DiscoverHistoryDbs()
     {
-        var roots = new List<string>();
+        var roots = new List<(string Root, string User)>();
         try
         {
             var users = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Users");
             if (Directory.Exists(users))
             {
+                var machine = Environment.MachineName ?? "";
                 foreach (var userDir in Directory.EnumerateDirectories(users))
                 {
                     var name = Path.GetFileName(userDir);
                     if (name is "Public" or "Default" or "Default User" or "All Users") continue;
-                    roots.Add(Path.Combine(userDir, @"AppData\Local\Google\Chrome\User Data"));
-                    roots.Add(Path.Combine(userDir, @"AppData\Local\Microsoft\Edge\User Data"));
-                    roots.Add(Path.Combine(userDir, @"AppData\Local\BraveSoftware\Brave-Browser\User Data"));
+                    // Prefer MACHINE\sam so UI matches local WTS accounts; domain SAM still matches via accountKey.
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+                    var winUser = string.IsNullOrWhiteSpace(machine) ? name : machine + "\\" + name;
+                    roots.Add((Path.Combine(userDir, @"AppData\Local\Google\Chrome\User Data"), winUser));
+                    roots.Add((Path.Combine(userDir, @"AppData\Local\Microsoft\Edge\User Data"), winUser));
+                    roots.Add((Path.Combine(userDir, @"AppData\Local\BraveSoftware\Brave-Browser\User Data"), winUser));
                 }
             }
         }
         catch { /* ignore */ }
 
-        // Also current user (service may not enumerate others without rights).
         try
         {
             var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             if (!string.IsNullOrWhiteSpace(local))
             {
-                roots.Add(Path.Combine(local, @"Google\Chrome\User Data"));
-                roots.Add(Path.Combine(local, @"Microsoft\Edge\User Data"));
+                var user = Environment.UserName ?? "";
+                roots.Add((Path.Combine(local, @"Google\Chrome\User Data"), user));
+                roots.Add((Path.Combine(local, @"Microsoft\Edge\User Data"), user));
             }
         }
         catch { /* ignore */ }
 
-        foreach (var root in roots.Distinct(StringComparer.OrdinalIgnoreCase))
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (root, user) in roots)
         {
             if (!Directory.Exists(root)) continue;
             string[] profiles;
@@ -78,19 +84,18 @@ internal static class ChromiumHistorySampler
             foreach (var profile in profiles)
             {
                 var hist = Path.Combine(profile, "History");
-                if (File.Exists(hist))
-                    yield return hist;
+                if (!File.Exists(hist) || !seen.Add(hist)) continue;
+                yield return (hist, user ?? "");
             }
         }
     }
 
-    private static IEnumerable<Hit> QueryDb(string historyPath, long sinceWebkit, int limit)
+    private static IEnumerable<Hit> QueryDb(string historyPath, string windowsUser, long sinceWebkit, int limit)
     {
         var tmp = Path.Combine(Path.GetTempPath(), "arnet-hist-" + Guid.NewGuid().ToString("N") + ".db");
         try
         {
             File.Copy(historyPath, tmp, overwrite: true);
-            // WAL sidecars optional
             TryCopy(historyPath + "-wal", tmp + "-wal");
             TryCopy(historyPath + "-shm", tmp + "-shm");
 
@@ -129,7 +134,8 @@ internal static class ChromiumHistorySampler
                     Trunc(title, 180),
                     Trunc(url, 500),
                     Math.Min(visits, 50),
-                    new DateTimeOffset(last));
+                    new DateTimeOffset(last),
+                    Trunc(windowsUser ?? "", 64));
             }
         }
         finally

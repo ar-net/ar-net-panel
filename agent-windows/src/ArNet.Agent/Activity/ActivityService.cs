@@ -31,8 +31,11 @@ public sealed class ActivityService : IDisposable
     private int _slotIdleSec;
     private string _account = "";
     private readonly Dictionary<string, (long activeMs, long runningMs, bool elevated, string display)> _apps = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, (int visits, int activeSec, DateTimeOffset last)> _sites = new(StringComparer.OrdinalIgnoreCase);
+    // Key: account|host  — DNS uses console account; Chromium History uses Users\{name}.
+    private readonly Dictionary<string, (string account, int visits, int activeSec, DateTimeOffset last)> _sites = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (string title, string url)> _siteMeta = new(StringComparer.OrdinalIgnoreCase);
+    // Key: account|url
+    private readonly Dictionary<string, (string account, string host, string title, int visits, int activeSec, DateTimeOffset last)> _pages = new(StringComparer.OrdinalIgnoreCase);
     private DateTimeOffset _lastBrowserHistory = DateTimeOffset.MinValue;
     private readonly List<ActivityPrintDto> _prints = new();
     private readonly List<ActivityScreenshotDto> _screenshots = new();
@@ -65,6 +68,18 @@ public sealed class ActivityService : IDisposable
         if (o.TryGetProperty("emails", out var em)) p.Emails = em.ValueKind == JsonValueKind.True;
         if (o.TryGetProperty("block_apps", out var ba)) p.BlockApps = ba.ValueKind == JsonValueKind.True;
         if (o.TryGetProperty("block_websites", out var bw)) p.BlockWebsites = bw.ValueKind == JsonValueKind.True;
+        if (o.TryGetProperty("block_page_html", out var bph) && bph.ValueKind == JsonValueKind.String)
+            p.BlockPageHtml = bph.GetString() ?? "";
+        if (o.TryGetProperty("block_app_message", out var bam) && bam.ValueKind == JsonValueKind.String)
+            p.BlockAppMessage = bam.GetString() ?? "";
+        if (o.TryGetProperty("local_networks", out var ln) && ln.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var x in ln.EnumerateArray())
+            {
+                var sCidr = x.GetString();
+                if (!string.IsNullOrWhiteSpace(sCidr)) p.LocalNetworks.Add(sCidr.Trim());
+            }
+        }
         if (o.TryGetProperty("idle_break_minutes", out var idle) && idle.TryGetInt32(out var m) && m is >= 1 and <= 120)
             p.IdleBreakMinutes = m;
         if (o.TryGetProperty("screenshot_interval_min", out var si) && si.TryGetInt32(out var sim) && sim is >= 1 and <= 120)
@@ -80,8 +95,10 @@ public sealed class ActivityService : IDisposable
                 p.BlockRules.Add(new BlockRule { Kind = kind, Pattern = pattern, Action = action });
             }
         }
+        var prev = _policy;
         _policy = p;
-        if (p.BlockApps || p.BlockWebsites)
+        // Always re-enforce so turning blocks off clears hosts + stops the local page server.
+        if (p.BlockApps || p.BlockWebsites || prev.BlockApps || prev.BlockWebsites)
             BlockEnforcer.Enforce(p, _log);
     }
 
@@ -264,15 +281,23 @@ public sealed class ActivityService : IDisposable
             if (h.Length < 3 || h.Length > 253) continue;
             var key = now.ToString("yyyy-MM-dd") + "|" + h;
             if (!_seenDnsKeys.Add(key + "|" + now.Minute)) { /* allow multiple visits */ }
-            if (!_sites.TryGetValue(h, out var cur)) cur = (0, 0, now);
+            var acct = string.IsNullOrWhiteSpace(_account) ? "" : _account;
+            var sk = SiteKey(acct, h);
+            if (!_sites.TryGetValue(sk, out var cur)) cur = (acct, 0, 0, now);
             cur.visits += 1;
             cur.activeSec += 5;
             cur.last = now;
-            _sites[h] = cur;
+            _sites[sk] = cur;
         }
         CapSites();
         if (_seenDnsKeys.Count > 5000) _seenDnsKeys.Clear();
     }
+
+    private static string SiteKey(string account, string host) =>
+        (account ?? "").Trim() + "|" + (host ?? "").Trim().ToLowerInvariant();
+
+    private static string PageKey(string account, string url) =>
+        (account ?? "").Trim() + "|" + (url ?? "").Trim();
 
     private void SampleBrowserHistory(DateTimeOffset now)
     {
@@ -281,17 +306,36 @@ public sealed class ActivityService : IDisposable
             foreach (var hit in ChromiumHistorySampler.SampleRecent(TimeSpan.FromHours(6), 150))
             {
                 var h = hit.Host;
-                var dedupe = "bh|" + now.ToString("yyyy-MM-dd-HH") + "|" + h + "|" + hit.Url;
+                var acct = !string.IsNullOrWhiteSpace(hit.WindowsUser)
+                    ? hit.WindowsUser.Trim()
+                    : (string.IsNullOrWhiteSpace(_account) ? "" : _account);
+                var dedupe = "bh|" + now.ToString("yyyy-MM-dd-HH") + "|" + acct + "|" + h + "|" + hit.Url;
                 if (!_seenDnsKeys.Add(dedupe)) continue;
-                if (!_sites.TryGetValue(h, out var cur)) cur = (0, 0, hit.LastSeen);
+                var sk = SiteKey(acct, h);
+                if (!_sites.TryGetValue(sk, out var cur)) cur = (acct, 0, 0, hit.LastSeen);
                 cur.visits += Math.Max(1, Math.Min(hit.Visits, 5));
                 cur.activeSec += Math.Max(15, Math.Min(hit.Visits * 20, 300));
                 if (hit.LastSeen > cur.last) cur.last = hit.LastSeen;
-                _sites[h] = cur;
+                cur.account = acct;
+                _sites[sk] = cur;
                 if (!string.IsNullOrWhiteSpace(hit.Title) || !string.IsNullOrWhiteSpace(hit.Url))
-                    _siteMeta[h] = (hit.Title, hit.Url);
+                    _siteMeta[sk] = (hit.Title, hit.Url);
+                if (!string.IsNullOrWhiteSpace(hit.Url))
+                {
+                    var uk = PageKey(acct, hit.Url);
+                    if (!_pages.TryGetValue(uk, out var pg))
+                        pg = (acct, h, hit.Title, 0, 0, hit.LastSeen);
+                    pg.visits += Math.Max(1, Math.Min(hit.Visits, 5));
+                    pg.activeSec += Math.Max(15, Math.Min(hit.Visits * 20, 300));
+                    if (hit.LastSeen > pg.last) pg.last = hit.LastSeen;
+                    if (!string.IsNullOrWhiteSpace(hit.Title)) pg.title = hit.Title;
+                    pg.host = h;
+                    pg.account = acct;
+                    _pages[uk] = pg;
+                }
             }
             CapSites();
+            CapPages();
         }
         catch (Exception ex)
         {
@@ -307,6 +351,13 @@ public sealed class ActivityService : IDisposable
             _sites.Remove(old);
             _siteMeta.Remove(old);
         }
+    }
+
+    private void CapPages()
+    {
+        if (_pages.Count <= 800) return;
+        foreach (var old in _pages.OrderBy(kv => kv.Value.last).Take(_pages.Count - 600).Select(kv => kv.Key).ToList())
+            _pages.Remove(old);
     }
 
     private static IEnumerable<string> DnsHostsFromEventLog()
@@ -541,15 +592,30 @@ public sealed class ActivityService : IDisposable
         }
         if (_policy.Websites)
         {
-            foreach (var (host, v) in _sites)
+            foreach (var (sk, v) in _sites)
             {
-                _siteMeta.TryGetValue(host, out var meta);
+                _siteMeta.TryGetValue(sk, out var meta);
+                var host = sk.Contains('|') ? sk[(sk.IndexOf('|') + 1)..] : sk;
                 batch.Websites.Add(new ActivityWebsiteDto
                 {
-                    Day = day, Host = Trunc(host, 253), Visits = v.visits,
+                    Day = day,
+                    Account = Trunc(string.IsNullOrWhiteSpace(v.account) ? _account : v.account, 120),
+                    Host = Trunc(host, 253), Visits = v.visits,
                     ActiveSeconds = v.activeSec, LastSeenAt = v.last.ToString("o"),
                     LastTitle = Trunc(meta.title ?? "", 180),
                     LastUrl = Trunc(meta.url ?? "", 500),
+                });
+            }
+            foreach (var (uk, v) in _pages)
+            {
+                var url = uk.Contains('|') ? uk[(uk.IndexOf('|') + 1)..] : uk;
+                batch.WebsitePages.Add(new ActivityWebsitePageDto
+                {
+                    Day = day,
+                    Account = Trunc(string.IsNullOrWhiteSpace(v.account) ? _account : v.account, 120),
+                    Host = Trunc(v.host, 253), Url = Trunc(url, 500),
+                    Title = Trunc(v.title ?? "", 180), Visits = v.visits,
+                    ActiveSeconds = v.activeSec, LastSeenAt = v.last.ToString("o"),
                 });
             }
         }
@@ -568,6 +634,7 @@ public sealed class ActivityService : IDisposable
         batch.UsbFiles.AddRange(_usbFiles.Drain());
 
         if (batch.Sessions.Count == 0 && batch.Apps.Count == 0 && batch.Websites.Count == 0
+            && batch.WebsitePages.Count == 0
             && batch.Prints.Count == 0 && batch.Bandwidth is null
             && batch.Screenshots.Count == 0 && batch.Emails.Count == 0 && batch.UsbFiles.Count == 0)
         {
@@ -576,12 +643,12 @@ public sealed class ActivityService : IDisposable
         }
 
         await client.ActivityAsync(batch, ct);
-        _log.LogInformation("Activity uploaded: sessions={S} apps={A} sites={W} prints={P} shots={Sc} mail={E} usb={U}",
-            batch.Sessions.Count, batch.Apps.Count, batch.Websites.Count, batch.Prints.Count,
+        _log.LogInformation("Activity uploaded: sessions={S} apps={A} sites={W} pages={Pg} prints={P} shots={Sc} mail={E} usb={U}",
+            batch.Sessions.Count, batch.Apps.Count, batch.Websites.Count, batch.WebsitePages.Count, batch.Prints.Count,
             batch.Screenshots.Count, batch.Emails.Count, batch.UsbFiles.Count);
 
         _slotActiveSec = 0; _slotIdleSec = 0; _sessionSlotStart = now;
-        _apps.Clear(); _sites.Clear(); _siteMeta.Clear(); _prints.Clear();
+        _apps.Clear(); _sites.Clear(); _siteMeta.Clear(); _pages.Clear(); _prints.Clear();
         _screenshots.Clear(); _emails.Clear();
         _dayInLocal = _dayOutLocal = _dayInInet = _dayOutInet = 0;
     }
@@ -654,12 +721,19 @@ internal static class WtsHelper
     private static bool QueryWtsString(int sessionId, WTS_INFO_CLASS kind, out string value)
     {
         value = "";
-        // CharSet.Unicode → WTSQuerySessionInformationW (ANSI "A" + PtrToStringUni = CJK mojibake).
-        if (!WTSQuerySessionInformation(IntPtr.Zero, sessionId, kind, out var ptr, out _) || ptr == IntPtr.Zero)
+        // ExactSpelling + W entrypoint: CharSet.Unicode alone can still bind the ANSI "A" export
+        // on some runtimes; PtrToStringUni on an ANSI buffer → CJK mojibake (StraZ → 瑓慲z).
+        if (!WTSQuerySessionInformationW(IntPtr.Zero, sessionId, kind, out var ptr, out var bytes) || ptr == IntPtr.Zero)
             return false;
         try
         {
             value = Marshal.PtrToStringUni(ptr)?.Trim() ?? "";
+            // bytes includes trailing NUL wchar (2); if buffer looks like ANSI (odd/short), reject.
+            if (bytes > 0 && bytes < 4 && value.Length > 0)
+            {
+                /* keep; single-char names are valid */
+            }
+            value = SanitizeAccountToken(value);
             return value.Length > 0;
         }
         finally { WTSFreeMemory(ptr); }
@@ -669,15 +743,54 @@ internal static class WtsHelper
     {
         if (string.IsNullOrWhiteSpace(s)) return "";
         s = s.Trim().Trim('\0');
-        // Drop strings that look like UTF-16-as-ANSI mojibake (CJK ideographs from short Latin usernames).
-        var cjk = 0;
+        if (LooksLikeUtf16Mojibake(s))
+        {
+            var repaired = TryRepairUtf8AsUtf16(s);
+            s = repaired;
+            if (string.IsNullOrWhiteSpace(s)) return "";
+        }
+        // Any CJK in a Windows SAM/domain token = encoding bug; never upload.
         foreach (var ch in s)
         {
             if (ch < 32 && ch != '\t') return "";
-            if (ch >= 0x3400 && ch <= 0x9FFF) cjk++;
+            if (ch >= 0x3400 && ch <= 0x9FFF) return "";
         }
-        if (cjk > 0 && cjk >= s.Length / 2) return "";
         return s.Length <= 120 ? s : s[..120];
+    }
+
+    private static bool LooksLikeUtf16Mojibake(string s)
+    {
+        var cjk = 0;
+        foreach (var ch in s)
+            if (ch >= 0x3400 && ch <= 0x9FFF) cjk++;
+        return cjk > 0 && cjk * 2 >= s.Length;
+    }
+
+    /// <summary>Recover ASCII/UTF-8 when UTF-8 bytes were wrongly read as UTF-16LE (StraZ→瑓慲z).</summary>
+    private static string TryRepairUtf8AsUtf16(string s)
+    {
+        try
+        {
+            var bytes = new byte[s.Length * 2];
+            for (var i = 0; i < s.Length; i++)
+            {
+                var u = (ushort)s[i];
+                bytes[i * 2] = (byte)(u & 0xff);
+                bytes[i * 2 + 1] = (byte)(u >> 8);
+            }
+            var len = bytes.Length;
+            while (len > 0 && bytes[len - 1] == 0) len--;
+            var recovered = System.Text.Encoding.UTF8.GetString(bytes, 0, len).Trim().Trim('\0');
+            if (recovered.Length == 0 || LooksLikeUtf16Mojibake(recovered)) return "";
+            foreach (var ch in recovered)
+            {
+                var ok = (ch is >= 'A' and <= 'Z') || (ch is >= 'a' and <= 'z') || (ch is >= '0' and <= '9') ||
+                         ch is '.' or '_' or '-' or '+' or '\\' or '@';
+                if (!ok) return "";
+            }
+            return recovered.Length <= 120 ? recovered : recovered[..120];
+        }
+        catch { return ""; }
     }
 
     private enum WTS_INFO_CLASS
@@ -707,7 +820,10 @@ internal static class WtsHelper
     }
 
     [DllImport("kernel32.dll")] private static extern uint WTSGetActiveConsoleSessionId();
-    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [DllImport("wtsapi32.dll", EntryPoint = "WTSQuerySessionInformationW", ExactSpelling = true, SetLastError = true)]
+    private static extern bool WTSQuerySessionInformationW(IntPtr hServer, int sessionId, WTS_INFO_CLASS wtsInfoClass, out IntPtr ppBuffer, out int pBytesReturned);
+    // Keep WTSINFO path on the W entrypoint too (LastInputTime).
+    [DllImport("wtsapi32.dll", EntryPoint = "WTSQuerySessionInformationW", ExactSpelling = true, SetLastError = true)]
     private static extern bool WTSQuerySessionInformation(IntPtr hServer, int sessionId, WTS_INFO_CLASS wtsInfoClass, out IntPtr ppBuffer, out int pBytesReturned);
     [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr pMemory);
 }

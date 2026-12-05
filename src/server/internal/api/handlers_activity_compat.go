@@ -154,13 +154,13 @@ func (s *Server) handleProductivityCategories(w http.ResponseWriter, r *http.Req
 			}
 		}
 	}
-	score := s.productivityScore(r.Context(), tid)
+	score := s.productivityScore(r.Context(), tid, activityAccounts(r))
 	writeJSON(w, 200, map[string]any{"categories": cats, "rules": rules, "score": score})
 }
 
 // productivityScore joins last-7d app/WWW usage with productivity rules (substring match),
 // aggregated overall and per Windows account.
-func (s *Server) productivityScore(ctx context.Context, tenantID string) map[string]any {
+func (s *Server) productivityScore(ctx context.Context, tenantID string, accounts []string) map[string]any {
 	emptyLevel := map[string]any{"productive": 0, "neutral": 0, "unproductive": 0, "unclassified": 0}
 	out := map[string]any{
 		"from":           time.Now().UTC().Add(-7 * 24 * time.Hour).Format("2006-01-02"),
@@ -230,6 +230,9 @@ func (s *Server) productivityScore(ctx context.Context, tenantID string) map[str
 	}
 	add := func(account, kind, label string, ms int64) {
 		if ms <= 0 {
+			return
+		}
+		if len(accounts) > 0 && !accountAllowed(account, accounts) {
 			return
 		}
 		lvl := match(kind, label)
@@ -435,13 +438,16 @@ func (s *Server) handleProductivityRuleDelete(w http.ResponseWriter, r *http.Req
 func (s *Server) handleActivityScreenshots(w http.ResponseWriter, r *http.Request) {
 	tid, bid := requestScope(r)
 	from, to := activityRange(r)
+	shotClause, shotArgs := withAccount(r, "s.account", []any{tid, bid, from, to})
+	agShot, shotArgs := withAgent(r, "s.agent_id", shotArgs)
+	shotClause += agShot
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT s.id, s.taken_at, s.account, s.width, s.height, s.content_type,
 			encode(s.data, 'base64'), COALESCE(a.hostname,''), COALESCE(a.id::text,'')
 		FROM activity_screenshots s LEFT JOIN agents a ON a.id=s.agent_id
 		WHERE ($1='' OR s.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
-		  AND s.taken_at >= $3 AND s.taken_at <= $4
-		ORDER BY s.taken_at DESC LIMIT 50`, tid, bid, from, to)
+		  AND s.taken_at >= $3 AND s.taken_at <= $4`+shotClause+`
+		ORDER BY s.taken_at DESC LIMIT 50`, shotArgs...)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -471,13 +477,16 @@ func (s *Server) handleActivityScreenshots(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleActivityEmails(w http.ResponseWriter, r *http.Request) {
 	tid, bid := requestScope(r)
 	from, to := activityRange(r)
+	mailClause, mailArgs := withAccount(r, "e.account", []any{tid, bid, from, to})
+	agMail, mailArgs := withAgent(r, "e.agent_id", mailArgs)
+	mailClause += agMail
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT e.observed_at, e.account, e.direction, e.mail_from, e.mail_to, e.subject, e.message_id,
 			COALESCE(a.hostname,''), COALESCE(a.id::text,'')
 		FROM activity_emails e LEFT JOIN agents a ON a.id=e.agent_id
 		WHERE ($1='' OR e.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
-		  AND e.observed_at >= $3 AND e.observed_at <= $4
-		ORDER BY e.observed_at DESC LIMIT 500`, tid, bid, from, to)
+		  AND e.observed_at >= $3 AND e.observed_at <= $4`+mailClause+`
+		ORDER BY e.observed_at DESC LIMIT 500`, mailArgs...)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -551,6 +560,7 @@ func (s *Server) handleActivityBranchPolicyPut(w http.ResponseWriter, r *http.Re
 		Emails                *bool    `json:"emails"`
 		BlockApps             *bool    `json:"block_apps"`
 		BlockWebsites         *bool    `json:"block_websites"`
+		BlockPageHTML         *string  `json:"block_page_html"`
 		IdleBreakMinutes      int      `json:"idle_break_minutes"`
 		ScreenshotIntervalMin int      `json:"screenshot_interval_min"`
 		PrintCostPerPage      *float64 `json:"print_cost_per_page"`
@@ -587,23 +597,33 @@ func (s *Server) handleActivityBranchPolicyPut(w http.ResponseWriter, r *http.Re
 			cost = *req.PrintCostPerPage
 		}
 		digest := b(req.ProductivityDigest, false)
+		blockHTML := ""
+		if req.BlockPageHTML != nil {
+			blockHTML = cleanBlockPageHTML(*req.BlockPageHTML)
+		} else {
+			_ = tx.QueryRow(r.Context(), `SELECT COALESCE(block_page_html,'') FROM activity_branch_policies WHERE branch_id=$1::uuid`, req.BranchID).Scan(&blockHTML)
+			if blockHTML == "" {
+				_ = tx.QueryRow(r.Context(), `SELECT COALESCE(block_page_html,'') FROM activity_policies WHERE tenant_id=$1::uuid`, req.TenantID).Scan(&blockHTML)
+			}
+		}
 		_, err := tx.Exec(r.Context(), `
 			INSERT INTO activity_branch_policies (
 				branch_id, tenant_id, work_time, apps, websites, prints, bandwidth,
 				screenshots, emails, block_apps, block_websites, idle_break_minutes, screenshot_interval_min,
-				print_cost_per_page, productivity_digest, updated_at)
-			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now())
+				print_cost_per_page, productivity_digest, block_page_html, updated_at)
+			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now())
 			ON CONFLICT (branch_id) DO UPDATE SET
 				work_time=EXCLUDED.work_time, apps=EXCLUDED.apps, websites=EXCLUDED.websites,
 				prints=EXCLUDED.prints, bandwidth=EXCLUDED.bandwidth, screenshots=EXCLUDED.screenshots,
 				emails=EXCLUDED.emails, block_apps=EXCLUDED.block_apps, block_websites=EXCLUDED.block_websites,
 				idle_break_minutes=EXCLUDED.idle_break_minutes, screenshot_interval_min=EXCLUDED.screenshot_interval_min,
 				print_cost_per_page=EXCLUDED.print_cost_per_page, productivity_digest=EXCLUDED.productivity_digest,
+				block_page_html=EXCLUDED.block_page_html,
 				updated_at=now()`,
 			req.BranchID, req.TenantID,
 			b(req.WorkTime, true), b(req.Apps, true), b(req.Websites, true), b(req.Prints, true), b(req.Bandwidth, true),
 			b(req.Screenshots, false), b(req.Emails, false), b(req.BlockApps, false), b(req.BlockWebsites, false),
-			idle, shotI, cost, digest)
+			idle, shotI, cost, digest, blockHTML)
 		return audit.Entry{Action: "activity.branch_policy_put", ObjectType: "activity_branch_policy", ObjectID: req.BranchID}, err
 	})
 	if err != nil {

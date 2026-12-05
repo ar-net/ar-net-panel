@@ -8,8 +8,8 @@
 - [Przegląd PL](https://axence.net/help/nVision17/pl/program_overview.html)
 
 **Zakres produktu Ar-Net:** pełna kompatybilność operacyjna z modułami Network, Inventory, Users, DataGuard i SmartTime **bez** modułu HelpDesk.
-**Agent docelowy:** ≥ **0.10.8** · Migracje goose: **00016–00025**.  
-**Ostatnia fala:** TCP LAN/Internet share, client Windows self-scope, live metrics 24h sparkline.
+**Agent docelowy:** ≥ **0.10.15** · Migracje goose: **00016–00031**.  
+**Ostatnia fala:** listy WWW static/dynamic (CERT.pl), hosts sinkhole na LAN + HTML :80.
 
 Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie) · **HD** = wyłącznie HelpDesk (nie wdrażamy)
 
@@ -26,7 +26,7 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | PING / TCP / HTTP | OK | Checki + scheduler |
 | SNMP v1/2c counters | Partial | SNMP GET sysDescr/uptime/ifNumber + **snmp_oid** (check); bez trendów ifIn/ifOut |
 | SNMP v3 | Out | — |
-| WMI counters (CPU/RAM/disk live) | Partial | Heartbeat `live_*_pct` + historia 24h / sparkline (≥ 0.10.7/00025); bez alertów progów |
+| WMI counters (CPU/RAM/disk live) | OK | Heartbeat `live_*_pct` + historia 24h / sparkline (≥ 0.10.7/00025) + alerty progów `live_*_high` (00026, domyślnie 90%) |
 | Event Log / usługi Windows | OK | Security + System/Application Error/Critical (`/system-errors`, zakładka Logi) + inventory usług (snapshot) |
 | Syslog / SNMP traps | Out | — |
 | Port mapping switchy / NetFlow | Out | — |
@@ -44,9 +44,9 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | SMART | Partial | `Win32_DiskDrive.Status` + `MSStorageDriver_FailurePredictStatus` (≥ 0.10.5); bez pełnych atrybutów vendor SMART |
 | Udziały SMB | OK | `Win32_Share` w inventory (`shares`, agent ≥ 0.10.4) + UI Sprzęt |
 | Konta lokalne | OK | Users / admins |
-| Historia zmian HW/SW | Partial | SW + MB/CPU/RAM + dyski (add/remove); bez pełnej historii per atrybut SMART |
+| Historia zmian HW/SW | OK | SW add/remove/**zmiana wersji** + MB/CPU/RAM/dyski + SMART status/predict_failure |
 | Licencje / seats | OK | Seats vs substring; edycja seats/wzorca; opcjonalny `license_key` |
-| Dystrybucja MSI | OK | `deploy_msi` |
+| Dystrybucja MSI/EXE | Partial | `deploy_msi` + upload/bulk katalogu operatorskiego; kiosk self-service — Missing |
 | Baza wzorców oprogramowania | Out | — |
 | Assets (ewidencja majątku, CSV, załączniki) | Out | — |
 | Offline scanner / kody kreskowe / Android | Out | — |
@@ -60,8 +60,10 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Czas pracy / przerwy | OK | `activity_sessions` |
 | Aplikacje (active/running, elevated) | OK | `activity_app_usage` |
 | Blokowanie aplikacji | OK | `BlockEnforcer` (kill) + reguły |
-| WWW (wizyty, czas) | Partial | DNS + Chrome/Edge/Brave History (host + last title/URL, ≥ 0.10.6); bez pełnej osi czasu per-URL / DPI |
-| Blokowanie WWW | OK | Hosts file sinkhole |
+| WWW (wizyty, czas) | Partial | DNS + Chromium History (domena + last title/URL) + **per-URL** `activity_website_pages` + atrybucja **per konto** z profilu `Users\{name}` (≥ 0.10.10); bez DPI / pełnej osi sekundowej |
+| Blokada WWW + strona lokalna | Partial | hosts → adres LAN hosta + HTTP :80 z konfigurowalnym HTML (`block_page_html`, ≥ 0.10.14); HTTPS bez MITM / WFP |
+| Listy WWW static / dynamic | OK | `activity_web_filter_lists` (00031): textarea multi-domena, URL `.txt` (max 10 MB), worker co 5 min, CERT.pl jako przykład; expand do `block_rules` agenta; opcjonalne okno czasowe |
+| Blokowanie WWW | Partial | Hosts sinkhole + lokalna strona HTML (≥ 0.10.12/0.10.15); bez integracji ze stosem TCP/IP Axence (WFP/MITM) — `*.*` default-deny nie działa w hosts |
 | Wydruki + koszty | OK | PrintService + `print_cost_per_page` w polityce, UI Wydruki/summary + CSV |
 | Nagłówki e-mail | OK | Outlook COM / .eml |
 | Użycie łącza LAN/Internet | Partial | NIC + share z `GetExtendedTcpTable` (≥ 0.10.8); bez pełnego ConnTrack/DPI |
@@ -85,7 +87,8 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 
 ## 5. HelpDesk — **Out (cały moduł)**
 
-Tickety, SLA, KB, chat, komunikaty z potwierdzeniem, kiosk, dystrybucja plików jako produkt HelpDesk, przetwarzanie mail→ticket — **nie wdrażamy**.
+Tickety, SLA, KB, chat, komunikaty z potwierdzeniem, przetwarzanie mail→ticket — **nie wdrażamy**.
+**Kiosk + dystrybucja plików** budujemy jako produkt **Inventory** (katalog MSI/EXE, upload, bulk `deploy_msi`), nie jako HelpDesk.
 Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 
 ## 6. Inne
@@ -115,6 +118,12 @@ Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 | 0.10.6 | WWW Chromium History (last_title/last_url); migracja 00023 |
 | 0.10.7 | Live CPU/RAM/disk w heartbeat; DataGuard UI branch/mapa; migracja 00024 |
 | 0.10.8 | TCP table bandwidth share; client windows_accounts; live metrics 24h (00025) |
+| 0.10.9 | WWW per-URL pages; inventory SW version + SMART history; live_* threshold alerts (00026); Activity `agent_id`; WU schedule edit |
+| 0.10.10 | WWW Chromium → Windows account; summary `by_user` + host/`agent_id`; WU compliance KPIs (per klient) |
+| 0.10.12 | Blokada WWW: lokalna strona HTML (`block_page_html`) na 127.0.0.1:80 + UI w Users → Blokady |
+| 0.10.14 | Blokada WWW: sinkhole na adres LAN hosta (substytucja strony jak Axence), nie localhost |
+| 0.10.15 | Listy WWW static/dynamic (CERT.pl), expand do hosts (do 20k), migracja 00031 |
+| 0.10.13 | Ustawienia = Axence Główne→Opcje (`panel_options`: ogólne, monitoring, konserwacja, komunikaty, aktywność, zasoby) |
 
 ## Świadomie poza zakresem (nie-HelpDesk)
 

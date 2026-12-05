@@ -47,6 +47,7 @@ const usage = `arnet-server — Ar-Net Control Panel
 
 Użycie:
   arnet-server serve                         uruchom serwer (domyślnie)
+  arnet-server worker                        pętle integracji (Nakivo, WU, sieć, alerty) — osobny proces
   arnet-server migrate                       wykonaj migracje bazy (rola właściciela/DDL)
   arnet-server admin create --email E [--name N] [--role admin|operator|readonly] [--quiet]
   arnet-server admin reset-password --email E [--quiet]
@@ -78,6 +79,8 @@ func main() {
 	switch args[0] {
 	case "serve":
 		err = serve()
+	case "worker":
+		err = worker()
 	case "migrate":
 		err = migrate()
 	case "admin":
@@ -215,6 +218,29 @@ func serve() error {
 		errc <- panel.ListenAndServe()
 	}()
 	go func() { slog.Info("agent API listening", "addr", cfg.AgentListen); errc <- agent.ListenAndServe() }()
+	if cfg.Workers == "external" {
+		slog.Info("background workers disabled (ARNET_WORKERS=external) — run arnet-server worker")
+	} else {
+		startBackground(ctx, srv, st)
+	}
+	select {
+	case <-ctx.Done():
+	case err := <-errc:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_ = panel.Shutdown(sctx)
+	_ = agent.Shutdown(sctx)
+	slog.Info("shutdown complete")
+	return nil
+}
+
+// startBackground runs integration loops. serve embeds them unless ARNET_WORKERS=external;
+// `arnet-server worker` runs the same loops in a separate process.
+func startBackground(ctx context.Context, srv *api.Server, st *store.Store) {
 	go func() {
 		t := time.NewTicker(30 * time.Second)
 		defer t.Stop()
@@ -262,7 +288,6 @@ func serve() error {
 	go func() {
 		t := time.NewTicker(2 * time.Minute)
 		defer t.Stop()
-		// Kick once shortly after boot so empty maps fill without waiting for the first interval.
 		time.Sleep(20 * time.Second)
 		if n, err := srv.RunNetworkDiscovery(ctx); err != nil {
 			slog.Error("network discovery", "err", err)
@@ -343,6 +368,95 @@ func serve() error {
 			}
 		}
 	}()
+	// Axence-style dynamic WWW filter lists (external .txt, e.g. CERT.pl).
+	go func() {
+		t := time.NewTicker(5 * time.Minute)
+		defer t.Stop()
+		time.Sleep(25 * time.Second)
+		if n, err := srv.RefreshDynamicWebFilterLists(ctx); err != nil {
+			slog.Error("web filter refresh", "err", err)
+		} else if n > 0 {
+			slog.Info("web filter lists refreshed", "count", n)
+		}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if n, err := srv.RefreshDynamicWebFilterLists(ctx); err != nil {
+					slog.Error("web filter refresh", "err", err)
+				} else if n > 0 {
+					slog.Info("web filter lists refreshed", "count", n)
+				}
+			}
+		}
+	}()
+	// SNMP ifIn/ifOut interface counter polling (Axence Network trendy).
+	go func() {
+		t := time.NewTicker(5 * time.Minute)
+		defer t.Stop()
+		time.Sleep(50 * time.Second)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if n, err := srv.RunSnmpInterfacePoll(ctx); err != nil {
+					slog.Warn("snmp interface poll", "err", err)
+				} else if n > 0 {
+					slog.Info("snmp interface polls queued", "count", n)
+				}
+			}
+		}
+	}()
+}
+
+// worker runs integration loops without the panel or agent HTTP servers.
+// Migrations stay on `serve` so two processes do not race DDL.
+func worker() error {
+	cfg, err := config.Load(true)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	st, err := openStore(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer st.DB.Close()
+	box, err := secretbox.New(cfg.MasterKey)
+	if err != nil {
+		return err
+	}
+	srv := api.New(cfg, st, box, web.Static(), version)
+	if cfg.CommandSignKeyFile != "" {
+		signer, err := cmdsign.LoadFile(cfg.CommandSignKeyFile)
+		if err != nil {
+			return fmt.Errorf("command sign key: %w", err)
+		}
+		srv.SetCommandSigner(signer)
+	} else {
+		slog.Warn("ARNET_COMMAND_SIGN_KEY_FILE not set — worker cannot sign agent commands")
+	}
+	startBackground(ctx, srv, st)
+	health := &http.Server{
+		Addr: cfg.Listen,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/healthz" {
+				http.NotFound(w, r)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok"))
+		}),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	errc := make(chan error, 1)
+	go func() {
+		slog.Info("worker health listening", "addr", cfg.Listen, "version", version)
+		errc <- health.ListenAndServe()
+	}()
 	select {
 	case <-ctx.Done():
 	case err := <-errc:
@@ -350,11 +464,10 @@ func serve() error {
 			return err
 		}
 	}
-	sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_ = panel.Shutdown(sctx)
-	_ = agent.Shutdown(sctx)
-	slog.Info("shutdown complete")
+	_ = health.Shutdown(sctx)
+	slog.Info("worker shutdown complete")
 	return nil
 }
 

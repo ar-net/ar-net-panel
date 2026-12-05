@@ -93,14 +93,74 @@ func sqlAccountMatch(col string, paramIdx int) string {
 		))`
 }
 
-// siteVisible reports whether the user may see a network site.
-func (s *Server) siteVisible(ctx context.Context, u *store.User, siteID string) (bool, error) {
-	tid, bid := tenantScope(u)
-	if tid == "" {
+// siteVisible reports whether the request may see a network site.
+// Unscoped MSP staff see every site; a client context (role or X-ArNet-Tenant) is locked.
+func (s *Server) siteVisible(r *http.Request, siteID string) (bool, error) {
+	tid, bid := requestScope(r)
+	if tid == "" && bid == "" {
 		return true, nil
 	}
 	var ok bool
-	err := s.Store.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM network_sites
-		WHERE id=$1::uuid AND tenant_id=$2::uuid AND ($3 = '' OR branch_id=$3::uuid))`, siteID, tid, bid).Scan(&ok)
+	err := s.Store.DB.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM network_sites
+		WHERE id=$1::uuid AND ($2 = '' OR tenant_id=$2::uuid) AND ($3 = '' OR branch_id=$3::uuid))`, siteID, tid, bid).Scan(&ok)
 	return ok, err
+}
+
+// requireSite writes 404 when the site is outside the request scope.
+func (s *Server) requireSite(w http.ResponseWriter, r *http.Request, siteID string) bool {
+	ok, err := s.siteVisible(r, siteID)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return false
+	}
+	if !ok {
+		writeErr(w, 404, "not_found", "Nie znaleziono lokalizacji.")
+		return false
+	}
+	return true
+}
+
+// agentVisible is true when the agent belongs to the request's client context.
+// Unscoped staff (no tenant switch) may see every agent.
+func (s *Server) agentVisible(r *http.Request, agentID string) (bool, error) {
+	tid, bid := requestScope(r)
+	if tid == "" && bid == "" {
+		return true, nil
+	}
+	var ok bool
+	err := s.Store.DB.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM agents
+		WHERE id=$1::uuid AND ($2 = '' OR tenant_id=$2::uuid) AND ($3 = '' OR branch_id=$3::uuid))`,
+		agentID, tid, bid).Scan(&ok)
+	return ok, err
+}
+
+// accountAllowed matches a Windows account exactly or as a SAM suffix (DOMAIN\sam).
+func accountAllowed(account string, accts []string) bool {
+	a := strings.ToLower(strings.TrimSpace(account))
+	if a == "" {
+		return false
+	}
+	for _, w := range accts {
+		w = strings.ToLower(strings.TrimSpace(w))
+		if w == "" {
+			continue
+		}
+		if a == w || strings.HasSuffix(a, `\`+w) {
+			return true
+		}
+	}
+	return false
+}
+
+func filterHostUsersByAccounts(rows []store.HostUserRow, accts []string) []store.HostUserRow {
+	if len(accts) == 0 {
+		return rows
+	}
+	out := make([]store.HostUserRow, 0, len(rows))
+	for _, u := range rows {
+		if accountAllowed(u.Account, accts) || accountAllowed(u.Name, accts) {
+			out = append(out, u)
+		}
+	}
+	return out
 }

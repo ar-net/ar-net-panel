@@ -24,3 +24,73 @@ func TestSemver(t *testing.T) {
 		}
 	}
 }
+
+func TestDeriveAgentUpdateStatus(t *testing.T) {
+	cases := []struct {
+		name           string
+		row            AgentRow
+		wantStatus     string
+		wantTarget     string
+		wantErr        string
+	}{
+		{
+			name:       "current",
+			row:        AgentRow{Status: "active", Outdated: false},
+			wantStatus: "current",
+		},
+		{
+			name:       "outdated",
+			row:        AgentRow{Status: "active", Outdated: true, SelfUpdateTarget: "1.2.0"},
+			wantStatus: "outdated",
+			wantTarget: "1.2.0",
+		},
+		{
+			name: "updating wins over outdated",
+			row: AgentRow{
+				Status: "active", Outdated: true,
+				SelfUpdateActiveStatus: "queued", SelfUpdateTarget: "1.3.0",
+				SelfUpdateLastStatus: "failed", SelfUpdateLogTail: "boom",
+			},
+			wantStatus: "updating",
+			wantTarget: "1.3.0",
+		},
+		{
+			name: "failed while outdated",
+			row: AgentRow{
+				Status: "active", Outdated: true,
+				SelfUpdateLastStatus: "failed", SelfUpdateTarget: "1.3.0", SelfUpdateLogTail: " sig fail ",
+			},
+			wantStatus: "failed",
+			wantTarget: "1.3.0",
+			wantErr:    "sig fail",
+		},
+		{
+			name: "failed but no longer outdated",
+			row: AgentRow{
+				Status: "active", Outdated: false,
+				SelfUpdateLastStatus: "failed", SelfUpdateLogTail: "old",
+			},
+			wantStatus: "current",
+		},
+		{
+			name:       "revoked",
+			row:        AgentRow{Status: "revoked", Outdated: true, SelfUpdateActiveStatus: "running"},
+			wantStatus: "current",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			row := c.row
+			DeriveAgentUpdateStatus(&row)
+			if row.UpdateStatus != c.wantStatus {
+				t.Fatalf("status=%q want %q", row.UpdateStatus, c.wantStatus)
+			}
+			if row.TargetVersion != c.wantTarget {
+				t.Fatalf("target=%q want %q", row.TargetVersion, c.wantTarget)
+			}
+			if row.UpdateError != c.wantErr {
+				t.Fatalf("error=%q want %q", row.UpdateError, c.wantErr)
+			}
+		})
+	}
+}

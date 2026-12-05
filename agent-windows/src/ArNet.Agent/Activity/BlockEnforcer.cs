@@ -6,7 +6,8 @@ using System.Text.RegularExpressions;
 namespace ArNet.Agent.Activity;
 
 /// <summary>
-/// Enforces Activity block rules: kill matching apps; sinkhole websites via hosts file.
+/// Enforces Activity block rules: kill matching apps; sinkhole websites via hosts file
+/// and substitute Axence-style block HTML on the host LAN IP :80.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public static class BlockEnforcer
@@ -15,6 +16,8 @@ public static class BlockEnforcer
     private const string MarkerEnd = "# END ArNet-Block";
     private static readonly string HostsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.System), "drivers", "etc", "hosts");
+    private static readonly object PageGate = new();
+    private static BlockPageServer? PageServer;
 
     public static void Enforce(ActivityPolicy policy, ILogger log)
     {
@@ -23,13 +26,29 @@ public static class BlockEnforcer
             if (policy.BlockApps)
                 KillBlockedApps(policy.BlockRules, log);
             if (policy.BlockWebsites)
-                ApplyHostsBlocks(policy.BlockRules, log);
+            {
+                var sink = BlockSinkhole.ResolveIpv4();
+                ApplyHostsBlocks(policy.BlockRules, sink, log);
+                EnsureBlockPage(true, policy.BlockPageHtml, sink, log);
+            }
             else
+            {
                 ClearHostsBlocks(log);
+                EnsureBlockPage(false, "", "", log);
+            }
         }
         catch (Exception ex)
         {
             log.LogWarning(ex, "BlockEnforcer failed");
+        }
+    }
+
+    private static void EnsureBlockPage(bool enabled, string html, string bindIpv4, ILogger log)
+    {
+        lock (PageGate)
+        {
+            PageServer ??= new BlockPageServer(log);
+            PageServer.Apply(enabled, html, bindIpv4);
         }
     }
 
@@ -71,8 +90,11 @@ public static class BlockEnforcer
         || name.Equals("services.exe", StringComparison.OrdinalIgnoreCase)
         || name.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase);
 
-    private static void ApplyHostsBlocks(List<BlockRule> rules, ILogger log)
+    private static void ApplyHostsBlocks(List<BlockRule> rules, string sinkIpv4, ILogger log)
     {
+        if (string.IsNullOrWhiteSpace(sinkIpv4))
+            sinkIpv4 = BlockSinkhole.ResolveIpv4();
+
         var blocks = rules.Where(r =>
             string.Equals(r.Kind, "website", StringComparison.OrdinalIgnoreCase)
             && string.Equals(r.Action, "block", StringComparison.OrdinalIgnoreCase)
@@ -86,15 +108,13 @@ public static class BlockEnforcer
         var sb = new StringBuilder();
         sb.AppendLine(MarkerBegin);
         sb.AppendLine("# Managed by Ar-Net Agent — do not edit");
-        foreach (var h in blocks.Take(500))
+        sb.AppendLine("# Sinkhole IP: " + sinkIpv4);
+        // Dynamic lists (e.g. CERT.pl) can be large; hosts still caps for file size.
+        foreach (var h in blocks.Take(20_000))
         {
-            sb.AppendLine("127.0.0.1 " + h);
-            sb.AppendLine("::1 " + h);
+            sb.AppendLine(sinkIpv4 + " " + h);
             if (!h.StartsWith("www.", StringComparison.OrdinalIgnoreCase))
-            {
-                sb.AppendLine("127.0.0.1 www." + h);
-                sb.AppendLine("::1 www." + h);
-            }
+                sb.AppendLine(sinkIpv4 + " www." + h);
         }
         sb.AppendLine(MarkerEnd);
 
@@ -104,7 +124,7 @@ public static class BlockEnforcer
         if (string.Equals(existing.Replace("\r\n", "\n"), next.Replace("\r\n", "\n"), StringComparison.Ordinal))
             return;
         File.WriteAllText(HostsPath, next, Encoding.ASCII);
-        log.LogInformation("BlockEnforcer: hosts updated ({Count} domains)", blocks.Count);
+        log.LogInformation("BlockEnforcer: hosts updated ({Count} domains, sink {Ip})", blocks.Count, sinkIpv4);
     }
 
     private static void ClearHostsBlocks(ILogger log)

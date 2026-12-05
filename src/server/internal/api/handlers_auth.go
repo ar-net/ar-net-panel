@@ -278,7 +278,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, meResp{ID: c.User.ID, Email: c.User.Email, DisplayName: c.User.DisplayName, Role: c.User.Role,
 		TenantID: c.User.TenantID, BranchID: c.User.BranchID, TenantName: c.User.TenantName, BranchName: c.User.BranchName,
 		WindowsAccounts: c.User.WindowsAccounts,
-		TOTPEnabled: c.User.TOTPEnabled, MustChangePassword: c.User.MustChangePassword, LastLoginAt: c.User.LastLoginAt,
+		TOTPEnabled:     c.User.TOTPEnabled, MustChangePassword: c.User.MustChangePassword, LastLoginAt: c.User.LastLoginAt,
 		CSRF: c.Sess.CSRFToken, SessionExpiresAt: c.Sess.ExpiresAt, IdleTimeoutSec: int(SessionIdle.Seconds()),
 		RecoveryCodesLeft: left, Demo: s.Cfg.DemoData, Version: s.Version})
 }

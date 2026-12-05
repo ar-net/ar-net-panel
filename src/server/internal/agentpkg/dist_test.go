@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestVersionAndKindFromName(t *testing.T) {
@@ -71,5 +72,39 @@ func TestSignatureSidecar(t *testing.T) {
 		if _, err := Signature(path); err == nil {
 			t.Fatal("invalid signature accepted")
 		}
+	}
+}
+
+func TestListDoesNotHash(t *testing.T) {
+	dir := t.TempDir()
+	name := "ArNetAgent-9.9.9-win-x64.zip"
+	path := filepath.Join(dir, name)
+	payload := make([]byte, 4<<20)
+	for i := range payload {
+		payload[i] = byte(i)
+	}
+	if err := os.WriteFile(path, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	list, err := List(dir)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].Name != name {
+		t.Fatalf("list=%v", list)
+	}
+	if list[0].SHA256 != "" {
+		t.Fatalf("List must not fill SHA256, got %q", list[0].SHA256)
+	}
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("List took %v — likely hashing packages", elapsed)
+	}
+	if err := EnsureSHA256(&list[0]); err != nil {
+		t.Fatal(err)
+	}
+	if list[0].SHA256 == "" {
+		t.Fatal("EnsureSHA256 left empty")
 	}
 }

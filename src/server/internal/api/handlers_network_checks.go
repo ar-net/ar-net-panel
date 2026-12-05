@@ -351,7 +351,7 @@ func (s *Server) handleDeviceStatusHistory(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) deviceInScope(w http.ResponseWriter, r *http.Request, deviceID string) bool {
-	tid, bid := tenantScope(current(r).User)
+	tid, bid := requestScope(r)
 	var ok bool
 	err := s.Store.DB.QueryRow(r.Context(), `
 		SELECT EXISTS(

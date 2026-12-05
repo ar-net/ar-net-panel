@@ -95,6 +95,8 @@ Panel (443): tylko **TLS 1.3**, HSTS, nagłówki CSP / X-Frame-Options / Referre
 
 Bez domeny (testy): `--domain 10.0.0.5` (IP serwera) lub `--domain localhost`, `--tls internal`. Dla adresu IP instalator dodaje w Caddy `default_sni`, żeby mTLS działał także bez SNI.
 
+Domena **i** IP jednocześnie: `--domain panel.firma.local --domain-alias 192.168.2.9` (lub `ARNET_DOMAIN_ALIASES` w `.env`). Przy samej nazwie hosta instalator domyślnie dopisuje pierwszy adres LAN jako alias — panel otwiera się też przez `https://<IP>/` (ten sam cert wewnętrzny Caddy; zaimportuj `caddy-local-root.crt`).
+
 ## 5. Allowlist — dwie warstwy
 
 1. **Caddy** (zewnętrzna) — CIDR-y z instalacji (`ARNET_ALLOWLIST_CIDRS` w `/opt/arnet/.env`). Zmiana: edytuj `.env` i uruchom ponownie `sudo ./install.sh` (re-render Caddyfile) lub zmień ręcznie `/opt/arnet/Caddyfile` + `sudo arnetctl restart caddy`.

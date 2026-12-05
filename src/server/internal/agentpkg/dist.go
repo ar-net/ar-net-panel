@@ -108,6 +108,8 @@ func VersionFromName(name string) string {
 }
 
 // List returns ZIP and MSI packages sorted newest-first (by mtime, then name).
+// SHA256 is left empty — call EnsureSHA256 when a digest is required (OTA / download headers).
+// Hashing every package under a large dist directory on each panel request made /agents slow.
 func List(dir string) ([]Info, error) {
 	return listKind(dir, "")
 }
@@ -144,12 +146,8 @@ func listKind(dir, kind string) ([]Info, error) {
 			continue
 		}
 		path := filepath.Join(dir, name)
-		sha, err := FileSHA256(path, fi)
-		if err != nil {
-			continue
-		}
 		out = append(out, Info{
-			Name: name, Version: ver, Kind: k, Size: fi.Size(), SHA256: sha,
+			Name: name, Version: ver, Kind: k, Size: fi.Size(),
 			Modified: fi.ModTime().UTC(), Path: path,
 		})
 	}
@@ -162,7 +160,24 @@ func listKind(dir, kind string) ([]Info, error) {
 	return out, nil
 }
 
+// EnsureSHA256 fills Info.SHA256 (cached by path+mtime+size). Safe to call repeatedly.
+func EnsureSHA256(p *Info) error {
+	if p == nil {
+		return fmt.Errorf("nil package")
+	}
+	if p.SHA256 != "" {
+		return nil
+	}
+	sha, err := FileSHA256(p.Path, nil)
+	if err != nil {
+		return err
+	}
+	p.SHA256 = sha
+	return nil
+}
+
 // Latest returns the newest ZIP package or nil (MSI is for interactive install only).
+// Does not hash; call EnsureSHA256 when a digest is required.
 func Latest(dir string) (*Info, error) {
 	list, err := ListZip(dir)
 	if err != nil || len(list) == 0 {
@@ -248,12 +263,12 @@ func Resolve(dir, name string) (*Info, error) {
 	if err != nil || fi.IsDir() {
 		return nil, err
 	}
-	sha, err := FileSHA256(path, fi)
-	if err != nil {
+	info := &Info{
+		Name: filepath.Base(name), Version: VersionFromName(name), Kind: kind, Size: fi.Size(),
+		Modified: fi.ModTime().UTC(), Path: path,
+	}
+	if err := EnsureSHA256(info); err != nil {
 		return nil, err
 	}
-	return &Info{
-		Name: filepath.Base(name), Version: VersionFromName(name), Kind: kind, Size: fi.Size(),
-		SHA256: sha, Modified: fi.ModTime().UTC(), Path: path,
-	}, nil
+	return info, nil
 }

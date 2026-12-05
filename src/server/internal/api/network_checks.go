@@ -277,3 +277,76 @@ func httpProbe(ctx context.Context, url string) (bool, float64, string) {
 	ok := resp.StatusCode >= 200 && resp.StatusCode < 400
 	return ok, lat, "HTTP " + strconv.Itoa(resp.StatusCode)
 }
+
+// RunSnmpInterfacePoll queues snmp_poll_interfaces commands to probe agents
+// for network sites that have at least one SNMP check configured (with a community string).
+// Called every 5 min from the background worker; stores counters via agentapi command result.
+// Requires agent ≥ 0.10.16 (snmp_poll_interfaces command support).
+const snmpPollMinAgent = "0.10.16"
+
+func (s *Server) RunSnmpInterfacePoll(ctx context.Context) (int, error) {
+	// Find distinct (device_id, ip, community, probe_agent_id) tuples where SNMP checks exist.
+	rows, err := s.Store.DB.Query(ctx, `
+		SELECT DISTINCT d.id::text, host(d.ip), COALESCE(s.probe_agent_id::text,''),
+		       (c.params->>'community'), COALESCE((c.params->>'port'),'161')
+		FROM network_checks c
+		JOIN network_devices d ON d.id = c.device_id
+		JOIN network_sites s ON s.id = d.site_id
+		WHERE c.enabled AND s.enabled
+		  AND c.kind IN ('snmp','snmp_oid')
+		  AND c.params->>'community' IS NOT NULL
+		  AND (c.last_run_at IS NULL OR c.last_run_at < now() - interval '5 minutes')
+		LIMIT 100`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+
+	type target struct {
+		deviceID, ip, agentID, community, port string
+	}
+	var targets []target
+	for rows.Next() {
+		var t target
+		if err := rows.Scan(&t.deviceID, &t.ip, &t.agentID, &t.community, &t.port); err != nil {
+			continue
+		}
+		targets = append(targets, t)
+	}
+	if len(targets) == 0 {
+		return 0, nil
+	}
+
+	started := 0
+	for _, t := range targets {
+		agentID := t.agentID
+		if agentID == "" {
+			continue // panel cannot do UDP SNMP directly
+		}
+		var ver, st string
+		_ = s.Store.DB.QueryRow(ctx, `SELECT COALESCE(agent_version,''), status::text FROM agents WHERE id=$1::uuid`, agentID).Scan(&ver, &st)
+		if st == "revoked" || store.CompareVersions(ver, snmpPollMinAgent) < 0 {
+			continue
+		}
+		portStr := t.port
+		if portStr == "" {
+			portStr = "161"
+		}
+		err := pgx.BeginFunc(ctx, s.Store.DB, func(tx pgx.Tx) error {
+			_, e := store.EnqueueCommand(ctx, tx, s.CmdSigner, agentID, "snmp_poll_interfaces",
+				map[string]any{
+					"host":      t.ip,
+					"community": t.community,
+					"port":      portStr,
+					"device_id": t.deviceID,
+				}, 2*time.Minute, nil, nil)
+			return e
+		})
+		if err != nil {
+			slog.Warn("snmp_poll_interfaces enqueue", "device", t.deviceID, "err", err)
+			continue
+		}
+		started++
+	}
+	return started, nil
+}

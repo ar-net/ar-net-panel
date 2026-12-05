@@ -45,6 +45,7 @@ if [[ -z "$PUB_SRC" || ! -f "$PUB_SRC" ]]; then
 fi
 if [[ -n "$PUB_SRC" && -f "$PUB_SRC" ]]; then
   cp -f "$PUB_SRC" "$OUT/update-publisher.pem"
+  cp -f "$PUB_SRC" "$OUT/update-publisher-data.pem"
   echo "Dołączono klucz wydawcy: $PUB_SRC → $OUT/update-publisher.pem"
 else
   echo "Uwaga: brak update-publisher.pem — OTA będzie zablokowane do ręcznej instalacji klucza." >&2

@@ -7,8 +7,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>ArNetAgent</AssemblyName>
     <RootNamespace>ArNet.Agent</RootNamespace>
-    <Version>0.10.9</Version>
-    <InformationalVersion>0.10.9</InformationalVersion>
+    <Version>0.10.17</Version>
+    <InformationalVersion>0.10.17</InformationalVersion>
     <Company> / Ar-Net</Company>
     <Product>Ar-Net Agent</Product>
     <Copyright></Copyright>
@@ -37,8 +37,9 @@
   </ItemGroup>
 
   <!-- Built by scripts/build.ps1 before publish; optional so `dotnet test` works without helper. -->
-  <ItemGroup Condition="Exists('Embedded\ArNetRemoteHelper.exe')">
-    <EmbeddedResource Include="Embedded\ArNetRemoteHelper.exe" LogicalName="ArNetRemoteHelper.exe" />
+  <ItemGroup Condition="Exists('Embedded/ArNetRemoteHelper.exe') Or Exists('Embedded\ArNetRemoteHelper.exe')">
+    <EmbeddedResource Include="Embedded/ArNetRemoteHelper.exe" LogicalName="ArNetRemoteHelper.exe" Condition="Exists('Embedded/ArNetRemoteHelper.exe')" />
+    <EmbeddedResource Include="Embedded\ArNetRemoteHelper.exe" LogicalName="ArNetRemoteHelper.exe" Condition="Exists('Embedded\ArNetRemoteHelper.exe') And !Exists('Embedded/ArNetRemoteHelper.exe')" />
   </ItemGroup>
 
 </Project>

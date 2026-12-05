@@ -20,6 +20,16 @@ public sealed class UpdateSignatureTests : IDisposable
     private string PathFor(string name) => Path.Combine(_dir, name);
 
     [Fact]
+    public void ResolvePublisherKeyPathPrefersExistingFileAcrossRoots()
+    {
+        var data = PathFor("data");
+        Directory.CreateDirectory(data);
+        Assert.Null(SelfUpdater.ResolvePublisherKeyPath(data));
+        File.WriteAllText(Path.Combine(data, SelfUpdater.PublisherKeyFile), "-----BEGIN PUBLIC KEY-----\nM\n-----END PUBLIC KEY-----");
+        Assert.Equal(Path.Combine(data, SelfUpdater.PublisherKeyFile), SelfUpdater.ResolvePublisherKeyPath(data));
+    }
+
+    [Fact]
     public void AcceptsOpenSslDerSignature()
     {
         var key = PathFor("public.pem");

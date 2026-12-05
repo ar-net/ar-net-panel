@@ -87,6 +87,7 @@ $pubCandidates = @(
 ) | Where-Object { $_ -and (Test-Path $_) }
 if ($pubCandidates) {
   Copy-Item -Force $pubCandidates[0] (Join-Path $out 'update-publisher.pem')
+  Copy-Item -Force $pubCandidates[0] (Join-Path $out 'update-publisher-data.pem')
   Write-Host "Included publisher key: $($pubCandidates[0]) -> $out\update-publisher.pem"
 } else {
   Write-Warning 'Missing update-publisher.pem — OTA blocked until key is installed manually.'

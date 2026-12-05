@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -152,7 +153,7 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	resp := map[string]any{"agents": nz(agents), "tenants": nz(tenants), "demo": s.Cfg.DemoData,
-		"latest_package": pkgLatest,
+		"latest_package":     pkgLatest,
 		"enrollment_enabled": s.CA != nil && !isClientUser(c.User), "agent_server_pin": s.Cfg.AgentServerPin, "public_url": s.Cfg.PublicURL}
 	if auth.HasRole(c.User.Role, auth.RoleAdmin) {
 		tokens, err := s.Store.ListEnrollmentTokens(r.Context())
@@ -283,7 +284,34 @@ func (s *Server) handleAgentDetail(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
 		return
 	}
+	refineAgentDetailOTA(d, s.agentDistDir())
 	writeJSON(w, 200, d)
+}
+
+// refineAgentDetailOTA aligns detail outdated with on-disk ZIP (same as list) and
+// re-derives update_status without a second commands query.
+func refineAgentDetailOTA(d *store.AgentDetail, distDir string) {
+	if d == nil {
+		return
+	}
+	if pkg, err := agentpkg.Latest(distDir); err == nil && pkg != nil && pkg.Version != "" && d.Status != "revoked" {
+		if store.CompareVersions(d.AgentVersion, pkg.Version) < 0 {
+			d.Outdated = true
+		}
+	}
+	switch {
+	case d.UpdateStatus == "updating":
+		return
+	case d.UpdateStatus == "failed" && d.Outdated:
+		return
+	case d.Outdated:
+		d.UpdateStatus = "outdated"
+		d.UpdateError = ""
+	default:
+		d.UpdateStatus = "current"
+		d.UpdateError = ""
+		d.TargetVersion = ""
+	}
 }
 
 func (s *Server) handleAgentLiveMetrics(w http.ResponseWriter, r *http.Request) {
@@ -348,7 +376,7 @@ func (s *Server) handleAgentInventoryChanges(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	rows, err := s.Store.DB.Query(r.Context(), `
-		SELECT id, observed_at, category, change_type, item_key, summary
+		SELECT id, observed_at, category, change_type, item_key, summary, COALESCE(details,'{}'::jsonb)
 		FROM inventory_changes WHERE agent_id=$1::uuid
 		ORDER BY observed_at DESC LIMIT 200`, id)
 	if err != nil {
@@ -361,13 +389,16 @@ func (s *Server) handleAgentInventoryChanges(w http.ResponseWriter, r *http.Requ
 		var rid int64
 		var at time.Time
 		var cat, typ, key, summary string
-		if err := rows.Scan(&rid, &at, &cat, &typ, &key, &summary); err != nil {
+		var details []byte
+		if err := rows.Scan(&rid, &at, &cat, &typ, &key, &summary, &details); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
+		var det any = map[string]any{}
+		_ = json.Unmarshal(details, &det)
 		list = append(list, map[string]any{
 			"id": rid, "observed_at": at, "category": cat, "change_type": typ,
-			"item_key": key, "summary": summary,
+			"item_key": key, "summary": summary, "details": det,
 		})
 	}
 	if list == nil {
@@ -438,12 +469,12 @@ func (s *Server) handleAgentDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 type selfUpdateQueued struct {
-	CommandID      string `json:"command_id"`
-	Hostname       string `json:"hostname"`
-	FromVersion    string `json:"from_version"`
-	TargetVersion  string `json:"target_version"`
-	Package        string `json:"package"`
-	Online         bool   `json:"online"`
+	CommandID     string `json:"command_id"`
+	Hostname      string `json:"hostname"`
+	FromVersion   string `json:"from_version"`
+	TargetVersion string `json:"target_version"`
+	Package       string `json:"package"`
+	Online        bool   `json:"online"`
 }
 
 // loadLatestSignedPackage returns the newest ZIP under AgentDistDir with a valid .sig.
@@ -458,6 +489,9 @@ func (s *Server) loadLatestSignedPackage() (*agentpkg.Info, string, error) {
 	if !agentpkg.SupportsSignedUpdates(pkg.Version) {
 		return nil, "", userErr{409, "unsafe_package_version", "Paczka musi zawierać agenta w wersji co najmniej 0.4.3."}
 	}
+	if err := agentpkg.EnsureSHA256(pkg); err != nil {
+		return nil, "", err
+	}
 	sig, err := agentpkg.Signature(pkg.Path)
 	if err != nil {
 		return nil, "", userErr{409, "missing_package_signature", "Brak poprawnego pliku podpisu ZIP.sig obok paczki."}
@@ -465,19 +499,25 @@ func (s *Server) loadLatestSignedPackage() (*agentpkg.Info, string, error) {
 	return pkg, sig, nil
 }
 
-// annotateOutdatedFromPackage marks agents older than the on-disk ZIP as outdated.
+// annotateOutdatedFromPackage marks agents older than the on-disk ZIP as outdated
+// and re-derives OTA update_status (variant B) after Outdated may flip.
 func (s *Server) annotateOutdatedFromPackage(agents []store.AgentRow) string {
 	pkg, err := agentpkg.Latest(s.agentDistDir())
 	if err != nil || pkg == nil || pkg.Version == "" {
+		for i := range agents {
+			store.DeriveAgentUpdateStatus(&agents[i])
+		}
 		return ""
 	}
 	for i := range agents {
 		if agents[i].Status == "revoked" {
+			store.DeriveAgentUpdateStatus(&agents[i])
 			continue
 		}
 		if store.CompareVersions(agents[i].AgentVersion, pkg.Version) < 0 {
 			agents[i].Outdated = true
 		}
+		store.DeriveAgentUpdateStatus(&agents[i])
 	}
 	return pkg.Version
 }
@@ -540,13 +580,16 @@ func (s *Server) queueAgentSelfUpdate(r *http.Request, agentID string, force boo
 // handleAgentSelfUpdate queues a self_update command so the agent downloads the latest
 // ZIP from /agent/v1/package/download (mTLS) and replaces its binary.
 func (s *Server) handleHostUsers(w http.ResponseWriter, r *http.Request) {
-	tid, bid := tenantScope(current(r).User)
+	tid, bid := requestScope(r)
 	view, err := s.Store.ListHostUsersView(r.Context(), tid, bid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
 	}
 	rows := view.Users
+	if accts := activityAccounts(r); len(accts) > 0 {
+		rows = filterHostUsersByAccounts(rows, accts)
+	}
 	if rows == nil {
 		rows = []store.HostUserRow{}
 	}
@@ -648,6 +691,13 @@ func (s *Server) handleHostCredentialSet(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 400, "bad_request", "Hasło zbyt długie.")
 		return
 	}
+	if ok, err := s.agentVisible(r, agentID); err != nil {
+		s.internalErr(w, r, err)
+		return
+	} else if !ok {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
 	var host, status string
 	err := s.Store.DB.QueryRow(r.Context(), `SELECT hostname, status::text FROM agents WHERE id=$1::uuid`, agentID).Scan(&host, &status)
 	if err == pgx.ErrNoRows {
@@ -714,6 +764,13 @@ func (s *Server) handleHostCredentialReveal(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	if ok, err := s.agentVisible(r, agentID); err != nil {
+		s.internalErr(w, r, err)
+		return
+	} else if !ok {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
 		return
 	}
 	username, enc, err := s.Store.GetHostCredentialEnc(r.Context(), agentID, req.Account)
@@ -839,7 +896,7 @@ func (s *Server) handleAgentsUpdateOutdated(w http.ResponseWriter, r *http.Reque
 		s.txErr(w, r, err)
 		return
 	}
-	tid, bid := tenantScope(current(r).User)
+	tid, bid := requestScope(r)
 	agents, err := s.Store.ListAgents(r.Context(), tid, bid)
 	if err != nil {
 		s.internalErr(w, r, err)
@@ -899,7 +956,7 @@ func (s *Server) handleSecurityEvents(w http.ResponseWriter, r *http.Request) {
 		host = host[:64]
 	}
 	since := s.now().Add(-time.Duration(hours) * time.Hour)
-	tid, bid := tenantScope(current(r).User)
+	tid, bid := requestScope(r)
 	items, total, err := s.Store.ListSecurityEvents(r.Context(), store.EventFilter{
 		EventID: eid, Host: host, Since: since, Limit: 200, TenantID: tid, BranchID: bid,
 	})
@@ -934,7 +991,7 @@ func (s *Server) handleSystemErrors(w http.ResponseWriter, r *http.Request) {
 	logName := strings.TrimSpace(q.Get("log"))
 	agentID := strings.TrimSpace(q.Get("agent_id"))
 	since := s.now().Add(-time.Duration(hours) * time.Hour)
-	tid, bid := tenantScope(current(r).User)
+	tid, bid := requestScope(r)
 
 	args := []any{since}
 	where := []string{"e.time_created >= $1"}
@@ -997,7 +1054,7 @@ func (s *Server) handleSystemErrors(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
-	tid, bid := tenantScope(current(r).User)
+	tid, bid := requestScope(r)
 	list, err := s.Store.ListAlerts(r.Context(), r.URL.Query().Get("status"), tid, bid)
 	if err != nil {
 		s.internalErr(w, r, err)
@@ -1298,14 +1355,104 @@ func (s *Server) handleBackupJobRPO(w http.ResponseWriter, r *http.Request) {
 // ---------- Windows Update ----------
 
 func (s *Server) handlePatches(w http.ResponseWriter, r *http.Request) {
-	tid, bid := tenantScope(current(r).User)
+	tid, bid := requestScope(r)
 	agentID := strings.TrimSpace(r.URL.Query().Get("agent_id"))
 	list, err := s.Store.ListPatches(r.Context(), r.URL.Query().Get("missing") != "0", tid, bid, agentID)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"items": nz(list)})
+	// Compliance KPIs for Aktualizacje / client portal (Axence-style patch posture).
+	var hostsTotal, hostsMissing, kbMissing, kbCritical, rebootPending int
+	_ = s.Store.DB.QueryRow(r.Context(), `
+		SELECT
+			(SELECT count(*)::int FROM agents g
+			 WHERE g.status<>'revoked'
+			   AND ($1='' OR g.tenant_id=$1::uuid)
+			   AND ($2='' OR g.branch_id=$2::uuid)
+			   AND ($3='' OR g.id=$3::uuid)),
+			(SELECT count(DISTINCT p.agent_id)::int FROM patch_status p
+			 JOIN agents g ON g.id=p.agent_id
+			 WHERE NOT p.installed AND g.status<>'revoked'
+			   AND ($1='' OR g.tenant_id=$1::uuid)
+			   AND ($2='' OR g.branch_id=$2::uuid)
+			   AND ($3='' OR g.id=$3::uuid)),
+			(SELECT count(*)::int FROM patch_status p
+			 JOIN agents g ON g.id=p.agent_id
+			 WHERE NOT p.installed AND g.status<>'revoked'
+			   AND ($1='' OR g.tenant_id=$1::uuid)
+			   AND ($2='' OR g.branch_id=$2::uuid)
+			   AND ($3='' OR g.id=$3::uuid)),
+			(SELECT count(*)::int FROM patch_status p
+			 JOIN agents g ON g.id=p.agent_id
+			 WHERE NOT p.installed AND g.status<>'revoked'
+			   AND lower(p.severity) IN ('critical','important')
+			   AND ($1='' OR g.tenant_id=$1::uuid)
+			   AND ($2='' OR g.branch_id=$2::uuid)
+			   AND ($3='' OR g.id=$3::uuid)),
+			(SELECT count(DISTINCT p.agent_id)::int FROM patch_status p
+			 JOIN agents g ON g.id=p.agent_id
+			 WHERE NOT p.installed AND p.reboot_required AND g.status<>'revoked'
+			   AND ($1='' OR g.tenant_id=$1::uuid)
+			   AND ($2='' OR g.branch_id=$2::uuid)
+			   AND ($3='' OR g.id=$3::uuid))`, tid, bid, agentID).
+		Scan(&hostsTotal, &hostsMissing, &kbMissing, &kbCritical, &rebootPending)
+	hostsOK := hostsTotal - hostsMissing
+	if hostsOK < 0 {
+		hostsOK = 0
+	}
+	pct := 100.0
+	if hostsTotal > 0 {
+		pct = float64(hostsOK) * 100 / float64(hostsTotal)
+	}
+	byClient := []map[string]any{}
+	cq, err := s.Store.DB.Query(r.Context(), `
+		SELECT COALESCE(t.name,'—'),
+			count(DISTINCT g.id)::int,
+			count(DISTINCT p.agent_id) FILTER (WHERE p.agent_id IS NOT NULL)::int,
+			count(p.kb) FILTER (WHERE p.kb IS NOT NULL)::int,
+			count(p.kb) FILTER (WHERE p.kb IS NOT NULL AND lower(p.severity) IN ('critical','important'))::int
+		FROM agents g
+		LEFT JOIN tenants t ON t.id=g.tenant_id
+		LEFT JOIN patch_status p ON p.agent_id=g.id AND NOT p.installed
+		WHERE g.status<>'revoked'
+		  AND ($1='' OR g.tenant_id=$1::uuid)
+		  AND ($2='' OR g.branch_id=$2::uuid)
+		  AND ($3='' OR g.id=$3::uuid)
+		GROUP BY 1
+		ORDER BY 3 DESC, 1
+		LIMIT 50`, tid, bid, agentID)
+	if err == nil {
+		defer cq.Close()
+		for cq.Next() {
+			var client string
+			var total, missingHosts, missingKB, crit int
+			if cq.Scan(&client, &total, &missingHosts, &missingKB, &crit) != nil {
+				continue
+			}
+			ok := total - missingHosts
+			if ok < 0 {
+				ok = 0
+			}
+			cp := 100.0
+			if total > 0 {
+				cp = float64(ok) * 100 / float64(total)
+			}
+			byClient = append(byClient, map[string]any{
+				"client": client, "hosts_total": total, "hosts_ok": ok,
+				"hosts_missing": missingHosts, "kb_missing": missingKB,
+				"kb_critical": crit, "compliance_pct": cp,
+			})
+		}
+	}
+	writeJSON(w, 200, map[string]any{
+		"items": nz(list),
+		"compliance": map[string]any{
+			"hosts_total": hostsTotal, "hosts_ok": hostsOK, "hosts_missing": hostsMissing,
+			"kb_missing": kbMissing, "kb_critical": kbCritical, "reboot_pending": rebootPending,
+			"compliance_pct": pct, "by_client": byClient,
+		},
+	})
 }
 
 func (s *Server) handleAgentWuScan(w http.ResponseWriter, r *http.Request) {
@@ -1334,8 +1481,17 @@ func (s *Server) enqueueAgentWu(w http.ResponseWriter, r *http.Request, cmdType 
 	if !s.reauth(w, r, req.TOTPCode) {
 		return
 	}
+	ok, err := s.agentVisible(r, agentID)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	if !ok {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
 	var host, status string
-	err := s.Store.DB.QueryRow(r.Context(), `SELECT hostname, status::text FROM agents WHERE id=$1::uuid`, agentID).Scan(&host, &status)
+	err = s.Store.DB.QueryRow(r.Context(), `SELECT hostname, status::text FROM agents WHERE id=$1::uuid`, agentID).Scan(&host, &status)
 	if err == pgx.ErrNoRows {
 		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
 		return
@@ -1415,7 +1571,7 @@ func (s *Server) handleUpdatesBulkWu(w http.ResponseWriter, r *http.Request, cmd
 		writeErr(w, 400, "bad_scope", "scope musi być all lub missing.")
 		return
 	}
-	tid, bid := tenantScope(current(r).User)
+	tid, bid := requestScope(r)
 	agents, err := s.Store.ListAgents(r.Context(), tid, bid)
 	if err != nil {
 		s.internalErr(w, r, err)
@@ -1479,7 +1635,7 @@ func (s *Server) handleUpdatesBulkWu(w http.ResponseWriter, r *http.Request, cmd
 }
 
 func (s *Server) handleUpdatePlans(w http.ResponseWriter, r *http.Request) {
-	tid, bid := tenantScope(current(r).User)
+	tid, bid := requestScope(r)
 	list, err := s.Store.ListUpdatePlans(r.Context(), tid, bid)
 	if err != nil {
 		s.internalErr(w, r, err)
@@ -1645,11 +1801,20 @@ func (s *Server) handleAgentUpdates(w http.ResponseWriter, r *http.Request) {
 		s.internalErr(w, r, err)
 		return
 	}
-	tid, bid := tenantScope(current(r).User)
+	tid, bid := requestScope(r)
 	agents, err := s.Store.ListAgents(r.Context(), tid, bid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
+	}
+	if tid != "" {
+		filtered := make([]store.Policy, 0, len(pol))
+		for _, p := range pol {
+			if p.TenantID == tid {
+				filtered = append(filtered, p)
+			}
+		}
+		pol = filtered
 	}
 	pkgLatest := s.annotateOutdatedFromPackage(agents)
 	latest, _ := s.Store.LatestRelease(r.Context())
@@ -1704,12 +1869,12 @@ func (s *Server) handlePolicyPut(w http.ResponseWriter, r *http.Request) {
 // ---------- restore ----------
 
 func (s *Server) handleRestorePlans(w http.ResponseWriter, r *http.Request) {
-	list, err := s.Store.ListRestorePlans(r.Context())
+	tid, _ := requestScope(r)
+	list, err := s.Store.ListRestorePlans(r.Context(), tid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
 	}
-	tid, _ := tenantScope(current(r).User)
 	jobs, err := s.Store.ListBackupJobs(r.Context(), tid)
 	if err != nil {
 		s.internalErr(w, r, err)
