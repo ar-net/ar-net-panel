@@ -215,6 +215,38 @@ func (s *Server) handleNetworkSiteUpdate(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
+func (s *Server) handleNetworkSiteDelete(w http.ResponseWriter, r *http.Request) {
+	siteID := chi.URLParam(r, "id")
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	_ = decode(w, r, &req)
+	if !reUUID.MatchString(siteID) {
+		writeErr(w, 404, "not_found", "Nie znaleziono lokalizacji.")
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	var name string
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		if err := tx.QueryRow(r.Context(), `SELECT name FROM network_sites WHERE id=$1::uuid`, siteID).Scan(&name); err != nil {
+			if err == pgx.ErrNoRows {
+				return audit.Entry{}, userErr{404, "not_found", "Nie znaleziono lokalizacji."}
+			}
+			return audit.Entry{}, err
+		}
+		_, err := tx.Exec(r.Context(), `DELETE FROM network_sites WHERE id=$1::uuid`, siteID)
+		return audit.Entry{Action: "network.site_delete", ObjectType: "network_site", ObjectID: siteID,
+			Details: map[string]any{"name": name}}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
 func (s *Server) handleNetworkDevices(w http.ResponseWriter, r *http.Request) {
 	siteID := r.URL.Query().Get("site_id")
 	tid, bid := tenantScope(current(r).User)
@@ -696,14 +728,9 @@ func probeOneTarget(ctx context.Context, t map[string]any) map[string]any {
 		row["message"] = msg
 		row["url"] = url
 	case "snmp", "snmp_oid":
-		// UDP SNMP needs more than TCP; treat as soft fail from panel (agent can do real SNMP).
-		ok, lat, msg := tcpProbe(ctx, host, 161)
-		row["ok"] = ok
-		row["latency_ms"] = lat
-		row["message"] = msg
-		if !ok {
-			row["message"] = "snmp skipped on panel (UDP); " + msg
-		}
+		// Panel cannot do real UDP SNMP — skip without fail/alerts; agent path handles SNMP.
+		row["skip"] = true
+		row["message"] = "snmp skipped on panel (requires probe agent)"
 	default: // icmp → TCP liveness on common ports (no raw ICMP in container)
 		ports := []int{445, 443, 80, 22, 3389}
 		var lastMsg string
@@ -772,6 +799,41 @@ func (s *Server) handleNetworkDeviceCreate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, 201, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) handleNetworkDeviceDelete(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	_ = decode(w, r, &req)
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono urządzenia.")
+		return
+	}
+	if !s.deviceInScope(w, r, id) {
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	var ip, host string
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		if err := tx.QueryRow(r.Context(), `SELECT host(ip), COALESCE(hostname,'') FROM network_devices WHERE id=$1::uuid`, id).Scan(&ip, &host); err != nil {
+			if err == pgx.ErrNoRows {
+				return audit.Entry{}, userErr{404, "not_found", "Nie znaleziono urządzenia."}
+			}
+			return audit.Entry{}, err
+		}
+		_, err := tx.Exec(r.Context(), `DELETE FROM network_devices WHERE id=$1::uuid`, id)
+		return audit.Entry{Action: "network.device_delete", ObjectType: "network_device", ObjectID: id,
+			Details: map[string]any{"ip": ip, "hostname": host}}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 func (s *Server) handleNetworkMapPut(w http.ResponseWriter, r *http.Request) {

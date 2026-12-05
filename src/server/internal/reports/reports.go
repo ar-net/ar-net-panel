@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -122,24 +123,113 @@ func backupRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]str
 	return rows, q.Err()
 }
 
+type statusEvt struct {
+	at     time.Time
+	status string
+}
+
 func networkRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]string, error) {
-	rows := [][]string{{"site", "ip", "hostname", "status", "last_seen"}}
+	rows := [][]string{{"site", "ip", "hostname", "status", "uptime_7d_pct", "last_seen"}}
+	windowStart := time.Now().UTC().Add(-7 * 24 * time.Hour)
+	hist := map[string][]statusEvt{}
+	hq, err := db.Query(ctx, `
+		SELECT h.device_id::text, h.observed_at, h.status
+		FROM network_device_status_history h
+		JOIN network_devices d ON d.id=h.device_id
+		JOIN network_sites s ON s.id=d.site_id
+		WHERE h.observed_at >= $2 AND ($1='' OR s.tenant_id=$1::uuid)
+		ORDER BY h.device_id, h.observed_at`, tenantID, windowStart)
+	if err == nil {
+		defer hq.Close()
+		for hq.Next() {
+			var id, st string
+			var at time.Time
+			if hq.Scan(&id, &at, &st) == nil {
+				hist[id] = append(hist[id], statusEvt{at: at, status: st})
+			}
+		}
+	}
 	q, err := db.Query(ctx, `
-		SELECT s.name, host(d.ip), d.hostname, d.status, COALESCE(d.last_seen_at::text,'')
+		SELECT d.id::text, s.name, host(d.ip), d.hostname, d.status, COALESCE(d.last_seen_at::text,'')
 		FROM network_devices d JOIN network_sites s ON s.id=d.site_id
 		WHERE ($1='' OR s.tenant_id=$1::uuid) ORDER BY s.name, d.ip`, tenantID)
 	if err != nil {
 		return nil, err
 	}
 	defer q.Close()
+	now := time.Now().UTC()
+	windowSec := now.Sub(windowStart).Seconds()
+	if windowSec < 1 {
+		windowSec = 1
+	}
 	for q.Next() {
-		var site, ip, host, st, at string
-		if err := q.Scan(&site, &ip, &host, &st, &at); err != nil {
+		var id, site, ip, host, st, at string
+		if err := q.Scan(&id, &site, &ip, &host, &st, &at); err != nil {
 			return nil, err
 		}
-		rows = append(rows, []string{site, ip, host, st, at})
+		pct := formatUptimePct(hist[id], windowStart, now, st, windowSec)
+		rows = append(rows, []string{site, ip, host, st, pct, at})
 	}
 	return rows, q.Err()
+}
+
+func formatUptimePct(evts []statusEvt, windowStart, now time.Time, current string, windowSec float64) string {
+	if len(evts) == 0 {
+		if current == "up" {
+			return "100.0"
+		}
+		if current == "down" {
+			return "0.0"
+		}
+		return "—"
+	}
+	// Status before first event in window: opposite of first transition, prefer current if only one sample.
+	cur := current
+	if cur != "up" && cur != "down" {
+		cur = evts[0].status
+	}
+	// Walk backwards: before first event, assume previous status lasted from windowStart.
+	// Simpler: start at windowStart with status of first event (conservative) or infer from first event.
+	status := evts[0].status
+	if len(evts) > 0 && evts[0].at.After(windowStart) {
+		// Unknown before first observation — treat as current for remainder of pre-window gap as "down" only if first is up? Use first status from windowStart.
+		status = evts[0].status
+	}
+	cursor := windowStart
+	var upSec float64
+	for _, e := range evts {
+		if e.at.Before(windowStart) {
+			status = e.status
+			continue
+		}
+		end := e.at
+		if end.After(now) {
+			end = now
+		}
+		if end.After(cursor) {
+			dur := end.Sub(cursor).Seconds()
+			if status == "up" {
+				upSec += dur
+			}
+			cursor = end
+		}
+		status = e.status
+	}
+	if now.After(cursor) {
+		dur := now.Sub(cursor).Seconds()
+		if status == "up" {
+			upSec += dur
+		}
+	}
+	_ = cur
+	pct := upSec * 100 / windowSec
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	return fmt.Sprintf("%.1f", pct)
 }
 
 func licenseRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]string, error) {
@@ -391,27 +481,121 @@ func emailHeaderRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([]
 }
 
 func productivitySummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]string, error) {
-	rows := [][]string{{"kind", "pattern", "category", "level"}}
-	q, err := db.Query(ctx, `
-		SELECT r.kind, r.pattern, c.name, c.level
+	rows := [][]string{{"section", "account", "label", "kind", "level", "active_ms", "productive_pct"}}
+	type rule struct{ kind, pattern, level string }
+	var rules []rule
+	rq, err := db.Query(ctx, `
+		SELECT r.kind, lower(r.pattern), c.level
 		FROM productivity_rules r JOIN productivity_categories c ON c.id=r.category_id
-		WHERE ($1='' OR r.tenant_id=$1::uuid)
-		ORDER BY c.level, c.name, r.pattern LIMIT 5000`, tenantID)
+		WHERE ($1='' OR r.tenant_id=$1::uuid)`, tenantID)
 	if err != nil {
 		if strings.Contains(err.Error(), "productivity_") {
 			return rows, nil
 		}
 		return nil, err
 	}
-	defer q.Close()
-	for q.Next() {
-		var kind, pattern, cat, level string
-		if err := q.Scan(&kind, &pattern, &cat, &level); err != nil {
-			return nil, err
+	for rq.Next() {
+		var rr rule
+		if rq.Scan(&rr.kind, &rr.pattern, &rr.level) == nil && rr.pattern != "" {
+			rules = append(rules, rr)
 		}
-		rows = append(rows, []string{kind, pattern, cat, level})
 	}
-	return rows, q.Err()
+	rq.Close()
+	match := func(kind, name string) string {
+		name = strings.ToLower(strings.TrimSpace(name))
+		best, lvl := -1, "unclassified"
+		for _, rr := range rules {
+			if rr.kind != kind || !strings.Contains(name, rr.pattern) {
+				continue
+			}
+			if len(rr.pattern) > best {
+				best, lvl = len(rr.pattern), rr.level
+			}
+		}
+		return lvl
+	}
+	type uAgg struct {
+		by map[string]int64
+	}
+	users := map[string]*uAgg{}
+	ensure := func(account string) *uAgg {
+		if account == "" {
+			account = "(nieznane)"
+		}
+		u := users[account]
+		if u == nil {
+			u = &uAgg{by: map[string]int64{}}
+			users[account] = u
+		}
+		return u
+	}
+	aq, err := db.Query(ctx, `
+		SELECT COALESCE(NULLIF(account,''), '(nieznane)'), COALESCE(NULLIF(display_name,''), exe_name), SUM(active_ms)::bigint
+		FROM activity_app_usage WHERE day >= (CURRENT_DATE - 7) AND ($1='' OR tenant_id=$1::uuid)
+		GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 5000`, tenantID)
+	if err == nil {
+		defer aq.Close()
+		for aq.Next() {
+			var account, name string
+			var ms int64
+			if aq.Scan(&account, &name, &ms) != nil {
+				continue
+			}
+			lvl := match("app", name)
+			ensure(account).by[lvl] += ms
+			rows = append(rows, []string{"detail", account, name, "app", lvl, fmt.Sprintf("%d", ms), ""})
+		}
+	}
+	wq, err := db.Query(ctx, `
+		SELECT COALESCE(NULLIF(account,''), '(nieznane)'), host, SUM(active_seconds)::bigint*1000
+		FROM activity_websites WHERE day >= (CURRENT_DATE - 7) AND ($1='' OR tenant_id=$1::uuid)
+		GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 5000`, tenantID)
+	if err == nil {
+		defer wq.Close()
+		for wq.Next() {
+			var account, host string
+			var ms int64
+			if wq.Scan(&account, &host, &ms) != nil {
+				continue
+			}
+			lvl := match("website", host)
+			ensure(account).by[lvl] += ms
+			rows = append(rows, []string{"detail", account, host, "website", lvl, fmt.Sprintf("%d", ms), ""})
+		}
+	}
+	type sumRow struct {
+		account string
+		total   int64
+		by      map[string]int64
+	}
+	sums := make([]sumRow, 0, len(users))
+	for account, u := range users {
+		var total int64
+		for _, v := range u.by {
+			total += v
+		}
+		sums = append(sums, sumRow{account: account, total: total, by: u.by})
+	}
+	sort.Slice(sums, func(i, j int) bool { return sums[i].total > sums[j].total })
+	for _, s := range sums {
+		prod := s.by["productive"]
+		pct := 0.0
+		if s.total > 0 {
+			pct = float64(prod) * 100 / float64(s.total)
+		}
+		rows = append(rows, []string{"user_summary", s.account, "", "all", "productive",
+			fmt.Sprintf("%d", s.total), fmt.Sprintf("%.1f", pct)})
+		for _, lvl := range []string{"productive", "neutral", "unproductive", "unclassified"} {
+			ms := s.by[lvl]
+			lp := 0.0
+			if s.total > 0 {
+				lp = float64(ms) * 100 / float64(s.total)
+			}
+			rows = append(rows, []string{"user_level", s.account, lvl, "all", lvl,
+				fmt.Sprintf("%d", ms), fmt.Sprintf("%.1f", lp)})
+		}
+	}
+	return rows, nil
 }
 
 func usbFileAuditRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]string, error) {

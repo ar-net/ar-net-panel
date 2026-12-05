@@ -25,6 +25,19 @@ func applyNetworkCheckResultsTx(ctx context.Context, tx pgx.Tx, results []map[st
 		if checkID == "" {
 			continue
 		}
+		if skip, _ := m["skip"].(bool); skip {
+			msg, _ := m["message"].(string)
+			if msg == "" {
+				msg = "skipped"
+			}
+			det, _ := json.Marshal(m)
+			_, _ = tx.Exec(ctx, `
+				UPDATE network_checks SET last_run_at=now(), last_message=$2 WHERE id=$1::uuid`,
+				checkID, cleanText(msg, 500))
+			_, _ = tx.Exec(ctx, `INSERT INTO network_check_results (check_id, ok, latency_ms, message, details)
+				VALUES ($1::uuid, true, NULL, $2, $3::jsonb)`, checkID, cleanText(msg, 500), det)
+			continue
+		}
 		okProbe, _ := m["ok"].(bool)
 		msg, _ := m["message"].(string)
 		var lat *float64

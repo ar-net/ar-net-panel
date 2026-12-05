@@ -1,62 +1,42 @@
 {\rtf1\ansi\deff0
-{\fonttbl{\f0 Calibri;}{\f1 Consolas;}}
-{\colortbl;\red0\green0\blue0;\red0\green70\blue140;}
-\paperw11906\paperh16838\margl1134\margr1134\margt1134\margb1134
+{\fonttbl{\f0 Segoe UI;}}
 \f0\fs22
-
-{\b\fs32\cf2 Ar-Net Control Panel}\par
-{\b\fs28 Mapowanie zgodnosci z Axence nVision}\par
+Ar-Net Control Panel vs Axence nVision\par
 \par
-{\i Zrodla: manual.axence.net / instrukcja.axence.net (tabela funkcjonalnosci modulow).}\par
-{\i Zakres produktu: Network, Inventory, Users, DataGuard, SmartTime \emdash  bez HelpDesk.}\par
-{\i Agent docelowy: 0.10.1+ \emdash  migracje goose 00016\endash 00019.}\par
+Zakres: Network, Inventory, Users/SmartTime, DataGuard \emdash  bez HelpDesk.\par
+Agent docelowy: >= 0.10.3 · migracje 00016\endash 00020.\par
 \par
-{\b\fs24 1. Network}\par
-{\f1\fs18
-OK \emdash  discovery CIDR, mapa, PING/TCP/HTTP, SNMP GET + snmp_oid, alerty, raporty\par
-Partial \emdash  WMI live (inventory), Event Log (telemetria)\par
-Out \emdash  SNMP v3, traps, syslog, NetFlow, port mapping switchy, MIB compiler\par
-}\f0\par
-{\b\fs24 2. Inventory}\par
-{\f1\fs18
-OK \emdash  HW/SW, SMART, uslugi, konta, historia zmian, licencje, MSI, WU, remote desktop HTML5, OTA\par
-Partial \emdash  numery seryjne (gdy dostepne)\par
-Out \emdash  baza wzorcow SW, assets/barcode/Android, offline scanner, skan multimedia/zip\par
-}\f0\par
-{\b\fs24 3. Users + SmartTime}\par
-{\f1\fs18
-OK \emdash  czas pracy, aplikacje, blokady app/WWW, wydruki+koszt, e-mail headers, screenshoty,\par
-      kategorie produktywnosci, digest dzienny, UI WWW\par
-Partial \emdash  WWW przez DNS (bez pelnych URL/title), pasmo NIC (MVP), dostep przelozonych (tenant scope)\par
-}\f0\par
-{\b\fs24 4. DataGuard}\par
-{\f1\fs18
-OK \emdash  USB connect audit, file-audit USB + udzialy sieciowe, alerty, BitLocker/Firewall w inventory\par
-Partial \emdash  Deny_Write removable, polityki tenant/branch\par
-Out \emdash  ACL read/write/execute per user/AD\par
-}\f0\par
-{\b\fs24 5. HelpDesk}\par
-{\f1\fs18
-Out (caly modul) \emdash  tickety, SLA, KB, chat, kiosk, dystrybucja plikow jako produkt HelpDesk\par
-}\f0\par
-{\b\fs24 6. Inne}\par
-{\f1\fs18
-OK \emdash  Agent Windows mTLS, backup panelu\par
-Partial \emdash  ochrona agenta (service recovery)\par
-Extra \emdash  Nakivo (wlasny dodatek Ar-Net)\par
-Out \emdash  netTools, aplikacja Android\par
-}\f0\par
+Statusy: OK / Partial / Out / HD\par
 \par
-{\b\fs24 Wersje kluczowe}\par
-0.8.x \emdash  DataGuard USB light\par
-0.9.0 \emdash  Users Activity MVP\par
-0.10.0 \emdash  blokady, produktywnosc, screenshoty, e-mail, file-audit, SNMP OID, branch policy\par
-0.10.1 \emdash  digest produktywnosci, koszt wydruku, shares audit, AgentProtect\par
+\b Network\b0\par
+OK \emdash  discovery, mapa, lokalizacje, PING/TCP/HTTP, SNMP+OID, alerty, raporty\par
+OK \emdash  Event Log Security + System/Application Error (system-errors)\par
+Partial \emdash  WMI live (snapshot inventory, nie ciagle wykresy)\par
+Out \emdash  SNMP v3, traps, NetFlow, MIB compiler\par
 \par
-{\b\fs24 Swiadomie poza zakresem (nie-HelpDesk)}\par
-Pelny AD/GPO, Cloud Relay, NetFlow/DPI, MIB compiler UI, SNMP traps, syslog collector,\par
-assets/barcode/Android, baza wzorcow SW, SNMP v3, pelne ACL DataGuard per AD.\par
+\b Inventory\b0\par
+OK \emdash  SW/WU, HW, SMART, shares, konta, historia, licencje, MSI, remote\par
+OK \emdash  S/N + Windows Product ID/key (agent >= 0.10.3)\par
+Out \emdash  assets/barcode/Android, baza wzorcow SW\par
 \par
-{\i Dokument Markdown: docs/AXENCE-PARITY.md}\par
+\b Users / SmartTime\b0\par
+OK \emdash  czas, app, blokady, druk+koszt, e-mail, screenshoty, produktywnosc, digest\par
+Partial \emdash  WWW przez DNS (bez pelnych URL/title)\par
+OK \emdash  pasmo LAN vs Internet (heurystyka RFC1918, >= 0.10.3)\par
+Partial \emdash  dostep przelozonych (tenant scope)\par
+\par
+\b DataGuard\b0\par
+OK \emdash  USB, file-audit, Deny_Write Removable+WPD+CD/DVD (>= 0.10.3), BitLocker/Firewall\par
+Partial \emdash  polityki tenant/branch\par
+Out \emdash  ACL per AD user\par
+\par
+\b HelpDesk\b0  \emdash  Out (caly modul)\par
+\par
+\b Inne\b0\par
+OK \emdash  agent Windows, AgentProtect auto+recovery+failureflag, backup panelu\par
+Extra \emdash  Nakivo (Director sync, RPO, recovery points, restore dual-approve + wykonanie)\par
+\par
+Wersje: 0.8 USB · 0.9 Activity · 0.10.0 blokady/file-audit · 0.10.1 digest · 0.10.2 DNS PL · 0.10.3 LAN/key/DataGuard/logi\par
+\par
 {\i  / Ar-Net \emdash  biuro@ar-net.info}\par
 }

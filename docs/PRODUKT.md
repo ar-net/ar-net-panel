@@ -1,0 +1,205 @@
+# Ar-Net Control Panel — dokumentacja produktu
+
+**Wersja panelu:** 0.5.0 · **Agent Windows:** ≥ 0.10.4 · **Data:** 2026-12-05  
+**Zakres:** Network · Inventory · Users/SmartTime · DataGuard · Alarmowanie · Nakivo (extra)  
+**Poza zakresem:** cały moduł HelpDesk Axence
+
+Powiązane dokumenty:
+
+- [AXENCE-PARITY.md](AXENCE-PARITY.md) — macierz zgodności z Axence nVision  
+- [AUDYT-FUNKCJONALNY.md](AUDYT-FUNKCJONALNY.md) — wynik audytu API/UI/agentów  
+- [PRODUKT.rtf](PRODUKT.rtf) — skrót RTF  
+- [ARCHITEKTURA.md](ARCHITEKTURA.md) — ADR i komponenty  
+- [ZGODNOSC.md](ZGODNOSC.md) — mapowanie NIS2 / ISO 27001  
+- [AGENT-F2.md](AGENT-F2.md) — agent, mTLS, OTA  
+
+---
+
+## 1. Czym jest produkt
+
+Ar-Net Control Panel to konsola MSP utrzymania IT w schemacie Axence nVision (bez HelpDesk):
+
+| Warstwa | Technologia |
+|---|---|
+| Panel WWW | SPA (vanilla JS), Go API `/api/v1`, TLS przez Caddy |
+| Agenci | Windows .NET 8, mTLS na `:8443`, OTA podpisane ECDSA |
+| Dane | PostgreSQL 16, migracje goose (00001–00020) |
+| Extra | Nakivo Director — sync jobów, RPO, restore dual-approve |
+
+Dostęp: allowlist IP (Caddy + panel), logowanie e-mail + hasło + **TOTP obowiązkowe**, RBAC (`admin` / `operator` / `readonly` / `client`).
+
+---
+
+## 2. Moduły i funkcje
+
+### 2.1 Przegląd (AdminCenter)
+
+KPI agentów, sieć, logowania 4625, Backup RPO, widgety KB / USB / licencje / sieć / OTA / Activity. Skróty do wszystkich modułów.
+
+### 2.2 Network
+
+| Funkcja | Jak użyć |
+|---|---|
+| Lokalizacje / CIDR | `#/siec` → lokalizacje |
+| Discovery | probe lokalizacji / discovery hosts |
+| Mapa | drag-drop status urządzeń |
+| Checki | ICMP, TCP, HTTP, SNMP, **SNMP OID** (community + OID) |
+| Alerty down/latency | lista + ACK |
+
+**Poza zakresem Network:** SNMP v3, traps, NetFlow, MIB compiler.
+
+### 2.3 Inventory · Computers
+
+Trasa: `#/computers/{id}/…` (alias `#/agenci/{id}/…`).
+
+Zakładki: Podstawowe · Sprzęt · Oprogramowanie · Usługi/SMART · **Logi Error** · Historia · Aktualizacje · Users · Administratorzy · Certyfikaty · Komendy · Remote.
+
+| Funkcja | Uwagi |
+|---|---|
+| HW/SW inventory | Odśwież inv. (agent ≥ 0.6.5 / pełne 0.10.x) |
+| Windows Product ID / klucz | Agent ≥ **0.10.3** (OEM / DigitalProductId / partial WMI) |
+| BitLocker / Firewall / USB | zakładka Sprzęt |
+| WU skan / instalacja | per host + bulk w `#/aktualizacje` |
+| MSI deploy | komendy / MSI packages |
+| Remote HTML5 | soft-KVM (nie HelpDesk) |
+
+### 2.4 Users / SmartTime
+
+Trasa: `#/users/…` — konta Windows + Activity.
+
+| Zakładka | Funkcja | Agent |
+|---|---|---|
+| Czas pracy | sesje active/idle | ≥ 0.9.0 |
+| Aplikacje | active/running/elevated | ≥ 0.9.0 |
+| WWW | domeny DNS + displaydns PL/EN | ≥ 0.10.2 |
+| Wydruki | + koszt `print_cost_per_page` | ≥ 0.10.1 |
+| Łącze | LAN vs Internet (RFC1918) | ≥ **0.10.3** |
+| Screenshoty | JPEG wg polityki | ≥ 0.10.0 |
+| E-mail | nagłówki Outlook/.eml | ≥ 0.10.0 |
+| Blokady | app kill + hosts sinkhole | ≥ 0.10.0 |
+| Produktywność | kategorie + digest dzienny | ≥ 0.10.1 |
+| Polityka | flagi Activity + branch override | ≥ 0.10.0 |
+
+**Partial:** WWW bez pełnych URL/title (tylko DNS).  
+**Partial:** rola `client` = scope tenanta, nie pełne drzewo AD.
+
+### 2.5 DataGuard
+
+| Funkcja | Opis |
+|---|---|
+| USB connect | zdarzenia podłączeń |
+| File-audit | operacje USB + udziały sieciowe |
+| Polityka audit/block | heartbeat `usb_policy`; block bez listy = Deny_Write; block + allow_list = DeviceInstall AllowDeviceIDs (≥ 0.10.4) |
+| Udziały SMB | `Win32_Share` w inventory → Sprzęt (≥ 0.10.4) |
+| BitLocker / Firewall | widok w inventory |
+
+**Out:** ACL read/write/execute per user/AD.
+
+### 2.6 Alarmowanie
+
+| Funkcja | Trasa / API |
+|---|---|
+| Security Event Log | `#/zdarzenia` — 4624/4625/4740/4672/4720/4732/1102 |
+| System/Application Error | `#/zdarzenia` + `#/computers/{id}/logi` · API `/system-errors` |
+| Alerty panelu | ACK / Close |
+| SMTP / webhook | `#/powiadomienia` — kanały, test-send, reguły |
+| Reguły event→akcja | m.in. `backup_rpo`, `patch_critical`, `network_down`, `productivity_daily` |
+| Raporty CSV/PDF | `#/raporty` + harmonogramy cron |
+
+### 2.7 Aktualizacje / OTA / Licencje
+
+- Brakujące KB, skan/instalacja bulk, plany w oknie serwisowym, harmonogramy.
+- OTA agentów: podpisane paczki, rollouty canary.
+- Licencje seats vs installed + wzorce nazw.
+
+### 2.8 Nakivo (extra Ar-Net)
+
+| Krok | Opis |
+|---|---|
+| Director | `#/nakivo/director` — URL, konto, TLS pin, sync |
+| Joby / RPO | dryf vs `rpo_minutes`, alerty `backup_rpo` |
+| Przywracanie | `#/przywracanie` — job → recovery points → cel → okno → uzasadnienie → **2× admin** → `JobManagement.run` (wymaga `recovery_job_id` w target — job RECOVERY_*/FLASH_BOOT) |
+
+Klient Director: JSON-RPC `POST /c/router` (nie REST `/c/v1`). Scheduler co 1 min: `RunRestorePlans`.
+
+### 2.9 Administracja MSP
+
+Klienci/oddziały · użytkownicy panelu · audyt (łańcuch hashy) · IP allowlist · system info · produkt.
+
+---
+
+## 3. Wymagania agenta
+
+| Wersja | Zakres |
+|---|---|
+| 0.8.x | DataGuard USB, BitLocker/Firewall |
+| 0.9.0 | Activity MVP |
+| 0.10.0 | Blokady, screenshoty, e-mail, file-audit, SNMP OID |
+| 0.10.1 | Digest, koszt druku, shares, AgentProtect |
+| 0.10.2 | DNS WWW PL + displaydns |
+| **0.10.3** | LAN/Internet, Windows key, DataGuard WPD/CD, AgentProtect auto+failureflag |
+| **0.10.4** | DataGuard allow_list (DeviceInstall), udziały SMB, koszt wydruku w UI |
+
+**AgentProtect (0.10.3):** `start=auto` + recovery restart + `failureflag`. Nie blokuje świadomego uninstall przez admina SYSTEM.
+
+---
+
+## 4. Bezpieczeństwo (skrót)
+
+1. Allowlist IP fail-closed (Caddy + panel).  
+2. TOTP przy logowaniu i przy akcjach krytycznych.  
+3. Audyt append-only z weryfikacją łańcucha.  
+4. Agent: mTLS, podpis komend ECDSA P-256, OTA z podpisem paczki.  
+5. Sekrety (Nakivo, SMTP) — AES-GCM, write-only w API.  
+
+Szczegóły: [ZGODNOSC.md](ZGODNOSC.md), [ARCHITEKTURA.md](ARCHITEKTURA.md).
+
+---
+
+## 5. Szybki start operatorski
+
+1. Zaloguj się (hasło + TOTP).  
+2. `#/agenci` — token enroll, instalacja MSI/ZIP.  
+3. `#/siec` — lokalizacja + CIDR + checki.  
+4. `#/users/polityka` — włącz Activity; poczekaj na heartbeat.  
+5. `#/powiadomienia` — SMTP + reguły.  
+6. `#/nakivo/director` — (opcjonalnie) sync i RPO.  
+7. `#/aktualizacje/ota` — utrzymuj agentów ≥ 0.10.3.
+
+Okno serwisowe WU/restore: zwykle **20:00–02:00** Europe/Warsaw (walidowane w backendzie).
+
+---
+
+## 6. Protokół weryfikacji (audyt funkcjonalny)
+
+Wykonano na hoście produkcyjnym `192.168.2.9` (2026-12-05):
+
+| Obszar | Wynik |
+|---|---|
+| Health server/db/caddy | healthy |
+| API GET wszystkich kluczowych endpointów SPA | **200** (43+ ścieżek) |
+| `/system-errors` (+ filtr agent) | **200**, dane z Event Log |
+| UI markers (restore, DataGuard, SNMP OID, 0.10.3, …) | obecne |
+| Trasy SPA (przegląd…licencje) | komplet |
+| Release OTA `0.10.3` | published |
+| Dane: security_events / system_errors / activity | obecne |
+
+**Uwagi operacyjne z audytu:**
+
+- Nakivo: brak skonfigurowanych jobów do czasu zapisu Directora (`backup_jobs=0`).  
+- SMTP: kanały trzeba dodać w UI (pusta lista ≠ brak funkcji).  
+- USB events mogą być 0, dopóki nie podłączono nośników.  
+- Część historycznych `self_update`/`collect_inventory`/`remote_desktop` ma status failed — nie blokuje bieżącego API.  
+- OTA 0.10.3: **STRAŻ i MAPY** — `agent_version=0.10.3`, status active.  
+- Fałszywy alarm parsera audytu: `GET /system-errors?agent_id=…` zwraca 200 (body `items/since/total`); skrypt czasem oznacza `?` zamiast kodu.
+
+Kryteria „działa”: endpoint 200 + UI ma widok + agent w wymaganej wersji (gdzie dotyczy). Funkcje Out (HelpDesk, NetFlow, …) nie są testowane jako produkt.
+
+Pełny protokół: [AUDYT-FUNKCJONALNY.md](AUDYT-FUNKCJONALNY.md).
+
+---
+
+## 7. Kontakt / utrzymanie
+
+ / Ar-Net · `biuro@ar-net.info`  
+Panel: `arnetctl backup` · aktualizacje obrazu serwera + OTA agentów.

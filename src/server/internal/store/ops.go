@@ -689,6 +689,8 @@ type RestorePlan struct {
 	Approver1        string         `json:"approver1"`
 	Approver2        string         `json:"approver2"`
 	RejectedBy       string         `json:"rejected_by"`
+	ExternalTaskID   string         `json:"external_task_id"`
+	Result           map[string]any `json:"result"`
 	CreatedAt        time.Time      `json:"created_at"`
 }
 
@@ -696,7 +698,8 @@ type RestorePlan struct {
 func (s *Store) ListRestorePlans(ctx context.Context) ([]RestorePlan, error) {
 	rows, err := s.DB.Query(ctx, `SELECT r.id::text, r.job_id::text, j.name, r.recovery_point_ref, r.target, to_char(r.window_date,'YYYY-MM-DD'),
 		to_char(r.window_start,'HH24:MI'), to_char(r.window_end,'HH24:MI'), r.justification, r.status, r.requested_by::text, ru.email,
-		COALESCE(r.approved_by_1::text,''), COALESCE(a1.email,''), COALESCE(a2.email,''), COALESCE(rj.email,''), r.created_at
+		COALESCE(r.approved_by_1::text,''), COALESCE(a1.email,''), COALESCE(a2.email,''), COALESCE(rj.email,''),
+		COALESCE(r.external_task_id,''), COALESCE(r.result,'{}'::jsonb), r.created_at
 		FROM restore_plans r JOIN backup_jobs j ON j.id=r.job_id JOIN users ru ON ru.id=r.requested_by
 		LEFT JOIN users a1 ON a1.id=r.approved_by_1 LEFT JOIN users a2 ON a2.id=r.approved_by_2 LEFT JOIN users rj ON rj.id=r.rejected_by
 		ORDER BY r.created_at DESC LIMIT 100`)
@@ -706,7 +709,8 @@ func (s *Store) ListRestorePlans(ctx context.Context) ([]RestorePlan, error) {
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (RestorePlan, error) {
 		var p RestorePlan
 		return p, r.Scan(&p.ID, &p.JobID, &p.JobName, &p.RecoveryPointRef, &p.Target, &p.WindowDate, &p.WindowStart, &p.WindowEnd, &p.Justification, &p.Status,
-			&p.RequestedByID, &p.RequestedBy, &p.Approver1ID, &p.Approver1, &p.Approver2, &p.RejectedBy, &p.CreatedAt)
+			&p.RequestedByID, &p.RequestedBy, &p.Approver1ID, &p.Approver1, &p.Approver2, &p.RejectedBy,
+			&p.ExternalTaskID, &p.Result, &p.CreatedAt)
 	})
 }
 

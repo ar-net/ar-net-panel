@@ -1,8 +1,9 @@
 // Package nakivo defines the Nakivo Backup & Replication integration contract.
 //
-// HTTPClient implements Director REST calls. Paths follow common Director API
-// conventions and must be verified against the installed Director version
-// (TODO verify-nakivo-docs) before production cut-over.
+// HTTPClient talks to Director via official JSON-RPC POST /c/router
+// (AuthenticationManagement.login + JobSummaryManagement / JobManagement).
+// Auto-restore runs an existing RECOVERY_*/FLASH_BOOT job via JobManagement.run
+// when target.recovery_job_id is set.
 package nakivo
 
 import (

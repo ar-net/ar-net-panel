@@ -82,8 +82,10 @@ public static class InventoryCollector
             ["local_admins"] = LocalAdminsCollector.Collect(),
             ["local_users"] = LocalUsersCollector.Collect(),
             ["logged_on"] = LoggedOnUsersCollector.Collect(),
+            ["shares"] = SharesCollector.Collect(),
             ["collected_by"] = "ArNetAgent",
         };
+        WindowsKeyCollector.Enrich(d);
         // Promote CPU name for dashboard metrics.
         if (d["hardware"] is Dictionary<string, object?> hw &&
             hw.TryGetValue("cpu", out var cpuObj) && cpuObj is Dictionary<string, object?> cpu &&

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -308,8 +309,11 @@ func (s *Server) handleCheckRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.Params = params
-	go s.runPanelChecks([]dueCheck{c})
-	writeJSON(w, 200, map[string]any{"ok": true, "note": "Check uruchomiony (panel)."})
+	via, err := s.enqueueOrRunChecks(r.Context(), []dueCheck{c})
+	if err != nil {
+		slog.Error("check run", "id", id, "err", err)
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "via": via, "note": "Check uruchomiony (" + via + ")."})
 }
 
 func (s *Server) handleDeviceStatusHistory(w http.ResponseWriter, r *http.Request) {

@@ -159,6 +159,72 @@ func checkToTarget(c dueCheck) map[string]any {
 	return m
 }
 
+// enqueueOrRunChecks routes checks like RunNetworkChecks (agent preferred; panel fallback).
+func (s *Server) enqueueOrRunChecks(ctx context.Context, checks []dueCheck) (via string, err error) {
+	if len(checks) == 0 {
+		return "", nil
+	}
+	byAgent := map[string][]dueCheck{}
+	var panel []dueCheck
+	for _, c := range checks {
+		agentID := c.ProbeAgentID
+		if agentID == "" {
+			agentID = s.pickProbeAgentInCIDR(ctx, siteCIDRs(ctx, s, c.SiteID))
+		}
+		if agentID == "" {
+			panel = append(panel, c)
+			continue
+		}
+		byAgent[agentID] = append(byAgent[agentID], c)
+	}
+	via = "panel"
+	if len(byAgent) > 0 {
+		via = "agent"
+	}
+	if len(panel) > 0 && len(byAgent) > 0 {
+		via = "agent+panel"
+	}
+	if len(panel) > 0 {
+		go s.runPanelChecks(panel)
+	}
+	for agentID, list := range byAgent {
+		var ver, st string
+		_ = s.Store.DB.QueryRow(ctx, `SELECT COALESCE(agent_version,''), status::text FROM agents WHERE id=$1::uuid`, agentID).Scan(&ver, &st)
+		if st == "revoked" || st == "" {
+			go s.runPanelChecks(list)
+			continue
+		}
+		if store.CompareVersions(ver, networkCheckMinAgent) < 0 && hasSNMP(list) {
+			go s.runPanelChecks(list)
+			continue
+		}
+		payloadChecks := make([]map[string]any, 0, len(list))
+		ids := make([]string, 0, len(list))
+		for _, c := range list {
+			ids = append(ids, c.ID)
+			payloadChecks = append(payloadChecks, checkToTarget(c))
+		}
+		e := pgx.BeginFunc(ctx, s.Store.DB, func(tx pgx.Tx) error {
+			_, err := store.EnqueueCommand(ctx, tx, s.CmdSigner, agentID, "network_check_run",
+				map[string]any{"checks": payloadChecks, "source": "manual"},
+				15*time.Minute, nil, nil)
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, `UPDATE network_checks SET last_run_at=now() WHERE id = ANY($1::uuid[])`, ids)
+			return err
+		})
+		if e != nil {
+			slog.Error("network checks enqueue manual", "agent", agentID, "err", e)
+			go s.runPanelChecks(list)
+			if err == nil {
+				err = e
+			}
+		}
+	}
+	return via, err
+}
+
 func (s *Server) runPanelChecks(checks []dueCheck) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -874,6 +875,82 @@ func (s *Server) handleSecurityEvents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"items": nz(items), "total": total, "stats": nz(stats), "top_sources": nz(top), "since": since})
 }
 
+// handleSystemErrors lists Application/System Error+Critical events from agents (Axence Event Log light).
+func (s *Server) handleSystemErrors(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	hours, _ := strconv.Atoi(q.Get("hours"))
+	if hours <= 0 || hours > 24*90 {
+		hours = 24
+	}
+	host := strings.TrimSpace(q.Get("host"))
+	if len(host) > 64 {
+		host = host[:64]
+	}
+	logName := strings.TrimSpace(q.Get("log"))
+	agentID := strings.TrimSpace(q.Get("agent_id"))
+	since := s.now().Add(-time.Duration(hours) * time.Hour)
+	tid, bid := tenantScope(current(r).User)
+
+	args := []any{since}
+	where := []string{"e.time_created >= $1"}
+	n := 2
+	if tid != "" {
+		where = append(where, "a.tenant_id=$"+strconv.Itoa(n)+"::uuid")
+		args = append(args, tid)
+		n++
+	}
+	if bid != "" {
+		where = append(where, "a.branch_id=$"+strconv.Itoa(n)+"::uuid")
+		args = append(args, bid)
+		n++
+	}
+	if host != "" {
+		where = append(where, "a.hostname ILIKE $"+strconv.Itoa(n))
+		args = append(args, "%"+host+"%")
+		n++
+	}
+	if logName != "" {
+		where = append(where, "e.log_name=$"+strconv.Itoa(n))
+		args = append(args, logName)
+		n++
+	}
+	if reUUID.MatchString(agentID) {
+		where = append(where, "e.agent_id=$"+strconv.Itoa(n)+"::uuid")
+		args = append(args, agentID)
+		n++
+	}
+	_ = n
+	sql := `
+		SELECT e.id::text, a.hostname, COALESCE(t.name,''), e.log_name, e.provider, e.event_id, e.level,
+			LEFT(e.message, 500), e.time_created
+		FROM system_errors e
+		JOIN agents a ON a.id=e.agent_id
+		LEFT JOIN tenants t ON t.id=a.tenant_id
+		WHERE ` + strings.Join(where, " AND ") + `
+		ORDER BY e.time_created DESC LIMIT 200`
+	rows, err := s.Store.DB.Query(r.Context(), sql, args...)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var id, hostname, client, logN, provider, level, msg string
+		var eid int
+		var ts time.Time
+		if err := rows.Scan(&id, &hostname, &client, &logN, &provider, &eid, &level, &msg, &ts); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		list = append(list, map[string]any{
+			"id": id, "host": hostname, "client": client, "log_name": logN, "provider": provider,
+			"event_id": eid, "level": level, "message": msg, "time_created": ts,
+		})
+	}
+	writeJSON(w, 200, map[string]any{"items": nz(list), "since": since, "total": len(list)})
+}
+
 func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
 	tid, bid := tenantScope(current(r).User)
 	list, err := s.Store.ListAlerts(r.Context(), r.URL.Query().Get("status"), tid, bid)
@@ -1042,66 +1119,135 @@ func (s *Server) handleNakivoSync(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad_tenant", "Nieznany klient (tenant).")
 		return
 	}
-	var baseURL, user, fp string
-	var secretEnc []byte
-	err = s.Store.DB.QueryRow(r.Context(), `SELECT base_url, username, tls_fingerprint, secret_enc
-		FROM nakivo_connections WHERE tenant_id=$1::uuid`, tid).Scan(&baseURL, &user, &fp, &secretEnc)
-	if errors.Is(err, pgx.ErrNoRows) || len(secretEnc) == 0 {
-		writeErr(w, 409, "nakivo_not_configured", "Najpierw zapisz połączenie Nakivo (URL, konto, hasło) dla tego klienta.")
+	n, err := s.syncNakivoTenant(r.Context(), tid)
+	if err != nil {
+		if strings.Contains(err.Error(), "not configured") {
+			writeErr(w, 409, "nakivo_not_configured", err.Error())
+			return
+		}
+		writeErr(w, 502, "nakivo_sync_failed", err.Error())
 		return
 	}
+	_ = s.Audit.Record(r.Context(), audit.Entry{ActorType: "user", ActorID: current(r).User.ID, Action: "nakivo.sync", ObjectType: "nakivo_connection", ObjectID: tid, Result: "ok", Details: map[string]any{"jobs": n, "tenant_id": tid}})
+	writeJSON(w, 200, map[string]any{"ok": true, "jobs": n, "tenant_id": tid})
+}
+
+// SyncNakivoJobs polls all configured Directors (background ticker).
+func (s *Server) SyncNakivoJobs(ctx context.Context) (int, error) {
+	rows, err := s.Store.DB.Query(ctx, `
+		SELECT tenant_id::text FROM nakivo_connections
+		WHERE COALESCE(octet_length(secret_enc),0) > 0 AND COALESCE(base_url,'') <> ''`)
 	if err != nil {
-		s.internalErr(w, r, err)
-		return
+		return 0, err
+	}
+	defer rows.Close()
+	total := 0
+	for rows.Next() {
+		var tid string
+		if rows.Scan(&tid) != nil {
+			continue
+		}
+		n, err := s.syncNakivoTenant(ctx, tid)
+		if err != nil {
+			slog.Warn("nakivo auto-sync", "tenant", tid, "err", err)
+			continue
+		}
+		total += n
+	}
+	return total, nil
+}
+
+func (s *Server) syncNakivoTenant(ctx context.Context, tid string) (int, error) {
+	var baseURL, user, fp string
+	var secretEnc []byte
+	err := s.Store.DB.QueryRow(ctx, `SELECT base_url, username, tls_fingerprint, secret_enc
+		FROM nakivo_connections WHERE tenant_id=$1::uuid`, tid).Scan(&baseURL, &user, &fp, &secretEnc)
+	if errors.Is(err, pgx.ErrNoRows) || len(secretEnc) == 0 {
+		return 0, fmt.Errorf("nakivo not configured")
+	}
+	if err != nil {
+		return 0, err
 	}
 	plain, err := s.openNakivoSecret(secretEnc, tid)
 	if err != nil {
-		s.internalErr(w, r, err)
-		return
+		return 0, err
 	}
 	fpHex := strings.ReplaceAll(strings.ToLower(fp), ":", "")
 	client := nakivo.NewHTTP(baseURL, user, string(plain), fpHex)
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	if err := client.Login(ctx); err != nil {
-		_, _ = s.Store.DB.Exec(r.Context(), `UPDATE nakivo_connections SET last_error=$1, last_poll_at=now() WHERE tenant_id=$2::uuid`, err.Error(), tid)
-		writeErr(w, 502, "nakivo_login_failed", err.Error())
-		return
+		_, _ = s.Store.DB.Exec(ctx, `UPDATE nakivo_connections SET last_error=$1, last_poll_at=now() WHERE tenant_id=$2::uuid`, err.Error(), tid)
+		return 0, err
 	}
 	jobs, err := client.ListJobs(ctx)
 	if err != nil {
-		_, _ = s.Store.DB.Exec(r.Context(), `UPDATE nakivo_connections SET last_error=$1, last_poll_at=now() WHERE tenant_id=$2::uuid`, err.Error(), tid)
-		writeErr(w, 502, "nakivo_list_failed", err.Error())
-		return
+		_, _ = s.Store.DB.Exec(ctx, `UPDATE nakivo_connections SET last_error=$1, last_poll_at=now() WHERE tenant_id=$2::uuid`, err.Error(), tid)
+		return 0, err
 	}
-	err = pgx.BeginFunc(r.Context(), s.Store.DB, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, s.Store.DB, func(tx pgx.Tx) error {
 		var connID string
-		if err := tx.QueryRow(r.Context(), `SELECT id::text FROM nakivo_connections WHERE tenant_id=$1::uuid`, tid).Scan(&connID); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT id::text FROM nakivo_connections WHERE tenant_id=$1::uuid`, tid).Scan(&connID); err != nil {
 			return err
 		}
 		for _, j := range jobs {
-			_, err := tx.Exec(r.Context(), `INSERT INTO backup_jobs (connection_id, tenant_id, external_id, name, type, last_run_at, last_success_at, last_status)
+			_, err := tx.Exec(ctx, `
+				INSERT INTO backup_jobs (connection_id, tenant_id, external_id, name, type, last_run_at, last_success_at, last_status)
 				VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8)
-				ON CONFLICT DO NOTHING`,
+				ON CONFLICT (connection_id, external_id) WHERE connection_id IS NOT NULL DO UPDATE SET
+					name=EXCLUDED.name, type=EXCLUDED.type, last_run_at=EXCLUDED.last_run_at,
+					last_success_at=EXCLUDED.last_success_at, last_status=EXCLUDED.last_status,
+					tenant_id=EXCLUDED.tenant_id`,
 				connID, tid, j.ID, j.Name, j.Type, j.LastRunAt, j.LastSuccessAt, j.LastStatus)
 			if err != nil {
 				return err
 			}
-			_, err = tx.Exec(r.Context(), `UPDATE backup_jobs SET name=$3, type=$4, last_run_at=$5, last_success_at=$6, last_status=$7, tenant_id=$8::uuid
-				WHERE connection_id=$1::uuid AND external_id=$2`, connID, j.ID, j.Name, j.Type, j.LastRunAt, j.LastSuccessAt, j.LastStatus, tid)
-			if err != nil {
-				return err
-			}
 		}
-		_, err := tx.Exec(r.Context(), `UPDATE nakivo_connections SET last_error='', last_poll_at=now() WHERE id=$1::uuid`, connID)
+		_, err := tx.Exec(ctx, `UPDATE nakivo_connections SET last_error='', last_poll_at=now() WHERE id=$1::uuid`, connID)
 		return err
 	})
 	if err != nil {
-		s.internalErr(w, r, err)
+		return 0, err
+	}
+	return len(jobs), nil
+}
+
+func (s *Server) handleBackupJobRPO(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req struct {
+		RPOMinutes int    `json:"rpo_minutes"`
+		TOTPCode   string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
 		return
 	}
-	_ = s.Audit.Record(r.Context(), audit.Entry{ActorType: "user", ActorID: current(r).User.ID, Action: "nakivo.sync", ObjectType: "nakivo_connection", ObjectID: tid, Result: "ok", Details: map[string]any{"jobs": len(jobs), "tenant_id": tid}})
-	writeJSON(w, 200, map[string]any{"ok": true, "jobs": len(jobs), "tenant_id": tid})
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono joba.")
+		return
+	}
+	if req.RPOMinutes < 15 || req.RPOMinutes > 60*24*30 {
+		writeErr(w, 400, "bad_rpo", "rpo_minutes: 15 … 43200.")
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		tag, err := tx.Exec(r.Context(), `UPDATE backup_jobs SET rpo_minutes=$2 WHERE id=$1::uuid`, id, req.RPOMinutes)
+		if err != nil {
+			return audit.Entry{}, err
+		}
+		if tag.RowsAffected() == 0 {
+			return audit.Entry{}, userErr{404, "not_found", "Nie znaleziono joba."}
+		}
+		return audit.Entry{Action: "backup.rpo_put", ObjectType: "backup_job", ObjectID: id,
+			Details: map[string]any{"rpo_minutes": req.RPOMinutes}}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "rpo_minutes": req.RPOMinutes})
 }
 
 // ---------- Windows Update ----------
@@ -1533,6 +1679,7 @@ func (s *Server) handleRestoreCreate(w http.ResponseWriter, r *http.Request) {
 		RecoveryPointRef string `json:"recovery_point_ref"`
 		TargetMode       string `json:"target_mode"`
 		TargetHost       string `json:"target_host"`
+		RecoveryJobID    string `json:"recovery_job_id"`
 		WindowDate       string `json:"window_date"`
 		WindowStart      string `json:"window_start"`
 		WindowEnd        string `json:"window_end"`
@@ -1573,10 +1720,14 @@ func (s *Server) handleRestoreCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var id string
+	target := map[string]any{"mode": req.TargetMode, "host": th}
+	if rj := strings.TrimSpace(req.RecoveryJobID); rj != "" {
+		target["recovery_job_id"] = rj
+	}
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		err := tx.QueryRow(r.Context(), `INSERT INTO restore_plans (job_id, recovery_point_ref, target, window_date, window_start, window_end, justification, requested_by)
 			VALUES ($1,$2,$3,$4::date,$5::time,$6::time,$7,$8) RETURNING id::text`,
-			req.JobID, rp, map[string]any{"mode": req.TargetMode, "host": th}, req.WindowDate, req.WindowStart, req.WindowEnd, just, current(r).User.ID).Scan(&id)
+			req.JobID, rp, target, req.WindowDate, req.WindowStart, req.WindowEnd, just, current(r).User.ID).Scan(&id)
 		if err != nil && strings.Contains(err.Error(), "foreign key") {
 			return audit.Entry{}, userErr{400, "bad_job", "Job nie istnieje."}
 		}
@@ -1643,6 +1794,12 @@ func (s *Server) handleRestoreDecision(approve bool) http.HandlerFunc {
 			s.txErr(w, r, err)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "status": newStatus, "note": fmt.Sprintf("Wykonanie przez API Nakivo w oknie — wersja F4/F5 (%s).", "TODO verify-nakivo-docs")})
+		note := "Oczekuje na drugą akceptację."
+		if newStatus == "approved" {
+			note = "Zatwierdzony — wykonanie przez API Nakivo automatycznie w oknie serwisowym."
+		} else if newStatus == "rejected" {
+			note = "Plan odrzucony."
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "status": newStatus, "note": note})
 	}
 }

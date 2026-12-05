@@ -16,13 +16,13 @@ import (
 
 // EmailConfig is stored encrypted; meta may expose host/from only.
 type EmailConfig struct {
-	Host     string `json:"host"`
-	Port     int    `json:"port"`
-	Username string `json:"username"`
-	Password string `json:"password"`
-	From     string `json:"from"`
+	Host     string   `json:"host"`
+	Port     int      `json:"port"`
+	Username string   `json:"username"`
+	Password string   `json:"password"`
+	From     string   `json:"from"`
 	To       []string `json:"to"`
-	TLS      bool   `json:"tls"`
+	TLS      bool     `json:"tls"` // STARTTLS on 587 (or any non-465); port 465 always uses implicit TLS
 }
 
 // WebhookConfig posts JSON payloads to a URL.
@@ -41,13 +41,17 @@ type Event struct {
 	At       time.Time      `json:"at"`
 }
 
-// SendEmail delivers a plain-text message.
+// SendEmail delivers a plain-text message (STARTTLS or implicit TLS on 465).
 func SendEmail(ctx context.Context, cfg EmailConfig, subject, body string) error {
 	if cfg.Host == "" || cfg.From == "" || len(cfg.To) == 0 {
 		return fmt.Errorf("notify: incomplete email config")
 	}
 	if cfg.Port == 0 {
-		cfg.Port = 587
+		if cfg.TLS {
+			cfg.Port = 587
+		} else {
+			cfg.Port = 25
+		}
 	}
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 	msg := []byte("From: " + cfg.From + "\r\n" +
@@ -56,7 +60,15 @@ func SendEmail(ctx context.Context, cfg EmailConfig, subject, body string) error
 		"MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n" + body)
 
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	var conn net.Conn
+	var err error
+	implicitTLS := cfg.Port == 465
+	if implicitTLS {
+		tlsDialer := &tls.Dialer{NetDialer: dialer, Config: &tls.Config{ServerName: cfg.Host, MinVersion: tls.VersionTLS12}}
+		conn, err = tlsDialer.DialContext(ctx, "tcp", addr)
+	} else {
+		conn, err = dialer.DialContext(ctx, "tcp", addr)
+	}
 	if err != nil {
 		return err
 	}
@@ -66,7 +78,7 @@ func SendEmail(ctx context.Context, cfg EmailConfig, subject, body string) error
 		return err
 	}
 	defer c.Close()
-	if cfg.TLS {
+	if cfg.TLS && !implicitTLS {
 		if err := c.StartTLS(&tls.Config{ServerName: cfg.Host, MinVersion: tls.VersionTLS12}); err != nil {
 			return err
 		}

@@ -80,6 +80,7 @@ func (s *Server) handleAlertRuleCreate(w http.ResponseWriter, r *http.Request) {
 	allowed := map[string]bool{
 		"agent_offline": true, "check_down": true, "missing_kb": true,
 		"usb_connect": true, "wu_failed": true, "network_down": true, "patch_critical": true,
+		"backup_rpo": true, "productivity_daily": true, "report_ready": true,
 	}
 	if !allowed[req.EventType] {
 		writeErr(w, 400, "bad_event_type", "Nieobsługiwany typ zdarzenia.")

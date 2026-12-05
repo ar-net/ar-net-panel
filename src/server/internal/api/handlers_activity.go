@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -9,7 +10,21 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/ar-net/ar-net-panel/server/internal/audit"
+	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
+
+func activityPrintCost(ctx context.Context, s *Server, tenantID string) float64 {
+	cost := 0.05
+	if tenantID == "" {
+		return cost
+	}
+	_ = s.Store.DB.QueryRow(ctx, `
+		SELECT COALESCE(print_cost_per_page, 0.05) FROM activity_policies WHERE tenant_id=$1::uuid`, tenantID).Scan(&cost)
+	if cost < 0 {
+		cost = 0
+	}
+	return cost
+}
 
 func activityRange(r *http.Request) (from, to time.Time) {
 	to = time.Now().UTC()
@@ -28,20 +43,24 @@ func activityRange(r *http.Request) (from, to time.Time) {
 }
 
 func (s *Server) handleActivitySummary(w http.ResponseWriter, r *http.Request) {
-	tid, _ := requestScope(r)
+	tid, bid := requestScope(r)
 	from, to := activityRange(r)
 	var activeSec, idleSec int64
 	_ = s.Store.DB.QueryRow(r.Context(), `
 		SELECT COALESCE(SUM(active_seconds),0), COALESCE(SUM(idle_seconds),0)
-		FROM activity_sessions WHERE ($1='' OR tenant_id=$1::uuid)
-		  AND started_at >= $2 AND started_at <= $3`, tid, from, to).Scan(&activeSec, &idleSec)
+		FROM activity_sessions s
+		WHERE ($1='' OR s.tenant_id=$1::uuid)
+		  AND ($2='' OR EXISTS (SELECT 1 FROM agents ag WHERE ag.id=s.agent_id AND ag.branch_id=$2::uuid))
+		  AND s.started_at >= $3 AND s.started_at <= $4`, tid, bid, from, to).Scan(&activeSec, &idleSec)
 
 	topApps := []map[string]any{}
 	q, err := s.Store.DB.Query(r.Context(), `
 		SELECT exe_name, COALESCE(NULLIF(display_name,''), exe_name), SUM(active_ms)::bigint
-		FROM activity_app_usage
-		WHERE ($1='' OR tenant_id=$1::uuid) AND day >= $2::date AND day <= $3::date
-		GROUP BY 1,2 ORDER BY 3 DESC LIMIT 10`, tid, from, to)
+		FROM activity_app_usage u
+		WHERE ($1='' OR u.tenant_id=$1::uuid)
+		  AND ($2='' OR EXISTS (SELECT 1 FROM agents ag WHERE ag.id=u.agent_id AND ag.branch_id=$2::uuid))
+		  AND u.day >= $3::date AND u.day <= $4::date
+		GROUP BY 1,2 ORDER BY 3 DESC LIMIT 10`, tid, bid, from, to)
 	if err == nil {
 		defer q.Close()
 		for q.Next() {
@@ -55,9 +74,11 @@ func (s *Server) handleActivitySummary(w http.ResponseWriter, r *http.Request) {
 	topSites := []map[string]any{}
 	q2, err := s.Store.DB.Query(r.Context(), `
 		SELECT host, SUM(visits)::int, SUM(active_seconds)::int
-		FROM activity_websites
-		WHERE ($1='' OR tenant_id=$1::uuid) AND day >= $2::date AND day <= $3::date
-		GROUP BY 1 ORDER BY 2 DESC LIMIT 10`, tid, from, to)
+		FROM activity_websites w
+		WHERE ($1='' OR w.tenant_id=$1::uuid)
+		  AND ($2='' OR EXISTS (SELECT 1 FROM agents ag WHERE ag.id=w.agent_id AND ag.branch_id=$2::uuid))
+		  AND w.day >= $3::date AND w.day <= $4::date
+		GROUP BY 1 ORDER BY 2 DESC LIMIT 10`, tid, bid, from, to)
 	if err == nil {
 		defer q2.Close()
 		for q2.Next() {
@@ -70,27 +91,124 @@ func (s *Server) handleActivitySummary(w http.ResponseWriter, r *http.Request) {
 	}
 	var printJobs, printPages int64
 	_ = s.Store.DB.QueryRow(r.Context(), `
-		SELECT count(*), COALESCE(SUM(pages),0) FROM activity_prints
-		WHERE ($1='' OR tenant_id=$1::uuid) AND observed_at >= $2 AND observed_at <= $3`, tid, from, to).
+		SELECT count(*), COALESCE(SUM(pages),0) FROM activity_prints p
+		WHERE ($1='' OR p.tenant_id=$1::uuid)
+		  AND ($2='' OR EXISTS (SELECT 1 FROM agents ag WHERE ag.id=p.agent_id AND ag.branch_id=$2::uuid))
+		  AND p.observed_at >= $3 AND p.observed_at <= $4`, tid, bid, from, to).
 		Scan(&printJobs, &printPages)
+	printCost := activityPrintCost(r.Context(), s, tid)
+	estCost := float64(printPages) * printCost
+
+	byUser := []map[string]any{}
+	uq, err := s.Store.DB.Query(r.Context(), `
+		SELECT COALESCE(NULLIF(account,''), '(nieznane)'),
+			COALESCE(SUM(active_seconds),0)::bigint, COALESCE(SUM(idle_seconds),0)::bigint
+		FROM activity_sessions s
+		WHERE ($1='' OR s.tenant_id=$1::uuid)
+		  AND ($2='' OR EXISTS (SELECT 1 FROM agents ag WHERE ag.id=s.agent_id AND ag.branch_id=$2::uuid))
+		  AND s.started_at >= $3 AND s.started_at <= $4
+		GROUP BY 1 ORDER BY 2 DESC LIMIT 100`, tid, bid, from, to)
+	if err == nil {
+		defer uq.Close()
+		type uRow struct {
+			account        string
+			active, idle   int64
+			appMs          int64
+			printJobs, pages int64
+		}
+		umap := map[string]*uRow{}
+		order := []string{}
+		for uq.Next() {
+			var account string
+			var active, idle int64
+			if uq.Scan(&account, &active, &idle) != nil {
+				continue
+			}
+			umap[account] = &uRow{account: account, active: active, idle: idle}
+			order = append(order, account)
+		}
+		aq, err := s.Store.DB.Query(r.Context(), `
+			SELECT COALESCE(NULLIF(account,''), '(nieznane)'), SUM(active_ms)::bigint
+			FROM activity_app_usage u
+			WHERE ($1='' OR u.tenant_id=$1::uuid)
+			  AND ($2='' OR EXISTS (SELECT 1 FROM agents ag WHERE ag.id=u.agent_id AND ag.branch_id=$2::uuid))
+			  AND u.day >= $3::date AND u.day <= $4::date
+			GROUP BY 1`, tid, bid, from, to)
+		if err == nil {
+			defer aq.Close()
+			for aq.Next() {
+				var account string
+				var ms int64
+				if aq.Scan(&account, &ms) != nil {
+					continue
+				}
+				u := umap[account]
+				if u == nil {
+					u = &uRow{account: account}
+					umap[account] = u
+					order = append(order, account)
+				}
+				u.appMs = ms
+			}
+		}
+		pq, err := s.Store.DB.Query(r.Context(), `
+			SELECT COALESCE(NULLIF(account,''), '(nieznane)'), count(*), COALESCE(SUM(pages),0)
+			FROM activity_prints p
+			WHERE ($1='' OR p.tenant_id=$1::uuid)
+			  AND ($2='' OR EXISTS (SELECT 1 FROM agents ag WHERE ag.id=p.agent_id AND ag.branch_id=$2::uuid))
+			  AND p.observed_at >= $3 AND p.observed_at <= $4
+			GROUP BY 1`, tid, bid, from, to)
+		if err == nil {
+			defer pq.Close()
+			for pq.Next() {
+				var account string
+				var jobs, pages int64
+				if pq.Scan(&account, &jobs, &pages) != nil {
+					continue
+				}
+				u := umap[account]
+				if u == nil {
+					u = &uRow{account: account}
+					umap[account] = u
+					order = append(order, account)
+				}
+				u.printJobs, u.pages = jobs, pages
+			}
+		}
+		for _, account := range order {
+			u := umap[account]
+			byUser = append(byUser, map[string]any{
+				"account": u.account,
+				"active_seconds": u.active, "idle_seconds": u.idle,
+				"app_active_ms": u.appMs,
+				"print_jobs": u.printJobs, "print_pages": u.pages,
+				"est_print_cost": float64(u.pages) * printCost,
+			})
+		}
+	}
 
 	writeJSON(w, 200, map[string]any{
 		"from": from, "to": to,
 		"work": map[string]any{"active_seconds": activeSec, "idle_seconds": idleSec},
 		"top_apps": topApps, "top_websites": topSites,
-		"prints": map[string]any{"jobs": printJobs, "pages": printPages},
+		"by_user": byUser,
+		"prints": map[string]any{
+			"jobs": printJobs, "pages": printPages,
+			"cost_per_page": printCost, "est_cost": estCost,
+		},
 	})
 }
 
 func (s *Server) handleActivityWorkTime(w http.ResponseWriter, r *http.Request) {
-	tid, _ := requestScope(r)
+	tid, bid := requestScope(r)
 	from, to := activityRange(r)
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT s.started_at, s.ended_at, s.account, s.active_seconds, s.idle_seconds,
 			COALESCE(a.hostname,''), COALESCE(a.id::text,'')
 		FROM activity_sessions s LEFT JOIN agents a ON a.id=s.agent_id
-		WHERE ($1='' OR s.tenant_id=$1::uuid) AND s.started_at >= $2 AND s.started_at <= $3
-		ORDER BY s.started_at DESC LIMIT 500`, tid, from, to)
+		WHERE ($1='' OR s.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
+		  AND s.started_at >= $3 AND s.started_at <= $4
+		ORDER BY s.started_at DESC LIMIT 500`, tid, bid, from, to)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -117,7 +235,7 @@ func (s *Server) handleActivityWorkTime(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleActivityApps(w http.ResponseWriter, r *http.Request) {
-	tid, _ := requestScope(r)
+	tid, bid := requestScope(r)
 	from, to := activityRange(r)
 	limit := 200
 	if v := r.URL.Query().Get("limit"); v != "" {
@@ -129,8 +247,9 @@ func (s *Server) handleActivityApps(w http.ResponseWriter, r *http.Request) {
 		SELECT u.day, u.account, u.exe_name, u.display_name, u.active_ms, u.running_ms, u.elevated,
 			COALESCE(a.hostname,''), COALESCE(a.id::text,'')
 		FROM activity_app_usage u LEFT JOIN agents a ON a.id=u.agent_id
-		WHERE ($1='' OR u.tenant_id=$1::uuid) AND u.day >= $2::date AND u.day <= $3::date
-		ORDER BY u.active_ms DESC LIMIT $4`, tid, from, to, limit)
+		WHERE ($1='' OR u.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
+		  AND u.day >= $3::date AND u.day <= $4::date
+		ORDER BY u.active_ms DESC LIMIT $5`, tid, bid, from, to, limit)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -158,14 +277,15 @@ func (s *Server) handleActivityApps(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleActivityWebsites(w http.ResponseWriter, r *http.Request) {
-	tid, _ := requestScope(r)
+	tid, bid := requestScope(r)
 	from, to := activityRange(r)
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT w.day, w.account, w.host, w.visits, w.active_seconds, w.last_seen_at,
 			COALESCE(a.hostname,''), COALESCE(a.id::text,'')
 		FROM activity_websites w LEFT JOIN agents a ON a.id=w.agent_id
-		WHERE ($1='' OR w.tenant_id=$1::uuid) AND w.day >= $2::date AND w.day <= $3::date
-		ORDER BY w.visits DESC LIMIT 500`, tid, from, to)
+		WHERE ($1='' OR w.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
+		  AND w.day >= $3::date AND w.day <= $4::date
+		ORDER BY w.visits DESC LIMIT 500`, tid, bid, from, to)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -193,48 +313,74 @@ func (s *Server) handleActivityWebsites(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleActivityPrints(w http.ResponseWriter, r *http.Request) {
-	tid, _ := requestScope(r)
+	tid, bid := requestScope(r)
 	from, to := activityRange(r)
+	cost := activityPrintCost(r.Context(), s, tid)
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT p.observed_at, p.account, p.printer, p.document_name, p.pages, p.job_status,
-			COALESCE(a.hostname,''), COALESCE(a.id::text,'')
+			COALESCE(a.hostname,''), COALESCE(a.id::text,''), COALESCE(p.tenant_id::text,'')
 		FROM activity_prints p LEFT JOIN agents a ON a.id=p.agent_id
-		WHERE ($1='' OR p.tenant_id=$1::uuid) AND p.observed_at >= $2 AND p.observed_at <= $3
-		ORDER BY p.observed_at DESC LIMIT 500`, tid, from, to)
+		WHERE ($1='' OR p.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
+		  AND p.observed_at >= $3 AND p.observed_at <= $4
+		ORDER BY p.observed_at DESC LIMIT 500`, tid, bid, from, to)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
 	}
 	defer rows.Close()
+	costByTenant := map[string]float64{}
+	if tid != "" {
+		costByTenant[tid] = cost
+	}
 	var list []map[string]any
+	var totalPages int64
+	var totalCost float64
 	for rows.Next() {
 		var at time.Time
-		var account, printer, doc, status, host, agentID string
+		var account, printer, doc, status, host, agentID, rowTid string
 		var pages int
-		if err := rows.Scan(&at, &account, &printer, &doc, &pages, &status, &host, &agentID); err != nil {
+		if err := rows.Scan(&at, &account, &printer, &doc, &pages, &status, &host, &agentID, &rowTid); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
+		rowCost := cost
+		if tid == "" && rowTid != "" {
+			if c, ok := costByTenant[rowTid]; ok {
+				rowCost = c
+			} else {
+				c := activityPrintCost(r.Context(), s, rowTid)
+				costByTenant[rowTid] = c
+				rowCost = c
+			}
+		}
+		est := float64(pages) * rowCost
+		totalPages += int64(pages)
+		totalCost += est
 		list = append(list, map[string]any{
 			"observed_at": at, "account": account, "printer": printer, "document_name": doc,
 			"pages": pages, "job_status": status, "hostname": host, "agent_id": agentID,
+			"cost_per_page": rowCost, "est_cost": est,
 		})
 	}
 	if list == nil {
 		list = []map[string]any{}
 	}
-	writeJSON(w, 200, map[string]any{"prints": list, "from": from, "to": to})
+	writeJSON(w, 200, map[string]any{
+		"prints": list, "from": from, "to": to,
+		"cost_per_page": cost, "pages_total": totalPages, "est_cost_total": totalCost,
+	})
 }
 
 func (s *Server) handleActivityBandwidth(w http.ResponseWriter, r *http.Request) {
-	tid, _ := requestScope(r)
+	tid, bid := requestScope(r)
 	from, to := activityRange(r)
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT b.day, b.account, b.bytes_in_local, b.bytes_out_local, b.bytes_in_internet, b.bytes_out_internet,
 			COALESCE(a.hostname,''), COALESCE(a.id::text,'')
 		FROM activity_bandwidth b LEFT JOIN agents a ON a.id=b.agent_id
-		WHERE ($1='' OR b.tenant_id=$1::uuid) AND b.day >= $2::date AND b.day <= $3::date
-		ORDER BY b.day DESC, (b.bytes_in_internet+b.bytes_out_internet) DESC LIMIT 500`, tid, from, to)
+		WHERE ($1='' OR b.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
+		  AND b.day >= $3::date AND b.day <= $4::date
+		ORDER BY b.day DESC, (b.bytes_in_internet+b.bytes_out_internet) DESC LIMIT 500`, tid, bid, from, to)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -386,4 +532,61 @@ func (s *Server) handleActivityPolicyPut(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// handleActivityCollect queues signed collect_activity for active agents (scope: tenant/branch).
+func (s *Server) handleActivityCollect(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TenantID string `json:"tenant_id"`
+		TOTPCode string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	tid, bid := requestScope(r)
+	if tid != "" {
+		req.TenantID = tid
+	}
+	uid := current(r).User.ID
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT id::text, hostname FROM agents
+		WHERE status='active'
+		  AND ($1='' OR tenant_id=$1::uuid)
+		  AND ($2='' OR branch_id=$2::uuid)
+		ORDER BY hostname`, req.TenantID, bid)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	type ag struct{ id, host string }
+	var agents []ag
+	for rows.Next() {
+		var a ag
+		if rows.Scan(&a.id, &a.host) == nil {
+			agents = append(agents, a)
+		}
+	}
+	queued := 0
+	var ids []string
+	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		for _, a := range agents {
+			cmdID, e := store.EnqueueCommand(r.Context(), tx, s.CmdSigner, a.id, "collect_activity", map[string]any{}, time.Hour, &uid, &uid)
+			if e != nil {
+				return audit.Entry{}, e
+			}
+			queued++
+			ids = append(ids, cmdID)
+		}
+		return audit.Entry{Action: "activity.collect", ObjectType: "command", ObjectID: "",
+			Details: map[string]any{"queued": queued, "tenant_id": req.TenantID, "branch_id": bid}}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "queued": queued, "command_ids": ids})
 }

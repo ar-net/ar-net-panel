@@ -11,6 +11,7 @@ import (
 
 	"github.com/ar-net/ar-net-panel/server/internal/agentupdate"
 	"github.com/ar-net/ar-net-panel/server/internal/audit"
+	"github.com/ar-net/ar-net-panel/server/internal/notify"
 	"github.com/ar-net/ar-net-panel/server/internal/reports"
 	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
@@ -405,6 +406,20 @@ func (s *Server) handleReportScheduleCreate(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, 201, map[string]any{"ok": true, "id": id})
 }
 
+func (s *Server) handleReportScheduleDelete(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	tag, err := s.Store.DB.Exec(r.Context(), `DELETE FROM report_schedules WHERE id=$1::uuid`, id)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeErr(w, 404, "not_found", "Nie znaleziono harmonogramu.")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
 func (s *Server) handleNotificationChannels(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT id::text, kind, name, enabled, config_meta, created_at FROM notification_channels ORDER BY created_at DESC`)
@@ -460,14 +475,20 @@ func (s *Server) handleNotificationChannelCreate(w http.ResponseWriter, r *http.
 	meta := map[string]any{"kind": req.Kind}
 	if req.Kind == "email" {
 		var cfg struct {
-			Host string   `json:"host"`
-			From string   `json:"from"`
-			To   []string `json:"to"`
+			Host     string   `json:"host"`
+			Port     int      `json:"port"`
+			Username string   `json:"username"`
+			From     string   `json:"from"`
+			To       []string `json:"to"`
+			TLS      bool     `json:"tls"`
 		}
 		_ = json.Unmarshal(req.Config, &cfg)
 		meta["host"] = cfg.Host
+		meta["port"] = cfg.Port
 		meta["from"] = cfg.From
 		meta["to_count"] = len(cfg.To)
+		meta["tls"] = cfg.TLS
+		meta["auth"] = cfg.Username != ""
 	} else {
 		var cfg struct {
 			URL string `json:"url"`
@@ -491,7 +512,7 @@ func (s *Server) handleNotificationChannelCreate(w http.ResponseWriter, r *http.
 		}
 		events := req.Events
 		if len(events) == 0 {
-			events = []string{"agent_offline", "check_down", "network_down", "missing_kb", "wu_failed", "usb_connect", "usb", "backup_rpo", "patch_critical"}
+			events = notify.DefaultSubscribeEvents
 		}
 		for _, ev := range events {
 			if _, err := tx.Exec(r.Context(), `INSERT INTO notification_subscriptions (channel_id, event_type) VALUES ($1::uuid,$2) ON CONFLICT DO NOTHING`, id, ev); err != nil {
@@ -505,4 +526,64 @@ func (s *Server) handleNotificationChannelCreate(w http.ResponseWriter, r *http.
 		return
 	}
 	writeJSON(w, 201, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) handleNotificationChannelDelete(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		tag, err := tx.Exec(r.Context(), `DELETE FROM notification_channels WHERE id=$1::uuid`, id)
+		if err != nil {
+			return audit.Entry{}, err
+		}
+		if tag.RowsAffected() == 0 {
+			return audit.Entry{}, store.ErrNotFound
+		}
+		return audit.Entry{Action: "notify.channel_delete", ObjectType: "notification_channel", ObjectID: id}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) handleNotificationChannelTest(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	if s.Notify == nil {
+		writeErr(w, 500, "notify_unavailable", "Dispatcher powiadomień niedostępny.")
+		return
+	}
+	ev := notify.Event{
+		Type:     "report_ready",
+		Severity: "info",
+		Title:    "Test powiadomienia Ar-Net Control Panel",
+		Details:  map[string]any{"test": true, "message": "Jeśli otrzymujesz tę wiadomość, kanał SMTP/webhook działa."},
+		At:       time.Now().UTC(),
+	}
+	if err := s.Notify.DeliverToChannel(r.Context(), id, ev); err != nil {
+		writeErr(w, 502, "notify_failed", err.Error())
+		return
+	}
+	_ = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		return audit.Entry{Action: "notify.channel_test", ObjectType: "notification_channel", ObjectID: id}, nil
+	})
+	writeJSON(w, 200, map[string]any{"ok": true})
 }

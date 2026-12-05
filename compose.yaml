@@ -66,7 +66,8 @@ services:
     volumes:
       - ./downloads:/opt/arnet/downloads:ro
       - ./caddy-local-root.crt:/opt/arnet/caddy-local-root.crt:ro
-    networks: [backend, proxy]
+    # edge: outbound LAN (Nakivo Director etc.); backend/proxy stay internal
+    networks: [backend, proxy, edge]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

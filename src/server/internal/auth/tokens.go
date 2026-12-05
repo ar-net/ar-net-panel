@@ -25,7 +25,7 @@ func HashToken(tok string) []byte {
 }
 
 const pwAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
-const pwSpecial = "-_.!@#%+="
+const pwSpecial = "-_.!@#+=" // no '%' — easy to mistype / confuse with URL encoding
 
 // GeneratePassword creates a random one-time password satisfying the policy.
 func GeneratePassword(n int) string {

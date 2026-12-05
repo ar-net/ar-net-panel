@@ -7,14 +7,21 @@ namespace ArNet.Agent.DataGuard;
 
 /// <summary>
 /// Applies USB / removable-storage policy from heartbeat (DataGuard light).
-/// audit = observe only; block = Deny_Write on Removable Disks class (MVP).
+/// audit = observe only;
+/// block + empty allow_list = Deny_Write on Removable + WPD + CD/DVD;
+/// block + allow_list = DeviceInstall Restrictions (DenyUnspecified + AllowDeviceIDs) so only listed HW IDs install/use; class Deny_Write cleared.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public static class UsbPolicyEnforcer
 {
-    // Removable Disks device class GUID
-    private const string RemovableClass = @"{53f5630d-b6bf-11d0-94f2-00a0c91efb8b}";
+    private static readonly string[] StorageClasses =
+    {
+        "{53f5630d-b6bf-11d0-94f2-00a0c91efb8b}", // Removable Disks
+        "{eec5ad98-8080-425f-922a-dabf3de3f69a}", // WPD
+        "{53f56308-b6bf-11d0-94f2-00a0c91efb8b}", // CD/DVD
+    };
     private const string PolicyRoot = @"SOFTWARE\Policies\Microsoft\Windows\RemovableStorageDevices";
+    private const string DeviceInstallRoot = @"SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions";
 
     public static void Apply(JsonElement? usbPolicy, ILogger log)
     {
@@ -25,22 +32,36 @@ public static class UsbPolicyEnforcer
             var el = usbPolicy.Value;
             var mode = el.TryGetProperty("mode", out var m) ? m.GetString() ?? "audit" : "audit";
             var enabled = !el.TryGetProperty("enabled", out var en) || en.ValueKind != JsonValueKind.False;
+            var allow = ParseAllowList(el);
+
             if (!enabled)
             {
                 ClearDenyWrite();
-                log.LogInformation("DataGuard USB: polityka wyłączona — usunięto Deny_Write.");
+                ClearDeviceInstallAllow();
+                log.LogInformation("DataGuard USB: polityka wyłączona — usunięto Deny_Write / DeviceInstall allow.");
                 return;
             }
-            if (string.Equals(mode, "block", StringComparison.OrdinalIgnoreCase))
+
+            if (!string.Equals(mode, "block", StringComparison.OrdinalIgnoreCase))
             {
-                SetDenyWrite(true);
-                log.LogInformation("DataGuard USB: tryb block — Deny_Write na removable.");
+                ClearDenyWrite();
+                ClearDeviceInstallAllow();
+                log.LogDebug("DataGuard USB: tryb audit — bez egzekucji Deny_Write.");
+                return;
+            }
+
+            if (allow.Count > 0)
+            {
+                // Allow-list: only listed Hardware IDs may install; clear class-wide Deny_Write so allowed devices can write.
+                ClearDenyWrite();
+                ApplyDeviceInstallAllow(allow);
+                log.LogInformation("DataGuard USB: block + allow_list ({Count} ID) — DeviceInstall DenyUnspecified + AllowDeviceIDs.", allow.Count);
             }
             else
             {
-                // audit-only: do not enforce write block
-                ClearDenyWrite();
-                log.LogDebug("DataGuard USB: tryb audit — bez egzekucji Deny_Write.");
+                ClearDeviceInstallAllow();
+                SetDenyWrite(true);
+                log.LogInformation("DataGuard USB: block (bez allow_list) — Deny_Write Removable/WPD/CDDVD.");
             }
         }
         catch (Exception ex)
@@ -49,20 +70,86 @@ public static class UsbPolicyEnforcer
         }
     }
 
+    private static List<string> ParseAllowList(JsonElement el)
+    {
+        var list = new List<string>();
+        if (!el.TryGetProperty("allow_list", out var al))
+            return list;
+        if (al.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in al.EnumerateArray())
+            {
+                var s = item.GetString()?.Trim();
+                if (!string.IsNullOrEmpty(s))
+                    list.Add(s);
+            }
+        }
+        else if (al.ValueKind == JsonValueKind.String)
+        {
+            foreach (var part in (al.GetString() ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (part.Length > 0)
+                    list.Add(part);
+            }
+        }
+        return list.Distinct(StringComparer.OrdinalIgnoreCase).Take(64).ToList();
+    }
+
+    private static void ApplyDeviceInstallAllow(List<string> allow)
+    {
+        using var key = Registry.LocalMachine.CreateSubKey(DeviceInstallRoot);
+        if (key is null) return;
+        key.SetValue("DenyUnspecified", 1, RegistryValueKind.DWord);
+        key.SetValue("AllowAdminInstall", 1, RegistryValueKind.DWord);
+        key.SetValue("AllowDeviceIDs", allow.ToArray(), RegistryValueKind.MultiString);
+
+        using var allowKey = Registry.LocalMachine.CreateSubKey(DeviceInstallRoot + @"\AllowDeviceIDs");
+        if (allowKey is null) return;
+        // GPO-style numbered values under AllowDeviceIDs subkey (some Windows builds prefer this).
+        foreach (var name in allowKey.GetValueNames())
+            allowKey.DeleteValue(name, throwOnMissingValue: false);
+        for (var i = 0; i < allow.Count; i++)
+            allowKey.SetValue(i.ToString(), allow[i], RegistryValueKind.String);
+    }
+
+    private static void ClearDeviceInstallAllow()
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(DeviceInstallRoot, writable: true);
+            if (key is null) return;
+            key.DeleteValue("DenyUnspecified", throwOnMissingValue: false);
+            key.DeleteValue("AllowAdminInstall", throwOnMissingValue: false);
+            key.DeleteValue("AllowDeviceIDs", throwOnMissingValue: false);
+        }
+        catch { /* ignore */ }
+        try
+        {
+            Registry.LocalMachine.DeleteSubKeyTree(DeviceInstallRoot + @"\AllowDeviceIDs", throwOnMissingSubKey: false);
+        }
+        catch { /* ignore */ }
+    }
+
     private static void SetDenyWrite(bool deny)
     {
-        using var root = Registry.LocalMachine.CreateSubKey(PolicyRoot + @"\" + RemovableClass);
-        if (root is null) return;
-        root.SetValue("Deny_Write", deny ? 1 : 0, RegistryValueKind.DWord);
+        foreach (var cls in StorageClasses)
+        {
+            using var root = Registry.LocalMachine.CreateSubKey(PolicyRoot + @"\" + cls);
+            if (root is null) continue;
+            root.SetValue("Deny_Write", deny ? 1 : 0, RegistryValueKind.DWord);
+        }
     }
 
     private static void ClearDenyWrite()
     {
-        try
+        foreach (var cls in StorageClasses)
         {
-            using var root = Registry.LocalMachine.OpenSubKey(PolicyRoot + @"\" + RemovableClass, writable: true);
-            root?.DeleteValue("Deny_Write", throwOnMissingValue: false);
+            try
+            {
+                using var root = Registry.LocalMachine.OpenSubKey(PolicyRoot + @"\" + cls, writable: true);
+                root?.DeleteValue("Deny_Write", throwOnMissingValue: false);
+            }
+            catch { /* ignore */ }
         }
-        catch { /* ignore */ }
     }
 }

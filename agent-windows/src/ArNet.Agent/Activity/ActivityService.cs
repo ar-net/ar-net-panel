@@ -20,7 +20,7 @@ public sealed class ActivityService : IDisposable
     private readonly ILogger _log;
     private readonly UsbFileAuditor _usbFiles;
     private ActivityPolicy _policy = new();
-    private DateTimeOffset _nextUpload = DateTimeOffset.UtcNow.AddMinutes(5);
+    private DateTimeOffset _nextUpload = DateTimeOffset.UtcNow.AddMinutes(2);
     private DateTimeOffset _lastSample = DateTimeOffset.MinValue;
     private DateTimeOffset _lastPrintScan = DateTimeOffset.UtcNow.AddMinutes(-30);
     private DateTimeOffset _lastScreenshot = DateTimeOffset.MinValue;
@@ -35,7 +35,7 @@ public sealed class ActivityService : IDisposable
     private readonly List<ActivityPrintDto> _prints = new();
     private readonly List<ActivityScreenshotDto> _screenshots = new();
     private readonly List<ActivityEmailDto> _emails = new();
-    private long _prevBytesIn, _prevBytesOut;
+    private long _prevBytesInLocal, _prevBytesOutLocal, _prevBytesInInet, _prevBytesOutInet;
     private bool _haveNicBaseline;
     private long _dayInLocal, _dayOutLocal, _dayInInet, _dayOutInet;
     private string _bwDay = "";
@@ -286,13 +286,18 @@ public sealed class ActivityService : IDisposable
                 using var rec = reader.ReadEvent();
                 if (rec is null) break;
                 var msg = rec.FormatDescription() ?? "";
-                var m = Regex.Match(msg, @"([a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)+)");
-                if (m.Success) hosts.Add(m.Groups[1].Value);
+                foreach (var h in ExtractDnsHosts(msg))
+                    hosts.Add(h);
             }
         }
         catch
         {
-            // Fallback: ipconfig /displaydns
+            // Event log may be disabled — fall through to displaydns.
+        }
+
+        // Always merge displaydns when EventLog returned nothing (common on PL Windows / disabled Operational log).
+        if (hosts.Count == 0)
+        {
             try
             {
                 var psi = new ProcessStartInfo("ipconfig", "/displaydns")
@@ -301,15 +306,38 @@ public sealed class ActivityService : IDisposable
                     StandardOutputEncoding = Encoding.GetEncoding(0)
                 };
                 using var p = Process.Start(psi);
-                if (p is null) return hosts;
-                var output = p.StandardOutput.ReadToEnd();
-                p.WaitForExit(8000);
-                foreach (Match m in Regex.Matches(output, @"Record Name[\s\.\.]*:\s*(\S+)", RegexOptions.IgnoreCase))
-                    hosts.Add(m.Groups[1].Value);
+                if (p is not null)
+                {
+                    var output = p.StandardOutput.ReadToEnd();
+                    p.WaitForExit(8000);
+                    // EN: "Record Name", PL: "Nazwa rekordu" (+ dotted leaders)
+                    foreach (Match m in Regex.Matches(output,
+                                 @"(?:Record Name|Nazwa rekordu)[\s\.]*:\s*(\S+)",
+                                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                        hosts.Add(m.Groups[1].Value);
+                    // Language-agnostic fallback: any FQDN-looking token after a colon on its own line.
+                    if (hosts.Count == 0)
+                    {
+                        foreach (var h in ExtractDnsHosts(output))
+                            hosts.Add(h);
+                    }
+                }
             }
             catch { /* ignore */ }
         }
         return hosts.Distinct(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static IEnumerable<string> ExtractDnsHosts(string text)
+    {
+        if (string.IsNullOrEmpty(text)) yield break;
+        foreach (Match m in Regex.Matches(text,
+                     @"\b([a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)+)\b"))
+        {
+            var h = m.Groups[1].Value;
+            if (h.Contains('.', StringComparison.Ordinal) && !h.EndsWith(".arpa", StringComparison.OrdinalIgnoreCase))
+                yield return h;
+        }
     }
 
     private void SamplePrints(DateTimeOffset now)
@@ -357,7 +385,7 @@ public sealed class ActivityService : IDisposable
 
     private void SampleBandwidth(DateTimeOffset now)
     {
-        long bin = 0, bout = 0;
+        long binLocal = 0, boutLocal = 0, binInet = 0, boutInet = 0;
         try
         {
             foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
@@ -365,21 +393,70 @@ public sealed class ActivityService : IDisposable
                 if (nic.OperationalStatus != OperationalStatus.Up) continue;
                 if (nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
                 var s = nic.GetIPStatistics();
-                bin += s.BytesReceived;
-                bout += s.BytesSent;
+                var recv = s.BytesReceived;
+                var sent = s.BytesSent;
+                if (NicLooksLan(nic))
+                {
+                    binLocal += recv;
+                    boutLocal += sent;
+                }
+                else
+                {
+                    binInet += recv;
+                    boutInet += sent;
+                }
             }
         }
         catch { return; }
         var day = now.UtcDateTime.ToString("yyyy-MM-dd");
-        if (_bwDay != day) { _bwDay = day; _dayInLocal = _dayOutLocal = _dayInInet = _dayOutInet = 0; }
-        if (!_haveNicBaseline) { _prevBytesIn = bin; _prevBytesOut = bout; _haveNicBaseline = true; return; }
-        var dIn = Math.Max(0, bin - _prevBytesIn);
-        var dOut = Math.Max(0, bout - _prevBytesOut);
-        _prevBytesIn = bin; _prevBytesOut = bout;
-        // Without per-flow classification, attribute majority to internet (ops-visible); local left at 0 unless we later add ConnTrack.
-        _dayInInet += (long)dIn;
-        _dayOutInet += (long)dOut;
+        if (_bwDay != day)
+        {
+            _bwDay = day;
+            _dayInLocal = _dayOutLocal = _dayInInet = _dayOutInet = 0;
+            _prevBytesInLocal = _prevBytesOutLocal = _prevBytesInInet = _prevBytesOutInet = 0;
+            _haveNicBaseline = false;
+        }
+        if (!_haveNicBaseline)
+        {
+            _prevBytesInLocal = binLocal; _prevBytesOutLocal = boutLocal;
+            _prevBytesInInet = binInet; _prevBytesOutInet = boutInet;
+            _haveNicBaseline = true;
+            return;
+        }
+        _dayInLocal += Math.Max(0, binLocal - _prevBytesInLocal);
+        _dayOutLocal += Math.Max(0, boutLocal - _prevBytesOutLocal);
+        _dayInInet += Math.Max(0, binInet - _prevBytesInInet);
+        _dayOutInet += Math.Max(0, boutInet - _prevBytesOutInet);
+        _prevBytesInLocal = binLocal; _prevBytesOutLocal = boutLocal;
+        _prevBytesInInet = binInet; _prevBytesOutInet = boutInet;
     }
+
+    /// <summary>LAN heuristic: NIC has only private IPv4 (RFC1918/link-local) and no public IPv4.</summary>
+    private static bool NicLooksLan(NetworkInterface nic)
+    {
+        var hasPrivate = false;
+        var hasPublic = false;
+        foreach (var ua in nic.GetIPProperties().UnicastAddresses)
+        {
+            if (ua.Address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) continue;
+            var b = ua.Address.GetAddressBytes();
+            if (b.Length != 4) continue;
+            if (IsPrivateIpv4(b)) hasPrivate = true;
+            else if (b[0] != 169 || b[1] != 254) hasPublic = true; // skip APIPA as public
+        }
+        if (hasPublic) return false;
+        if (hasPrivate) return true;
+        // No IPv4: treat Wi‑Fi/WWAN as internet, Ethernet/unknown as LAN.
+        return nic.NetworkInterfaceType is NetworkInterfaceType.Ethernet
+            or NetworkInterfaceType.GigabitEthernet
+            or NetworkInterfaceType.FastEthernetT
+            or NetworkInterfaceType.FastEthernetFx;
+    }
+
+    private static bool IsPrivateIpv4(byte[] b) =>
+        b[0] == 10
+        || (b[0] == 172 && b[1] >= 16 && b[1] <= 31)
+        || (b[0] == 192 && b[1] == 168);
 
     private async Task UploadAsync(AgentApiClient client, CancellationToken ct)
     {

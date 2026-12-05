@@ -201,18 +201,19 @@
       ["aktualizacje", "Aktualizacje", "WU bulk · plany · OTA"],
     ]},
     { title: "Users", items: [
-      ["users", "Users", "Konta · Activity (WWW/app/czas/druk)"],
+      ["users", "Users", "Activity: WWW · app · czas · druk · polityka"],
     ]},
     { title: "DataGuard", items: [
       ["dataguard", "DataGuard", "USB · BitLocker · Firewall"],
     ]},
     { title: "Alarmowanie", items: [
       ["zdarzenia", "Zdarzenia", "Security Event Log · alerty"],
+      ["powiadomienia", "Powiadomienia", "SMTP · webhook · reguły"],
       ["raporty", "Raporty", "CSV/PDF · harmonogramy"],
     ]},
     { title: "Backup", items: [
-      ["nakivo", "Nakivo", "Director · RPO — test później", "later"],
-      ["przywracanie", "Przywracanie", "Plan restore · akceptacja 2× admin"],
+      ["nakivo", "Nakivo", "Director · joby · RPO"],
+      ["przywracanie", "Przywracanie", "Plan restore · akceptacja 2× admin · wykonanie Nakivo"],
     ]},
     { title: "Platforma", items: [
       ["agenci", "Agenci", "Tokeny · OTA · revoke"],
@@ -232,7 +233,7 @@
     { title: "Monitoring", items: [
       ["zdarzenia", "Zdarzenia", "Logowania"],
       ["raporty", "Raporty", "Eksport"],
-      ["nakivo", "Nakivo", "Backup — później", "later"],
+      ["nakivo", "Nakivo", "Backup · RPO"],
       ["agenci", "Agenci", "Status agentów"],
       ["produkt", "O produkcie", "Zakres produktu"],
       ["ustawienia", "Ustawienia", "Konto"],
@@ -253,6 +254,7 @@
     users: ["Users", "Users"],
     dataguard: ["DataGuard", "DataGuard"],
     zdarzenia: ["Alarmowanie", "Zdarzenia"],
+    powiadomienia: ["Alarmowanie", "Powiadomienia"],
     raporty: ["Alarmowanie", "Raporty"],
     nakivo: ["Backup", "Nakivo"],
     przywracanie: ["Backup", "Przywracanie"],
@@ -291,7 +293,7 @@
       nodes.push(h("div", { class: "nav-sep", role: "presentation" }, "Administracja"));
       for (const [id, label, hint] of NAV_ADMIN) nodes.push(navLink(id, label, route, hint));
     }
-    if (!isClient()) nodes.push(navLink("ustawienia", "Ustawienia", route, "Powiadomienia · raporty · system"));
+    if (!isClient()) nodes.push(navLink("ustawienia", "Ustawienia", route, "Raporty · konto · system"));
     return h("nav", { class: "nav axence-nav", "aria-label": "Moduły" }, ...nodes);
   }
 
@@ -379,7 +381,7 @@
     }
     const views = {
       przeglad: viewOverview, computers: viewComputers, agenci: viewAgents, users: viewHostUsers, siec: viewNetwork,
-      zdarzenia: viewEvents, nakivo: viewNakivo, aktualizacje: viewUpdates, licencje: viewLicenses,
+      zdarzenia: viewEvents, powiadomienia: viewNotifications, nakivo: viewNakivo, aktualizacje: viewUpdates, licencje: viewLicenses,
       dataguard: viewDataGuard, raporty: viewReports, przywracanie: viewRestore, produkt: viewProduct,
       klienci: viewClientsAdmin, uzytkownicy: viewUsersAdmin, audyt: viewAuditAdmin, bezpieczenstwo: viewSecurityAdmin,
       ustawienia: viewSettings,
@@ -442,8 +444,9 @@
     try { patches = await api("GET", "/patches?missing=1"); } catch (_) { /* ignore */ }
     try { usb = await api("GET", "/dataguard/usb-events"); } catch (_) { /* ignore */ }
     try { licenses = await api("GET", "/licenses"); } catch (_) { /* ignore */ }
-    const a = o.agents;
-    const slaTxt = o.backup.total ? `${o.backup.in_rpo}/${o.backup.total} jobów w RPO` : "brak jobów (test później)";
+    const a = o.agents || { online: 0, total: 0, offline: 0, pending: 0 };
+    const backup = o.backup || { total: 0, in_rpo: 0, pct: 0 };
+    const slaTxt = backup.total ? `${backup.in_rpo}/${backup.total} jobów w RPO` : "brak jobów — skonfiguruj Director";
     const net = o.network || {};
     const missKB = (patches.items || []).length;
     const usbN = (usb.events || []).length;
@@ -458,7 +461,7 @@
         h("a", { class: "btn sm", href: "#/uzytkownicy" }, "Loginy panelu"),
         h("a", { class: "btn sm", href: "#/audyt" }, "Audyt"),
         h("a", { class: "btn sm", href: "#/bezpieczenstwo" }, "IP allowlist"),
-        h("a", { class: "btn sm", href: "#/ustawienia/powiadomienia" }, "Reguły alertów"),
+        h("a", { class: "btn sm", href: "#/powiadomienia" }, "SMTP / alerty"),
         h("a", { class: "btn sm", href: "#/ustawienia/system" }, "System"))) : null;
     const widgetToggle = h("div", { class: "widget-toggles" },
       h("span", { class: "muted" }, "Widgety:"),
@@ -510,7 +513,7 @@
         featureTile("#/dataguard", "DataGuard", "Polityki USB audit/block, zdarzenia, BitLocker/Firewall"),
         featureTile("#/zdarzenia", "Alarmowanie", "Security events + otwarte alerty"),
         featureTile("#/raporty", "Raporty", "KB, OTA, sieć, USB, licencje, WWW/app — CSV/PDF + cron"),
-        featureTile("#/nakivo", "Nakivo", "Director / RPO — wdrożenie i test w późniejszym etapie", "później"),
+        featureTile("#/nakivo", "Nakivo", "Director · sync jobów · RPO · restore dual-approve"),
         featureTile("#/agenci", "Agenci", "Tokeny enroll, revoke, self_update"),
         featureTile("#/produkt", "O produkcie", "Zakres Ar-Net Control vs Axence")));
     const content = h("div", { class: "stack overview-page" },
@@ -524,7 +527,7 @@
         kpi("Agenci online", `${a.online}/${a.total}`, a.total ? `${a.offline} offline · ${a.pending} oczekuje` : "brak agentów", a.offline ? "warn" : "ok", a.total ? a.online * 100 / a.total : 0),
         kpi("Sieć", `${net.up || 0}/${net.devices || 0}`, `${net.sites || 0} lokalizacji · ${net.alerts || 0} alertów`, net.down ? "warn" : "ok", net.devices ? (net.up || 0) * 100 / net.devices : 0),
         kpi("Nieudane logowania 24 h", String(o.failed_logons_24h), "Security 4625", o.failed_logons_24h > 50 ? "hot" : "ok"),
-        kpi("Backup RPO", o.backup.total ? o.backup.pct.toFixed(1) + "%" : "—", slaTxt, o.backup.total && o.backup.pct < 95 ? "warn" : "ok", o.backup.total ? o.backup.pct : 0),
+        kpi("Backup RPO", backup.total ? (backup.pct || 0).toFixed(1) + "%" : "—", slaTxt, backup.total && backup.pct < 95 ? "warn" : "ok", backup.total ? backup.pct : 0),
         kpi("Agenci OTA", String(o.agents_outdated), o.ota.latest_version ? "najnowszy: " + o.ota.latest_version : "brak release", o.agents_outdated ? "warn" : "ok"),
         kpi("Brakujące KB", String(o.pending_patches), "Windows Update", o.pending_patches ? "warn" : "ok"),
         kpi("Otwarte alerty", String(o.open_alerts), "wymagają reakcji", o.open_alerts ? "hot" : "ok")),
@@ -661,12 +664,41 @@
   function activityBanner(tabs, extra) {
     return h("div", { class: "stack" },
       moduleBanner("Users · Activity",
-        "Jak Axence Users/SmartTime: czas pracy, aplikacje, WWW, wydruki, łącze, screenshoty, nagłówki e-mail, blokady i produktywność. Agent ≥ 0.10.0.",
+        "Jak Axence Users/SmartTime: czas pracy, aplikacje, WWW (DNS), wydruki, łącze, screenshoty, e-mail, blokady. WWW od agenta ≥ 0.9.0 · SmartTime extras ≥ 0.10.3.",
         ["Czas", "Aplikacje", "WWW", "Blokady", "Screenshoty"],
-        [h("a", { class: "btn sm", href: "#/raporty" }, "Raporty"),
-         h("a", { class: "btn sm", href: "#/users/konta" }, "Konta"),
+        [h("a", { class: "btn sm", href: "#/users/www" }, "Strony WWW"),
+         h("a", { class: "btn sm", href: "#/users/polityka" }, "Polityka"),
+         h("a", { class: "btn sm", href: "#/raporty" }, "Raporty"),
          ...(extra || [])]),
       tabs);
+  }
+
+  function activityDateDefaults() {
+    const to = new Date();
+    const from = new Date(to.getTime() - 7 * 86400000);
+    const iso = (d) => d.toISOString().slice(0, 10);
+    return { from: iso(from), to: iso(to) };
+  }
+  function activityQS(from, to) {
+    const q = [];
+    if (from) q.push("from=" + encodeURIComponent(from));
+    if (to) q.push("to=" + encodeURIComponent(to));
+    return q.length ? "?" + q.join("&") : "";
+  }
+  function activityRangeBar(fromEl, toEl, onApply, collectBtn) {
+    return h("div", { class: "row-actions mt" },
+      h("label", {}, "Od ", fromEl),
+      h("label", {}, "Do ", toEl),
+      h("button", { class: "btn sm", type: "button", onclick: onApply }, "Filtruj"),
+      collectBtn || null);
+  }
+  async function queueActivityCollect() {
+    try {
+      const r = await api("POST", "/activity/collect", { tenant_id: state.contextTenant || "", totp_code: "" });
+      info("Zbieranie Activity", h("p", {}, `W kolejce: ${r.queued || 0} agentów — po ~1–2 min odśwież Strony WWW.`));
+    } catch (e) {
+      info("Błąd", h("p", { class: "err" }, e.message));
+    }
   }
 
   function fmtSec(s) {
@@ -688,13 +720,27 @@
     return loadInto(async () => {
       const r = await api("GET", "/activity/summary");
       const w = r.work || {};
+      const users = r.by_user || [];
       shell(h("div", { class: "stack" },
         activityBanner(tabs),
-        pageHead("Podsumowanie aktywności", "Ostatnie 24 h (filtr MSP jeśli wybrany)"),
+        pageHead("Podsumowanie aktywności", "Per użytkownik Windows · ostatnie 24 h"),
         h("div", { class: "kpis" },
-          kpi("Czas aktywny", fmtSec(w.active_seconds), "input / sesja konsoli", "ok"),
+          kpi("Użytkownicy", String(users.length), "konta w okresie", "ok"),
+          kpi("Czas aktywny", fmtSec(w.active_seconds), "łącznie", "ok"),
           kpi("Przerwy", fmtSec(w.idle_seconds), "idle > progu polityki", "ok"),
-          kpi("Wydruki", String((r.prints && r.prints.jobs) || 0), ((r.prints && r.prints.pages) || 0) + " stron", "ok")),
+          kpi("Wydruki", String((r.prints && r.prints.jobs) || 0),
+            ((r.prints && r.prints.pages) || 0) + " stron" +
+            (r.prints && r.prints.est_cost != null ? " · ~" + Number(r.prints.est_cost).toFixed(2) + " zł" : ""), "ok")),
+        h("section", { class: "card" }, h("h2", {}, "Per użytkownik"),
+          table(["Konto", "Aktywny", "Przerwy", "Aplikacje", "Wydruki", "Koszt ~"],
+            users.map((u) => h("tr", {},
+              h("td", { class: "mono" }, u.account || "(nieznane)"),
+              h("td", {}, fmtSec(u.active_seconds)),
+              h("td", {}, fmtSec(u.idle_seconds)),
+              h("td", {}, fmtMs(u.app_active_ms)),
+              h("td", {}, String(u.print_jobs || 0) + " / " + String(u.print_pages || 0) + " str."),
+              h("td", {}, u.est_print_cost != null ? Number(u.est_print_cost).toFixed(2) + " zł" : "—"))),
+            "Brak sesji Activity.")),
         h("div", { class: "cols" },
           h("section", { class: "card" }, h("h2", {}, "Top aplikacje"),
             table(["Aplikacja", "Aktywny"], (r.top_apps || []).map((a) => h("tr", {},
@@ -737,28 +783,58 @@
 
   function viewActivityWebsites(tabs) {
     return loadInto(async () => {
-      const r = await api("GET", "/activity/websites");
+      const def = activityDateDefaults();
+      const fromEl = inp({ type: "date", value: def.from });
+      const toEl = inp({ type: "date", value: def.to });
+      const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
+      const collect = can("operator")
+        ? h("button", { class: "btn sm primary", type: "button", onclick: () => queueActivityCollect() }, "Zbierz teraz")
+        : null;
+      const csv = can("operator")
+        ? h("button", { class: "btn sm", onclick: () => downloadReport("visited_websites", "csv") }, "Raport CSV")
+        : null;
       shell(h("div", { class: "stack" },
-        activityBanner(tabs, [can("operator") ? h("button", { class: "btn sm primary", onclick: () => downloadReport("visited_websites", "csv") }, "Raport CSV") : null]),
-        pageHead("Odwiedzone strony WWW", "Domeny z DNS Client / displaydns (bez pełnych URL z query)"),
-        h("section", { class: "card" },
-          table(["Dzień", "Host", "Konto", "Domena", "Wizyty", "Ostatnio"], (r.websites || []).map((w) => h("tr", {},
-            h("td", {}, w.day), h("td", { class: "mono" }, w.hostname || "—"), h("td", {}, w.account || "—"),
-            h("td", { class: "mono" }, w.host), h("td", {}, String(w.visits)), h("td", {}, fmtDate(w.last_seen_at)))),
-            "Brak odwiedzin — wymagany agent ≥ 0.9.0 i włączona polityka websites."))));
+        activityBanner(tabs, [csv]),
+        pageHead("Odwiedzone strony WWW", "Domeny z DNS Client / displaydns (PL+EN) · bez pełnych URL z query"),
+        activityRangeBar(fromEl, toEl, () => load(), collect),
+        body));
+      async function load() {
+        body.replaceChildren(h("div", { class: "boot" }, "Ładowanie…"));
+        try {
+          const r = await api("GET", "/activity/websites" + activityQS(fromEl.value, toEl.value));
+          const list = r.websites || [];
+          body.replaceChildren(
+            h("p", { class: "note" },
+              `Zakres ${r.from ? String(r.from).slice(0, 10) : fromEl.value} → ${r.to ? String(r.to).slice(0, 10) : toEl.value} · ${list.length} domen. ` +
+              "Polityka: Users → Polityka → „Strony WWW”. Agent ≥ 0.10.2+ naprawia DNS na PL Windows."),
+            h("section", { class: "card" },
+              table(["Dzień", "Host", "Konto", "Domena", "Wizyty", "Ostatnio"], list.map((w) => h("tr", {},
+                h("td", {}, w.day), h("td", { class: "mono" }, w.hostname || "—"), h("td", {}, w.account || "—"),
+                h("td", { class: "mono" }, w.host), h("td", {}, String(w.visits)), h("td", {}, fmtDate(w.last_seen_at)))),
+                "Brak odwiedzin w zakresie — włącz politykę websites, kliknij „Zbierz teraz”, poczekaj na upload (agent ≥ 0.9.0 / zalecane 0.10.2).")));
+        } catch (e) {
+          body.replaceChildren(errorCard(e));
+        }
+      }
+      await load();
     });
   }
 
   function viewActivityPrints(tabs) {
     return loadInto(async () => {
       const r = await api("GET", "/activity/prints");
+      const cpp = r.cost_per_page != null ? Number(r.cost_per_page) : 0.05;
+      const total = r.est_cost_total != null ? Number(r.est_cost_total) : 0;
       shell(h("div", { class: "stack" },
         activityBanner(tabs, [can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport("print_audit", "csv") }, "CSV") : null]),
-        pageHead("Wydruki", "Audyt PrintService (Event ID 307)"),
+        pageHead("Wydruki", "Audyt PrintService (Event ID 307) · koszt z polityki Activity"),
+        h("p", { class: "note" },
+          "Stawka: " + cpp.toFixed(2) + " / strona · łącznie ~" + total.toFixed(2) + " (" + (r.pages_total || 0) + " stron). Zmiana w zakładce Polityka."),
         h("section", { class: "card" },
-          table(["Czas", "Host", "Konto", "Drukarka", "Dokument", "Strony"], (r.prints || []).map((p) => h("tr", {},
+          table(["Czas", "Host", "Konto", "Drukarka", "Dokument", "Strony", "Koszt"], (r.prints || []).map((p) => h("tr", {},
             h("td", {}, fmtDate(p.observed_at)), h("td", { class: "mono" }, p.hostname || "—"), h("td", {}, p.account || "—"),
-            h("td", {}, p.printer), h("td", {}, p.document_name || "—"), h("td", {}, String(p.pages)))),
+            h("td", {}, p.printer), h("td", {}, p.document_name || "—"), h("td", {}, String(p.pages)),
+            h("td", {}, p.est_cost != null ? Number(p.est_cost).toFixed(2) : "—"))),
             "Brak wydruków."))));
     });
   }
@@ -770,6 +846,7 @@
         activityBanner(tabs),
         pageHead("Użycie łącza", "Liczniki NIC (MVP: większość ruchu jako internet)"),
         h("section", { class: "card" },
+          h("p", { class: "note" }, "LAN vs Internet (agent ≥ 0.10.3): NIC z wyłącznie adresami RFC1918 → LAN; pozostałe → Internet. Bez NetFlow/DPI."),
           table(["Dzień", "Host", "Konto", "In (inet)", "Out (inet)", "In (LAN)", "Out (LAN)"], (r.bandwidth || []).map((b) => h("tr", {},
             h("td", {}, b.day), h("td", { class: "mono" }, b.hostname || "—"), h("td", {}, b.account || "—"),
             h("td", {}, fmtBytes(b.bytes_in_internet)), h("td", {}, fmtBytes(b.bytes_out_internet)),
@@ -781,17 +858,19 @@
   function viewActivityScreenshots(tabs) {
     return loadInto(async () => {
       const r = await api("GET", "/activity/screenshots");
+      const shots = r.screenshots || [];
       shell(h("div", { class: "stack" },
         activityBanner(tabs),
         pageHead("Screenshoty aktywności", "Agent ≥ 0.10.0 · polityka screenshots"),
-        h("div", { class: "cols" }, ...(r.screenshots || []).map((s) => h("section", { class: "card" },
-          h("h2", {}, (s.hostname || "host") + " · " + (s.account || "—")),
-          h("p", { class: "muted" }, fmtDate(s.taken_at) + " · " + s.width + "×" + s.height),
-          h("img", {
-            src: "data:" + (s.content_type || "image/jpeg") + ";base64," + (s.data_base64 || ""),
-            alt: "screenshot", style: "max-width:100%;border-radius:6px",
-          }))),
-        !(r.screenshots || []).length ? h("p", { class: "note" }, "Brak screenshotów — włącz w Polityce i poczekaj na interwał agenta.") : null));
+        shots.length
+          ? h("div", { class: "cols" }, ...shots.map((s) => h("section", { class: "card" },
+              h("h2", {}, (s.hostname || "host") + " · " + (s.account || "—")),
+              h("p", { class: "muted" }, fmtDate(s.taken_at) + " · " + s.width + "×" + s.height),
+              h("img", {
+                src: "data:" + (s.content_type || "image/jpeg") + ";base64," + (s.data_base64 || ""),
+                alt: "screenshot", style: "max-width:100%;border-radius:6px",
+              }))))
+          : h("p", { class: "note" }, "Brak screenshotów — włącz w Polityce i poczekaj na interwał agenta.")));
     });
   }
 
@@ -890,9 +969,40 @@
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Dodaj regułę") : null;
+      const sc = data.score || {};
+      const bl = sc.by_level || {};
+      const users = sc.users || [];
+      const pct = sc.productive_pct != null ? Number(sc.productive_pct).toFixed(1) : "—";
+      const fmtMin = (ms) => String(Math.round((ms || 0) / 60000)) + " min";
       shell(h("div", { class: "stack" },
         activityBanner(tabs, [can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport("productivity_summary", "csv") }, "CSV") : null]),
-        pageHead("Kategorie produktywności", "Mapowanie app/WWW → productive / neutral / unproductive"),
+        pageHead("Produktywność", "Score 7 dni per użytkownik Windows (usage × reguły)"),
+        h("div", { class: "kpis" },
+          kpi("Użytkownicy", String(users.length), "konta z usage (7 dni)", "ok"),
+          kpi("Produktywne (łącznie)", pct + "%", "udział active time", Number(pct) >= 50 ? "ok" : "warn"),
+          kpi("Nieproduktywne", fmtMin(bl.unproductive), "łącznie wg reguł", (bl.unproductive || 0) > 0 ? "warn" : "ok"),
+          kpi("Bez kategorii", fmtMin(bl.unclassified), "brak reguły", "ok")),
+        h("section", { class: "card" }, h("h2", {}, `Score per użytkownik (${users.length})`),
+          table(["Konto", "Produktywne %", "Czas aktywny", "Produktywne", "Neutralne", "Nieproduktywne", "Bez kat.", "Top"],
+            users.map((u) => {
+              const ub = u.by_level || {};
+              const up = u.productive_pct != null ? Number(u.productive_pct).toFixed(1) + "%" : "—";
+              const top = (u.top || []).slice(0, 3).map((t) => t.label).join(", ") || "—";
+              return h("tr", {},
+                h("td", { class: "mono" }, u.account || "(nieznane)"),
+                h("td", {}, up),
+                h("td", {}, fmtMs(u.total_ms)),
+                h("td", {}, fmtMin(ub.productive)),
+                h("td", {}, fmtMin(ub.neutral)),
+                h("td", {}, fmtMin(ub.unproductive)),
+                h("td", {}, fmtMin(ub.unclassified)),
+                h("td", { class: "muted small", title: top }, top));
+            }),
+            "Brak usage — włącz Activity na agentach.")),
+        h("section", { class: "card" }, h("h2", {}, "Top usage łącznie (7 dni)"),
+          table(["Nazwa", "Typ", "Poziom", "Czas"], (sc.top || []).map((t) => h("tr", {},
+            h("td", {}, t.label), h("td", {}, t.kind), h("td", {}, t.level),
+            h("td", {}, fmtMs(t.active_ms)))), "Brak usage.")),
         h("section", { class: "card" }, h("h2", {}, `Kategorie (${(data.categories || []).length})`, addCat),
           table(["Nazwa", "Poziom", "Klient"], (data.categories || []).map((c) => h("tr", {},
             h("td", {}, c.name), h("td", {}, c.level), h("td", { class: "mono muted" }, (c.tenant_id || "").slice(0, 8)))),
@@ -911,7 +1021,7 @@
 
   function viewActivityPolicy(tabs) {
     return loadInto(async () => {
-      let clients = { clients: [] };
+      let clients = { clients: [], branches: [] };
       try { clients = await api("GET", "/clients"); } catch (_) { /* ignore */ }
       const tid = state.contextTenant || ((clients.clients || [])[0] && clients.clients[0].id) || "";
       let pol = {
@@ -925,6 +1035,9 @@
       }
       const tenantSel = h("select", {},
         ...(clients.clients || []).map((c) => h("option", { value: c.id, selected: c.id === tid ? true : null }, c.name)));
+      const branchSel = h("select", {},
+        h("option", { value: "" }, "— polityka klienta (domyślna) —"),
+        ...(clients.branches || []).map((b) => h("option", { value: b.id }, (b.tenant || "") + " / " + b.name)));
       const idle = inp({ type: "number", value: String(pol.idle_break_minutes || 5), min: "1", max: "120" });
       const shotI = inp({ type: "number", value: String(pol.screenshot_interval_min || 15), min: "1", max: "120" });
       const printCost = inp({ type: "number", value: String(pol.print_cost_per_page ?? 0.05), min: "0", max: "100", step: "0.01" });
@@ -942,37 +1055,51 @@
         flags[k] = box;
         return h("label", { class: "chip" }, box, " " + l);
       });
+      const payloadFlags = () => ({
+        work_time: flags.work_time.checked, apps: flags.apps.checked, websites: flags.websites.checked,
+        prints: flags.prints.checked, bandwidth: flags.bandwidth.checked,
+        screenshots: flags.screenshots.checked, emails: flags.emails.checked,
+        block_apps: flags.block_apps.checked, block_websites: flags.block_websites.checked,
+        idle_break_minutes: Number(idle.value) || 5,
+        screenshot_interval_min: Number(shotI.value) || 15,
+      });
       const save = can("admin") ? h("button", { class: "btn primary", onclick: async () => {
         const a = await ask("Zapisz politykę Activity", [totpField], "Zapisz");
         if (!a) return;
         try {
-          await api("PUT", "/activity/policy", {
-            tenant_id: tenantSel.value, totp_code: a.totp_code,
-            work_time: flags.work_time.checked, apps: flags.apps.checked, websites: flags.websites.checked,
-            prints: flags.prints.checked, bandwidth: flags.bandwidth.checked,
-            screenshots: flags.screenshots.checked, emails: flags.emails.checked,
-            block_apps: flags.block_apps.checked, block_websites: flags.block_websites.checked,
-            productivity_digest: flags.productivity_digest.checked,
-            idle_break_minutes: Number(idle.value) || 5,
-            screenshot_interval_min: Number(shotI.value) || 15,
-            print_cost_per_page: Number(printCost.value) || 0.05,
-          });
-          info("Polityka", h("p", {}, "Zapisano — agenci pobiorą przy następnym heartbeat."));
+          const branchID = branchSel.value;
+          if (branchID) {
+            await api("PUT", "/activity/branch-policy", {
+              branch_id: branchID, tenant_id: tenantSel.value, totp_code: a.totp_code || "",
+              ...payloadFlags(),
+            });
+            info("Polityka oddziału", h("p", {}, "Zapisano nadpisanie dla wybranego oddziału."));
+          } else {
+            await api("PUT", "/activity/policy", {
+              tenant_id: tenantSel.value, totp_code: a.totp_code || "",
+              ...payloadFlags(),
+              productivity_digest: flags.productivity_digest.checked,
+              print_cost_per_page: Number(printCost.value) || 0.05,
+            });
+            info("Polityka", h("p", {}, "Zapisano — agenci pobiorą przy następnym heartbeat."));
+          }
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Zapisz") : null;
       shell(h("div", { class: "stack" },
-        activityBanner(tabs),
-        pageHead("Polityka monitorowania", "Tenant default; oddziały mogą nadpisać przez activity_branch_policies (API)"),
+        activityBanner(tabs, [can("operator") ? h("button", { class: "btn sm", onclick: () => queueActivityCollect() }, "Zbierz Activity") : null]),
+        pageHead("Polityka monitorowania", "Ustawienia główne Activity (tenant) lub nadpisanie per oddział"),
         h("section", { class: "card" },
           h("div", { class: "form-row" },
             field("act-tenant", "Klient", tenantSel),
+            field("act-branch", "Oddział (opcjonalnie = nadpisanie)", branchSel),
             field("act-idle", "Próg przerwy (min)", idle),
             field("act-shot", "Interwał screenshot (min)", shotI),
             field("act-cost", "Koszt strony wydruku", printCost)),
           h("div", { class: "row-actions mt" }, ...checks),
           h("div", { class: "row-actions mt" }, save),
-          h("p", { class: "note" }, "HelpDesk poza zakresem. Dziedziczenie oddziału: PUT /activity/branch-policy. Digest e-mail po 07:00 (Warszawa)."))));
+          h("p", { class: "note" },
+            "To są główne ustawienia Users/SmartTime (WWW włączone domyślnie). Digest e-mail po 07:00 PL gdy włączony. HelpDesk poza zakresem."))));
     });
   }
 
@@ -1169,18 +1296,30 @@
   function viewAgents() {
     return loadInto(async () => {
       const r = await api("GET", "/agents");
-      const q = inp({ placeholder: "Szukaj hosta / klienta…", type: "search" });
-      const st = sel([["", "Wszystkie statusy"], ["online", "Online"], ["offline", "Offline"], ["pending", "Oczekujące"], ["revoked", "Odwołane"], ["outdated", "Do aktualizacji"]], "");
+      const agents = r.agents || [];
+      const q = inp({ placeholder: "Szukaj hosta / klienta / IP / oddział / wersja…", type: "search" });
+      const st = sel([["", "Wszystkie statusy"], ["online", "Online"], ["offline", "Offline"], ["pending", "Oczekujące"], ["revoked", "Odwołane"], ["outdated", "Do aktualizacji"], ["patches", "Z brakującymi KB"]], "");
       const box = h("div");
       const draw = () => {
         const term = q.value.toLowerCase(), f = st.value;
-        const list = r.agents.filter((a) => (!term || (a.hostname + " " + a.client).toLowerCase().includes(term)) &&
-          (!f || (f === "online" && a.online) || (f === "offline" && a.status === "active" && !a.online) || (f === "outdated" && a.outdated) || a.status === f));
-        box.replaceChildren(table(["Klient", "Oddział", "Host", "System", "Agent", "Heartbeat", "IP", "Brak. KB", "Status", ""], list.map((a) => h("tr", {},
-          h("td", {}, a.client), h("td", {}, a.branch || "—"), h("td", { class: "mono" }, h("a", { href: "#/agenci/" + encodeURIComponent(a.id), title: "Szczegóły komputera" }, a.hostname)), h("td", {}, a.os || "—"),
+        const list = agents.filter((a) => {
+          const hay = [a.hostname, a.client, a.branch, a.last_ip, a.agent_version, a.os].filter(Boolean).join(" ").toLowerCase();
+          if (term && !hay.includes(term)) return false;
+          if (!f) return true;
+          if (f === "online") return a.online;
+          if (f === "offline") return a.status === "active" && !a.online;
+          if (f === "outdated") return a.outdated;
+          if (f === "patches") return (a.missing_kb || 0) > 0;
+          return a.status === f;
+        });
+        box.replaceChildren(table(["Klient", "Oddział", "Host", "System", "Agent", "Heartbeat", "IP", "Brak. KB", "Status", ""], list.map((a) => h("tr", {
+          style: "cursor:pointer",
+          onclick: () => { location.hash = "#/agenci/" + encodeURIComponent(a.id); },
+        },
+          h("td", {}, a.client), h("td", {}, a.branch || "—"), h("td", { class: "mono" }, h("a", { href: "#/agenci/" + encodeURIComponent(a.id), title: "Szczegóły", onclick: (ev) => ev.stopPropagation() }, a.hostname)), h("td", {}, a.os || "—"),
           h("td", { class: "mono" }, a.agent_version || "—", " ", a.outdated ? h("span", { class: "badge warn", title: "min. " + a.min_version }, "do aktualizacji") : null),
-          h("td", {}, ago(a.last_heartbeat)), h("td", { class: "mono" }, a.last_ip || "—"), h("td", {}, String(a.missing_kb)), h("td", {}, statusBadge(a.status, a.online)),
-          h("td", {}, (() => {
+          h("td", {}, ago(a.last_heartbeat)), h("td", { class: "mono" }, a.last_ip || "—"), h("td", {}, String(a.missing_kb ?? 0)), h("td", {}, statusBadge(a.status, a.online)),
+          h("td", { onclick: (ev) => ev.stopPropagation() }, (() => {
             const actions = [];
             if (a.status !== "revoked" && can("operator")) {
               actions.push(
@@ -1251,7 +1390,7 @@
           "Brak agentów spełniających kryteria."));
       };
       q.addEventListener("input", draw); st.addEventListener("change", draw); draw();
-      const counts = { all: r.agents.length, on: r.agents.filter((a) => a.online).length, out: r.agents.filter((a) => a.outdated).length };
+      const counts = { all: agents.length, on: agents.filter((a) => a.online).length, out: agents.filter((a) => a.outdated).length };
       const updateOutdated = can("admin") && counts.out ? h("button", { class: "btn primary", onclick: () => withTotp("Aktualizuj wymagających",
         `Zleć self_update dla ${counts.out} agent(ów) poniżej paczki ${r.latest_package || "—"}. Hosty < 0.4.3 zostaną pominięte (ręczna migracja MSI).`,
         async (code) => {
@@ -1494,7 +1633,7 @@ Get-Service ArNetAgent
       const up = d.uptime_sec ? `${Math.floor(d.uptime_sec / 86400)} d ${Math.floor((d.uptime_sec % 86400) / 3600)} h` : "—";
       const online = d.status === "active" && d.last_heartbeat && (Date.now() - new Date(d.last_heartbeat).getTime() < 3 * 60 * 1000);
       const memMb = inv.memory_mb != null ? Number(inv.memory_mb) : null;
-      const tabs = ["podstawowe", "sprzet", "oprogramowanie", "uslugi", "historia", "patches", "users", "admini", "certyfikaty", "komendy"];
+      const tabs = ["podstawowe", "sprzet", "oprogramowanie", "uslugi", "logi", "historia", "patches", "users", "admini", "certyfikaty", "komendy"];
       let tab = tabName || "podstawowe";
       if (!tabs.includes(tab)) tab = "podstawowe";
       const setTab = (t) => { location.hash = "#/" + base + "/" + encodeURIComponent(id) + "/" + t; };
@@ -1513,7 +1652,48 @@ Get-Service ArNetAgent
           h("span", { class: "mono muted" }, d.agent_version || "—"),
           d.status !== "revoked" && can("operator") ? h("span", { class: "row-actions" },
             h("button", { class: "btn primary", onclick: () => openRemoteDesktop(d.id, d.hostname, false) }, "Pulpit"),
-            h("button", { class: "btn", onclick: () => openRemoteDesktop(d.id, d.hostname, true) }, "Podgląd")) : null,
+            h("button", { class: "btn", onclick: () => openRemoteDesktop(d.id, d.hostname, true) }, "Podgląd"),
+            can("operator") ? h("button", { class: "btn sm", type: "button", onclick: () => withTotp("Odśwież inwentaryzację", d.hostname, async () => {
+              const res = await api("POST", "/agents/" + encodeURIComponent(id) + "/inventory-refresh", {});
+              info("Inwentaryzacja zlecona", h("p", {}, res.note || "OK"));
+            }).then((ok) => ok && setTimeout(render, 2000)) }, "Odśwież inv.") : null,
+            can("admin") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+              let clients = { branches: [] };
+              try { clients = await api("GET", "/clients"); } catch (_) { /* ignore */ }
+              const opts = [["", "— bez oddziału"]].concat(
+                (clients.branches || []).filter((b) => !d.tenant_id || b.tenant_id === d.tenant_id).map((b) => [b.id, b.name]));
+              const ans = await ask("Przypisz oddział", [
+                { text: d.hostname + " · " + (d.client || "") },
+                { name: "branch_id", label: "Oddział", options: opts },
+                totpField,
+              ], "Zapisz");
+              if (!ans) return;
+              try {
+                await api("POST", "/agents/" + encodeURIComponent(d.id) + "/branch", { branch_id: ans.branch_id || "", totp_code: ans.totp_code || "" });
+                render();
+              } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Oddział") : null,
+            can("admin") && d.outdated ? h("button", { class: "btn sm primary", type: "button", onclick: () => withTotp("Aktualizuj agenta",
+              `self_update → ${d.hostname} (${d.agent_version || "?"})`,
+              async (code) => {
+                const res = await api("POST", "/agents/" + encodeURIComponent(d.id) + "/update", { totp_code: code });
+                info("Aktualizacja zlecona", h("p", {}, `${res.hostname}: ${res.from_version || "?"} → ${res.target_version}`));
+              }).then((ok) => ok && setTimeout(render, 800)) }, "OTA") : null,
+            can("admin") ? h("button", { class: "btn sm danger", type: "button", onclick: async () => {
+              const conf = await ask("Odwołaj agenta — potwierdzenie", [
+                { text: `Trwałe odwołanie ${d.hostname}. Certyfikat mTLS zostanie unieważniony.` },
+                { name: "confirm", label: `Wpisz dokładnie: ${d.hostname}`, placeholder: d.hostname },
+              ], "Odwołaj trwale");
+              if (!conf) return;
+              if ((conf.confirm || "").trim().toLowerCase() !== String(d.hostname || "").trim().toLowerCase()) {
+                info("Anulowano", h("p", { class: "err" }, "Nazwa hosta nie zgadza się."));
+                return;
+              }
+              try {
+                await api("POST", "/agents/" + encodeURIComponent(d.id) + "/revoke", { totp_code: "", reason: "panel" });
+                location.hash = listHref;
+              } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Odwołaj") : null) : null,
           d.status === "revoked" && !d.enrolled_at && can("admin") ? h("button", { class: "btn danger", type: "button", onclick: async () => {
             const conf = await ask("Usuń wpis agenta", [
               { text: `${d.hostname} nie był sparowany z komputerem. Usunięcie kasuje wpis z listy.` },
@@ -1542,12 +1722,16 @@ Get-Service ArNetAgent
             ? h("button", { class: "btn sm", type: "button", style: "margin-top:8px", onclick: () => setTab("patches") }, "Zobacz")
             : null));
 
+      const invBanner = !d.inventory_at
+        ? h("p", { class: "note" }, "Brak snapshotu inwentaryzacji — użyj „Odśwież inv.” (agent ≥ 0.6.5; pełne HW/SW/Users od 0.10.x). Zakładki Sprzęt/Oprogramowanie/Usługi będą puste do czasu pierwszego uploadu.")
+        : h("p", { class: "muted" }, "Inwentaryzacja: " + fmtDate(d.inventory_at));
+
       const tabBar = h("div", { class: "tabs" }, tabs.map((t) => h("a", {
         href: "#/" + base + "/" + encodeURIComponent(id) + "/" + t,
         class: tab === t ? "active" : "",
         onclick: (ev) => { ev.preventDefault(); setTab(t); },
       }, ({
-        podstawowe: "Podstawowe", sprzet: "Sprzęt", oprogramowanie: "Oprogramowanie", uslugi: "Usługi / SMART", historia: "Historia zmian",
+        podstawowe: "Podstawowe", sprzet: "Sprzęt", oprogramowanie: "Oprogramowanie", uslugi: "Usługi / SMART", logi: "Logi Error", historia: "Historia zmian",
         patches: "Aktualizacje", users: "Users", admini: "Administratorzy", certyfikaty: "Certyfikaty", komendy: "Komendy",
       })[t])));
 
@@ -1586,6 +1770,15 @@ Get-Service ArNetAgent
               h("td", {}, a.description || a.name || "—"), h("td", { class: "mono" }, a.mac || "—"),
               h("td", {}, a.status || "—"), h("td", {}, a.speed_mbps != null ? a.speed_mbps + " Mb/s" : "—"),
               h("td", { class: "mono" }, a.ipv4 || "—"))), "Brak adapterów.")),
+          h("section", { class: "card" }, h("h2", {}, "Udziały SMB"),
+            h("p", { class: "note" }, "Win32_Share — agent ≥ 0.10.4. Admin shares oznaczone jako (admin)."),
+            table(["Nazwa", "Ścieżka", "Typ", "Opis", "Max"], (Array.isArray(inv.shares) ? inv.shares : []).map((s) => h("tr", {},
+              h("td", { class: "mono" }, s.name || "—"),
+              h("td", { class: "mono" }, s.path || "—"),
+              h("td", {}, s.type || "—"),
+              h("td", {}, s.description || "—"),
+              h("td", {}, s.allow_maximum ? "∞" : (s.max_users != null ? String(s.max_users) : "—")))),
+              "Brak udziałów (odśwież inv. · agent ≥ 0.10.4).")),
           (() => {
             const sec = inv.security || {};
             const fw = sec.firewall || {};
@@ -1623,6 +1816,7 @@ Get-Service ArNetAgent
               const res = await api("POST", "/agents/" + encodeURIComponent(id) + "/inventory-refresh", {});
               info("Inwentaryzacja zlecona", h("p", {}, res.note || "OK"));
             }).then((ok) => ok && setTimeout(render, 2500)) }, "Odśwież") : null)),
+          apps.length > 500 ? h("p", { class: "note" }, `Pokazano max 500 z ${apps.length} — zawęź filtr.`) : null,
           h("div", { class: "scroll" }, h("table", {},
             h("thead", {}, h("tr", {}, h("th", {}, "Nazwa"), h("th", {}, "Wersja"), h("th", {}, "Wydawca"), h("th", {}, "Instalacja"))),
             tbody)));
@@ -1632,6 +1826,10 @@ Get-Service ArNetAgent
         const procs = Array.isArray(snap.processes) ? snap.processes : [];
         const smart = Array.isArray(snap.smart) ? snap.smart : [];
         const q = inp({ placeholder: "Filtr usługi…", style: "max-width:240px" });
+        const refreshSvc = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: () => withTotp("Odśwież inwentaryzację", d.hostname, async () => {
+          const res = await api("POST", "/agents/" + encodeURIComponent(id) + "/inventory-refresh", {});
+          info("Inwentaryzacja zlecona", h("p", {}, res.note || "OK"));
+        }).then((ok) => ok && setTimeout(render, 2000)) }, "Odśwież") : null;
         const tbody = h("tbody");
         const paint = () => {
           const f = (q.value || "").trim().toLowerCase();
@@ -1639,11 +1837,12 @@ Get-Service ArNetAgent
           tbody.replaceChildren(...rows.slice(0, 300).map((s) => h("tr", {},
             h("td", { class: "mono" }, s.name || "—"), h("td", {}, s.display || "—"),
             h("td", {}, s.status || "—"), h("td", {}, s.start || "—"))));
-          if (!rows.length) tbody.replaceChildren(h("tr", {}, h("td", { colspan: 4, class: "muted" }, svcs.length ? "Brak wyników." : "Brak danych (agent ≥ 0.7.0).")));
+          if (!rows.length) tbody.replaceChildren(h("tr", {}, h("td", { colspan: 4, class: "muted" }, svcs.length ? "Brak wyników." : "Brak danych (agent ≥ 0.7.0) — Odśwież.")));
         };
         q.oninput = paint; paint();
         body = h("div", { class: "stack" },
-          h("section", { class: "card" }, h("h2", {}, `Usługi Windows (${svcs.length})`, q),
+          h("section", { class: "card" }, h("h2", {}, `Usługi Windows (${svcs.length})`, h("span", { class: "row-actions" }, q, refreshSvc)),
+            svcs.length > 300 ? h("p", { class: "note" }, `Pokazano max 300 z ${svcs.length}.`) : null,
             h("div", { class: "scroll" }, h("table", {},
               h("thead", {}, h("tr", {}, h("th", {}, "Nazwa"), h("th", {}, "Wyświetlana"), h("th", {}, "Status"), h("th", {}, "Start"))),
               tbody))),
@@ -1652,10 +1851,21 @@ Get-Service ArNetAgent
               h("td", {}, p.name || "—"), h("td", { class: "mono" }, String(p.pid || "")),
               h("td", {}, p.ws_mb != null ? p.ws_mb + " MB" : "—"))), "Brak.")),
           h("section", { class: "card" }, h("h2", {}, "SMART / status dysków"),
-            table(["Model", "Status", "Rozmiar"], smart.map((d) => h("tr", {},
-              h("td", {}, d.model || "—"),
-              h("td", {}, h("span", { class: "badge " + (/ok/i.test(d.status || "") ? "ok" : "warn") }, d.status || "—")),
-              h("td", {}, d.size_gb != null ? d.size_gb + " GB" : "—"))), "Brak danych SMART.")));
+            table(["Model", "Status", "Rozmiar"], smart.map((disk) => h("tr", {},
+              h("td", {}, disk.model || "—"),
+              h("td", {}, h("span", { class: "badge " + (/ok/i.test(disk.status || "") ? "ok" : "warn") }, disk.status || "—")),
+              h("td", {}, disk.size_gb != null ? disk.size_gb + " GB" : "—"))), "Brak danych SMART.")));
+      } else if (tab === "logi") {
+        let se = { items: [] };
+        try { se = await api("GET", "/system-errors?agent_id=" + encodeURIComponent(id) + "&hours=168"); } catch (_) { /* ignore */ }
+        body = h("section", { class: "card" },
+          h("h2", {}, "Event Log · System / Application (7 dni)"),
+          h("p", { class: "muted" }, "Error + Critical — odpowiednik Axence Event Log poza Security."),
+          table(["Czas", "Log", "Źródło", "ID", "Poziom", "Komunikat"], (se.items || []).map((e) => h("tr", {},
+            h("td", {}, fmtDate(e.time_created)), h("td", {}, e.log_name), h("td", { class: "mono" }, e.provider),
+            h("td", { class: "mono" }, String(e.event_id)),
+            h("td", {}, h("span", { class: "badge " + (/crit/i.test(e.level) ? "critical" : "high") }, e.level || "Error")),
+            h("td", {}, e.message || "—"))), "Brak błędów — agent zbiera System/Application Error+Critical."));
       } else if (tab === "historia") {
         body = h("section", { class: "card" }, h("h2", {}, "Historia zmian inwentaryzacji"), h("p", { class: "muted" }, "Ładowanie…"));
         api("GET", "/agents/" + encodeURIComponent(id) + "/inventory-changes").then((res) => {
@@ -1678,6 +1888,9 @@ Get-Service ArNetAgent
               (lastScan.log_tail ? " — " + lastScan.log_tail : "") +
               (lastScan.result_count != null && lastScan.result_count !== "" ? ` (details.count=${lastScan.result_count})` : ""))
           : h("p", { class: "note" }, "Brak zakończonego skanu WU dla tego hosta — kliknij „Skanuj”.");
+        const emptyMsg = !lastScan
+          ? "Brak skanu WU — kliknij „Skanuj”, poczekaj na wynik w zakładce Komendy."
+          : "Skan zakończony: 0 brakujących KB.";
         body = h("section", { class: "card" },
           h("h2", {}, `Brakujące poprawki (${patches.length})`, wuActions(d.id, d.hostname, null, "host")),
           scanNote,
@@ -1687,7 +1900,7 @@ Get-Service ArNetAgent
               h("td", {}, p.reboot_required ? h("span", { class: "badge warn" }, "tak") : "—"),
               h("td", { class: "muted" }, ago(p.detected_at)),
               h("td", {}, wuActions(d.id, d.hostname, p.kb, "kb")))),
-            patches.length ? null : "Agent zgłosił 0 brakujących KB (nie ukrywamy wyników — skan wrócił pustą listę)."));
+            patches.length ? null : emptyMsg));
       } else if (tab === "users") {
         const pu = d.primary_user;
         const locals = Array.isArray(inv.local_users) ? inv.local_users : [];
@@ -1704,23 +1917,31 @@ Get-Service ArNetAgent
             info("Inwentaryzacja zlecona", h("p", {}, res.note || "OK"));
           }).then((ok) => ok && setTimeout(render, 1500)),
         }, "Odśwież") : null;
+        const puCred = pu ? hostCredentialActions({
+          ...pu, agent_id: d.id,
+          name: pu.name || (pu.account || "").split("\\").pop(),
+          domain: pu.domain || ((pu.account || "").includes("\\") ? (pu.account || "").split("\\")[0] : ""),
+        }) : null;
         body = h("div", { class: "stack" },
           h("section", { class: "card" },
             h("h2", {}, "Główne konto", h("span", { class: "row-actions" },
-              h("a", { class: "btn sm", href: "#/users" }, "Widok Users"), refreshInv)),
+              h("a", { class: "btn sm", href: "#/users" }, "Widok Users"), refreshInv, puCred)),
             pu
               ? h("table", { class: "kv" }, h("tbody", {},
                 kv("Konto", pu.account),
                 kv("Status", pu.disabled ? "wyłączone" : (pu.locked ? "zablokowane" : "aktywne")),
                 kv("Admin", pu.is_admin ? "tak" : "nie"),
-                kv("Zalogowany", pu.logged_on ? (pu.session_state || "tak") : "nie")))
+                kv("Zalogowany", pu.logged_on ? (pu.session_state || "tak") : "nie"),
+                kv("Hasło w panelu", pu.has_password ? "tak" : "nie")))
               : h("p", { class: "muted" }, "Brak głównego konta w inwentaryzacji — uruchom Odśwież.")),
           h("section", { class: "card" },
             h("h2", {}, "Pozostałe konta lokalne"),
-            table(["Konto", "Status"], extra.map((u) => {
+            table(["Konto", "Status", ""], extra.map((u) => {
               const acct = u.account || ((u.domain || "") + "\\" + (u.name || ""));
               const st = u.disabled === true ? "wyłączone" : (u.locked === true ? "zablokowane" : "aktywne");
-              return h("tr", {}, h("td", { class: "mono" }, acct), h("td", {}, st));
+              const row = { ...u, account: acct, agent_id: d.id, name: u.name || acct.split("\\").pop(), domain: u.domain || "" };
+              return h("tr", {}, h("td", { class: "mono" }, acct), h("td", {}, st),
+                h("td", {}, hostCredentialActions(row)));
             }), "Brak innych kont lokalnych.")),
           logged.length ? h("section", { class: "card" },
             h("h2", {}, "Sesje"),
@@ -1729,14 +1950,15 @@ Get-Service ArNetAgent
               h("td", {}, s.state || "—"))), "—")) : null);
       } else if (tab === "admini") {
         const admins = Array.isArray(inv.local_admins) ? inv.local_admins : [];
+        const refreshAdm = can("operator") ? h("button", {
+          class: "btn sm", type: "button",
+          onclick: () => withTotp("Odśwież inwentaryzację", d.hostname, async () => {
+            const res = await api("POST", "/agents/" + encodeURIComponent(id) + "/inventory-refresh", {});
+            info("Inwentaryzacja zlecona", h("p", {}, res.note || "OK"));
+          }).then((ok) => ok && setTimeout(render, 1500)),
+        }, "Odśwież") : null;
         body = h("section", { class: "card" },
-          h("h2", {}, "Administratorzy lokalni", h("button", {
-            class: "btn sm", type: "button",
-            onclick: () => withTotp("Odśwież inwentaryzację", d.hostname, async () => {
-              const res = await api("POST", "/agents/" + encodeURIComponent(id) + "/inventory-refresh", {});
-              info("Inwentaryzacja zlecona", h("p", {}, res.note || "OK"));
-            }).then((ok) => ok && setTimeout(render, 1500)),
-          }, "Odśwież")),
+          h("h2", {}, "Administratorzy lokalni", refreshAdm),
           table(["Konto", "Typ / status", ""], admins.map((a) => {
             const acct = a.account || ((a.domain || "") + "\\" + (a.name || ""));
             const flags = [a.type || "", a.builtin_admin ? "RID-500" : "", a.disabled === true ? "wyłączone" : a.disabled === false ? "aktywne" : ""].filter(Boolean).join(" · ");
@@ -1751,7 +1973,10 @@ Get-Service ArNetAgent
             h("td", {}, c.revoked_at ? h("span", { class: "badge" }, "odwołany") : c.superseded_at ? h("span", { class: "badge" }, "zastąpiony") : h("span", { class: "badge ok" }, "aktywny")))),
             "Brak certyfikatów."));
       } else if (tab === "komendy") {
-        body = h("section", { class: "card" }, h("h2", {}, "Ostatnie komendy"),
+        const collectBtn = can("operator") && d.status !== "revoked"
+          ? h("button", { class: "btn sm primary", type: "button", onclick: () => queueActivityCollect() }, "Zbierz Activity")
+          : null;
+        body = h("section", { class: "card" }, h("h2", {}, "Ostatnie komendy", collectBtn),
           table(["Typ", "Status", "Wynik", "Utworzono", "Zakończono"], (d.commands || []).map((c) => h("tr", {},
             h("td", { class: "mono" }, c.type), h("td", {}, c.status),
             h("td", { class: "muted small" }, c.log_tail || (c.result_count != null && c.result_count !== "" ? "count=" + c.result_count : "—")),
@@ -1796,6 +2021,8 @@ Get-Service ArNetAgent
               kv("Klient", d.client), kv("Oddział", d.branch || "—"), kv("System", d.os),
               kv("MachineGuid", d.machine_guid), kv("Zarejestrowany", d.enrolled_at ? fmtDate(d.enrolled_at) : "—"),
               kv("Heartbeat", d.last_heartbeat ? fmtDate(d.last_heartbeat) : "—"),
+              kv("Windows Product ID", inv.windows_product_id || "—"),
+              kv("Klucz Windows (OEM/Digital)", inv.windows_product_key || "—"),
               kv("ID", d.id),
               d.primary_user ? kv("Główny użytkownik", d.primary_user.account) : null))),
           scalarRows.length ? h("section", { class: "card" },
@@ -1803,7 +2030,7 @@ Get-Service ArNetAgent
             h("table", { class: "kv" }, h("tbody", {}, scalarRows))) : null);
       }
 
-      shell(h("div", { class: "stack device-page" }, header, metrics, tabBar, body));
+      shell(h("div", { class: "stack device-page" }, header, metrics, invBanner, tabBar, body));
     });
   }
   function tokenCard(r) {
@@ -1847,7 +2074,7 @@ Get-Service ArNetAgent
         rows.push(tkv("Agent", t.used_by_hostname || t.used_by_agent_id || "—"));
         if (t.used_by_agent_id) {
           rows.push(h("tr", {}, h("th", {}, ""), h("td", {},
-            h("a", { class: "btn sm", href: "#/agenci/" + encodeURIComponent(t.used_by_agent_id) }, "Otwórz komputer"))));
+            h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(t.used_by_agent_id) }, "Otwórz komputer"))));
         }
       }
       if (t.revoked_at) rows.push(tkv("Unieważniony", fmtDate(t.revoked_at)));
@@ -1887,7 +2114,7 @@ Get-Service ArNetAgent
         h("td", {}, fmtDate(t.expires_at)),
         h("td", {}, t.used_at
           ? h("span", {}, t.used_by_hostname
-            ? h("a", { class: "mono", href: "#/agenci/" + encodeURIComponent(t.used_by_agent_id || "") }, t.used_by_hostname)
+            ? h("a", { class: "mono", href: "#/computers/" + encodeURIComponent(t.used_by_agent_id || "") }, t.used_by_hostname)
             : "—",
             h("div", { class: "muted" }, ago(t.used_at)))
           : "—"),
@@ -2035,7 +2262,21 @@ Get-Service ArNetAgent
                 res.async ? h("p", { class: "muted" }, "Skan CIDR trwa w tle — odśwież widok za 1–2 minuty.") : null);
               setTimeout(render, res.async ? 2500 : 800);
             } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-          } }, "Sonda") : null))));
+          } }, "Sonda") : null,
+          can("admin") ? h("button", { class: "btn sm danger", onclick: async () => {
+            const a = await ask("Usuń lokalizację " + s.name, [
+              { text: "Usunie urządzenia, checki, alerty i mapę (CASCADE)." },
+              { name: "confirm", label: "Wpisz nazwę lokalizacji", placeholder: s.name },
+              totpField,
+            ], "Usuń");
+            if (!a) return;
+            if ((a.confirm || "").trim() !== s.name) { info("Anulowano", h("p", { class: "err" }, "Nazwa nie zgadza się.")); return; }
+            try {
+              await api("DELETE", "/network/sites/" + encodeURIComponent(s.id), { totp_code: a.totp_code || "" });
+              location.hash = "#/siec";
+              render();
+            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+          } }, "Usuń") : null))));
       const mapNodes = {};
       const mapDevs = map.devices || [];
       const canEditMap = can("operator") && !!selected;
@@ -2248,12 +2489,22 @@ Get-Service ArNetAgent
 `# Przyklad instalacji na hoscie bez agenta (Administrator):
 msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr-XXXX`)),
         h("section", { class: "card mt" }, h("h2", {}, "Urządzenia"),
+          h("p", { class: "note" }, "Raport network_uptime liczy % uptime 7 dni z historii statusu."),
           table(["IP", "Host", "Typ", "Agent", "Status", "Ostatnio", ""], (devices.devices || []).filter((d) => !selected || d.site_id === selected).map((d) => h("tr", {},
             h("td", { class: "mono" }, d.ip), h("td", {}, d.hostname || "—"), h("td", {}, d.device_type),
             h("td", {}, d.has_agent ? h("span", { class: "badge ok" }, "tak") : h("span", { class: "badge warn" }, "nie")),
             h("td", {}, h("span", { class: "badge " + (d.status === "up" ? "ok" : d.status === "down" ? "hot" : "warn") }, d.status)),
             h("td", {}, fmtDate(d.last_seen_at)),
-            h("td", {}, h("button", { class: "btn sm", onclick: () => showDeviceChecks(d) }, "Checki")))), "Brak urządzeń.")),
+            h("td", {}, h("span", { class: "row-actions" },
+              h("button", { class: "btn sm", onclick: () => showDeviceChecks(d) }, "Checki"),
+              can("operator") ? h("button", { class: "btn sm danger", onclick: async () => {
+                const a = await ask("Usuń urządzenie " + (d.hostname || d.ip), [totpField], "Usuń");
+                if (!a) return;
+                try {
+                  await api("DELETE", "/network/devices/" + encodeURIComponent(d.id), { totp_code: a.totp_code || "" });
+                  render();
+                } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Usuń") : null)))), "Brak urządzeń.")),
         h("section", { class: "card mt" }, h("h2", {}, "Alerty sieci"),
           table(["Czas", "Ważność", "Tytuł", "Status", ""], (alerts.alerts || []).filter((a) => !selected || a.site_id === selected).map((a) => h("tr", {},
             h("td", {}, fmtDate(a.created_at)), h("td", {}, a.severity), h("td", {}, a.title), h("td", {}, a.status),
@@ -2358,10 +2609,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   function viewEvents() {
     return loadInto(async () => {
       const qs = new URLSearchParams({ hours: evState.hours, event_id: evState.event_id || "0", host: evState.host });
-      const [ev, al, agentsRes] = await Promise.all([
+      const [ev, al, agentsRes, sysErr] = await Promise.all([
         api("GET", "/security-events?" + qs),
         api("GET", "/alerts?status=" + (evState.alerts || "")),
         api("GET", "/agents").catch(() => ({ agents: [] })),
+        api("GET", "/system-errors?" + new URLSearchParams({ hours: evState.hours, host: evState.host || "" })).catch(() => ({ items: [] })),
       ]);
       const eid = sel([["", "Wszystkie zdarzenia"]].concat(Object.entries(EVENT_NAMES).map(([k, v]) => [k, k + " — " + v])), evState.event_id);
       const fromAgents = (agentsRes.agents || []).map((a) => a.hostname).filter(Boolean);
@@ -2376,30 +2628,42 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       const hours = sel([["24", "24 h"], ["168", "7 dni"], ["720", "30 dni"]], evState.hours);
       const filt = h("form", { class: "filters", onsubmit: (e) => { e.preventDefault(); Object.assign(evState, { event_id: eid.value, host: host.value.trim(), hours: hours.value }); render(); } },
         eid, host, hours, h("button", { class: "btn", type: "submit" }, "Filtruj"));
-      const chips = h("div", { class: "chips" }, ev.stats.length ? ev.stats.map((s) => h("button", { class: "chip" + (String(s.event_id) === evState.event_id ? " active" : "") + ([1102, 4740, 4720, 4732].includes(s.event_id) ? " hot" : ""),
+      const evItems = ev.items || [];
+      const evStats = ev.stats || [];
+      const evTop = ev.top_sources || [];
+      const alItems = al.items || [];
+      const chips = h("div", { class: "chips" }, evStats.length ? evStats.map((s) => h("button", { class: "chip" + (String(s.event_id) === evState.event_id ? " active" : "") + ([1102, 4740, 4720, 4732].includes(s.event_id) ? " hot" : ""),
         onclick: () => { evState.event_id = String(s.event_id) === evState.event_id ? "" : String(s.event_id); render(); } }, h("b", {}, String(s.count)), " ", s.event_id + " " + (EVENT_NAMES[s.event_id] || ""))) : h("span", { class: "muted" }, "Brak zdarzeń w okresie."));
       const top = h("section", { class: "card" }, h("h2", {}, "Najczęstsze źródła nieudanych logowań"),
-        table(["Adres IP", "Liczba 4625"], ev.top_sources.map((t) => h("tr", {}, h("td", { class: "mono" }, t.ip), h("td", {}, String(t.count)))), "Brak nieudanych logowań."));
+        table(["Adres IP", "Liczba 4625"], evTop.map((t) => h("tr", {}, h("td", { class: "mono" }, t.ip), h("td", {}, String(t.count)))), "Brak nieudanych logowań."));
       const alertTabs = h("div", { class: "tabs" }, [["", "Aktywne"], ["closed", "Zamknięte"], ["all", "Wszystkie"]].map(([v, l]) =>
         h("a", { href: "#/zdarzenia", class: evState.alerts === v ? "active" : "", onclick: (e) => { e.preventDefault(); evState.alerts = v; render(); } }, l)));
       const alerts = h("section", { class: "card" }, h("h2", {}, "Alerty", alertTabs),
-        table(["Czas", "Ważność", "Tytuł", "Host", "Status", "Potwierdził", ""], al.items.map((a) => h("tr", {}, h("td", {}, fmtDate(a.created_at)), h("td", {}, sevBadge(a.severity)),
+        table(["Czas", "Ważność", "Tytuł", "Host", "Status", "Potwierdził", ""], alItems.map((a) => h("tr", {}, h("td", {}, fmtDate(a.created_at)), h("td", {}, sevBadge(a.severity)),
           h("td", {}, a.title), h("td", { class: "mono" }, a.host), h("td", {}, h("span", { class: "badge " + (a.status === "open" ? "hot" : a.status === "ack" ? "warn" : "") }, { open: "otwarty", ack: "potwierdzony", closed: "zamknięty" }[a.status])),
           h("td", { class: "muted" }, a.ack_by || "—"),
           h("td", {}, can("operator") && a.status !== "closed" ? h("span", {}, a.status === "open" ? h("button", { class: "btn sm", onclick: () => act(() => api("POST", "/alerts/" + a.id + "/ack", {})) }, "Potwierdź") : null, " ",
             h("button", { class: "btn sm", onclick: () => act(() => api("POST", "/alerts/" + a.id + "/close", {})) }, "Zamknij")) : null))), "Brak alertów."));
-      const evTable = h("section", { class: "card" }, h("h2", {}, `Zdarzenia bezpieczeństwa (${ev.total}${ev.total > ev.items.length ? ", pokazano " + ev.items.length : ""})`), filt, chips,
-        h("div", { class: "scroll" }, table(["Czas", "Klient", "Host", "Zdarzenie", "Konto", "Źródło", "Typ logowania"], ev.items.map((e) => h("tr", {}, h("td", {}, fmtDate(e.time_created)), h("td", {}, e.client), h("td", { class: "mono" }, e.host),
+      const evTable = h("section", { class: "card" }, h("h2", {}, `Zdarzenia bezpieczeństwa (${ev.total || 0}${(ev.total || 0) > evItems.length ? ", pokazano " + evItems.length : ""})`), filt, chips,
+        h("div", { class: "scroll" }, table(["Czas", "Klient", "Host", "Zdarzenie", "Konto", "Źródło", "Typ logowania"], evItems.map((e) => h("tr", {}, h("td", {}, fmtDate(e.time_created)), h("td", {}, e.client), h("td", { class: "mono" }, e.host),
           h("td", {}, h("span", { class: "badge " + ([1102].includes(e.event_id) ? "critical" : [4740, 4720, 4732].includes(e.event_id) ? "high" : e.event_id === 4625 ? "warn" : "info") }, String(e.event_id)), " ", EVENT_NAMES[e.event_id] || ""),
           h("td", { class: "mono" }, e.account || "—"), h("td", { class: "mono" }, e.source_ip || "—"), h("td", {}, e.logon_type ? (LOGON_TYPES[e.logon_type] || e.logon_type) + " (" + e.logon_type + ")" : "—"))),
           "Brak zdarzeń dla wybranych filtrów. Telemetria Event Log pochodzi z agentów Windows (F2/F3).")));
+      const sysItems = sysErr.items || [];
+      const sysTable = h("section", { class: "card" }, h("h2", {}, `System / Application Error (${sysItems.length})`),
+        h("p", { class: "muted" }, "Event Log Error+Critical z agentów (jak Axence — poza Security)."),
+        h("div", { class: "scroll" }, table(["Czas", "Klient", "Host", "Log", "Źródło", "ID", "Poziom", "Komunikat"], sysItems.map((e) => h("tr", {},
+          h("td", {}, fmtDate(e.time_created)), h("td", {}, e.client || "—"), h("td", { class: "mono" }, e.host),
+          h("td", {}, e.log_name), h("td", { class: "mono" }, e.provider), h("td", { class: "mono" }, String(e.event_id)),
+          h("td", {}, h("span", { class: "badge " + (/crit/i.test(e.level) ? "critical" : "high") }, e.level || "Error")),
+          h("td", {}, e.message || "—"))), "Brak błędów System/Application w okresie.")));
       shell(h("div", { class: "stack" },
         moduleBanner("Alarmowanie · Zdarzenia",
-          "Security Event Log z agentów (4624/4625/4740/4672/4720/4732/1102) oraz otwarte alerty panelu. Reguły event→e-mail w Ustawieniach → Powiadomienia.",
-          ["Event Log", "Alerty", "Ack/Close", "Filtry"],
-          [h("a", { class: "btn sm", href: "#/ustawienia/powiadomienia" }, "Reguły / kanały"),
+          "Security Event Log (4624/4625/4740/4672/4720/4732/1102) + System/Application Error/Critical oraz otwarte alerty. Reguły event→e-mail w Powiadomieniach.",
+          ["Security", "System/App", "Alerty", "Filtry"],
+          [h("a", { class: "btn sm", href: "#/powiadomienia" }, "SMTP / kanały"),
            h("a", { class: "btn sm", href: "#/users" }, "Users")]),
-        alerts, h("div", { class: "cols" }, evTable, top)));
+        alerts, h("div", { class: "cols" }, evTable, top), sysTable));
     });
   }
 
@@ -2420,12 +2684,12 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       else body = nakivoJobsPane(r);
       shell(h("div", { class: "stack" },
         moduleBanner("Backup · Nakivo",
-          "Własny dodatek Ar-Net (nie moduł Axence). Sync Directora, joby, RPO. Pełne wdrożenie i testy produkcyjne — w późniejszym etapie.",
-          ["Director", "Joby", "RPO", "Raporty"],
-          [h("span", { class: "badge warn" }, "test później"),
-           h("a", { class: "btn sm", href: "#/przywracanie" }, "Przywracanie"),
-           h("a", { class: "btn sm", href: "#/raporty" }, "Raporty")]),
-        pageHead("Nakivo", (r.connector_status || "Director · RPO") + " · konfiguracja dostępna, test later"),
+          "Własny dodatek Ar-Net (nie Axence). Sync Directora, joby, RPO, punkty przywracania i wykonanie restore po dual-approve.",
+          ["Director", "Joby", "RPO", "Restore"],
+          [h("a", { class: "btn sm primary", href: "#/przywracanie" }, "Przywracanie"),
+           h("a", { class: "btn sm", href: "#/raporty" }, "Raporty"),
+           h("a", { class: "btn sm", href: "#/powiadomienia" }, "Alerty RPO")]),
+        pageHead("Nakivo", r.connector_status || "Director · RPO"),
         tabs, body));
     });
   }
@@ -2438,15 +2702,28 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       return h("tr", {}, h("td", {}, j.name), h("td", { class: "mono" }, j.type), h("td", {}, fmtDate(j.last_run_at)), h("td", {}, fmtDate(j.last_success_at)),
         h("td", {}, h("span", { class: "badge " + (j.last_status === "successful" ? "ok" : "hot") }, j.last_status || "—")),
         h("td", {}, fmtDur(j.drift_minutes) + " / RPO " + fmtDur(j.rpo_minutes), bar),
-        h("td", {}, j.in_rpo ? h("span", { class: "badge ok" }, "w RPO") : h("span", { class: "badge hot" }, "przekroczone")));
+        h("td", {}, j.in_rpo ? h("span", { class: "badge ok" }, "w RPO") : h("span", { class: "badge hot" }, "przekroczone")),
+        h("td", {}, can("admin") ? h("button", { class: "btn sm", onclick: async () => {
+          const a = await ask("RPO — " + j.name, [
+            { name: "rpo_minutes", label: "RPO (minuty)", value: String(j.rpo_minutes || 1440) },
+            totpField,
+          ], "Zapisz");
+          if (!a) return;
+          try {
+            await api("PATCH", "/backups/jobs/" + encodeURIComponent(j.id), {
+              rpo_minutes: parseInt(a.rpo_minutes || "1440", 10), totp_code: a.totp_code || "",
+            });
+            render();
+          } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+        } }, "RPO") : null));
     });
     return h("div", { class: "stack" },
       h("div", { class: "kpis" },
         kpi("SLA kopii", r.total ? pct.toFixed(1) + "%" : "—", `${r.in_rpo}/${r.total} jobów w RPO`, pct < 95 && r.total ? "warn" : "ok", pct),
-        kpi("Joby", String(r.total || 0), "monitorowane joby Nakivo", "ok"),
+        kpi("Joby", String(r.total || 0), "monitorowane joby Nakivo · auto-sync co 10 min", "ok"),
         kpi("Przekroczone RPO", String((r.total || 0) - (r.in_rpo || 0)), "wymagają reakcji", (r.total || 0) - (r.in_rpo || 0) ? "hot" : "ok")),
       h("section", { class: "card" }, h("h2", {}, "Joby i dryf RPO"),
-        table(["Job", "Typ", "Ostatnie uruchomienie", "Ostatni sukces", "Status", "Dryf RPO", ""], rows,
+        table(["Job", "Typ", "Ostatnie uruchomienie", "Ostatni sukces", "Status", "Dryf RPO", "", ""], rows,
           "Brak jobów. Skonfiguruj Połączenie Director i uruchom synchronizację.")));
   }
   async function nakivoDirectorPane(conn) {
@@ -2501,21 +2778,21 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       ["Network", "Discovery CIDR, mapa, checki ICMP/TCP/HTTP/SNMP/OID, alerty down/latency (bez MIB compiler / traps / NetFlow)."],
       ["Inventory", "HW/SW, SMART, usługi, historia zmian, licencje, MSI, WU, remote desktop HTML5, OTA."],
       ["Users / SmartTime", "Czas pracy, aplikacje, WWW (DNS), wydruki+koszt, łącze, screenshoty, e-mail headers, blokady, kategorie produktywności, digest dzienny."],
-      ["DataGuard", "USB audit/block, file-audit USB+udziały sieciowe, BitLocker/Firewall w inventory (≥ 0.8.0 / 0.10.1)."],
-      ["Alarmy / Raporty", "Reguły event→akcja, e-mail/webhook, szablony CSV/PDF, harmonogramy cron."],
+      ["DataGuard", "USB audit/block, file-audit USB+udziały sieciowe, BitLocker/Firewall w inventory (≥ 0.8.0 / 0.10.2)."],
+      ["Alarmy / Raporty", "Reguły event→akcja, SMTP/webhook (test-send), szablony CSV/PDF, harmonogramy cron."],
       ["MSP / Admin", "Tenant+oddziały, RBAC, audyt, allowlist IP, TOTP — bez pełnego AD sync."],
-      ["Nakivo", "Własny dodatek Ar-Net: joby, RPO, restore dual-approve (nie jest modułem Axence)."],
+      ["Nakivo", "Własny dodatek Ar-Net: Director sync, joby, RPO, recovery points, restore dual-approve + auto-wykonanie w oknie."],
     ];
     shell(h("div", { class: "stack" },
       moduleBanner("Platforma · O produkcie",
-        "Ar-Net Control Panel — konsola w schemacie Axence nVision (bez HelpDesk). Macierz: docs/AXENCE-PARITY.md",
-        ["Network", "Inventory", "Users", "DataGuard", "SmartTime", "Raporty"],
+        "Ar-Net Control Panel — pełna konsola operacyjna w schemacie Axence nVision (bez HelpDesk).",
+        ["Network", "Inventory", "Users", "DataGuard", "SmartTime", "Nakivo"],
         [h("a", { class: "btn sm", href: "https://ar-net.info/", target: "_blank", rel: "noopener" }, "ar-net.info"),
          h("a", { class: "btn sm", href: "#/przeglad" }, "Przegląd")]),
       h("section", { class: "card" },
         h("h2", {}, "Czym jest Ar-Net Control"),
         h("p", {}, "Panel MSP utrzymania IT: agenci Windows mTLS, sieć, patche, Inventory, Users/SmartTime, DataGuard, Nakivo — bez HelpDesk."),
-        h("p", { class: "muted" }, "Panel v" + ver + " · Agent Windows ≥ 0.10.1 · Okno serwisowe zwykle 20:00–2:00."),
+        h("p", { class: "muted" }, "Panel v" + ver + " · Agent Windows ≥ 0.10.4 · Okno serwisowe zwykle 20:00–2:00."),
         h("p", {}, "Marka: ", h("strong", {}, "Ar-Net"), " · ", h("strong", {}, ""), " (Szczecin).")),
       h("section", { class: "card" },
         h("h2", {}, "Moduły (mapowanie Axence)"),
@@ -2536,7 +2813,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       const kinds = [
         ["patch_compliance", "Brakujące KB / zgodność patchy", "Lista KB per host"],
         ["agent_outdated", "Agenci outdated (OTA)", "Wersja vs najnowszy release"],
-        ["network_uptime", "Sieć — urządzenia down/up", "Status z discovery/checków"],
+        ["network_uptime", "Sieć — uptime % (7 dni)", "Historia statusu urządzeń"],
         ["backup_rpo", "Nakivo RPO", "Joby i dryf RPO (tenant)"],
         ["license_compliance", "Licencje", "Zainstalowane vs seats"],
         ["security_summary", "Aktywność logowań", "4624/4625 z Event Log (ops)"],
@@ -2561,7 +2838,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           "Szablony jak wbudowane raporty Axence (Inventory/Network/DataGuard/Users) — CSV/PDF ad-hoc oraz cykliczne (cron + e-mail).",
           ["KB", "OTA", "Sieć", "USB", "WWW", "Cron"],
           [h("a", { class: "btn sm", href: "#/ustawienia/raporty" }, "Harmonogramy"),
-           h("a", { class: "btn sm", href: "#/ustawienia/powiadomienia" }, "Kanały e-mail")]),
+           h("a", { class: "btn sm", href: "#/powiadomienia" }, "Kanały e-mail")]),
         pageHead("Szablony raportów", "Generuj teraz lub ustaw wysyłkę cykliczną"),
         h("p", { class: "note" }, "Activity + DataGuard file-audit wymagają agenta ≥ 0.10.0. HelpDesk poza zakresem."),
         h("div", { class: "cols" }, ...cards)));
@@ -2606,7 +2883,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           { name: "tenant_id", label: "Klient", options: tenantOpts },
           { name: "mode", label: "Tryb", options: [["audit", "Tylko audyt"], ["block", "Blokuj zapis removable (MVP)"]], value: "audit" },
           { name: "name", label: "Nazwa", placeholder: "USB biuro", value: "USB policy" },
-          { name: "allow_list", label: "Allow-list (ID urządzeń, przecinki)", placeholder: "opcjonalnie" },
+          { name: "allow_list", label: "Allow-list Hardware ID (przecinki)", placeholder: "USB\\VID_0781&PID_5567" },
         ], "Zapisz");
         if (!a) return;
         try {
@@ -2622,11 +2899,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         moduleBanner("DataGuard",
           "Jak Axence DataGuard: audyt USB, polityki audit/block, file-audit na nośnikach, BitLocker i Firewall w inventory. Bez pełnych ACL per AD user.",
           ["USB audit", "File-audit", "Polityki", "BitLocker", "Firewall"],
-          [h("a", { class: "btn sm", href: "#/ustawienia/powiadomienia" }, "Reguły alertów"),
+          [h("a", { class: "btn sm", href: "#/powiadomienia" }, "Reguły alertów"),
            h("a", { class: "btn sm", href: "#/raporty" }, "Raport USB")]),
         pageHead("Polityki i zdarzenia", "Agent ≥ 0.10.0 (file-audit) · USB policy od 0.8.0"),
         h("section", { class: "card" }, h("h2", {}, `Polityki USB (${(policies.policies || []).length})`, addPol),
-          h("p", { class: "note" }, "Polityka trafia do agenta w heartbeat (usb_policy). Tryb block ustawia Deny_Write na removable."),
+          h("p", { class: "note" }, "Heartbeat usb_policy. Block bez allow-list → Deny_Write Removable/WPD/CD. Block z allow-list (Hardware ID, np. USB\\VID_xxxx&PID_yyyy) → DeviceInstall DenyUnspecified + AllowDeviceIDs (agent ≥ 0.10.4)."),
           table(["Klient", "Nazwa", "Tryb", "Allow-list", "Status", ""], (policies.policies || []).map((p) => h("tr", {},
             h("td", {}, p.tenant || "—"), h("td", {}, p.name),
             h("td", {}, p.mode),
@@ -2737,7 +3014,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   async function updKB() {
     const r = await api("GET", "/patches?missing=1");
     const byHost = {}; const byAgent = {};
-    r.items.forEach((p) => {
+    (r.items || []).forEach((p) => {
       byHost[p.host] = (byHost[p.host] || 0) + 1;
       byAgent[p.host] = p.agent_id;
     });
@@ -2791,11 +3068,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         class: "chip", title: "Otwórz komputer",
         onclick: () => { if (byAgent[k]) location.hash = "#/computers/" + encodeURIComponent(byAgent[k]) + "/patches"; },
       }, h("b", {}, String(v)), " " + k))),
-      h("section", { class: "card" }, h("h2", {}, `Brakujące aktualizacje (${r.items.length})`,
+      h("section", { class: "card" }, h("h2", {}, `Brakujące aktualizacje (${(r.items || []).length})`,
         can("operator") ? h("span", { class: "row-actions" },
           scanAll, installAll,
           h("a", { class: "btn sm", href: "#/aktualizacje/plany" }, "Zaplanuj instalację")) : null),
-        table(["Klient", "Host", "KB", "Tytuł", "Klasyfikacja", "Ważność", "Restart", "Wykryto", ""], r.items.map((p) => h("tr", {},
+        table(["Klient", "Host", "KB", "Tytuł", "Klasyfikacja", "Ważność", "Restart", "Wykryto", ""], (r.items || []).map((p) => h("tr", {},
           h("td", {}, p.client),
           h("td", { class: "mono" }, h("a", { href: "#/computers/" + encodeURIComponent(p.agent_id) + "/patches" }, p.host)),
           h("td", { class: "mono" }, p.kb), h("td", {}, p.title), h("td", {}, p.classification),
@@ -2807,7 +3084,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   }
   async function updPlans() {
     const [plans, ag] = await Promise.all([api("GET", "/updates/plans"), api("GET", "/agents")]);
-    const live = ag.agents.filter((a) => a.status !== "revoked");
+    const live = (ag.agents || []).filter((a) => a.status !== "revoked");
     const checks = live.map((a) => { const c = h("input", { type: "checkbox", value: a.id, class: "cb" }); return [c, h("label", { class: "check" }, c, ` ${a.hostname} `, h("span", { class: "muted" }, a.client + (a.missing_kb ? ` · ${a.missing_kb} KB` : "")))]; });
     const mode = sel([["scan", "Skan (lista brakujących KB)"], ["dry_run", "Dry-run (symulacja + szacowany restart)"], ["install", "Instalacja"]], "dry_run");
     const date = inp({ type: "date", value: todayWarsaw() });
@@ -2833,8 +3110,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       h("div", {}, h("button", { class: "btn primary", type: "submit" }, "Utwórz plan")));
     const stB = (s) => h("span", { class: "badge " + ({ pending_confirm: "warn", scheduled: "info", succeeded: "ok", failed: "hot", cancelled: "" }[s] || "") },
       { pending_confirm: "czeka na potwierdzenie", scheduled: "zaplanowany", running: "w toku", succeeded: "sukces", failed: "błąd", cancelled: "anulowany" }[s] || s);
-    const rows = plans.items.map((p) => h("tr", {}, h("td", {}, fmtDate(p.created_at)), h("td", {}, { scan: "skan", dry_run: "dry-run", install: "instalacja" }[p.mode]),
-      h("td", { class: "mono" }, p.hosts.join(", ")), h("td", {}, `${p.window_date} ${p.window_start}–${p.window_end}`), h("td", {}, p.allow_reboot ? "tak" : "nie"),
+    const rows = (plans.items || []).map((p) => h("tr", {}, h("td", {}, fmtDate(p.created_at)), h("td", {}, { scan: "skan", dry_run: "dry-run", install: "instalacja" }[p.mode]),
+      h("td", { class: "mono" }, (p.hosts || []).join(", ")), h("td", {}, `${p.window_date} ${p.window_start}–${p.window_end}`), h("td", {}, p.allow_reboot ? "tak" : "nie"),
       h("td", { class: "muted" }, p.requested_by), h("td", {}, stB(p.status), p.confirmed_by ? h("div", { class: "muted" }, "✓ " + p.confirmed_by) : null),
       h("td", {}, can("operator") && ["pending_confirm", "scheduled", "running"].includes(p.status) ? h("span", {},
         p.status === "pending_confirm" ? h("button", { class: "btn sm primary", onclick: () => withTotp("Potwierdź plan aktualizacji", `${p.mode} · ${p.hosts.length} host(ów) · ${p.window_date} ${p.window_start}–${p.window_end}`,
@@ -2930,35 +3207,73 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   function viewRestore() {
     return loadInto(async () => {
       const r = await api("GET", "/restore/plans");
-      const job = sel(r.jobs.map((j) => [j.id, j.name + (j.last_success_at ? " (ost. sukces " + fmtDate(j.last_success_at) + ")" : "")]), r.jobs[0] && r.jobs[0].id);
-      const point = inp({ placeholder: "np. 2026-11-02 23:00 lub ID punktu z Nakivo" });
+      const jobs = r.jobs || [];
+      const job = sel(jobs.map((j) => [j.id, j.name + (j.last_success_at ? " (ost. sukces " + fmtDate(j.last_success_at) + ")" : "")]), jobs[0] && jobs[0].id);
+      const pointSel = h("select", { id: "rs-point" }, h("option", { value: "" }, "— wybierz job, potem punkty —"));
+      const pointManual = inp({ placeholder: "lub wpisz ID punktu ręcznie" });
+      const loadPoints = async () => {
+        pointSel.replaceChildren(h("option", { value: "" }, "Ładowanie punktów…"));
+        if (!job.value) {
+          pointSel.replaceChildren(h("option", { value: "" }, "— wybierz job —"));
+          return;
+        }
+        try {
+          const pts = await api("GET", "/backups/jobs/" + encodeURIComponent(job.value) + "/recovery-points");
+          const list = pts.points || [];
+          if (!list.length) {
+            pointSel.replaceChildren(h("option", { value: "" }, "Brak punktów z Directora — użyj pola ręcznego"));
+            return;
+          }
+          pointSel.replaceChildren(
+            h("option", { value: "" }, "— wybierz punkt (" + list.length + ") —"),
+            ...list.map((p) => h("option", { value: p.id }, p.label || p.id)));
+        } catch (e) {
+          pointSel.replaceChildren(h("option", { value: "" }, "Director niedostępny — użyj pola ręcznego (" + e.message + ")"));
+        }
+      };
+      job.addEventListener("change", loadPoints);
+      if (job.value) loadPoints();
       const tmode = sel([["alternate", "Lokalizacja alternatywna (zalecane do testów)"], ["original", "Lokalizacja oryginalna (nadpisanie!)"]], "alternate");
       const thost = inp({ placeholder: "np. UG-SQL01-RESTORE" });
+      const recJob = inp({ placeholder: "ID joba RECOVERY_*/FLASH_BOOT w Directorze (np. 12)" });
       const date = inp({ type: "date", value: todayWarsaw() });
       const ws = inp({ type: "time", value: "21:00" }), we = inp({ type: "time", value: "23:00" });
       const just = h("textarea", { rows: 3, placeholder: "Powód, numer zgłoszenia, zakres (min. 10 znaków)" });
       const err = h("p", { class: "err" });
       const form = h("form", { class: "stack", onsubmit: async (e) => {
         e.preventDefault(); err.textContent = "";
+        const rp = (pointSel.value || pointManual.value || "").trim();
         try {
-          await api("POST", "/restore/plans", { job_id: job.value, recovery_point_ref: point.value, target_mode: tmode.value, target_host: thost.value, window_date: date.value, window_start: ws.value, window_end: we.value, justification: just.value });
+          await api("POST", "/restore/plans", {
+            job_id: job.value, recovery_point_ref: rp, target_mode: tmode.value, target_host: thost.value,
+            recovery_job_id: (recJob.value || "").trim(),
+            window_date: date.value, window_start: ws.value, window_end: we.value, justification: just.value,
+          });
           render();
         } catch (ex) { err.textContent = ex.message; }
-      } }, h("div", { class: "grid2" }, field("rs-job", "1. Job kopii", job), field("rs-point", "2. Punkt przywracania", point)),
+      } }, h("div", { class: "grid2" }, field("rs-job", "1. Job kopii", job), field("rs-point", "2. Punkt przywracania (z Directora)", pointSel)),
+        field("rs-point-manual", "Punkt ręcznie (opcjonalnie, jeśli lista pusta)", pointManual),
         h("div", { class: "grid2" }, field("rs-tmode", "3. Cel", tmode), field("rs-thost", "Host docelowy", thost)),
+        field("rs-recjob", "Job recovery w Nakivo (wymagane do auto-run)", recJob),
         h("div", { class: "grid4" }, field("rs-date", "4. Data", date), field("rs-ws", "Od", ws), field("rs-we", "Do", we), h("div")),
         h("div", { class: "row-actions" },
           h("button", { type: "button", class: "btn sm", onclick: () => setWindowNow(date, ws, we, 2) }, "Okno: teraz (+2 h)"),
           h("button", { type: "button", class: "btn sm", onclick: () => { date.value = todayWarsaw(); ws.value = "20:00"; we.value = "02:00"; } }, "Okno: 20:00–02:00")),
         field("rs-just", "5. Uzasadnienie", just), err, h("div", {}, h("button", { class: "btn primary", type: "submit" }, "Wyślij do akceptacji (2 administratorów)")));
-      const stB = (s) => h("span", { class: "badge " + ({ pending_approval: "warn", approved: "ok", rejected: "hot", failed: "hot", succeeded: "ok" }[s] || "") },
-        { pending_approval: "czeka na akceptację", approved: "zatwierdzony", rejected: "odrzucony", running: "w toku", succeeded: "wykonany", failed: "błąd", cancelled: "anulowany" }[s] || s);
-      const rows = r.items.map((p) => {
+      const stB = (s) => h("span", { class: "badge " + ({ pending_approval: "warn", approved: "ok", rejected: "hot", failed: "hot", succeeded: "ok", running: "warn" }[s] || "") },
+        { pending_approval: "czeka na akceptację", approved: "zatwierdzony", rejected: "odrzucony", running: "w toku (Nakivo)", succeeded: "wykonany", failed: "błąd", cancelled: "anulowany" }[s] || s);
+      const rows = (r.items || []).map((p) => {
         const n = (p.approver1 ? 1 : 0) + (p.approver2 ? 1 : 0);
         const mine = p.requested_by_id === state.me.id || p.approver1_id === state.me.id;
+        const res = p.result || {};
+        const resMsg = res.error || res.message || (p.external_task_id ? ("task " + p.external_task_id) : "");
         return h("tr", {}, h("td", {}, fmtDate(p.created_at)), h("td", {}, p.job_name), h("td", { class: "mono" }, p.recovery_point_ref),
-          h("td", {}, p.target.mode === "alternate" ? "alt.: " + p.target.host : h("span", { class: "badge hot" }, "oryginalna")), h("td", {}, `${p.window_date} ${p.window_start}–${p.window_end}`),
-          h("td", { class: "muted" }, p.requested_by, h("div", { class: "small" }, p.justification)), h("td", {}, stB(p.status), h("div", { class: "muted" }, `akceptacje ${n}/2`, p.approver1 ? " · " + p.approver1 : "", p.approver2 ? ", " + p.approver2 : "", p.rejected_by ? " · odrzucił " + p.rejected_by : "")),
+          h("td", {}, p.target.mode === "alternate" ? "alt.: " + p.target.host : h("span", { class: "badge hot" }, "oryginalna"),
+            p.target.recovery_job_id ? h("div", { class: "small mono" }, "rec#" + p.target.recovery_job_id) : null),
+          h("td", {}, `${p.window_date} ${p.window_start}–${p.window_end}`),
+          h("td", { class: "muted" }, p.requested_by, h("div", { class: "small" }, p.justification)),
+          h("td", {}, stB(p.status), h("div", { class: "muted" }, `akceptacje ${n}/2`, p.approver1 ? " · " + p.approver1 : "", p.approver2 ? ", " + p.approver2 : "", p.rejected_by ? " · odrzucił " + p.rejected_by : ""),
+            resMsg ? h("div", { class: "small " + (p.status === "failed" ? "err" : "muted") }, resMsg) : null),
           h("td", {}, can("admin") && p.status === "pending_approval" ? h("span", {},
             mine ? h("span", { class: "muted" }, "czeka na innego admina ") : h("button", { class: "btn sm primary", onclick: () => withTotp("Zatwierdź przywracanie", `${p.job_name} → ${p.target.mode === "alternate" ? p.target.host : "lokalizacja oryginalna"}, ${p.window_date} ${p.window_start}–${p.window_end}`,
               (code) => api("POST", "/restore/plans/" + p.id + "/approve", { totp_code: code }), "Zatwierdź").then((ok) => ok && render()) }, "Zatwierdź"), " ",
@@ -2966,14 +3281,14 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       });
       shell(h("div", { class: "stack" },
         moduleBanner("Backup · Przywracanie",
-          "Planer restore Ar-Net: job → punkt → cel → okno → uzasadnienie → akceptacja dwóch różnych administratorów. Współpracuje z Nakivo (test później).",
-          ["Dual-approve", "Okno serwisowe", "Audyt"],
+          "Job → punkt Nakivo → cel → recovery_job_id → okno → 2× admin → JobManagement.run w oknie.",
+          ["Dual-approve", "Recovery points", "Okno serwisowe", "Audyt"],
           [h("a", { class: "btn sm", href: "#/nakivo" }, "Nakivo"),
-           h("span", { class: "badge warn" }, "Nakivo test później")]),
-        pageHead("Planer przywracania", "Job → punkt → cel → okno → uzasadnienie → 2× admin"),
-        can("operator") ? h("section", { class: "card" }, h("h2", {}, "Nowy plan przywracania"), r.jobs.length ? form : h("div", { class: "empty" }, "Brak jobów kopii — skonfiguruj Nakivo w zakładce Nakivo → Połączenie Director.")) : null,
-        h("section", { class: "card" }, h("h2", {}, "Plany przywracania"), table(["Utworzono", "Job", "Punkt", "Cel", "Okno", "Zlecił / uzasadnienie", "Status", ""], rows, "Brak planów.")),
-        h("p", { class: "note" }, "Zatwierdzony plan zostanie wykonany przez API Nakivo w wyznaczonym oknie — konektor w wersji F4/F5. Każdy krok trafia do audytu.")));
+           h("a", { class: "btn sm", href: "#/nakivo/director" }, "Director")]),
+        pageHead("Planer przywracania", "Pełny cykl restore z Nakivo Director"),
+        can("operator") ? h("section", { class: "card" }, h("h2", {}, "Nowy plan przywracania"), jobs.length ? form : h("div", { class: "empty" }, "Brak jobów kopii — skonfiguruj Nakivo → Połączenie Director i Synchronizuj.")) : null,
+        h("section", { class: "card" }, h("h2", {}, "Plany przywracania"), table(["Utworzono", "Job", "Punkt", "Cel", "Okno", "Zlecił / uzasadnienie", "Status / wynik", ""], rows, "Brak planów.")),
+        h("p", { class: "note" }, "Po 2 akceptacjach status=approved; scheduler co minutę startuje JobManagement.run (recovery_job_id) w oknie i polluje status → succeeded/failed. Sync jobów co 10 min.")));
     });
   }
 
@@ -2985,7 +3300,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     allowlist: "bezpieczenstwo", klienci: "klienci", uzytkownicy: "uzytkownicy", audyt: "audyt",
   };
   const TABS = [
-    ["powiadomienia", "Powiadomienia"], ["raporty", "Raporty"], ["konto", "Moje konto"], ["system", "System"],
+    ["raporty", "Raporty"], ["konto", "Moje konto"], ["system", "System"],
   ];
 
   function adminPage(title, sub, loader) {
@@ -3014,24 +3329,54 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     return adminPage("Bezpieczeństwo", "IP allowlist panelu i agentów (fail-closed).", tabAllowlist);
   }
 
+  function viewNotifications() {
+    return loadInto(async () => {
+      if (!can("admin")) {
+        shell(h("div", { class: "stack" }, pageHead("Powiadomienia", "SMTP, webhooki i reguły zdarzenie→akcja."),
+          h("section", { class: "card" }, h("p", { class: "err" }, "Konfiguracja kanałów wymaga roli administratora."))));
+        return;
+      }
+      const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
+      shell(h("div", { class: "stack" },
+        pageHead("Powiadomienia", "Kanały SMTP / HTTPS webhook · reguły alertów · test wysyłki"),
+        body));
+      try { await tabNotify(body); }
+      catch (e) { body.replaceChildren(errorCard(e)); }
+    });
+  }
+
   function viewSettings() {
     const raw = state.route.split("/")[1] || "";
     if (SETTINGS_REDIRECT[raw]) {
       location.hash = "#/" + SETTINGS_REDIRECT[raw];
       return;
     }
-    const tab = raw || (can("admin") ? "powiadomienia" : "konto");
-    const tabs = h("div", { class: "tabs" }, TABS.filter(([id]) => {
-      if (id === "konto") return true;
-      if (isClient()) return false;
-      if (id === "raporty") return can("operator");
-      if (id === "powiadomienia") return can("admin");
-      if (id === "system") return can("admin");
-      return false;
-    }).map(([id, l]) => h("a", { href: "#/ustawienia/" + id, class: tab === id ? "active" : "" }, l)));
+    if (raw === "powiadomienia") {
+      location.hash = "#/powiadomienia";
+      return;
+    }
+    const tab = raw || (can("admin") ? "system" : "konto");
+    const tabs = h("div", { class: "tabs" },
+      ...TABS.filter(([id]) => {
+        if (id === "konto") return true;
+        if (isClient()) return false;
+        if (id === "raporty") return can("operator");
+        if (id === "system") return can("admin");
+        return false;
+      }).map(([id, l]) => h("a", { href: "#/ustawienia/" + id, class: tab === id ? "active" : "" }, l)),
+      !isClient() && can("admin")
+        ? h("a", { href: "#/powiadomienia", class: "btn sm" }, "SMTP / Powiadomienia →")
+        : null,
+      !isClient()
+        ? h("a", { href: "#/users/polityka", class: "btn sm" }, "Polityka Activity →")
+        : null);
     const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
-    shell(h("div", { class: "stack" }, pageHead("Ustawienia", isClient() ? "Konto portalu klienta." : "Powiadomienia, raporty i informacje o systemie."), tabs, body));
-    const fns = { powiadomienia: tabNotify, raporty: tabReports, konto: tabAccount, system: tabSystem };
+    shell(h("div", { class: "stack" },
+      pageHead("Ustawienia", isClient()
+        ? "Konto portalu klienta."
+        : "Konto, raporty, system — SMTP w Alarmowanie · polityka WWW/Activity w Users."),
+      tabs, body));
+    const fns = { raporty: tabReports, konto: tabAccount, system: tabSystem };
     (fns[tab] || tabAccount)(body).catch((e) => body.replaceChildren(errorCard(e)));
   }
 
@@ -3042,24 +3387,36 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     ]);
     const add = can("admin") ? h("button", { class: "btn primary", onclick: async () => {
       const a = await ask("Nowy kanał powiadomień", [
-        { name: "kind", label: "Typ (email|webhook)", placeholder: "email" },
+        { name: "kind", label: "Typ", options: [["email", "E-mail (SMTP)"], ["webhook", "Webhook HTTPS"]], value: "email" },
         { name: "name", label: "Nazwa", placeholder: "NOC e-mail" },
-        { name: "host", label: "SMTP host / webhook URL", placeholder: "smtp.firma.pl lub https://…" },
-        { name: "from", label: "From (e-mail)", placeholder: "panel@firma.pl" },
+        { name: "host", label: "SMTP host / URL webhook", placeholder: "smtp.firma.pl lub https://…" },
+        { name: "port", label: "Port SMTP", placeholder: "587", value: "587" },
+        { name: "username", label: "Login SMTP (opcjonalnie)", placeholder: "panel@firma.pl" },
+        { name: "password", label: "Hasło SMTP", type: "password", placeholder: "••••••••" },
+        { name: "tls", label: "STARTTLS (tak/nie; port 465 = TLS implicit)", placeholder: "tak", value: "tak" },
+        { name: "from", label: "From", placeholder: "panel@firma.pl" },
         { name: "to", label: "Do (przecinki)", placeholder: "soc@firma.pl" },
         totpField,
       ], "Utwórz");
       if (!a) return;
       const kind = (a.kind || "email").toLowerCase();
+      const useTLS = /^(t|y|1|tak|true)/i.test(a.tls || "tak");
+      const port = parseInt(a.port, 10) || (useTLS ? 587 : 25);
       const config = kind === "webhook"
         ? { url: a.host }
-        : { host: a.host, port: 587, from: a.from, to: (a.to || "").split(",").map((x) => x.trim()).filter(Boolean), tls: true };
+        : {
+          host: a.host, port, username: a.username || "", password: a.password || "",
+          from: a.from, to: (a.to || "").split(",").map((x) => x.trim()).filter(Boolean), tls: useTLS,
+        };
       try {
-        await api("POST", "/notifications/channels", { kind, name: a.name, config, totp_code: a.totp_code });
+        await api("POST", "/notifications/channels", { kind, name: a.name, config, totp_code: a.totp_code || "" });
         tabNotify(body);
       } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-    } }, "Dodaj kanał") : null;
-    const evOpts = (rules.event_types || ["agent_offline", "check_down", "missing_kb", "usb_connect", "wu_failed"]).map((e) => [e, e]);
+    } }, "Dodaj kanał SMTP / webhook") : null;
+    const evOpts = (rules.event_types || [
+      "agent_offline", "check_down", "network_down", "missing_kb", "wu_failed",
+      "usb_connect", "productivity_daily", "report_ready",
+    ]).map((e) => [e, e]);
     const chOpts = [["", "— subskrypcje kanału —"], ...(r.channels || []).map((c) => [c.id, c.name])];
     const addRule = can("admin") ? h("button", { class: "btn primary", onclick: async () => {
       let clients = { clients: [] };
@@ -3078,20 +3435,42 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         await api("POST", "/alert-rules", {
           name: a.name, event_type: a.event_type, tenant_id: a.tenant_id || "",
           channel_id: a.channel_id || "", actions: ["create_alert", "email"],
-          threshold: parseInt(a.threshold, 10) || 0, totp_code: a.totp_code,
+          threshold: parseInt(a.threshold, 10) || 0, totp_code: a.totp_code || "",
         });
         tabNotify(body);
       } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
     } }, "Dodaj regułę") : null;
+    const metaLine = (c) => {
+      const m = c.config_meta || {};
+      if (c.kind === "email") {
+        return [m.host, m.port ? ":" + m.port : "", m.auth ? " · auth" : " · bez auth", m.tls ? " · TLS" : ""].join("");
+      }
+      return m.url || "—";
+    };
     body.replaceChildren(
-      h("section", { class: "card" }, h("h2", {}, "Kanały powiadomień", add),
-        h("p", { class: "note" }, "Hasła SMTP i sekrety webhooków są szyfrowane (AES-GCM) i nigdy nie wracają w API — tylko meta."),
-        table(["Nazwa", "Typ", "Meta", "Status", "Utworzono"], (r.channels || []).map((c) => h("tr", {},
-          h("td", {}, c.name), h("td", {}, c.kind), h("td", { class: "mono muted" }, JSON.stringify(c.config_meta || {}).slice(0, 80)),
+      h("section", { class: "card" }, h("h2", {}, "Kanały SMTP / webhook", add),
+        h("p", { class: "note" }, "Hasła SMTP i sekrety webhooków są szyfrowane (AES-GCM) i nie wracają w API. Po utworzeniu użyj „Test”."),
+        table(["Nazwa", "Typ", "Meta", "Status", ""], (r.channels || []).map((c) => h("tr", {},
+          h("td", {}, c.name), h("td", {}, c.kind), h("td", { class: "mono muted" }, metaLine(c)),
           h("td", {}, c.enabled ? h("span", { class: "badge ok" }, "on") : h("span", { class: "badge" }, "off")),
-          h("td", {}, fmtDate(c.created_at)))), "Brak kanałów.")),
+          h("td", {}, can("admin") ? h("span", { class: "row-actions" },
+            h("button", { class: "btn sm primary", onclick: async () => {
+              try {
+                await api("POST", "/notifications/channels/" + encodeURIComponent(c.id) + "/test", { totp_code: "" });
+                info("Test OK", h("p", {}, "Wiadomość testowa wysłana — sprawdź skrzynkę / webhook."));
+              } catch (e) { info("Test nieudany", h("p", { class: "err" }, e.message)); }
+            } }, "Test"),
+            h("button", { class: "btn sm", onclick: async () => {
+              const ok = await ask("Usuń kanał", [{ text: "Usunąć „" + c.name + "”?" }, totpField], "Usuń");
+              if (!ok) return;
+              try {
+                await api("DELETE", "/notifications/channels/" + encodeURIComponent(c.id), { totp_code: "" });
+                tabNotify(body);
+              } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Usuń")) : null))),
+          "Brak kanałów — dodaj SMTP (host, port, login, hasło, from/to).")),
       h("section", { class: "card" }, h("h2", {}, "Reguły alertów (zdarzenie→akcja)", addRule),
-        h("p", { class: "note" }, "np. check_down → e-mail + alert. Uzupełnia subskrypcje kanałów."),
+        h("p", { class: "note" }, "np. check_down → e-mail. Subskrypcje kanału obejmują też productivity_daily i report_ready."),
         table(["Nazwa", "Zdarzenie", "Klient", "Kanał", "Próg", ""], (rules.rules || []).map((rule) => h("tr", {},
           h("td", {}, rule.name), h("td", { class: "mono" }, rule.event_type),
           h("td", {}, rule.tenant || "—"), h("td", { class: "mono muted" }, rule.channel_id ? rule.channel_id.slice(0, 8) + "…" : "—"),
@@ -3153,10 +3532,17 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       h("p", { class: "note" }, "Raporty ad-hoc + cykliczne (cron, np. KB w poniedziałek 7:00). Pełna lista też w #/raporty."),
       h("div", { class: "cols" }, ...cards),
       h("section", { class: "card" }, h("h2", {}, "Harmonogramy cykliczne", addSched),
-        table(["Klient", "Szablon", "Format", "Cron", "Kanał", "Ostatnio"], (sched.schedules || []).map((s) => h("tr", {},
+        table(["Klient", "Szablon", "Format", "Cron", "Kanał", "Ostatnio", ""], (sched.schedules || []).map((s) => h("tr", {},
           h("td", {}, s.tenant || "—"), h("td", { class: "mono" }, s.kind), h("td", {}, s.format),
           h("td", { class: "mono" }, s.cron_expr), h("td", { class: "mono muted" }, s.channel_id ? s.channel_id.slice(0, 8) + "…" : "—"),
-          h("td", {}, s.last_run_at ? fmtDate(s.last_run_at) : "—"))), "Brak harmonogramów.")));
+          h("td", {}, s.last_run_at ? fmtDate(s.last_run_at) : "—"),
+          h("td", {}, can("operator") ? h("button", { class: "btn sm danger", onclick: async () => {
+            if (!confirm("Usunąć harmonogram " + s.kind + "?")) return;
+            try {
+              await api("DELETE", "/reports/schedules/" + encodeURIComponent(s.id));
+              tabReports(body);
+            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+          } }, "Usuń") : null))), "Brak harmonogramów.")));
   }
 
   async function downloadReport(kind, format) {
@@ -3194,7 +3580,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       catch (e) { err.textContent = e.message; }
     } }, h("div", {}, h("label", { for: "al-scope" }, "Zakres"), scope), h("div", {}, h("label", { for: "al-cidr" }, "CIDR / IP"), cidr),
       h("div", {}, h("label", { for: "al-desc" }, "Opis"), desc), add);
-    const rows = r.items.map((it) => h("tr", {}, h("td", {}, h("span", { class: "badge info" }, it.scope)), h("td", { class: "mono" }, it.cidr), h("td", {}, it.description),
+    const alItems = r.items || [];
+    const rows = alItems.map((it) => h("tr", {}, h("td", {}, h("span", { class: "badge info" }, it.scope)), h("td", { class: "mono" }, it.cidr), h("td", {}, it.description),
       h("td", { class: "muted" }, it.created_by), h("td", { class: "muted" }, fmtDate(it.created_at)),
       h("td", {}, h("button", { class: "btn sm danger", onclick: async () => {
         const a = await ask("Usuń wpis allowlist", [{ text: `Usunięcie ${it.cidr} (${it.scope}). Zmiana działa w ciągu ~${r.cache_ttl_sec} s.` }, totpField], "Usuń");
@@ -3203,11 +3590,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         catch (e) { err.textContent = e.message; }
       } }, "Usuń"))));
     body.replaceChildren(
-      h("section", { class: "card" }, h("h2", {}, "Lista dozwolonych adresów IP", h("span", { class: "badge ok" }, "Twój adres: " + r.your_ip)),
+      h("section", { class: "card" }, h("h2", {}, "Lista dozwolonych adresów IP", h("span", { class: "badge ok" }, "Twój adres: " + (r.your_ip || "—"))),
         h("p", { class: "note" }, "Fail-closed: pusta lista lub błąd bazy = brak dostępu. Zakres „panel” chroni panel WWW, „agent” — API agentów (8443). Zmiany trafiają do audytu."),
         h("p", { class: "note hot" }, "Warstwa zewnętrzna (Caddy / DOCKER-USER / nftables) ma własną listę z instalatora (.env → ARNET_ALLOWLIST_CIDRS). Nowy adres musi być dozwolony w obu warstwach."),
         h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Zakres", "CIDR", "Opis", "Dodał", "Data", ""].map((x) => h("th", {}, x)))), h("tbody", {}, rows))),
-        r.items.length ? null : h("div", { class: "empty" }, "Lista pusta — panel jest zablokowany dla wszystkich adresów.")),
+        alItems.length ? null : h("div", { class: "empty" }, "Lista pusta — panel jest zablokowany dla wszystkich adresów.")),
       h("section", { class: "card" }, h("h2", {}, "Dodaj wpis"), form, err));
   }
 
@@ -3373,7 +3760,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       try { await api("PATCH", "/users/" + encodeURIComponent(u.id), Object.assign({ totp_code: a.totp_code }, payload)); tabUsers(body); }
       catch (e) { err.textContent = e.message; }
     };
-    const rows = r.items.map((u) => h("tr", {}, h("td", {}, u.email), h("td", {}, u.display_name),
+    const items = r.items || [];
+    const rows = items.map((u) => h("tr", {}, h("td", {}, u.email), h("td", {}, u.display_name),
       h("td", {}, h("span", { class: "badge info" }, u.role)),
       h("td", {}, u.tenant_name || (u.role === "client" ? "—" : "MSP")),
       h("td", {}, u.branch_name || "—"),
@@ -3382,7 +3770,6 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       h("td", {}, u.id === state.me.id ? h("span", { class: "muted" }, "to Ty") : h("span", {},
         h("button", { class: "btn sm", onclick: act(u, { disabled: !u.disabled }, u.disabled ? "Włącz konto" : "Wyłącz konto") }, u.disabled ? "Włącz" : "Wyłącz"), " ",
         h("button", { class: "btn sm danger", onclick: act(u, { reset_mfa: true }, "Reset TOTP") }, "Reset TOTP")))));
-    const items = r.items || [];
     const byRole = (role) => items.filter((u) => u.role === role).length;
     body.replaceChildren(
       h("div", { class: "kpis" },
@@ -3406,7 +3793,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       catch (e) { status.textContent = e.message; } finally { verify.disabled = false; }
     } }, "Weryfikuj łańcuch");
     const exp = h("a", { class: "btn sm", href: "/api/v1/audit/export", download: "" }, "Eksport JSON");
-    const rows = r.items.map((e) => h("tr", {}, h("td", { class: "mono" }, String(e.seq)), h("td", {}, fmtDate(e.ts)), h("td", { class: "mono" }, e.action),
+    const rows = (r.items || []).map((e) => h("tr", {}, h("td", { class: "mono" }, String(e.seq)), h("td", {}, fmtDate(e.ts)), h("td", { class: "mono" }, e.action),
       h("td", {}, h("span", { class: "badge " + (e.result === "ok" ? "ok" : "hot") }, e.result)), h("td", { class: "mono" }, e.ip || "—"),
       h("td", { class: "mono" }, (e.actor_type === "user" ? "" : e.actor_type + ":") + (e.actor_id || "").slice(0, 8)),
       h("td", { class: "mono muted" }, Object.keys(e.details || {}).length ? JSON.stringify(e.details).slice(0, 120) : ""), h("td", { class: "mono muted", title: e.hash }, e.hash.slice(0, 10) + "…")));
@@ -3435,10 +3822,14 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     body.replaceChildren(h("section", { class: "card" }, h("h2", {}, "Informacje o systemie"), h("table", {}, h("tbody", {},
       row("Wersja", s.version), row("Wersja schematu DB", s.schema_version), row("Tryb demo", s.demo ? "tak" : "nie"), row("Adres publiczny", s.public_url || "—"),
       row("Sesja: bezczynność / maks.", `${s.session_idle_min} min / ${s.session_max_h} h`), row("Blokada konta", `po ${s.lockout_after} próbach na ${s.lockout_min} min`)))),
-      h("section", { class: "card" }, h("h2", {}, "Moduły"), h("ul", {},
-        ["0.5 — podpisane komendy ECDSA, OTA canary/rollback, monitoring sieci, WU dispatch, Nakivo sync, raporty/powiadomienia",
-          "Poza zakresem — inwentaryzacja oprogramowania, zdalne wsparcie/RMM",
-          "Dalej — reguły anomalii, Authenticode, SIEM/SSO/WebAuthn"].map((x) => h("li", {}, x)))));
+      h("section", { class: "card" }, h("h2", {}, "Moduły (Ar-Net ↔ Axence, bez HelpDesk)"), h("ul", {},
+        ["Network — mapa, discovery, checki, SNMP OID, alerty",
+          "Inventory — HW/SW, SMART, WU, licencje, MSI, remote HTML5",
+          "Users/SmartTime — czas pracy, app/WWW, druk, screenshoty, e-mail, blokady, digest",
+          "DataGuard — USB, file-audit, BitLocker/Firewall",
+          "Nakivo — Director sync, RPO, recovery points, restore dual-approve + wykonanie",
+          "Alarmowanie — SMTP/webhook, reguły (w tym backup_rpo/patch_critical), raporty CSV/PDF",
+          "Poza zakresem — HelpDesk, SNMP v3/traps, NetFlow, pełne AD ACL"].map((x) => h("li", {}, x)))));
   }
 
   // ---------- boot ----------

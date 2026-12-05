@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -152,7 +154,181 @@ func (s *Server) handleProductivityCategories(w http.ResponseWriter, r *http.Req
 			}
 		}
 	}
-	writeJSON(w, 200, map[string]any{"categories": cats, "rules": rules})
+	score := s.productivityScore(r.Context(), tid)
+	writeJSON(w, 200, map[string]any{"categories": cats, "rules": rules, "score": score})
+}
+
+// productivityScore joins last-7d app/WWW usage with productivity rules (substring match),
+// aggregated overall and per Windows account.
+func (s *Server) productivityScore(ctx context.Context, tenantID string) map[string]any {
+	emptyLevel := map[string]any{"productive": 0, "neutral": 0, "unproductive": 0, "unclassified": 0}
+	out := map[string]any{
+		"from":           time.Now().UTC().Add(-7 * 24 * time.Hour).Format("2006-01-02"),
+		"to":             time.Now().UTC().Format("2006-01-02"),
+		"by_level":       emptyLevel,
+		"productive_pct": 0.0,
+		"total_ms":       0,
+		"top":            []map[string]any{},
+		"users":          []map[string]any{},
+	}
+	type rule struct{ kind, pattern, level, category string }
+	var rules []rule
+	rq, err := s.Store.DB.Query(ctx, `
+		SELECT r.kind, lower(r.pattern), c.level, c.name
+		FROM productivity_rules r JOIN productivity_categories c ON c.id=r.category_id
+		WHERE ($1='' OR r.tenant_id=$1::uuid)`, tenantID)
+	if err != nil {
+		return out
+	}
+	for rq.Next() {
+		var rr rule
+		if rq.Scan(&rr.kind, &rr.pattern, &rr.level, &rr.category) == nil && rr.pattern != "" {
+			rules = append(rules, rr)
+		}
+	}
+	rq.Close()
+	match := func(kind, name string) string {
+		name = strings.ToLower(strings.TrimSpace(name))
+		bestLen := -1
+		level := ""
+		for _, rr := range rules {
+			if rr.kind != kind || !strings.Contains(name, rr.pattern) {
+				continue
+			}
+			if len(rr.pattern) > bestLen {
+				bestLen = len(rr.pattern)
+				level = rr.level
+			}
+		}
+		if level == "" {
+			return "unclassified"
+		}
+		return level
+	}
+	type topRow struct {
+		label, level, kind string
+		ms                 int64
+	}
+	type userAgg struct {
+		byLevel map[string]int64
+		tops    []topRow
+	}
+	users := map[string]*userAgg{}
+	ensure := func(account string) *userAgg {
+		account = strings.TrimSpace(account)
+		if account == "" {
+			account = "(nieznane)"
+		}
+		u := users[account]
+		if u == nil {
+			u = &userAgg{byLevel: map[string]int64{
+				"productive": 0, "neutral": 0, "unproductive": 0, "unclassified": 0,
+			}}
+			users[account] = u
+		}
+		return u
+	}
+	add := func(account, kind, label string, ms int64) {
+		if ms <= 0 {
+			return
+		}
+		lvl := match(kind, label)
+		u := ensure(account)
+		u.byLevel[lvl] += ms
+		u.tops = append(u.tops, topRow{label: label, level: lvl, kind: kind, ms: ms})
+	}
+	aq, err := s.Store.DB.Query(ctx, `
+		SELECT COALESCE(NULLIF(account,''), '(nieznane)'),
+			COALESCE(NULLIF(display_name,''), exe_name), SUM(active_ms)::bigint
+		FROM activity_app_usage
+		WHERE day >= (CURRENT_DATE - 7) AND ($1='' OR tenant_id=$1::uuid)
+		GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 2000`, tenantID)
+	if err == nil {
+		defer aq.Close()
+		for aq.Next() {
+			var account, name string
+			var ms int64
+			if aq.Scan(&account, &name, &ms) != nil {
+				continue
+			}
+			add(account, "app", name, ms)
+		}
+	}
+	wq, err := s.Store.DB.Query(ctx, `
+		SELECT COALESCE(NULLIF(account,''), '(nieznane)'), host, SUM(active_seconds)::bigint*1000
+		FROM activity_websites
+		WHERE day >= (CURRENT_DATE - 7) AND ($1='' OR tenant_id=$1::uuid)
+		GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 2000`, tenantID)
+	if err == nil {
+		defer wq.Close()
+		for wq.Next() {
+			var account, host string
+			var ms int64
+			if wq.Scan(&account, &host, &ms) != nil {
+				continue
+			}
+			add(account, "website", host, ms)
+		}
+	}
+	byLevel := map[string]int64{"productive": 0, "neutral": 0, "unproductive": 0, "unclassified": 0}
+	var allTops []topRow
+	userOut := make([]map[string]any, 0, len(users))
+	for account, u := range users {
+		var total int64
+		for k, v := range u.byLevel {
+			byLevel[k] += v
+			total += v
+		}
+		pct := 0.0
+		if total > 0 {
+			pct = float64(u.byLevel["productive"]) * 100 / float64(total)
+		}
+		sort.Slice(u.tops, func(i, j int) bool { return u.tops[i].ms > u.tops[j].ms })
+		topOut := make([]map[string]any, 0, 8)
+		for i, t := range u.tops {
+			if i >= 8 {
+				break
+			}
+			topOut = append(topOut, map[string]any{
+				"label": t.label, "kind": t.kind, "level": t.level, "active_ms": t.ms,
+			})
+			allTops = append(allTops, t)
+		}
+		userOut = append(userOut, map[string]any{
+			"account":        account,
+			"by_level":       u.byLevel,
+			"total_ms":       total,
+			"productive_pct": pct,
+			"top":            topOut,
+		})
+	}
+	sort.Slice(userOut, func(i, j int) bool {
+		return userOut[i]["total_ms"].(int64) > userOut[j]["total_ms"].(int64)
+	})
+	var total int64
+	for _, v := range byLevel {
+		total += v
+	}
+	pct := 0.0
+	if total > 0 {
+		pct = float64(byLevel["productive"]) * 100 / float64(total)
+	}
+	sort.Slice(allTops, func(i, j int) bool { return allTops[i].ms > allTops[j].ms })
+	topOut := make([]map[string]any, 0, 15)
+	for i, t := range allTops {
+		if i >= 15 {
+			break
+		}
+		topOut = append(topOut, map[string]any{
+			"label": t.label, "kind": t.kind, "level": t.level, "active_ms": t.ms,
+		})
+	}
+	out["by_level"] = byLevel
+	out["total_ms"] = total
+	out["productive_pct"] = pct
+	out["top"] = topOut
+	out["users"] = userOut
+	return out
 }
 
 func (s *Server) handleProductivityCategoryCreate(w http.ResponseWriter, r *http.Request) {
@@ -257,14 +433,15 @@ func (s *Server) handleProductivityRuleDelete(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleActivityScreenshots(w http.ResponseWriter, r *http.Request) {
-	tid, _ := requestScope(r)
+	tid, bid := requestScope(r)
 	from, to := activityRange(r)
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT s.id, s.taken_at, s.account, s.width, s.height, s.content_type,
 			encode(s.data, 'base64'), COALESCE(a.hostname,''), COALESCE(a.id::text,'')
 		FROM activity_screenshots s LEFT JOIN agents a ON a.id=s.agent_id
-		WHERE ($1='' OR s.tenant_id=$1::uuid) AND s.taken_at >= $2 AND s.taken_at <= $3
-		ORDER BY s.taken_at DESC LIMIT 50`, tid, from, to)
+		WHERE ($1='' OR s.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
+		  AND s.taken_at >= $3 AND s.taken_at <= $4
+		ORDER BY s.taken_at DESC LIMIT 50`, tid, bid, from, to)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -292,14 +469,15 @@ func (s *Server) handleActivityScreenshots(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleActivityEmails(w http.ResponseWriter, r *http.Request) {
-	tid, _ := requestScope(r)
+	tid, bid := requestScope(r)
 	from, to := activityRange(r)
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT e.observed_at, e.account, e.direction, e.mail_from, e.mail_to, e.subject, e.message_id,
 			COALESCE(a.hostname,''), COALESCE(a.id::text,'')
 		FROM activity_emails e LEFT JOIN agents a ON a.id=e.agent_id
-		WHERE ($1='' OR e.tenant_id=$1::uuid) AND e.observed_at >= $2 AND e.observed_at <= $3
-		ORDER BY e.observed_at DESC LIMIT 500`, tid, from, to)
+		WHERE ($1='' OR e.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
+		  AND e.observed_at >= $3 AND e.observed_at <= $4
+		ORDER BY e.observed_at DESC LIMIT 500`, tid, bid, from, to)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -326,14 +504,15 @@ func (s *Server) handleActivityEmails(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDataGuardFileEvents(w http.ResponseWriter, r *http.Request) {
-	tid, _ := requestScope(r)
+	tid, bid := requestScope(r)
 	from, to := activityRange(r)
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT e.observed_at, e.device_id, e.path, e.operation, e.bytes, e.account,
 			COALESCE(a.hostname,''), COALESCE(a.id::text,'')
 		FROM usb_file_events e LEFT JOIN agents a ON a.id=e.agent_id
-		WHERE ($1='' OR e.tenant_id=$1::uuid) AND e.observed_at >= $2 AND e.observed_at <= $3
-		ORDER BY e.observed_at DESC LIMIT 500`, tid, from, to)
+		WHERE ($1='' OR e.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
+		  AND e.observed_at >= $3 AND e.observed_at <= $4
+		ORDER BY e.observed_at DESC LIMIT 500`, tid, bid, from, to)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -361,20 +540,22 @@ func (s *Server) handleDataGuardFileEvents(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleActivityBranchPolicyPut(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		BranchID              string `json:"branch_id"`
-		TenantID              string `json:"tenant_id"`
-		WorkTime              *bool  `json:"work_time"`
-		Apps                  *bool  `json:"apps"`
-		Websites              *bool  `json:"websites"`
-		Prints                *bool  `json:"prints"`
-		Bandwidth             *bool  `json:"bandwidth"`
-		Screenshots           *bool  `json:"screenshots"`
-		Emails                *bool  `json:"emails"`
-		BlockApps             *bool  `json:"block_apps"`
-		BlockWebsites         *bool  `json:"block_websites"`
-		IdleBreakMinutes      int    `json:"idle_break_minutes"`
-		ScreenshotIntervalMin int    `json:"screenshot_interval_min"`
-		TOTPCode              string `json:"totp_code"`
+		BranchID              string   `json:"branch_id"`
+		TenantID              string   `json:"tenant_id"`
+		WorkTime              *bool    `json:"work_time"`
+		Apps                  *bool    `json:"apps"`
+		Websites              *bool    `json:"websites"`
+		Prints                *bool    `json:"prints"`
+		Bandwidth             *bool    `json:"bandwidth"`
+		Screenshots           *bool    `json:"screenshots"`
+		Emails                *bool    `json:"emails"`
+		BlockApps             *bool    `json:"block_apps"`
+		BlockWebsites         *bool    `json:"block_websites"`
+		IdleBreakMinutes      int      `json:"idle_break_minutes"`
+		ScreenshotIntervalMin int      `json:"screenshot_interval_min"`
+		PrintCostPerPage      *float64 `json:"print_cost_per_page"`
+		ProductivityDigest    *bool    `json:"productivity_digest"`
+		TOTPCode              string   `json:"totp_code"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -401,21 +582,28 @@ func (s *Server) handleActivityBranchPolicyPut(w http.ResponseWriter, r *http.Re
 		shotI = 15
 	}
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		cost := 0.05
+		if req.PrintCostPerPage != nil && *req.PrintCostPerPage >= 0 && *req.PrintCostPerPage <= 100 {
+			cost = *req.PrintCostPerPage
+		}
+		digest := b(req.ProductivityDigest, false)
 		_, err := tx.Exec(r.Context(), `
 			INSERT INTO activity_branch_policies (
 				branch_id, tenant_id, work_time, apps, websites, prints, bandwidth,
-				screenshots, emails, block_apps, block_websites, idle_break_minutes, screenshot_interval_min, updated_at)
-			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now())
+				screenshots, emails, block_apps, block_websites, idle_break_minutes, screenshot_interval_min,
+				print_cost_per_page, productivity_digest, updated_at)
+			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now())
 			ON CONFLICT (branch_id) DO UPDATE SET
 				work_time=EXCLUDED.work_time, apps=EXCLUDED.apps, websites=EXCLUDED.websites,
 				prints=EXCLUDED.prints, bandwidth=EXCLUDED.bandwidth, screenshots=EXCLUDED.screenshots,
 				emails=EXCLUDED.emails, block_apps=EXCLUDED.block_apps, block_websites=EXCLUDED.block_websites,
 				idle_break_minutes=EXCLUDED.idle_break_minutes, screenshot_interval_min=EXCLUDED.screenshot_interval_min,
+				print_cost_per_page=EXCLUDED.print_cost_per_page, productivity_digest=EXCLUDED.productivity_digest,
 				updated_at=now()`,
 			req.BranchID, req.TenantID,
 			b(req.WorkTime, true), b(req.Apps, true), b(req.Websites, true), b(req.Prints, true), b(req.Bandwidth, true),
 			b(req.Screenshots, false), b(req.Emails, false), b(req.BlockApps, false), b(req.BlockWebsites, false),
-			idle, shotI)
+			idle, shotI, cost, digest)
 		return audit.Entry{Action: "activity.branch_policy_put", ObjectType: "activity_branch_policy", ObjectID: req.BranchID}, err
 	})
 	if err != nil {

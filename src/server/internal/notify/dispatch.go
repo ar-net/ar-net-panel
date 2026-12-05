@@ -51,10 +51,17 @@ func (d *Dispatcher) Send(ctx context.Context, ev Event) {
 	}
 }
 
-// SendToChannel delivers to one explicit notification channel (alert_rules).
+// SendToChannel delivers to one explicit notification channel (alert_rules / report schedules).
 func (d *Dispatcher) SendToChannel(ctx context.Context, channelID string, ev Event) {
+	if err := d.DeliverToChannel(ctx, channelID, ev); err != nil {
+		slog.Warn("notify deliver", "channel", channelID, "err", err)
+	}
+}
+
+// DeliverToChannel is like SendToChannel but returns the delivery error (for test-send UI).
+func (d *Dispatcher) DeliverToChannel(ctx context.Context, channelID string, ev Event) error {
 	if d == nil || d.DB == nil || channelID == "" {
-		return
+		return fmt.Errorf("notify: missing dispatcher or channel")
 	}
 	if ev.At.IsZero() {
 		ev.At = time.Now().UTC()
@@ -64,12 +71,9 @@ func (d *Dispatcher) SendToChannel(ctx context.Context, channelID string, ev Eve
 	err := d.DB.QueryRow(ctx, `
 		SELECT kind, config_enc FROM notification_channels WHERE id=$1::uuid AND enabled`, channelID).Scan(&kind, &enc)
 	if err != nil {
-		slog.Warn("notify channel", "id", channelID, "err", err)
-		return
+		return fmt.Errorf("notify channel: %w", err)
 	}
-	if err := d.deliver(ctx, kind, enc, ev); err != nil {
-		slog.Warn("notify deliver", "channel", channelID, "kind", kind, "err", err)
-	}
+	return d.deliver(ctx, kind, enc, ev)
 }
 
 func (d *Dispatcher) deliver(ctx context.Context, kind string, enc []byte, ev Event) error {
@@ -111,6 +115,14 @@ func (d *Dispatcher) deliver(ctx context.Context, kind string, enc []byte, ev Ev
 var KnownEventTypes = []string{
 	"agent_offline", "check_down", "network_down", "missing_kb", "wu_failed",
 	"usb_connect", "usb", "backup_rpo", "patch_critical",
+	"productivity_daily", "report_ready",
+}
+
+// DefaultSubscribeEvents are attached when a channel is created without an explicit list.
+var DefaultSubscribeEvents = []string{
+	"agent_offline", "check_down", "network_down", "missing_kb", "wu_failed",
+	"usb_connect", "usb", "backup_rpo", "patch_critical",
+	"productivity_daily", "report_ready",
 }
 
 // NormalizeEventType maps UI aliases to stored keys.

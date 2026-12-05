@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ func (s *Server) RunAlertNotify(ctx context.Context) (int, error) {
 	n += s.notifyNetworkCheckDown(ctx)
 	n += s.notifyUSBEvents(ctx)
 	n += s.notifyMissingKB(ctx)
+	n += s.notifyBackupRPO(ctx)
 	n += s.notifyProductivityDigest(ctx)
 	return n, nil
 }
@@ -161,6 +163,7 @@ func (s *Server) notifyNetworkCheckDown(ctx context.Context) int {
 		s.Notify.Send(ctx, notify.Event{Type: "check_down", Severity: sev, Title: title, TenantID: tid, Details: det, At: time.Now().UTC()})
 		s.Notify.Send(ctx, notify.Event{Type: "network_down", Severity: sev, Title: title, TenantID: tid, Details: det, At: time.Now().UTC()})
 		s.dispatchAlertRules(ctx, "check_down", tid, sev, title, det)
+		s.dispatchAlertRules(ctx, "network_down", tid, sev, title, det)
 		_, _ = s.Store.DB.Exec(ctx, `UPDATE network_alerts SET details = COALESCE(details,'{}'::jsonb) || '{"notified":"1"}'::jsonb WHERE id=$1::uuid`, id)
 		n++
 	}
@@ -231,6 +234,13 @@ func (s *Server) notifyMissingKB(ctx context.Context) int {
 			Details: det, At: time.Now().UTC(),
 		})
 		s.dispatchAlertRules(ctx, "missing_kb", tid, "warning", title, det)
+		// Alias for alert_rules subscribed as patch_critical.
+		s.Notify.Send(ctx, notify.Event{
+			Type: "patch_critical", Severity: "warning",
+			Title: title, TenantID: tid,
+			Details: det, At: time.Now().UTC(),
+		})
+		s.dispatchAlertRules(ctx, "patch_critical", tid, "warning", title, det)
 		n++
 	}
 	return n
@@ -355,11 +365,22 @@ func (s *Server) RunReportSchedules(ctx context.Context) (int, error) {
 		}
 		_, _ = s.Store.DB.Exec(ctx, `UPDATE report_schedules SET last_run_at=now() WHERE id=$1::uuid`, id)
 		if channelID != "" && s.Notify != nil {
-			s.Notify.Send(ctx, notify.Event{
-				Type: "backup_rpo", // generic mail trigger via any subscribed channel — also try report_ready
-				Severity: "info", Title: "Raport cykliczny: " + kind, TenantID: tid,
-				Details: map[string]any{"path": path, "kind": kind, "format": format, "schedule_id": id},
-				At: time.Now().UTC(),
+			details := map[string]any{"kind": kind, "format": format, "schedule_id": id, "path": path}
+			if raw, rerr := os.ReadFile(path); rerr == nil {
+				const maxInline = 64 << 10
+				if len(raw) > maxInline {
+					raw = raw[:maxInline]
+				}
+				if format == "csv" || format == "txt" {
+					details["content"] = string(raw)
+				} else {
+					details["bytes"] = len(raw)
+					details["note"] = "Plik binarny (PDF) — treść nie jest inline; pobierz raport z panelu."
+				}
+			}
+			s.Notify.SendToChannel(ctx, channelID, notify.Event{
+				Type: "report_ready", Severity: "info", Title: "Raport cykliczny: " + kind, TenantID: tid,
+				Details: details, At: time.Now().UTC(),
 			})
 		}
 		n++

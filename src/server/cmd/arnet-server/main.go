@@ -318,6 +318,28 @@ func serve() error {
 				} else if n > 0 {
 					slog.Info("report schedules ran", "count", n)
 				}
+				if n, err := srv.RunRestorePlans(ctx); err != nil {
+					slog.Error("restore plans", "err", err)
+				} else if n > 0 {
+					slog.Info("restore plans advanced", "count", n)
+				}
+			}
+		}
+	}()
+	go func() {
+		t := time.NewTicker(10 * time.Minute)
+		defer t.Stop()
+		time.Sleep(90 * time.Second)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if n, err := srv.SyncNakivoJobs(ctx); err != nil {
+					slog.Error("nakivo sync", "err", err)
+				} else if n > 0 {
+					slog.Info("nakivo jobs synced", "count", n)
+				}
 			}
 		}
 	}()

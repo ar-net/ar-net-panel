@@ -8,7 +8,8 @@
 - [Przegląd PL](https://axence.net/help/nVision17/pl/program_overview.html)
 
 **Zakres produktu Ar-Net:** pełna kompatybilność operacyjna z modułami Network, Inventory, Users, DataGuard i SmartTime **bez** modułu HelpDesk.
-**Agent docelowy:** ≥ **0.10.1** · Migracje goose: **00016–00019**.
+**Agent docelowy:** ≥ **0.10.4** · Migracje goose: **00016–00021**.  
+**Ostatnia fala:** per-user productivity/activity stats, DELETE site/device, network uptime %, Nakivo JSON-RPC + edge LAN, print cost / shares / allow_list.
 
 Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie) · **HD** = wyłącznie HelpDesk (nie wdrażamy)
 
@@ -23,26 +24,28 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Oddziały / lokalizacje | OK | `network_sites` + CIDR + MSP branches |
 | Wielu administratorów, RBAC, audyt | OK | Role admin/operator/client + audit chain |
 | PING / TCP / HTTP | OK | Checki + scheduler |
-| SNMP v1/2c counters | Partial | SNMP GET sysDescr/uptime/ifNumber + **snmp_oid** |
+| SNMP v1/2c counters | OK | SNMP GET sysDescr/uptime/ifNumber + **snmp_oid** (UI check params) |
 | SNMP v3 | Out | — |
-| WMI counters (CPU/RAM/disk live) | Partial | Inventory / metryki hosta (nie ciągłe wykresy WMI) |
-| Event Log / usługi Windows | Partial | Telemetria Security + inventory usług |
+| WMI counters (CPU/RAM/disk live) | Partial | Inventory / metryki hosta (snapshot, nie ciągłe wykresy WMI) |
+| Event Log / usługi Windows | OK | Security + System/Application Error/Critical (`/system-errors`, zakładka Logi) + inventory usług (snapshot) |
 | Syslog / SNMP traps | Out | — |
 | Port mapping switchy / NetFlow | Out | — |
 | MIB compiler | Out | — |
-| Alerty event→akcja, e-mail | OK | `alert_rules` + kanały notify |
-| Raporty sieci | OK | `network_uptime` CSV/PDF |
+| Alerty event→akcja, e-mail | OK | `alert_rules` + kanały SMTP/webhook (test-send, auth) |
+| Raporty sieci | OK | `network_uptime` = % uptime 7 dni z `network_device_status_history` |
 
 ## 2. Inventory
 
 | Funkcja Axence | Status | Implementacja Ar-Net |
 |---|---|---|
 | Lista aplikacji + Windows Update | OK | Inventory SW + WUA |
-| Numery seryjne / klucze | Partial | Gdzie dostępne z rejestru |
+| Numery seryjne / klucze | Partial | HW S/N + Windows Product ID/OEM key (≥ 0.10.3); bez kluczy Office/Uninstall |
 | Szczegóły HW (CPU, RAM, dyski…) | OK | Inventory collectors |
-| SMART, udziały, konta lokalne | OK | Inventory + Users konta |
-| Historia zmian HW/SW | OK | `inventory_changes` |
-| Licencje / seats | OK | Moduł licenses |
+| SMART | Partial | `Win32_DiskDrive.Status` (nie atrybuty SMART) |
+| Udziały SMB | OK | `Win32_Share` w inventory (`shares`, agent ≥ 0.10.4) + UI Sprzęt |
+| Konta lokalne | OK | Users / admins |
+| Historia zmian HW/SW | Partial | Głównie SW + MB/CPU |
+| Licencje / seats | Partial | Seats vs substring nazwy; bez pola klucza / edycji seats |
 | Dystrybucja MSI | OK | `deploy_msi` |
 | Baza wzorców oprogramowania | Out | — |
 | Assets (ewidencja majątku, CSV, załączniki) | Out | — |
@@ -57,13 +60,13 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Czas pracy / przerwy | OK | `activity_sessions` |
 | Aplikacje (active/running, elevated) | OK | `activity_app_usage` |
 | Blokowanie aplikacji | OK | `BlockEnforcer` (kill) + reguły |
-| WWW (wizyty, czas) | Partial | DNS Client / displaydns (bez pełnych URL/title) |
+| WWW (wizyty, czas) | Partial | DNS Client + displaydns PL/EN (agent ≥ 0.10.2; bez pełnych URL/title) |
 | Blokowanie WWW | OK | Hosts file sinkhole |
-| Wydruki + koszty | OK | PrintService + `print_cost_per_page` |
+| Wydruki + koszty | OK | PrintService + `print_cost_per_page` w polityce, UI Wydruki/summary + CSV |
 | Nagłówki e-mail | OK | Outlook COM / .eml |
-| Użycie łącza LAN/Internet | Partial | NIC counters (MVP: głównie internet) |
+| Użycie łącza LAN/Internet | Partial | Heurystyka NIC RFC1918 (≥ 0.10.3); bez ConnTrack / pełnego flow class |
 | Screenshoty aktywności | OK | JPEG periodyczne (policy) |
-| Kategorie produktywności | OK | `productivity_categories` / rules |
+| Kategorie produktywności | OK | CRUD + score 7 dni **per użytkownik Windows** (usage × reguły) w UI/API/CSV |
 | Digest dzienny produktywności | OK | `productivity_digest` (≥07:00 PL) |
 | Dane w WWW | OK | Zakładki Users Activity |
 | Dostęp przełożonych / własne dane | Partial | Rola `client` + scope tenanta (nie pełny tree AD) |
@@ -74,7 +77,7 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 |---|---|---|
 | Lista urządzeń / USB connect | OK | `usb_events` |
 | Audyt operacji na nośnikach | OK | `usb_file_events` (USB + network shares) |
-| Polityki audit/block zapisu | Partial | Deny_Write removable (MVP) |
+| Polityki audit/block zapisu | OK | Deny_Write (block bez listy) lub DeviceInstall AllowDeviceIDs (block + allow_list, ≥ 0.10.4) |
 | ACL read/write/execute per user/AD | Out | — |
 | Polityki per mapa / grupa AD | Partial | Tenant + branch USB / Activity policies |
 | Alerty podłączenia / pliki | OK | Alert engine + notify |
@@ -90,10 +93,10 @@ Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 | Funkcja Axence | Status | Implementacja Ar-Net |
 |---|---|---|
 | Agent Windows | OK | .NET 8, mTLS, OTA podpisane |
-| Ochrona agenta przed usunięciem | Partial | Service recovery (`AgentProtect`) |
+| Ochrona agenta przed usunięciem | Partial | Auto-start + `sc failure` / failureflag (`AgentProtect`); bez ACL uninstall |
 | Axence netTools / app Android | Out | — |
 | Backup panelu | OK | `arnetctl backup` |
-| Nakivo | Extra | Własny dodatek Ar-Net (nie Axence) |
+| Nakivo | Extra | JSON-RPC `/c/router`; auto-sync 10 min; RPO edycja; restore result/task w UI; `JobManagement.run` przy `recovery_job_id` |
 
 ---
 
@@ -105,7 +108,14 @@ Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 | 0.9.0 | Users Activity MVP (czas, app, WWW DNS, druk, łącze) |
 | 0.10.0 | Blokady, produktywność, screenshoty, e-mail, file-audit, SNMP OID, branch policy |
 | 0.10.1 | Digest produktywności, koszt wydruku, file-audit shares, AgentProtect |
+| 0.10.2 | DNS WWW PL (`Nazwa rekordu`) + displaydns fallback; UI filtr WWW / Zbierz teraz |
+| 0.10.3 | LAN/Internet NIC heuristic; Windows Product ID/key; DataGuard Deny_Write WPD/CD; AgentProtect auto+failureflag; UI system-errors |
+| 0.10.4 | DataGuard allow_list (DeviceInstall); Win32_Share inventory; print cost w UI |
 
 ## Świadomie poza zakresem (nie-HelpDesk)
 
-Pełny AD/GPO, Cloud Relay, NetFlow/DPI, MIB compiler UI, SNMP traps, syslog collector, assets/barcode/Android, baza wzorców SW, SNMP v3, pełne ACL DataGuard per AD user.
+Pełny AD/GPO, Cloud Relay, NetFlow/DPI, MIB compiler UI, SNMP traps, syslog collector, assets/barcode/Android, baza wzorców SW, SNMP v3, pełne ACL DataGuard per AD user, ciągłe wykresy WMI live.
+
+---
+
+Dokumentacja produktu: [PRODUKT.md](PRODUKT.md) · audyt funkcjonalny: [AUDYT-FUNKCJONALNY.md](AUDYT-FUNKCJONALNY.md) · skrót RTF: [PRODUKT.rtf](PRODUKT.rtf).
