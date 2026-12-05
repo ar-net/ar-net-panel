@@ -1,5 +1,26 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.10.1 — Axence parity wave (no HelpDesk) (2026-12-05)
+
+### Users / SmartTime
+- Activity collectors: work time, apps, WWW (DNS), prints, bandwidth (`00016`).
+- Blocks (app kill + hosts), productivity categories, screenshots, e-mail headers (`00018`).
+- Daily productivity digest + print cost estimate (`00019`); branch Activity policy overlay.
+
+### DataGuard
+- USB connect audit/block; file-audit on removable **and** network shares.
+- BitLocker / Firewall remain in inventory.
+
+### Network
+- Service checks: ICMP, TCP, HTTP, SNMP, **snmp_oid** (custom OID GET).
+
+### Agent
+- Windows agent **0.10.1**: Activity + DataGuard file auditor + AgentProtect (service recovery).
+- Docs: `docs/AXENCE-PARITY.md` + `docs/AXENCE-PARITY.rtf`.
+
+### Still out of scope
+- HelpDesk module; full AD/GPO; MIB compiler; SNMP traps/syslog; NetFlow; assets/barcode/Android.
+
 ## 0.5.0 — nVision-like roadmap foundation (2026-12-04)
 
 ### Security / agent commands

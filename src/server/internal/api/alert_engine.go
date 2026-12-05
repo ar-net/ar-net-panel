@@ -22,7 +22,86 @@ func (s *Server) RunAlertNotify(ctx context.Context) (int, error) {
 	n += s.notifyNetworkCheckDown(ctx)
 	n += s.notifyUSBEvents(ctx)
 	n += s.notifyMissingKB(ctx)
+	n += s.notifyProductivityDigest(ctx)
 	return n, nil
+}
+
+// notifyProductivityDigest sends a daily Axence-style productivity alert (work time + top apps)
+// for tenants with productivity_digest enabled on activity_policies. Runs after 07:00 Europe/Warsaw.
+func (s *Server) notifyProductivityDigest(ctx context.Context) int {
+	if s.Notify == nil {
+		return 0
+	}
+	loc, err := time.LoadLocation("Europe/Warsaw")
+	if err != nil {
+		loc = time.FixedZone("CET", 3600)
+	}
+	now := time.Now().In(loc)
+	if now.Hour() < 7 {
+		return 0
+	}
+	rows, err := s.Store.DB.Query(ctx, `
+		SELECT p.tenant_id::text, t.name
+		FROM activity_policies p JOIN tenants t ON t.id=p.tenant_id
+		WHERE COALESCE(p.productivity_digest, false) = true`)
+	if err != nil {
+		return 0
+	}
+	defer rows.Close()
+	n := 0
+	day := now.Format("2006-01-02")
+	from := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc).Add(-24 * time.Hour).UTC()
+	to := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc).UTC()
+	for rows.Next() {
+		var tid, tname string
+		if rows.Scan(&tid, &tname) != nil {
+			continue
+		}
+		var last *time.Time
+		_ = s.Store.DB.QueryRow(ctx, `SELECT last_sent_at FROM productivity_digest_state WHERE tenant_id=$1::uuid`, tid).Scan(&last)
+		if last != nil && last.In(loc).Format("2006-01-02") == day {
+			continue
+		}
+		var active, idle int64
+		_ = s.Store.DB.QueryRow(ctx, `
+			SELECT COALESCE(SUM(active_seconds),0), COALESCE(SUM(idle_seconds),0)
+			FROM activity_sessions WHERE tenant_id=$1::uuid AND started_at >= $2 AND started_at < $3`,
+			tid, from, to).Scan(&active, &idle)
+		top := ""
+		q, qerr := s.Store.DB.Query(ctx, `
+			SELECT COALESCE(NULLIF(display_name,''), exe_name), SUM(active_ms)::bigint
+			FROM activity_app_usage WHERE tenant_id=$1::uuid AND day >= $2::date AND day < $3::date
+			GROUP BY 1 ORDER BY 2 DESC LIMIT 5`, tid, from, to)
+		if qerr == nil {
+			parts := []string{}
+			for q.Next() {
+				var name string
+				var ms int64
+				if q.Scan(&name, &ms) == nil {
+					parts = append(parts, fmt.Sprintf("%s (%dh)", name, ms/3600000))
+				}
+			}
+			q.Close()
+			top = strings.Join(parts, ", ")
+		}
+		title := fmt.Sprintf("Produktywność dzienna — %s", tname)
+		details := map[string]any{
+			"active_seconds": active, "idle_seconds": idle, "top_apps": top,
+			"period": from.Format(time.RFC3339) + " … " + to.Format(time.RFC3339),
+		}
+		_, _ = s.Store.DB.Exec(ctx, `
+			INSERT INTO alerts (tenant_id, kind, severity, title, details)
+			VALUES ($1::uuid, 'productivity_daily', 'info', $2, $3::jsonb)`,
+			tid, title, mustJSONMap(details))
+		s.Notify.Send(ctx, notify.Event{
+			Type: "productivity_daily", Severity: "info", Title: title, TenantID: tid, Details: details, At: time.Now().UTC(),
+		})
+		_, _ = s.Store.DB.Exec(ctx, `
+			INSERT INTO productivity_digest_state (tenant_id, last_sent_at) VALUES ($1::uuid, now())
+			ON CONFLICT (tenant_id) DO UPDATE SET last_sent_at=now()`, tid)
+		n++
+	}
+	return n
 }
 
 func (s *Server) notifyOpenAlerts(ctx context.Context) int {

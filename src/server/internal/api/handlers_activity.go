@@ -1,0 +1,389 @@
+package api
+
+import (
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/ar-net/ar-net-panel/server/internal/audit"
+)
+
+func activityRange(r *http.Request) (from, to time.Time) {
+	to = time.Now().UTC()
+	from = to.Add(-24 * time.Hour)
+	if v := strings.TrimSpace(r.URL.Query().Get("from")); v != "" {
+		if t, err := time.Parse("2006-01-02", v); err == nil {
+			from = t.UTC()
+		}
+	}
+	if v := strings.TrimSpace(r.URL.Query().Get("to")); v != "" {
+		if t, err := time.Parse("2006-01-02", v); err == nil {
+			to = t.UTC().Add(24*time.Hour - time.Second)
+		}
+	}
+	return from, to
+}
+
+func (s *Server) handleActivitySummary(w http.ResponseWriter, r *http.Request) {
+	tid, _ := requestScope(r)
+	from, to := activityRange(r)
+	var activeSec, idleSec int64
+	_ = s.Store.DB.QueryRow(r.Context(), `
+		SELECT COALESCE(SUM(active_seconds),0), COALESCE(SUM(idle_seconds),0)
+		FROM activity_sessions WHERE ($1='' OR tenant_id=$1::uuid)
+		  AND started_at >= $2 AND started_at <= $3`, tid, from, to).Scan(&activeSec, &idleSec)
+
+	topApps := []map[string]any{}
+	q, err := s.Store.DB.Query(r.Context(), `
+		SELECT exe_name, COALESCE(NULLIF(display_name,''), exe_name), SUM(active_ms)::bigint
+		FROM activity_app_usage
+		WHERE ($1='' OR tenant_id=$1::uuid) AND day >= $2::date AND day <= $3::date
+		GROUP BY 1,2 ORDER BY 3 DESC LIMIT 10`, tid, from, to)
+	if err == nil {
+		defer q.Close()
+		for q.Next() {
+			var exe, name string
+			var ms int64
+			if q.Scan(&exe, &name, &ms) == nil {
+				topApps = append(topApps, map[string]any{"exe_name": exe, "display_name": name, "active_ms": ms})
+			}
+		}
+	}
+	topSites := []map[string]any{}
+	q2, err := s.Store.DB.Query(r.Context(), `
+		SELECT host, SUM(visits)::int, SUM(active_seconds)::int
+		FROM activity_websites
+		WHERE ($1='' OR tenant_id=$1::uuid) AND day >= $2::date AND day <= $3::date
+		GROUP BY 1 ORDER BY 2 DESC LIMIT 10`, tid, from, to)
+	if err == nil {
+		defer q2.Close()
+		for q2.Next() {
+			var host string
+			var visits, sec int
+			if q2.Scan(&host, &visits, &sec) == nil {
+				topSites = append(topSites, map[string]any{"host": host, "visits": visits, "active_seconds": sec})
+			}
+		}
+	}
+	var printJobs, printPages int64
+	_ = s.Store.DB.QueryRow(r.Context(), `
+		SELECT count(*), COALESCE(SUM(pages),0) FROM activity_prints
+		WHERE ($1='' OR tenant_id=$1::uuid) AND observed_at >= $2 AND observed_at <= $3`, tid, from, to).
+		Scan(&printJobs, &printPages)
+
+	writeJSON(w, 200, map[string]any{
+		"from": from, "to": to,
+		"work": map[string]any{"active_seconds": activeSec, "idle_seconds": idleSec},
+		"top_apps": topApps, "top_websites": topSites,
+		"prints": map[string]any{"jobs": printJobs, "pages": printPages},
+	})
+}
+
+func (s *Server) handleActivityWorkTime(w http.ResponseWriter, r *http.Request) {
+	tid, _ := requestScope(r)
+	from, to := activityRange(r)
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT s.started_at, s.ended_at, s.account, s.active_seconds, s.idle_seconds,
+			COALESCE(a.hostname,''), COALESCE(a.id::text,'')
+		FROM activity_sessions s LEFT JOIN agents a ON a.id=s.agent_id
+		WHERE ($1='' OR s.tenant_id=$1::uuid) AND s.started_at >= $2 AND s.started_at <= $3
+		ORDER BY s.started_at DESC LIMIT 500`, tid, from, to)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var start, end time.Time
+		var account, host, agentID string
+		var active, idle int
+		if err := rows.Scan(&start, &end, &account, &active, &idle, &host, &agentID); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		list = append(list, map[string]any{
+			"started_at": start, "ended_at": end, "account": account,
+			"active_seconds": active, "idle_seconds": idle, "hostname": host, "agent_id": agentID,
+		})
+	}
+	if list == nil {
+		list = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"sessions": list, "from": from, "to": to})
+}
+
+func (s *Server) handleActivityApps(w http.ResponseWriter, r *http.Request) {
+	tid, _ := requestScope(r)
+	from, to := activityRange(r)
+	limit := 200
+	if v := r.URL.Query().Get("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 1000 {
+			limit = n
+		}
+	}
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT u.day, u.account, u.exe_name, u.display_name, u.active_ms, u.running_ms, u.elevated,
+			COALESCE(a.hostname,''), COALESCE(a.id::text,'')
+		FROM activity_app_usage u LEFT JOIN agents a ON a.id=u.agent_id
+		WHERE ($1='' OR u.tenant_id=$1::uuid) AND u.day >= $2::date AND u.day <= $3::date
+		ORDER BY u.active_ms DESC LIMIT $4`, tid, from, to, limit)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var day time.Time
+		var account, exe, name, host, agentID string
+		var active, running int64
+		var elev bool
+		if err := rows.Scan(&day, &account, &exe, &name, &active, &running, &elev, &host, &agentID); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		list = append(list, map[string]any{
+			"day": day.Format("2006-01-02"), "account": account, "exe_name": exe, "display_name": name,
+			"active_ms": active, "running_ms": running, "elevated": elev, "hostname": host, "agent_id": agentID,
+		})
+	}
+	if list == nil {
+		list = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"apps": list, "from": from, "to": to})
+}
+
+func (s *Server) handleActivityWebsites(w http.ResponseWriter, r *http.Request) {
+	tid, _ := requestScope(r)
+	from, to := activityRange(r)
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT w.day, w.account, w.host, w.visits, w.active_seconds, w.last_seen_at,
+			COALESCE(a.hostname,''), COALESCE(a.id::text,'')
+		FROM activity_websites w LEFT JOIN agents a ON a.id=w.agent_id
+		WHERE ($1='' OR w.tenant_id=$1::uuid) AND w.day >= $2::date AND w.day <= $3::date
+		ORDER BY w.visits DESC LIMIT 500`, tid, from, to)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var day, last time.Time
+		var account, host, hostname, agentID string
+		var visits, sec int
+		if err := rows.Scan(&day, &account, &host, &visits, &sec, &last, &hostname, &agentID); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		list = append(list, map[string]any{
+			"day": day.Format("2006-01-02"), "account": account, "host": host,
+			"visits": visits, "active_seconds": sec, "last_seen_at": last,
+			"hostname": hostname, "agent_id": agentID,
+		})
+	}
+	if list == nil {
+		list = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"websites": list, "from": from, "to": to})
+}
+
+func (s *Server) handleActivityPrints(w http.ResponseWriter, r *http.Request) {
+	tid, _ := requestScope(r)
+	from, to := activityRange(r)
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT p.observed_at, p.account, p.printer, p.document_name, p.pages, p.job_status,
+			COALESCE(a.hostname,''), COALESCE(a.id::text,'')
+		FROM activity_prints p LEFT JOIN agents a ON a.id=p.agent_id
+		WHERE ($1='' OR p.tenant_id=$1::uuid) AND p.observed_at >= $2 AND p.observed_at <= $3
+		ORDER BY p.observed_at DESC LIMIT 500`, tid, from, to)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var at time.Time
+		var account, printer, doc, status, host, agentID string
+		var pages int
+		if err := rows.Scan(&at, &account, &printer, &doc, &pages, &status, &host, &agentID); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		list = append(list, map[string]any{
+			"observed_at": at, "account": account, "printer": printer, "document_name": doc,
+			"pages": pages, "job_status": status, "hostname": host, "agent_id": agentID,
+		})
+	}
+	if list == nil {
+		list = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"prints": list, "from": from, "to": to})
+}
+
+func (s *Server) handleActivityBandwidth(w http.ResponseWriter, r *http.Request) {
+	tid, _ := requestScope(r)
+	from, to := activityRange(r)
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT b.day, b.account, b.bytes_in_local, b.bytes_out_local, b.bytes_in_internet, b.bytes_out_internet,
+			COALESCE(a.hostname,''), COALESCE(a.id::text,'')
+		FROM activity_bandwidth b LEFT JOIN agents a ON a.id=b.agent_id
+		WHERE ($1='' OR b.tenant_id=$1::uuid) AND b.day >= $2::date AND b.day <= $3::date
+		ORDER BY b.day DESC, (b.bytes_in_internet+b.bytes_out_internet) DESC LIMIT 500`, tid, from, to)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var day time.Time
+		var account, host, agentID string
+		var inL, outL, inI, outI int64
+		if err := rows.Scan(&day, &account, &inL, &outL, &inI, &outI, &host, &agentID); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		list = append(list, map[string]any{
+			"day": day.Format("2006-01-02"), "account": account,
+			"bytes_in_local": inL, "bytes_out_local": outL,
+			"bytes_in_internet": inI, "bytes_out_internet": outI,
+			"hostname": host, "agent_id": agentID,
+		})
+	}
+	if list == nil {
+		list = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"bandwidth": list, "from": from, "to": to})
+}
+
+func (s *Server) handleActivityPolicyGet(w http.ResponseWriter, r *http.Request) {
+	tid, _ := requestScope(r)
+	if tid == "" {
+		tid = strings.TrimSpace(r.URL.Query().Get("tenant_id"))
+	}
+	if tid == "" {
+		writeErr(w, 400, "tenant_required", "Wybierz klienta.")
+		return
+	}
+	var work, apps, sites, prints, bw, shots, emails, blockApps, blockSites, digest bool
+	var idle, shotI int
+	var cost float64
+	err := s.Store.DB.QueryRow(r.Context(), `
+		SELECT work_time, apps, websites, prints, bandwidth,
+			COALESCE(screenshots,false), COALESCE(emails,false),
+			COALESCE(block_apps,false), COALESCE(block_websites,false),
+			idle_break_minutes, COALESCE(screenshot_interval_min,15),
+			COALESCE(print_cost_per_page,0.05), COALESCE(productivity_digest,false)
+		FROM activity_policies WHERE tenant_id=$1::uuid`, tid).
+		Scan(&work, &apps, &sites, &prints, &bw, &shots, &emails, &blockApps, &blockSites, &idle, &shotI, &cost, &digest)
+	if err != nil {
+		writeJSON(w, 200, map[string]any{
+			"tenant_id": tid, "work_time": true, "apps": true, "websites": true, "prints": true, "bandwidth": true,
+			"screenshots": false, "emails": false, "block_apps": false, "block_websites": false,
+			"idle_break_minutes": 5, "screenshot_interval_min": 15,
+			"print_cost_per_page": 0.05, "productivity_digest": false, "defaults": true,
+		})
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"tenant_id": tid, "work_time": work, "apps": apps, "websites": sites, "prints": prints, "bandwidth": bw,
+		"screenshots": shots, "emails": emails, "block_apps": blockApps, "block_websites": blockSites,
+		"idle_break_minutes": idle, "screenshot_interval_min": shotI,
+		"print_cost_per_page": cost, "productivity_digest": digest, "defaults": false,
+	})
+}
+
+func (s *Server) handleActivityPolicyPut(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TenantID              string `json:"tenant_id"`
+		WorkTime              *bool  `json:"work_time"`
+		Apps                  *bool  `json:"apps"`
+		Websites              *bool  `json:"websites"`
+		Prints                *bool  `json:"prints"`
+		Bandwidth             *bool  `json:"bandwidth"`
+		Screenshots           *bool  `json:"screenshots"`
+		Emails                *bool  `json:"emails"`
+		BlockApps             *bool    `json:"block_apps"`
+		BlockWebsites         *bool    `json:"block_websites"`
+		IdleBreakMinutes      int      `json:"idle_break_minutes"`
+		ScreenshotIntervalMin int      `json:"screenshot_interval_min"`
+		PrintCostPerPage      *float64 `json:"print_cost_per_page"`
+		ProductivityDigest    *bool    `json:"productivity_digest"`
+		TOTPCode              string   `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	tid, _ := requestScope(r)
+	if tid != "" {
+		req.TenantID = tid
+	}
+	if req.TenantID == "" {
+		writeErr(w, 400, "tenant_required", "Wybierz klienta.")
+		return
+	}
+	pick := func(p *bool, def bool) bool {
+		if p == nil {
+			return def
+		}
+		return *p
+	}
+	work := pick(req.WorkTime, true)
+	apps := pick(req.Apps, true)
+	sites := pick(req.Websites, true)
+	prints := pick(req.Prints, true)
+	bw := pick(req.Bandwidth, true)
+	shots := pick(req.Screenshots, false)
+	emails := pick(req.Emails, false)
+	blockApps := pick(req.BlockApps, false)
+	blockSites := pick(req.BlockWebsites, false)
+	idle := req.IdleBreakMinutes
+	if idle < 1 || idle > 120 {
+		idle = 5
+	}
+	shotI := req.ScreenshotIntervalMin
+	if shotI < 1 || shotI > 120 {
+		shotI = 15
+	}
+	cost := 0.05
+	if req.PrintCostPerPage != nil && *req.PrintCostPerPage >= 0 && *req.PrintCostPerPage <= 100 {
+		cost = *req.PrintCostPerPage
+	}
+	digest := pick(req.ProductivityDigest, false)
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		_, err := tx.Exec(r.Context(), `
+			INSERT INTO activity_policies (
+				tenant_id, work_time, apps, websites, prints, bandwidth,
+				screenshots, emails, block_apps, block_websites,
+				idle_break_minutes, screenshot_interval_min,
+				print_cost_per_page, productivity_digest, updated_at)
+			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now())
+			ON CONFLICT (tenant_id) DO UPDATE SET
+				work_time=EXCLUDED.work_time, apps=EXCLUDED.apps, websites=EXCLUDED.websites,
+				prints=EXCLUDED.prints, bandwidth=EXCLUDED.bandwidth,
+				screenshots=EXCLUDED.screenshots, emails=EXCLUDED.emails,
+				block_apps=EXCLUDED.block_apps, block_websites=EXCLUDED.block_websites,
+				idle_break_minutes=EXCLUDED.idle_break_minutes,
+				screenshot_interval_min=EXCLUDED.screenshot_interval_min,
+				print_cost_per_page=EXCLUDED.print_cost_per_page,
+				productivity_digest=EXCLUDED.productivity_digest,
+				updated_at=now()`,
+			req.TenantID, work, apps, sites, prints, bw, shots, emails, blockApps, blockSites, idle, shotI, cost, digest)
+		return audit.Entry{Action: "activity.policy_put", ObjectType: "activity_policy", ObjectID: req.TenantID,
+			Details: map[string]any{"work_time": work, "apps": apps, "websites": sites, "screenshots": shots}}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}

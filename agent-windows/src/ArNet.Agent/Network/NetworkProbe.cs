@@ -44,7 +44,8 @@ public static class NetworkProbe
                     {
                         "tcp_port" => await TcpCheckAsync(host, t.TryGetProperty("port", out var p) ? p.GetInt32() : 0, ct).ConfigureAwait(false),
                         "http" => await HttpCheckAsync(host, t, ct).ConfigureAwait(false),
-                        "snmp" => await SnmpSysDescrAsync(host, t, ct).ConfigureAwait(false),
+                        "snmp" => await SnmpGetAsync(host, t, ct).ConfigureAwait(false),
+                        "snmp_oid" => await SnmpGetAsync(host, t, ct).ConfigureAwait(false),
                         _ => await PingAsync(host, ct).ConfigureAwait(false),
                     };
                     row["host"] = host;
@@ -142,48 +143,87 @@ public static class NetworkProbe
         }
     }
 
-    private static async Task<Dictionary<string, object?>> SnmpSysDescrAsync(string host, JsonElement t, CancellationToken ct)
+    private static async Task<Dictionary<string, object?>> SnmpGetAsync(string host, JsonElement t, CancellationToken ct)
     {
         var community = t.TryGetProperty("community", out var c) ? c.GetString() ?? "public" : "public";
         var port = t.TryGetProperty("port", out var p) ? p.GetInt32() : 161;
         try
         {
-            // sysDescr + sysUpTime + ifNumber (light inventory)
-            var oids = new[]
+            var oidList = new List<int[]>();
+            if (t.TryGetProperty("oids", out var oidsEl) && oidsEl.ValueKind == JsonValueKind.Array)
             {
-                new[] { 1, 3, 6, 1, 2, 1, 1, 1, 0 }, // sysDescr
-                new[] { 1, 3, 6, 1, 2, 1, 1, 3, 0 }, // sysUpTime
-                new[] { 1, 3, 6, 1, 2, 1, 2, 1, 0 }, // ifNumber
-            };
+                foreach (var o in oidsEl.EnumerateArray())
+                {
+                    var s = o.ValueKind == JsonValueKind.String ? o.GetString() : o.ToString();
+                    var parsed = ParseOid(s);
+                    if (parsed is { Length: > 2 }) oidList.Add(parsed);
+                }
+            }
+            else if (t.TryGetProperty("oid", out var oidOne))
+            {
+                var s = oidOne.ValueKind == JsonValueKind.String ? oidOne.GetString() : oidOne.ToString();
+                var parsed = ParseOid(s);
+                if (parsed is { Length: > 2 }) oidList.Add(parsed);
+            }
+            if (oidList.Count == 0)
+            {
+                // Default light inventory: sysDescr + sysUpTime + ifNumber
+                oidList.Add(new[] { 1, 3, 6, 1, 2, 1, 1, 1, 0 });
+                oidList.Add(new[] { 1, 3, 6, 1, 2, 1, 1, 3, 0 });
+                oidList.Add(new[] { 1, 3, 6, 1, 2, 1, 2, 1, 0 });
+            }
             using var udp = new UdpClient();
             string? descr = null;
             string? uptime = null;
             string? ifNumber = null;
-            for (var oi = 0; oi < oids.Length; oi++)
+            var values = new Dictionary<string, string>();
+            for (var oi = 0; oi < oidList.Count && oi < 12; oi++)
             {
-                var packet = BuildSnmpGet(community, oids[oi]);
+                var packet = BuildSnmpGet(community, oidList[oi]);
                 await udp.SendAsync(packet, packet.Length, host, port).ConfigureAwait(false);
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 cts.CancelAfter(2000);
                 var resp = await udp.ReceiveAsync(cts.Token).ConfigureAwait(false);
-                if (oi == 0) descr = TryExtractOctetString(resp.Buffer);
-                else if (oi == 1) uptime = TryExtractNumber(resp.Buffer);
-                else ifNumber = TryExtractNumber(resp.Buffer);
+                var text = TryExtractOctetString(resp.Buffer) ?? TryExtractNumber(resp.Buffer) ?? "";
+                var key = string.Join(".", oidList[oi]);
+                values[key] = text;
+                if (oi == 0 && descr is null) descr = text;
+                if (key is "1.3.6.1.2.1.1.1.0") descr = text;
+                if (key is "1.3.6.1.2.1.1.3.0") uptime = text;
+                if (key is "1.3.6.1.2.1.2.1.0") ifNumber = text;
             }
-            var ok = descr != null || uptime != null;
+            var ok = values.Values.Any(v => !string.IsNullOrEmpty(v));
+            var msg = descr;
+            if (string.IsNullOrEmpty(msg) && values.Count > 0)
+                msg = string.Join("; ", values.Select(kv => kv.Key + "=" + kv.Value).Take(4));
             return new Dictionary<string, object?>
             {
                 ["ok"] = ok,
-                ["message"] = descr ?? (ok ? "sysUpTime=" + uptime : "brak odpowiedzi SNMP"),
+                ["message"] = msg ?? (ok ? "sysUpTime=" + uptime : "brak odpowiedzi SNMP"),
                 ["sysdescr"] = descr ?? "",
                 ["sysuptime"] = uptime ?? "",
                 ["if_number"] = ifNumber ?? "",
+                ["oids"] = values,
             };
         }
         catch (Exception ex)
         {
             return new Dictionary<string, object?> { ["ok"] = false, ["message"] = ex.Message };
         }
+    }
+
+    private static int[]? ParseOid(string? s)
+    {
+        if (string.IsNullOrWhiteSpace(s)) return null;
+        s = s.Trim().TrimStart('.');
+        var parts = s.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var list = new List<int>(parts.Length);
+        foreach (var p in parts)
+        {
+            if (!int.TryParse(p, out var n) || n < 0) return null;
+            list.Add(n);
+        }
+        return list.Count >= 2 ? list.ToArray() : null;
     }
 
     /// <summary>Run scheduled service checks (payload.checks[] with check_id).</summary>

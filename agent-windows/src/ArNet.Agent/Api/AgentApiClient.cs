@@ -45,6 +45,80 @@ public sealed class AgentApiClient : IDisposable
     public Task<EnrollResponse> EnrollAsync(EnrollRequest r, CancellationToken ct) => PostAsync<EnrollResponse>("agent/v1/enroll", r, ct);
     public Task<HeartbeatResponse> HeartbeatAsync(HeartbeatRequest r, CancellationToken ct) => PostAsync<HeartbeatResponse>("agent/v1/heartbeat", r, ct);
     public Task InventoryAsync(InventoryRequest r, CancellationToken ct) => PostAsync<Dictionary<string, object>>("agent/v1/inventory", r, ct);
+    public Task ActivityAsync(Activity.ActivityBatch batch, CancellationToken ct) =>
+        PostAsync<Dictionary<string, object>>("agent/v1/activity", new
+        {
+            collected_at = batch.CollectedAt,
+            account = batch.Account,
+            sessions = batch.Sessions.Select(s => new
+            {
+                started_at = s.StartedAt,
+                ended_at = s.EndedAt,
+                active_seconds = s.ActiveSeconds,
+                idle_seconds = s.IdleSeconds,
+            }),
+            apps = batch.Apps.Select(a => new
+            {
+                day = a.Day,
+                exe_name = a.ExeName,
+                display_name = a.DisplayName,
+                active_ms = a.ActiveMs,
+                running_ms = a.RunningMs,
+                elevated = a.Elevated,
+            }),
+            websites = batch.Websites.Select(w => new
+            {
+                day = w.Day,
+                host = w.Host,
+                visits = w.Visits,
+                active_seconds = w.ActiveSeconds,
+                last_seen_at = w.LastSeenAt,
+            }),
+            prints = batch.Prints.Select(p => new
+            {
+                observed_at = p.ObservedAt,
+                printer = p.Printer,
+                document_name = p.DocumentName,
+                pages = p.Pages,
+                job_status = p.JobStatus,
+            }),
+            bandwidth = batch.Bandwidth is null ? null : new
+            {
+                day = batch.Bandwidth.Day,
+                bytes_in_local = batch.Bandwidth.BytesInLocal,
+                bytes_out_local = batch.Bandwidth.BytesOutLocal,
+                bytes_in_internet = batch.Bandwidth.BytesInInternet,
+                bytes_out_internet = batch.Bandwidth.BytesOutInternet,
+            },
+            screenshots = batch.Screenshots.Select(s => new
+            {
+                taken_at = s.TakenAt,
+                account = s.Account,
+                width = s.Width,
+                height = s.Height,
+                content_type = s.ContentType,
+                data_base64 = s.DataBase64,
+            }),
+            emails = batch.Emails.Select(e => new
+            {
+                observed_at = e.ObservedAt,
+                account = e.Account,
+                direction = e.Direction,
+                mail_from = e.MailFrom,
+                mail_to = e.MailTo,
+                subject = e.Subject,
+                message_id = e.MessageId,
+            }),
+            usb_files = batch.UsbFiles.Select(u => new
+            {
+                observed_at = u.ObservedAt,
+                device_id = u.DeviceId,
+                path = u.Path,
+                operation = u.Operation,
+                bytes = u.Bytes,
+                account = u.Account,
+            }),
+        }, ct);
     public Task<RenewResponse> RenewAsync(RenewRequest r, CancellationToken ct) => PostAsync<RenewResponse>("agent/v1/renew", r, ct);
     public Task AckAsync(string id, CancellationToken ct) => PostAsync<Dictionary<string, object>>($"agent/v1/commands/{Uri.EscapeDataString(id)}/ack", new { }, ct);
     public Task ResultAsync(string id, CommandResult r, CancellationToken ct) => PostAsync<Dictionary<string, object>>($"agent/v1/commands/{Uri.EscapeDataString(id)}/result", r, ct);

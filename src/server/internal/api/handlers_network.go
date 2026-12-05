@@ -695,7 +695,7 @@ func probeOneTarget(ctx context.Context, t map[string]any) map[string]any {
 		row["latency_ms"] = lat
 		row["message"] = msg
 		row["url"] = url
-	case "snmp":
+	case "snmp", "snmp_oid":
 		// UDP SNMP needs more than TCP; treat as soft fail from panel (agent can do real SNMP).
 		ok, lat, msg := tcpProbe(ctx, host, 161)
 		row["ok"] = ok

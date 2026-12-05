@@ -11,7 +11,7 @@ public sealed record HeartbeatRequest(string AgentVersion, long UptimeSec, Dicti
 
 public sealed record HeartbeatResponse(string Status, string AgentId, DateTimeOffset ServerTime, int HeartbeatIntervalSec, int CommandsPending,
     bool RenewRecommended, DateTimeOffset CertNotAfter, bool UpdateAvailable, string? MinAgentVersion, string? ServerSignPubkey,
-    JsonElement? UsbPolicy = null);
+    JsonElement? UsbPolicy = null, JsonElement? ActivityPolicy = null);
 
 public sealed record InventoryRequest(DateTimeOffset CollectedAt, Dictionary<string, object?> Data);
 

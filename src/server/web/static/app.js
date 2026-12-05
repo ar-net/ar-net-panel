@@ -187,7 +187,7 @@
   }
 
   // ---------- shell (Axence-like module groups) ----------
-  // Mirrors nVision console modules (bez HelpDesk / SmartTime aktywności).
+  // Mirrors nVision console modules (bez HelpDesk; Activity Users/SmartTime włączone).
   const NAV_GROUPS_OPS = [
     { title: "AdminCenter", items: [
       ["przeglad", "Przegląd", "Dashboard · widgety · KPI"],
@@ -201,7 +201,7 @@
       ["aktualizacje", "Aktualizacje", "WU bulk · plany · OTA"],
     ]},
     { title: "Users", items: [
-      ["users", "Users", "Konta hosta · credentials · Event Log"],
+      ["users", "Users", "Konta · Activity (WWW/app/czas/druk)"],
     ]},
     { title: "DataGuard", items: [
       ["dataguard", "DataGuard", "USB · BitLocker · Firewall"],
@@ -462,11 +462,13 @@
         h("a", { class: "btn sm", href: "#/ustawienia/system" }, "System"))) : null;
     const widgetToggle = h("div", { class: "widget-toggles" },
       h("span", { class: "muted" }, "Widgety:"),
-      ...[["kb", "KB"], ["usb", "USB"], ["lic", "Licencje"], ["net", "Sieć"], ["ota", "OTA"]].map(([k, l]) =>
+      ...[["kb", "KB"], ["usb", "USB"], ["lic", "Licencje"], ["net", "Sieć"], ["ota", "OTA"], ["act", "Activity"]].map(([k, l]) =>
         h("label", { class: "chip" }, h("input", {
           type: "checkbox", checked: wcfg[k] !== false ? true : null,
           onchange: (ev) => { wcfg[k] = !!ev.target.checked; saveWidgetCfg(wcfg); render(); },
         }), " " + l)));
+    let actSum = { top_websites: [], top_apps: [], work: {} };
+    try { actSum = await api("GET", "/activity/summary"); } catch (_) { /* ignore */ }
     const widgets = [];
     if (wcfg.kb !== false) widgets.push(h("section", { class: "card widget-card" }, h("h2", {}, "Brakujące KB", h("a", { class: "btn sm", href: "#/aktualizacje" }, "Otwórz")),
       h("p", { class: "value" }, String(missKB)),
@@ -491,18 +493,23 @@
       h("p", { class: "value" }, String(o.agents_outdated || 0)),
       h("p", { class: "muted" }, o.ota && o.ota.latest_version ? "najnowszy: " + o.ota.latest_version : "brak release"),
       h("p", { class: "note" }, `${(o.ota && o.ota.up_to_date) || 0} aktualne · ${(o.ota && o.ota.outdated) || 0} do aktualizacji`)));
+    if (wcfg.act !== false) widgets.push(h("section", { class: "card widget-card" }, h("h2", {}, "Activity · Top WWW", h("a", { class: "btn sm", href: "#/users/www" }, "Otwórz")),
+      h("p", { class: "value" }, String((actSum.top_websites || []).length ? (actSum.top_websites[0].visits || 0) : 0)),
+      h("p", { class: "muted" }, "odwiedzenia (24 h) · agent ≥ 0.9.0"),
+      table(["Host", "Wizyty"], (actSum.top_websites || []).slice(0, 6).map((x) => h("tr", {},
+        h("td", { class: "mono" }, x.host), h("td", {}, String(x.visits)))), "Brak danych Activity — poczekaj na upload agenta.")));
     const moduleHub = h("section", { class: "card" },
       h("h2", {}, "Moduły (schemat Axence)"),
-      h("p", { class: "muted" }, "Wejdź w pełną funkcjonalność — bez HelpDesk i bez SmartTime (app/WWW/screenshoty)."),
+      h("p", { class: "muted" }, "Wejdź w pełną funkcjonalność — bez HelpDesk (tickety). Activity Users (WWW/app/czas/druk) włączone."),
       h("div", { class: "feature-grid" },
         featureTile("#/siec", "Network", "Lokalizacje, discovery CIDR, mapa, checki, alerty down/latency"),
         featureTile("#/computers", "Inventory · Computers", "HW/SW, historia zmian, usługi, SMART, BitLocker, remote desktop"),
         featureTile("#/licencje", "Inventory · Licencje", "Seats vs zainstalowane, wzorce nazw, MSI z panelu"),
         featureTile("#/aktualizacje", "Aktualizacje (WU)", "Skan/instalacja bulk, plany, harmonogramy, OTA agentów"),
-        featureTile("#/users", "Users (ops)", "Konta Windows, credentials, Event Log — bez aktywności app/WWW"),
+        featureTile("#/users", "Users", "Konta Windows + Activity: WWW, aplikacje, czas pracy, wydruki"),
         featureTile("#/dataguard", "DataGuard", "Polityki USB audit/block, zdarzenia, BitLocker/Firewall"),
         featureTile("#/zdarzenia", "Alarmowanie", "Security events + otwarte alerty"),
-        featureTile("#/raporty", "Raporty", "KB, OTA, sieć, USB, licencje — CSV/PDF + cron"),
+        featureTile("#/raporty", "Raporty", "KB, OTA, sieć, USB, licencje, WWW/app — CSV/PDF + cron"),
         featureTile("#/nakivo", "Nakivo", "Director / RPO — wdrożenie i test w późniejszym etapie", "później"),
         featureTile("#/agenci", "Agenci", "Tokeny enroll, revoke, self_update"),
         featureTile("#/produkt", "O produkcie", "Zakres Ar-Net Control vs Axence")));
@@ -622,6 +629,354 @@
         hostCredentialActions(u))));
   }
   function viewHostUsers() {
+    const tab = state.route.split("/")[1] || "konta";
+    const tabs = subTabs("users", [
+      ["konta", "Konta"],
+      ["podsumowanie", "Podsumowanie"],
+      ["czas", "Czas pracy"],
+      ["aplikacje", "Aplikacje"],
+      ["www", "Strony WWW"],
+      ["wydruki", "Wydruki"],
+      ["lacze", "Użycie łącza"],
+      ["ekrany", "Screenshoty"],
+      ["email", "E-mail"],
+      ["blokady", "Blokady"],
+      ["produktywnosc", "Produktywność"],
+      ["polityka", "Polityka"],
+    ], tab === "aktywnosc" ? "podsumowanie" : tab);
+    if (tab === "konta" || tab === "") return viewHostUsersAccounts(tabs);
+    if (tab === "polityka") return viewActivityPolicy(tabs);
+    if (tab === "czas") return viewActivityWorkTime(tabs);
+    if (tab === "aplikacje") return viewActivityApps(tabs);
+    if (tab === "www") return viewActivityWebsites(tabs);
+    if (tab === "wydruki") return viewActivityPrints(tabs);
+    if (tab === "lacze") return viewActivityBandwidth(tabs);
+    if (tab === "ekrany") return viewActivityScreenshots(tabs);
+    if (tab === "email") return viewActivityEmails(tabs);
+    if (tab === "blokady") return viewActivityBlocks(tabs);
+    if (tab === "produktywnosc") return viewActivityProductivity(tabs);
+    return viewActivitySummary(tabs);
+  }
+
+  function activityBanner(tabs, extra) {
+    return h("div", { class: "stack" },
+      moduleBanner("Users · Activity",
+        "Jak Axence Users/SmartTime: czas pracy, aplikacje, WWW, wydruki, łącze, screenshoty, nagłówki e-mail, blokady i produktywność. Agent ≥ 0.10.0.",
+        ["Czas", "Aplikacje", "WWW", "Blokady", "Screenshoty"],
+        [h("a", { class: "btn sm", href: "#/raporty" }, "Raporty"),
+         h("a", { class: "btn sm", href: "#/users/konta" }, "Konta"),
+         ...(extra || [])]),
+      tabs);
+  }
+
+  function fmtSec(s) {
+    s = Number(s) || 0;
+    if (s < 60) return s + " s";
+    if (s < 3600) return Math.round(s / 60) + " min";
+    return (s / 3600).toFixed(1) + " h";
+  }
+  function fmtMs(ms) { return fmtSec(Math.round((Number(ms) || 0) / 1000)); }
+  function fmtBytes(n) {
+    n = Number(n) || 0;
+    if (n < 1024) return n + " B";
+    if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+    if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB";
+    return (n / 1073741824).toFixed(2) + " GB";
+  }
+
+  function viewActivitySummary(tabs) {
+    return loadInto(async () => {
+      const r = await api("GET", "/activity/summary");
+      const w = r.work || {};
+      shell(h("div", { class: "stack" },
+        activityBanner(tabs),
+        pageHead("Podsumowanie aktywności", "Ostatnie 24 h (filtr MSP jeśli wybrany)"),
+        h("div", { class: "kpis" },
+          kpi("Czas aktywny", fmtSec(w.active_seconds), "input / sesja konsoli", "ok"),
+          kpi("Przerwy", fmtSec(w.idle_seconds), "idle > progu polityki", "ok"),
+          kpi("Wydruki", String((r.prints && r.prints.jobs) || 0), ((r.prints && r.prints.pages) || 0) + " stron", "ok")),
+        h("div", { class: "cols" },
+          h("section", { class: "card" }, h("h2", {}, "Top aplikacje"),
+            table(["Aplikacja", "Aktywny"], (r.top_apps || []).map((a) => h("tr", {},
+              h("td", {}, a.display_name || a.exe_name), h("td", {}, fmtMs(a.active_ms)))), "Brak danych — agent 0.9.0+.")),
+          h("section", { class: "card" }, h("h2", {}, "Top strony WWW"),
+            table(["Host", "Wizyty", "Czas"], (r.top_websites || []).map((x) => h("tr", {},
+              h("td", { class: "mono" }, x.host), h("td", {}, String(x.visits)), h("td", {}, fmtSec(x.active_seconds)))),
+              "Brak danych DNS Activity.")))));
+    });
+  }
+
+  function viewActivityWorkTime(tabs) {
+    return loadInto(async () => {
+      const r = await api("GET", "/activity/work-time");
+      shell(h("div", { class: "stack" },
+        activityBanner(tabs),
+        pageHead("Czas pracy", "Sesje aktywności / przerw"),
+        h("section", { class: "card" },
+          table(["Start", "Koniec", "Host", "Konto", "Aktywny", "Idle"], (r.sessions || []).map((s) => h("tr", {},
+            h("td", {}, fmtDate(s.started_at)), h("td", {}, fmtDate(s.ended_at)),
+            h("td", { class: "mono" }, s.hostname || "—"), h("td", {}, s.account || "—"),
+            h("td", {}, fmtSec(s.active_seconds)), h("td", {}, fmtSec(s.idle_seconds)))),
+            "Brak sesji."))));
+    });
+  }
+
+  function viewActivityApps(tabs) {
+    return loadInto(async () => {
+      const r = await api("GET", "/activity/apps");
+      shell(h("div", { class: "stack" },
+        activityBanner(tabs, [can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport("app_usage", "csv") }, "CSV") : null]),
+        pageHead("Aplikacje", "Czas aktywny vs running"),
+        h("section", { class: "card" },
+          table(["Dzień", "Host", "Konto", "Exe", "Aktywny", "Running", "Elev"], (r.apps || []).map((a) => h("tr", {},
+            h("td", {}, a.day), h("td", { class: "mono" }, a.hostname || "—"), h("td", {}, a.account || "—"),
+            h("td", {}, a.display_name || a.exe_name), h("td", {}, fmtMs(a.active_ms)), h("td", {}, fmtMs(a.running_ms)),
+            h("td", {}, a.elevated ? "tak" : "—"))), "Brak danych."))));
+    });
+  }
+
+  function viewActivityWebsites(tabs) {
+    return loadInto(async () => {
+      const r = await api("GET", "/activity/websites");
+      shell(h("div", { class: "stack" },
+        activityBanner(tabs, [can("operator") ? h("button", { class: "btn sm primary", onclick: () => downloadReport("visited_websites", "csv") }, "Raport CSV") : null]),
+        pageHead("Odwiedzone strony WWW", "Domeny z DNS Client / displaydns (bez pełnych URL z query)"),
+        h("section", { class: "card" },
+          table(["Dzień", "Host", "Konto", "Domena", "Wizyty", "Ostatnio"], (r.websites || []).map((w) => h("tr", {},
+            h("td", {}, w.day), h("td", { class: "mono" }, w.hostname || "—"), h("td", {}, w.account || "—"),
+            h("td", { class: "mono" }, w.host), h("td", {}, String(w.visits)), h("td", {}, fmtDate(w.last_seen_at)))),
+            "Brak odwiedzin — wymagany agent ≥ 0.9.0 i włączona polityka websites."))));
+    });
+  }
+
+  function viewActivityPrints(tabs) {
+    return loadInto(async () => {
+      const r = await api("GET", "/activity/prints");
+      shell(h("div", { class: "stack" },
+        activityBanner(tabs, [can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport("print_audit", "csv") }, "CSV") : null]),
+        pageHead("Wydruki", "Audyt PrintService (Event ID 307)"),
+        h("section", { class: "card" },
+          table(["Czas", "Host", "Konto", "Drukarka", "Dokument", "Strony"], (r.prints || []).map((p) => h("tr", {},
+            h("td", {}, fmtDate(p.observed_at)), h("td", { class: "mono" }, p.hostname || "—"), h("td", {}, p.account || "—"),
+            h("td", {}, p.printer), h("td", {}, p.document_name || "—"), h("td", {}, String(p.pages)))),
+            "Brak wydruków."))));
+    });
+  }
+
+  function viewActivityBandwidth(tabs) {
+    return loadInto(async () => {
+      const r = await api("GET", "/activity/bandwidth");
+      shell(h("div", { class: "stack" },
+        activityBanner(tabs),
+        pageHead("Użycie łącza", "Liczniki NIC (MVP: większość ruchu jako internet)"),
+        h("section", { class: "card" },
+          table(["Dzień", "Host", "Konto", "In (inet)", "Out (inet)", "In (LAN)", "Out (LAN)"], (r.bandwidth || []).map((b) => h("tr", {},
+            h("td", {}, b.day), h("td", { class: "mono" }, b.hostname || "—"), h("td", {}, b.account || "—"),
+            h("td", {}, fmtBytes(b.bytes_in_internet)), h("td", {}, fmtBytes(b.bytes_out_internet)),
+            h("td", {}, fmtBytes(b.bytes_in_local)), h("td", {}, fmtBytes(b.bytes_out_local)))),
+            "Brak danych."))));
+    });
+  }
+
+  function viewActivityScreenshots(tabs) {
+    return loadInto(async () => {
+      const r = await api("GET", "/activity/screenshots");
+      shell(h("div", { class: "stack" },
+        activityBanner(tabs),
+        pageHead("Screenshoty aktywności", "Agent ≥ 0.10.0 · polityka screenshots"),
+        h("div", { class: "cols" }, ...(r.screenshots || []).map((s) => h("section", { class: "card" },
+          h("h2", {}, (s.hostname || "host") + " · " + (s.account || "—")),
+          h("p", { class: "muted" }, fmtDate(s.taken_at) + " · " + s.width + "×" + s.height),
+          h("img", {
+            src: "data:" + (s.content_type || "image/jpeg") + ";base64," + (s.data_base64 || ""),
+            alt: "screenshot", style: "max-width:100%;border-radius:6px",
+          }))),
+        !(r.screenshots || []).length ? h("p", { class: "note" }, "Brak screenshotów — włącz w Polityce i poczekaj na interwał agenta.") : null));
+    });
+  }
+
+  function viewActivityEmails(tabs) {
+    return loadInto(async () => {
+      const r = await api("GET", "/activity/emails");
+      shell(h("div", { class: "stack" },
+        activityBanner(tabs, [can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport("email_headers", "csv") }, "CSV") : null]),
+        pageHead("Nagłówki e-mail", "From/To/Subject (Outlook COM / .eml) — bez treści wiadomości"),
+        h("section", { class: "card" },
+          table(["Czas", "Host", "Kierunek", "Od", "Do", "Temat"], (r.emails || []).map((e) => h("tr", {},
+            h("td", {}, fmtDate(e.observed_at)), h("td", { class: "mono" }, e.hostname || "—"),
+            h("td", {}, e.direction || "—"), h("td", {}, e.mail_from || "—"),
+            h("td", {}, e.mail_to || "—"), h("td", {}, e.subject || "—"))),
+            "Brak nagłówków."))));
+    });
+  }
+
+  function viewActivityBlocks(tabs) {
+    return loadInto(async () => {
+      let clients = { clients: [] }, rules = { rules: [] };
+      try { clients = await api("GET", "/clients"); } catch (_) { /* ignore */ }
+      try { rules = await api("GET", "/activity/blocks"); } catch (_) { /* ignore */ }
+      const add = can("admin") ? h("button", { class: "btn primary", onclick: async () => {
+        const tenantOpts = (clients.clients || []).map((c) => [c.id, c.name]);
+        if (!tenantOpts.length) { info("Brak klientów", h("p", {}, "Dodaj klienta.")); return; }
+        const a = await ask("Reguła blokady", [
+          { name: "tenant_id", label: "Klient", options: tenantOpts },
+          { name: "kind", label: "Typ", options: [["website", "WWW (hosts)"], ["app", "Aplikacja (kill)"]], value: "website" },
+          { name: "action", label: "Akcja", options: [["block", "Blokuj"], ["allow", "Zezwól"]], value: "block" },
+          { name: "pattern", label: "Wzorzec (domena / exe)", placeholder: "facebook.com lub chrome.exe" },
+          totpField,
+        ], "Dodaj");
+        if (!a) return;
+        try {
+          await api("POST", "/activity/blocks", {
+            tenant_id: a.tenant_id, kind: a.kind, action: a.action, pattern: a.pattern, totp_code: a.totp_code,
+          });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Dodaj regułę") : null;
+      shell(h("div", { class: "stack" },
+        activityBanner(tabs),
+        pageHead("Blokady WWW / aplikacji", "Wymaga włączonych flag block_* w Polityce + agent ≥ 0.10.0"),
+        h("section", { class: "card" }, h("h2", {}, `Reguły (${(rules.rules || []).length})`, add),
+          table(["Typ", "Wzorzec", "Akcja", "Klient", ""], (rules.rules || []).map((x) => h("tr", {},
+            h("td", {}, x.kind), h("td", { class: "mono" }, x.pattern), h("td", {}, x.action),
+            h("td", { class: "mono muted" }, (x.tenant_id || "").slice(0, 8)),
+            h("td", {}, can("admin") ? h("button", { class: "btn sm", onclick: async () => {
+              const a = await ask("Usuń regułę", [totpField], "Usuń");
+              if (!a) return;
+              try { await api("DELETE", "/activity/blocks/" + encodeURIComponent(x.id), { totp_code: a.totp_code }); render(); }
+              catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Usuń") : null))), "Brak reguł."))));
+    });
+  }
+
+  function viewActivityProductivity(tabs) {
+    return loadInto(async () => {
+      let clients = { clients: [] }, data = { categories: [], rules: [] };
+      try { clients = await api("GET", "/clients"); } catch (_) { /* ignore */ }
+      try { data = await api("GET", "/activity/productivity"); } catch (_) { /* ignore */ }
+      const addCat = can("admin") ? h("button", { class: "btn", onclick: async () => {
+        const tenantOpts = (clients.clients || []).map((c) => [c.id, c.name]);
+        if (!tenantOpts.length) return;
+        const a = await ask("Kategoria produktywności", [
+          { name: "tenant_id", label: "Klient", options: tenantOpts },
+          { name: "name", label: "Nazwa", placeholder: "Social media" },
+          { name: "level", label: "Poziom", options: [["productive", "Produktywne"], ["neutral", "Neutralne"], ["unproductive", "Nieproduktywne"]], value: "neutral" },
+          totpField,
+        ], "Zapisz");
+        if (!a) return;
+        try {
+          await api("POST", "/activity/productivity/categories", {
+            tenant_id: a.tenant_id, name: a.name, level: a.level, totp_code: a.totp_code,
+          });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Dodaj kategorię") : null;
+      const addRule = can("admin") ? h("button", { class: "btn primary", onclick: async () => {
+        const tenantOpts = (clients.clients || []).map((c) => [c.id, c.name]);
+        const catOpts = (data.categories || []).map((c) => [c.id, c.name + " (" + c.level + ")"]);
+        if (!catOpts.length) { info("Najpierw kategoria", h("p", {}, "Dodaj kategorię.")); return; }
+        const a = await ask("Reguła mapowania", [
+          { name: "tenant_id", label: "Klient", options: tenantOpts },
+          { name: "category_id", label: "Kategoria", options: catOpts },
+          { name: "kind", label: "Typ", options: [["app", "Aplikacja"], ["website", "WWW"]], value: "app" },
+          { name: "pattern", label: "Wzorzec", placeholder: "slack.exe / youtube.com" },
+          totpField,
+        ], "Dodaj");
+        if (!a) return;
+        try {
+          await api("POST", "/activity/productivity/rules", {
+            tenant_id: a.tenant_id, category_id: a.category_id, kind: a.kind, pattern: a.pattern, totp_code: a.totp_code,
+          });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Dodaj regułę") : null;
+      shell(h("div", { class: "stack" },
+        activityBanner(tabs, [can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport("productivity_summary", "csv") }, "CSV") : null]),
+        pageHead("Kategorie produktywności", "Mapowanie app/WWW → productive / neutral / unproductive"),
+        h("section", { class: "card" }, h("h2", {}, `Kategorie (${(data.categories || []).length})`, addCat),
+          table(["Nazwa", "Poziom", "Klient"], (data.categories || []).map((c) => h("tr", {},
+            h("td", {}, c.name), h("td", {}, c.level), h("td", { class: "mono muted" }, (c.tenant_id || "").slice(0, 8)))),
+            "Brak kategorii.")),
+        h("section", { class: "card" }, h("h2", {}, `Reguły (${(data.rules || []).length})`, addRule),
+          table(["Typ", "Wzorzec", "Kategoria", "Poziom", ""], (data.rules || []).map((r) => h("tr", {},
+            h("td", {}, r.kind), h("td", { class: "mono" }, r.pattern), h("td", {}, r.category), h("td", {}, r.level),
+            h("td", {}, can("admin") ? h("button", { class: "btn sm", onclick: async () => {
+              const a = await ask("Usuń regułę", [totpField], "Usuń");
+              if (!a) return;
+              try { await api("DELETE", "/activity/productivity/rules/" + encodeURIComponent(r.id), { totp_code: a.totp_code }); render(); }
+              catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Usuń") : null))), "Brak reguł."))));
+    });
+  }
+
+  function viewActivityPolicy(tabs) {
+    return loadInto(async () => {
+      let clients = { clients: [] };
+      try { clients = await api("GET", "/clients"); } catch (_) { /* ignore */ }
+      const tid = state.contextTenant || ((clients.clients || [])[0] && clients.clients[0].id) || "";
+      let pol = {
+        work_time: true, apps: true, websites: true, prints: true, bandwidth: true,
+        screenshots: false, emails: false, block_apps: false, block_websites: false,
+        idle_break_minutes: 5, screenshot_interval_min: 15,
+        print_cost_per_page: 0.05, productivity_digest: false,
+      };
+      if (tid) {
+        try { pol = await api("GET", "/activity/policy?tenant_id=" + encodeURIComponent(tid)); } catch (_) { /* ignore */ }
+      }
+      const tenantSel = h("select", {},
+        ...(clients.clients || []).map((c) => h("option", { value: c.id, selected: c.id === tid ? true : null }, c.name)));
+      const idle = inp({ type: "number", value: String(pol.idle_break_minutes || 5), min: "1", max: "120" });
+      const shotI = inp({ type: "number", value: String(pol.screenshot_interval_min || 15), min: "1", max: "120" });
+      const printCost = inp({ type: "number", value: String(pol.print_cost_per_page ?? 0.05), min: "0", max: "100", step: "0.01" });
+      const flags = {};
+      const checks = [
+        ["work_time", "Czas pracy"], ["apps", "Aplikacje"], ["websites", "Strony WWW"],
+        ["prints", "Wydruki"], ["bandwidth", "Łącze"],
+        ["screenshots", "Screenshoty"], ["emails", "Nagłówki e-mail"],
+        ["block_apps", "Blokady aplikacji"], ["block_websites", "Blokady WWW"],
+        ["productivity_digest", "Dzienny alarm produktywności"],
+      ].map(([k, l]) => {
+        const on = k === "screenshots" || k === "emails" || k.startsWith("block_") || k === "productivity_digest"
+          ? pol[k] === true : pol[k] !== false;
+        const box = h("input", { type: "checkbox", checked: on ? true : null });
+        flags[k] = box;
+        return h("label", { class: "chip" }, box, " " + l);
+      });
+      const save = can("admin") ? h("button", { class: "btn primary", onclick: async () => {
+        const a = await ask("Zapisz politykę Activity", [totpField], "Zapisz");
+        if (!a) return;
+        try {
+          await api("PUT", "/activity/policy", {
+            tenant_id: tenantSel.value, totp_code: a.totp_code,
+            work_time: flags.work_time.checked, apps: flags.apps.checked, websites: flags.websites.checked,
+            prints: flags.prints.checked, bandwidth: flags.bandwidth.checked,
+            screenshots: flags.screenshots.checked, emails: flags.emails.checked,
+            block_apps: flags.block_apps.checked, block_websites: flags.block_websites.checked,
+            productivity_digest: flags.productivity_digest.checked,
+            idle_break_minutes: Number(idle.value) || 5,
+            screenshot_interval_min: Number(shotI.value) || 15,
+            print_cost_per_page: Number(printCost.value) || 0.05,
+          });
+          info("Polityka", h("p", {}, "Zapisano — agenci pobiorą przy następnym heartbeat."));
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Zapisz") : null;
+      shell(h("div", { class: "stack" },
+        activityBanner(tabs),
+        pageHead("Polityka monitorowania", "Tenant default; oddziały mogą nadpisać przez activity_branch_policies (API)"),
+        h("section", { class: "card" },
+          h("div", { class: "form-row" },
+            field("act-tenant", "Klient", tenantSel),
+            field("act-idle", "Próg przerwy (min)", idle),
+            field("act-shot", "Interwał screenshot (min)", shotI),
+            field("act-cost", "Koszt strony wydruku", printCost)),
+          h("div", { class: "row-actions mt" }, ...checks),
+          h("div", { class: "row-actions mt" }, save),
+          h("p", { class: "note" }, "HelpDesk poza zakresem. Dziedziczenie oddziału: PUT /activity/branch-policy. Digest e-mail po 07:00 (Warszawa)."))));
+    });
+  }
+
+  function viewHostUsersAccounts(tabs) {
     return loadInto(async () => {
       const r = await api("GET", "/host-users");
       const st = r.stats || {};
@@ -635,7 +990,6 @@
         ["disabled", "Wyłączone (panel boczny)"],
         ["local", "Konta lokalne"],
       ], "");
-      // Prefer online host, else first primary — side panel useful immediately.
       let selectedHost = (primaries.find((u) => u.online) || primaries[0] || {}).agent_id || "";
       const mainBox = h("div");
       const sideBox = h("div", { class: "users-side" });
@@ -648,10 +1002,8 @@
           if (f === "admin" && !u.is_admin) return false;
           if (f === "logged" && !u.logged_on) return false;
           if (f === "local" && u.kind !== "local") return false;
-          // "disabled" keeps the primary list visible; side panel shows disabled accounts.
           return true;
         });
-        // Keep side panel anchored when the selected host disappears from the filtered main list.
         if (selectedHost && !list.some((u) => u.agent_id === selectedHost)) {
           selectedHost = (list[0] && list[0].agent_id) || selectedHost;
         }
@@ -685,15 +1037,17 @@
       q.oninput = draw; filter.onchange = draw; draw();
       shell(h("div", { class: "stack" },
         moduleBanner("Users · konta hosta",
-          "Odpowiednik ops z modułu Users w Axence: konta lokalne Windows, credentials, Event Log. Bez SmartTime (app/WWW/screenshoty).",
-          ["Konta", "Credentials", "Event Log", "Sesje"],
-          [h("a", { class: "btn sm", href: "#/zdarzenia" }, "Zdarzenia bezpieczeństwa"),
+          "Konta lokalne Windows, credentials, Event Log — oraz Activity (WWW/app/czas) w sąsiednich zakładkach.",
+          ["Konta", "Activity", "Credentials", "Event Log"],
+          [h("a", { class: "btn sm", href: "#/users/www" }, "Strony WWW"),
+           h("a", { class: "btn sm", href: "#/zdarzenia" }, "Zdarzenia bezpieczeństwa"),
            h("a", { class: "btn sm", href: "#/computers" }, "Computers")]),
-        pageHead("Users",
+        tabs,
+        pageHead("Users · konta",
           `${st.primaries || primaries.length} głównych · ${st.others || others.length} dodatkowych · ${st.hosts || 0} hostów` +
           (st.logged_on ? ` · ${st.logged_on} zalogowanych` : "") +
           (st.disabled ? ` · ${st.disabled} wyłączonych` : "")),
-        h("p", { class: "note" }, "Jak Axence: jedno główne konto na komputer (zalogowany użytkownik interaktywny, inaczej aktywne konto lokalne). Pozostałe — w panelu obok."),
+        h("p", { class: "note" }, "Jak Axence: jedno główne konto na komputer. Activity (SmartTime-light) — zakładki obok."),
         h("div", { class: "toolbar filters" }, q, filter),
         h("div", { class: "users-split" },
           h("section", { class: "card" }, h("h2", {}, "Główne konta"), mainBox),
@@ -1916,11 +2270,12 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       const checks = chk.checks || [];
       const addBtn = can("operator") ? h("button", { class: "btn sm primary", onclick: async () => {
         const a = await ask("Nowy check — " + (dev.hostname || dev.ip), [
-          { name: "kind", label: "Typ", options: [["icmp", "PING (ICMP)"], ["tcp_port", "TCP port"], ["http", "HTTP"], ["snmp", "SNMP sysDescr"]], value: "icmp" },
+          { name: "kind", label: "Typ", options: [["icmp", "PING (ICMP)"], ["tcp_port", "TCP port"], ["http", "HTTP"], ["snmp", "SNMP sysDescr"], ["snmp_oid", "SNMP OID GET"]], value: "icmp" },
           { name: "name", label: "Nazwa", placeholder: "np. HTTPS" },
           { name: "port", label: "Port (TCP/HTTP)", placeholder: "443" },
           { name: "url", label: "URL (HTTP)", placeholder: "https://host/" },
           { name: "community", label: "SNMP community", placeholder: "public", value: "public" },
+          { name: "oid", label: "OID (snmp_oid)", placeholder: "1.3.6.1.2.1.1.5.0" },
           { name: "interval", label: "Interwał (s)", placeholder: "60", value: "60" },
           { name: "threshold", label: "Próg latency (ms, puste=brak)", placeholder: "500" },
         ], "Dodaj");
@@ -1931,7 +2286,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           if (port > 0) params.port = port;
         }
         if (a.kind === "http" && (a.url || "").trim()) params.url = a.url.trim();
-        if (a.kind === "snmp") params.community = (a.community || "public").trim() || "public";
+        if (a.kind === "snmp" || a.kind === "snmp_oid") params.community = (a.community || "public").trim() || "public";
+        if (a.kind === "snmp_oid" && (a.oid || "").trim()) params.oid = a.oid.trim();
         const thr = parseFloat(a.threshold);
         try {
           await api("POST", "/network/devices/" + encodeURIComponent(dev.id) + "/checks", {
@@ -1948,6 +2304,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         const detail = c.kind === "tcp_port" ? ("port " + (p.port || "?"))
           : c.kind === "http" ? (p.url || ("port " + (p.port || 80)))
           : c.kind === "snmp" ? ("community " + (p.community || "public"))
+          : c.kind === "snmp_oid" ? ("OID " + (p.oid || "?") + " / " + (p.community || "public"))
           : "PING";
         return h("tr", {},
           h("td", {}, c.name || c.kind),
@@ -2141,37 +2498,36 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   function viewProduct() {
     const ver = (state.me && state.me.version) || "—";
     const mods = [
-      ["Computers / Agenci", "Inwentaryzacja HW/SW, historia zmian, usługi, SMART, remote desktop, OTA agenta Windows."],
-      ["Sieć", "Lokalizacje, discovery CIDR, mapa, checki ICMP/TCP/HTTP/SNMP, alerty down/latency."],
-      ["Aktualizacje", "WU: skan/instalacja per host i bulk, plany, harmonogramy, OTA „Aktualizuj wszystkie”."],
-      ["Licencje + MSI", "Compliance seats vs zainstalowane; operatorska instalacja MSI na agentach."],
-      ["DataGuard", "Audyt USB, BitLocker i profil Firewall w inventory (agent ≥ 0.8.0)."],
-      ["Nakivo", "Joby backupu, sync Directora, RPO i raporty — zamiast ogólnej zakładki „Kopie”."],
-      ["Zdarzenia / Raporty", "Alerty, reguły event→akcja (e-mail), szablony CSV/PDF, widgety na Przeglądzie."],
-      ["MSP", "Wielu klientów (tenant), context switch, oddziały, role operator/admin/client."],
+      ["Network", "Discovery CIDR, mapa, checki ICMP/TCP/HTTP/SNMP/OID, alerty down/latency (bez MIB compiler / traps / NetFlow)."],
+      ["Inventory", "HW/SW, SMART, usługi, historia zmian, licencje, MSI, WU, remote desktop HTML5, OTA."],
+      ["Users / SmartTime", "Czas pracy, aplikacje, WWW (DNS), wydruki+koszt, łącze, screenshoty, e-mail headers, blokady, kategorie produktywności, digest dzienny."],
+      ["DataGuard", "USB audit/block, file-audit USB+udziały sieciowe, BitLocker/Firewall w inventory (≥ 0.8.0 / 0.10.1)."],
+      ["Alarmy / Raporty", "Reguły event→akcja, e-mail/webhook, szablony CSV/PDF, harmonogramy cron."],
+      ["MSP / Admin", "Tenant+oddziały, RBAC, audyt, allowlist IP, TOTP — bez pełnego AD sync."],
+      ["Nakivo", "Własny dodatek Ar-Net: joby, RPO, restore dual-approve (nie jest modułem Axence)."],
     ];
     shell(h("div", { class: "stack" },
       moduleBanner("Platforma · O produkcie",
-        "Ar-Net Control Panel — konsola operatorska w schemacie modułów Axence nVision (bez HelpDesk i SmartTime aktywności).",
-        ["Network", "Inventory", "Users ops", "DataGuard", "Alarmy", "Raporty"],
+        "Ar-Net Control Panel — konsola w schemacie Axence nVision (bez HelpDesk). Macierz: docs/AXENCE-PARITY.md",
+        ["Network", "Inventory", "Users", "DataGuard", "SmartTime", "Raporty"],
         [h("a", { class: "btn sm", href: "https://ar-net.info/", target: "_blank", rel: "noopener" }, "ar-net.info"),
          h("a", { class: "btn sm", href: "#/przeglad" }, "Przegląd")]),
       h("section", { class: "card" },
         h("h2", {}, "Czym jest Ar-Net Control"),
-        h("p", {}, "Własny panel utrzymania infrastruktury IT: agenci Windows, sieć, patche, inwentaryzacja, backup Nakivo i bezpieczeństwo nośników — bez HelpDesk i bez monitoringu SmartTime (app/WWW/screenshoty)."),
-        h("p", { class: "muted" }, "Wersja panelu: v" + ver + " · Agent Windows docelowo 0.8.0+ · Okno serwisowe operacyjne zwykle 20:00–2:00."),
-        h("p", {}, "Marka usług: ", h("strong", {}, "Ar-Net"), " · Podmiot: ", h("strong", {}, ""), " (Szczecin)."),
-        h("p", { class: "note" }, "Strona firmowa ", h("a", { href: "https://ar-net.info/", target: "_blank", rel: "noopener" }, "ar-net.info"), " to osobny produkt marketingowy na osobnym serwerze — nie jest częścią tego panelu.")),
+        h("p", {}, "Panel MSP utrzymania IT: agenci Windows mTLS, sieć, patche, Inventory, Users/SmartTime, DataGuard, Nakivo — bez HelpDesk."),
+        h("p", { class: "muted" }, "Panel v" + ver + " · Agent Windows ≥ 0.10.1 · Okno serwisowe zwykle 20:00–2:00."),
+        h("p", {}, "Marka: ", h("strong", {}, "Ar-Net"), " · ", h("strong", {}, ""), " (Szczecin).")),
       h("section", { class: "card" },
-        h("h2", {}, "Moduły w tym wdrożeniu"),
+        h("h2", {}, "Moduły (mapowanie Axence)"),
         h("div", { class: "cols" }, ...mods.map(([t, d]) => h("div", { class: "card" }, h("h3", {}, t), h("p", { class: "muted" }, d))))),
       h("section", { class: "card" },
-        h("h2", {}, "Poza zakresem produktu"),
+        h("h2", {}, "Poza zakresem (świadomie)"),
         h("ul", {},
-          h("li", {}, "HelpDesk (tickety, SLA, KB, chat, kiosk, dystrybucja plików jako produkt)"),
-          h("li", {}, "SmartTime: aktywność aplikacji/WWW i screenshoty"),
-          h("li", {}, "Cloud Relay, NetFlow/DPI, pełny MIB compiler, głęboki AD sync"))),
-      h("p", { class: "note" }, "Kontakt operatorski: biuro@ar-net.info")));
+          h("li", {}, "HelpDesk: tickety, SLA, KB, chat, kiosk, dystrybucja plików jako produkt"),
+          h("li", {}, "Pełny AD/GPO, Cloud Relay, NetFlow/DPI, MIB compiler, SNMP traps, syslog sink"),
+          h("li", {}, "Aplikacja Android / kody kreskowe / offline inventory scanner / baza wzorców SW")),
+        h("p", { class: "note" }, "Pełna macierz: docs/AXENCE-PARITY.md oraz docs/AXENCE-PARITY.rtf.")),
+      h("p", { class: "note" }, "Kontakt: biuro@ar-net.info")));
   }
 
   // ---------- Raporty (first-class, nie tylko w Ustawieniach) ----------
@@ -2185,7 +2541,14 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         ["license_compliance", "Licencje", "Zainstalowane vs seats"],
         ["security_summary", "Aktywność logowań", "4624/4625 z Event Log (ops)"],
         ["inventory_changes", "Zmiany inwentaryzacji", "Dodane/usunięte oprogramowanie"],
-        ["usb_events", "USB / DataGuard", "Podłączenia nośników (gdy F3)"],
+        ["usb_events", "USB / DataGuard", "Podłączenia nośników"],
+        ["visited_websites", "Odwiedzone strony WWW", "Domeny DNS Activity"],
+        ["app_usage", "Użycie aplikacji", "Czas aktywny / running"],
+        ["work_time", "Czas pracy", "Sesje aktywne / idle"],
+        ["print_audit", "Audyt wydruków", "Drukarka · strony · dokument"],
+        ["email_headers", "Nagłówki e-mail", "From/To/Subject"],
+        ["productivity_summary", "Produktywność", "Kategorie app/WWW"],
+        ["usb_file_audit", "DataGuard file-audit", "Operacje na nośnikach"],
       ];
       const cards = kinds.map(([kind, label, hint]) => h("div", { class: "card" },
         h("h2", {}, label),
@@ -2195,12 +2558,12 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           can("operator") ? h("button", { class: "btn", onclick: () => downloadReport(kind, "pdf") }, "PDF") : null)));
       shell(h("div", { class: "stack" },
         moduleBanner("Alarmowanie · Raporty",
-          "Szablony jak wbudowane raporty Axence (Inventory/Network/DataGuard) — CSV/PDF ad-hoc oraz cykliczne (cron + e-mail).",
-          ["KB", "OTA", "Sieć", "USB", "Licencje", "Cron"],
+          "Szablony jak wbudowane raporty Axence (Inventory/Network/DataGuard/Users) — CSV/PDF ad-hoc oraz cykliczne (cron + e-mail).",
+          ["KB", "OTA", "Sieć", "USB", "WWW", "Cron"],
           [h("a", { class: "btn sm", href: "#/ustawienia/raporty" }, "Harmonogramy"),
            h("a", { class: "btn sm", href: "#/ustawienia/powiadomienia" }, "Kanały e-mail")]),
         pageHead("Szablony raportów", "Generuj teraz lub ustaw wysyłkę cykliczną"),
-        h("p", { class: "note" }, "Aktywność: security_summary (Event Log) + Users. SmartTime (app/WWW/screenshoty) — poza zakresem."),
+        h("p", { class: "note" }, "Activity + DataGuard file-audit wymagają agenta ≥ 0.10.0. HelpDesk poza zakresem."),
         h("div", { class: "cols" }, ...cards)));
     });
   }
@@ -2211,6 +2574,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       let policies = { policies: [] }, events = { events: [] }, hosts = { agents: [] };
       try { policies = await api("GET", "/dataguard/policies"); } catch (_) { /* table may be new */ }
       try { events = await api("GET", "/dataguard/usb-events"); } catch (_) { /* ignore */ }
+      let fileEv = { events: [] };
+      try { fileEv = await api("GET", "/dataguard/file-events"); } catch (_) { /* ignore */ }
       try { hosts = await api("GET", "/agents"); } catch (_) { /* ignore */ }
       const bitlockerRows = [];
       for (const a of (hosts.agents || []).filter((x) => x.status !== "revoked").slice(0, 12)) {
@@ -2255,11 +2620,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       } }, "Dodaj politykę") : null;
       shell(h("div", { class: "stack" },
         moduleBanner("DataGuard",
-          "MVP jak Axence DataGuard light: audyt podłączeń USB, polityki audit/block (Deny_Write), BitLocker i profil Firewall w inventory. Bez pełnego file-audit i ACL per user/AD.",
-          ["USB audit", "Polityki", "BitLocker", "Firewall", "Alerty"],
+          "Jak Axence DataGuard: audyt USB, polityki audit/block, file-audit na nośnikach, BitLocker i Firewall w inventory. Bez pełnych ACL per AD user.",
+          ["USB audit", "File-audit", "Polityki", "BitLocker", "Firewall"],
           [h("a", { class: "btn sm", href: "#/ustawienia/powiadomienia" }, "Reguły alertów"),
            h("a", { class: "btn sm", href: "#/raporty" }, "Raport USB")]),
-        pageHead("Polityki i zdarzenia", "Agent ≥ 0.8.0 · polityka w heartbeat (usb_policy)"),
+        pageHead("Polityki i zdarzenia", "Agent ≥ 0.10.0 (file-audit) · USB policy od 0.8.0"),
         h("section", { class: "card" }, h("h2", {}, `Polityki USB (${(policies.policies || []).length})`, addPol),
           h("p", { class: "note" }, "Polityka trafia do agenta w heartbeat (usb_policy). Tryb block ustawia Deny_Write na removable."),
           table(["Klient", "Nazwa", "Tryb", "Allow-list", "Status", ""], (policies.policies || []).map((p) => h("tr", {},
@@ -2276,6 +2641,13 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             h("td", {}, fmtDate(e.observed_at)), h("td", { class: "mono" }, e.hostname || "—"),
             h("td", {}, e.device_name || e.device_id || "—"), h("td", {}, e.device_class || "—"),
             h("td", {}, e.action || "connect"))), "Brak zdarzeń USB.")),
+        h("section", { class: "card" }, h("h2", {}, `File-audit na nośnikach (${(fileEv.events || []).length})`,
+            can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport("usb_file_audit", "csv") }, "CSV") : null),
+          table(["Czas", "Host", "Nośnik", "Operacja", "Ścieżka", "Bajty"], (fileEv.events || []).map((e) => h("tr", {},
+            h("td", {}, fmtDate(e.observed_at)), h("td", { class: "mono" }, e.hostname || "—"),
+            h("td", { class: "mono" }, e.device_id || "—"), h("td", {}, e.operation || "—"),
+            h("td", { class: "mono" }, e.path || "—"), h("td", {}, String(e.bytes || 0)))),
+            "Brak operacji plikowych — podłącz USB i użyj agenta ≥ 0.10.0.")),
         h("section", { class: "card" }, h("h2", {}, "BitLocker / Firewall (z inventory)"),
           table(["Host", "Klient", "BitLocker", "Firewall"], bitlockerRows, "Brak agentów."))));
     });
@@ -2738,6 +3110,13 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       ["backup_rpo", "Backup RPO"],
       ["usb_events", "USB / DataGuard"],
       ["inventory_changes", "Zmiany inwentaryzacji"],
+      ["visited_websites", "Odwiedzone strony WWW"],
+      ["app_usage", "Użycie aplikacji"],
+      ["work_time", "Czas pracy"],
+      ["print_audit", "Audyt wydruków"],
+      ["email_headers", "Nagłówki e-mail"],
+      ["productivity_summary", "Produktywność"],
+      ["usb_file_audit", "USB file-audit"],
     ];
     const [sched, channels, clients] = await Promise.all([
       api("GET", "/reports/schedules").catch(() => ({ schedules: [] })),

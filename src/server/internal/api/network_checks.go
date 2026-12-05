@@ -128,7 +128,7 @@ func (s *Server) RunNetworkChecks(ctx context.Context) (int, error) {
 
 func hasSNMP(checks []dueCheck) bool {
 	for _, c := range checks {
-		if c.Kind == "snmp" {
+		if c.Kind == "snmp" || c.Kind == "snmp_oid" {
 			return true
 		}
 	}

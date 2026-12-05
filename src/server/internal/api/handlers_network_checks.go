@@ -86,9 +86,9 @@ func (s *Server) handleDeviceCheckCreate(w http.ResponseWriter, r *http.Request)
 	}
 	kind := strings.ToLower(strings.TrimSpace(req.Kind))
 	switch kind {
-	case "icmp", "tcp_port", "http", "snmp":
+	case "icmp", "tcp_port", "http", "snmp", "snmp_oid":
 	default:
-		writeErr(w, 400, "bad_kind", "kind: icmp | tcp_port | http | snmp")
+		writeErr(w, 400, "bad_kind", "kind: icmp | tcp_port | http | snmp | snmp_oid")
 		return
 	}
 	if req.IntervalSec == 0 {

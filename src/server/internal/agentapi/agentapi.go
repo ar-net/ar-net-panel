@@ -106,6 +106,7 @@ func (h *Handler) Mount(r chi.Router) {
 			r.Use(h.authAgent)
 			r.Post("/heartbeat", h.handleHeartbeat)
 			r.Post("/inventory", h.handleInventory)
+			r.Post("/activity", h.handleActivity)
 			r.Get("/commands", h.handleCommands)
 			r.Post("/commands/{id}/ack", h.handleCommandAck)
 			r.Post("/commands/{id}/result", h.handleCommandResult)
@@ -491,6 +492,7 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if pol := loadUSBPolicyForAgent(r.Context(), h.DB, a.ID, a.TenantID); pol != nil {
 		resp["usb_policy"] = pol
 	}
+	resp["activity_policy"] = loadActivityPolicyForAgent(r.Context(), h.DB, a.ID, a.TenantID)
 	writeJSON(w, 200, resp)
 }
 
@@ -882,7 +884,7 @@ func applyNetworkProbeResult(ctx context.Context, tx pgx.Tx, agentID string, pay
 		if deviceID == "" {
 			continue
 		}
-		if kind == "icmp" || kind == "tcp_port" || kind == "snmp" {
+		if kind == "icmp" || kind == "tcp_port" || kind == "snmp" || kind == "snmp_oid" {
 			var checkID string
 			_ = tx.QueryRow(ctx, `SELECT id::text FROM network_checks WHERE device_id=$1::uuid AND kind=$2 LIMIT 1`, deviceID, kind).Scan(&checkID)
 			if checkID == "" {

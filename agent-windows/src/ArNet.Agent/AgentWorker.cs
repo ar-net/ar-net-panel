@@ -1,3 +1,4 @@
+using ArNet.Agent.Activity;
 using ArNet.Agent.Api;
 using ArNet.Agent.Configuration;
 using ArNet.Agent.DataGuard;
@@ -21,15 +22,21 @@ public sealed class AgentWorker : BackgroundService
     private readonly AgentApiClientFactory _factory;
     private readonly TelemetryService _telemetry;
     private readonly ILogger<AgentWorker> _log;
+    private readonly ActivityService _activity;
     private AgentApiClient? _client;
     private AgentState _state = new();
 
     public AgentWorker(AgentOptions o, StateStore states, IClientCertificateStore certs, AgentApiClientFactory factory, TelemetryService telemetry, ILogger<AgentWorker> log)
-    { _o = o; _states = states; _certs = certs; _factory = factory; _telemetry = telemetry; _log = log; }
+    {
+        _o = o; _states = states; _certs = certs; _factory = factory; _telemetry = telemetry; _log = log;
+        _activity = new ActivityService(log);
+    }
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         _log.LogInformation("Ar-Net Agent {Version} start. {Config}", AgentInfo.Version, _o.Describe());
+        if (OperatingSystem.IsWindows())
+            AgentProtect.ApplyServiceRecovery(_log);
         var errs = _o.Validate(requireToken: false);
         if (errs.Count > 0)
         {
@@ -48,12 +55,15 @@ public sealed class AgentWorker : BackgroundService
                 _client ??= CreateClient();
 
                 var hb = await _client.HeartbeatAsync(new HeartbeatRequest(AgentInfo.Version, InventoryCollector.UptimeSec(),
-                    new() { ["heartbeat"] = "ok", ["inventory"] = "ok", ["commands"] = "pull", ["telemetry"] = "ok", ["patches"] = "ok", ["network"] = "probe", ["remote"] = "desktop" },
+                    new() { ["heartbeat"] = "ok", ["inventory"] = "ok", ["commands"] = "pull", ["telemetry"] = "ok", ["patches"] = "ok", ["network"] = "probe", ["remote"] = "desktop", ["activity"] = "ok" },
                     InventoryCollector.Hostname(), InventoryCollector.OsVersion()), ct);
                 ApplyAgentId(hb.AgentId);
                 ApplyServerSignPubkey(hb.ServerSignPubkey);
                 if (OperatingSystem.IsWindows())
+                {
                     UsbPolicyEnforcer.Apply(hb.UsbPolicy, _log);
+                    _activity.ApplyPolicy(hb.ActivityPolicy);
+                }
                 backoff = TimeSpan.FromSeconds(5);
 
                 if (DateTimeOffset.UtcNow >= nextInventory)
@@ -66,6 +76,12 @@ public sealed class AgentWorker : BackgroundService
                     try { await _telemetry.RunOnceAsync(_client, ct); }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     { _log.LogWarning(ex, "Telemetria nieudana — ponowię w następnym cyklu."); _telemetry.ScheduleSoon(); }
+                }
+                if (OperatingSystem.IsWindows())
+                {
+                    try { await _activity.TickAndMaybeUploadAsync(_client, ct); }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    { _log.LogWarning(ex, "Activity sample/upload failed"); }
                 }
                 if (hb.CommandsPending > 0) await ProcessCommandsAsync(ct);
                 if (hb.RenewRecommended) await RenewAsync(ct);
@@ -222,6 +238,18 @@ public sealed class AgentWorker : BackgroundService
                     {
                         await _telemetry.RunOnceAsync(_client, ct);
                         await _client.ResultAsync(c.Id, new CommandResult("succeeded", 0, "telemetry sent", null), ct);
+                    }
+                    catch (Exception ex)
+                    {
+                        await _client.ResultAsync(c.Id, new CommandResult("failed", 1, ex.Message, null), ct);
+                    }
+                    break;
+                case "collect_activity":
+                    await _client.AckAsync(c.Id, ct);
+                    try
+                    {
+                        await _activity.ForceCollectAsync(_client, ct);
+                        await _client.ResultAsync(c.Id, new CommandResult("succeeded", 0, "activity sent", null), ct);
                     }
                     catch (Exception ex)
                     {

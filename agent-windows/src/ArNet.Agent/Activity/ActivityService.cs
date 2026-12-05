@@ -1,0 +1,546 @@
+using System.Diagnostics;
+using System.Net.NetworkInformation;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using ArNet.Agent.Api;
+using ArNet.Agent.DataGuard;
+
+namespace ArNet.Agent.Activity;
+
+/// <summary>
+/// Samples user activity every minute and uploads a batch roughly hourly (Axence-style).
+/// Runs from the Windows service session using WTS, Event Log DNS, and NIC counters.
+/// </summary>
+[SupportedOSPlatform("windows")]
+public sealed class ActivityService : IDisposable
+{
+    private readonly ILogger _log;
+    private readonly UsbFileAuditor _usbFiles;
+    private ActivityPolicy _policy = new();
+    private DateTimeOffset _nextUpload = DateTimeOffset.UtcNow.AddMinutes(5);
+    private DateTimeOffset _lastSample = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastPrintScan = DateTimeOffset.UtcNow.AddMinutes(-30);
+    private DateTimeOffset _lastScreenshot = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastEmailScan = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastBlockEnforce = DateTimeOffset.MinValue;
+    private DateTimeOffset _sessionSlotStart = DateTimeOffset.UtcNow;
+    private int _slotActiveSec;
+    private int _slotIdleSec;
+    private string _account = "";
+    private readonly Dictionary<string, (long activeMs, long runningMs, bool elevated, string display)> _apps = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (int visits, int activeSec, DateTimeOffset last)> _sites = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<ActivityPrintDto> _prints = new();
+    private readonly List<ActivityScreenshotDto> _screenshots = new();
+    private readonly List<ActivityEmailDto> _emails = new();
+    private long _prevBytesIn, _prevBytesOut;
+    private bool _haveNicBaseline;
+    private long _dayInLocal, _dayOutLocal, _dayInInet, _dayOutInet;
+    private string _bwDay = "";
+    private readonly HashSet<string> _seenDnsKeys = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _seenPrintKeys = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<int, TimeSpan> _prevCpu = new();
+
+    public ActivityService(ILogger log)
+    {
+        _log = log;
+        _usbFiles = new UsbFileAuditor(log);
+    }
+
+    public void ApplyPolicy(JsonElement? el)
+    {
+        if (el is null || el.Value.ValueKind != JsonValueKind.Object) return;
+        var p = new ActivityPolicy();
+        var o = el.Value;
+        if (o.TryGetProperty("work_time", out var w)) p.WorkTime = w.ValueKind == JsonValueKind.True;
+        if (o.TryGetProperty("apps", out var a)) p.Apps = a.ValueKind == JsonValueKind.True;
+        if (o.TryGetProperty("websites", out var s)) p.Websites = s.ValueKind == JsonValueKind.True;
+        if (o.TryGetProperty("prints", out var pr)) p.Prints = pr.ValueKind == JsonValueKind.True;
+        if (o.TryGetProperty("bandwidth", out var b)) p.Bandwidth = b.ValueKind == JsonValueKind.True;
+        if (o.TryGetProperty("screenshots", out var sc)) p.Screenshots = sc.ValueKind == JsonValueKind.True;
+        if (o.TryGetProperty("emails", out var em)) p.Emails = em.ValueKind == JsonValueKind.True;
+        if (o.TryGetProperty("block_apps", out var ba)) p.BlockApps = ba.ValueKind == JsonValueKind.True;
+        if (o.TryGetProperty("block_websites", out var bw)) p.BlockWebsites = bw.ValueKind == JsonValueKind.True;
+        if (o.TryGetProperty("idle_break_minutes", out var idle) && idle.TryGetInt32(out var m) && m is >= 1 and <= 120)
+            p.IdleBreakMinutes = m;
+        if (o.TryGetProperty("screenshot_interval_min", out var si) && si.TryGetInt32(out var sim) && sim is >= 1 and <= 120)
+            p.ScreenshotIntervalMin = sim;
+        if (o.TryGetProperty("block_rules", out var rules) && rules.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var r in rules.EnumerateArray())
+            {
+                var kind = r.TryGetProperty("kind", out var k) ? k.GetString() ?? "" : "";
+                var pattern = r.TryGetProperty("pattern", out var pat) ? pat.GetString() ?? "" : "";
+                var action = r.TryGetProperty("action", out var act) ? act.GetString() ?? "block" : "block";
+                if (string.IsNullOrWhiteSpace(kind) || string.IsNullOrWhiteSpace(pattern)) continue;
+                p.BlockRules.Add(new BlockRule { Kind = kind, Pattern = pattern, Action = action });
+            }
+        }
+        _policy = p;
+        if (p.BlockApps || p.BlockWebsites)
+            BlockEnforcer.Enforce(p, _log);
+    }
+
+    public void Dispose() => _usbFiles.Dispose();
+
+    public bool Due => DateTimeOffset.UtcNow >= _nextUpload;
+
+    public void ScheduleSoon() => _nextUpload = DateTimeOffset.UtcNow.AddMinutes(1);
+
+    public async Task TickAndMaybeUploadAsync(AgentApiClient client, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        SampleOnce();
+        if (!Due) return;
+        try
+        {
+            await UploadAsync(client, ct);
+            _nextUpload = DateTimeOffset.UtcNow.AddHours(1);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _log.LogWarning(ex, "Activity upload failed");
+            _nextUpload = DateTimeOffset.UtcNow.AddMinutes(10);
+        }
+    }
+
+    public async Task ForceCollectAsync(AgentApiClient client, CancellationToken ct)
+    {
+        SampleOnce();
+        await UploadAsync(client, ct);
+        _nextUpload = DateTimeOffset.UtcNow.AddHours(1);
+    }
+
+    private void SampleOnce()
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (_lastSample != DateTimeOffset.MinValue && (now - _lastSample).TotalSeconds < 45) return;
+        var elapsed = _lastSample == DateTimeOffset.MinValue ? 60.0 : Math.Clamp((now - _lastSample).TotalSeconds, 1, 180);
+        _lastSample = now;
+
+        var (sessionId, user) = WtsHelper.ActiveConsoleUser();
+        if (!string.IsNullOrEmpty(user)) _account = user;
+
+        if (_policy.WorkTime)
+            SampleWork(sessionId, elapsed, now);
+        if (_policy.Apps && sessionId >= 0)
+            SampleApps(sessionId, elapsed);
+        if (_policy.Websites)
+            SampleDns(now);
+        if (_policy.Prints && (now - _lastPrintScan).TotalMinutes >= 5)
+        {
+            SamplePrints(now);
+            _lastPrintScan = now;
+        }
+        if (_policy.Bandwidth)
+            SampleBandwidth(now);
+
+        _usbFiles.Tick(_account);
+        if (_policy.Screenshots)
+        {
+            var every = Math.Max(1, _policy.ScreenshotIntervalMin);
+            if ((now - _lastScreenshot).TotalMinutes >= every)
+            {
+                var shot = ScreenshotSampler.TryCapture(_account, _log);
+                if (shot != null) _screenshots.Add(shot);
+                _lastScreenshot = now;
+            }
+        }
+        if (_policy.Emails && (now - _lastEmailScan).TotalMinutes >= 10)
+        {
+            _emails.AddRange(EmailHeaderSampler.Sample(_account, _log));
+            _lastEmailScan = now;
+            if (_emails.Count > 200) _emails.RemoveRange(0, _emails.Count - 150);
+        }
+        if ((_policy.BlockApps || _policy.BlockWebsites) && (now - _lastBlockEnforce).TotalMinutes >= 2)
+        {
+            BlockEnforcer.Enforce(_policy, _log);
+            _lastBlockEnforce = now;
+        }
+    }
+
+    private void SampleWork(int sessionId, double elapsed, DateTimeOffset now)
+    {
+        var idleBreak = Math.Max(1, _policy.IdleBreakMinutes) * 60.0;
+        var lastInputAge = sessionId >= 0 ? WtsHelper.SecondsSinceLastInput(sessionId) : double.MaxValue;
+        var active = sessionId >= 0 && lastInputAge < idleBreak;
+        if (active) _slotActiveSec += (int)elapsed;
+        else _slotIdleSec += (int)elapsed;
+
+        // Close slot every ~hour of wall clock for upload granularity.
+        if ((now - _sessionSlotStart).TotalMinutes >= 55)
+            CloseSessionSlot(now);
+    }
+
+    private void CloseSessionSlot(DateTimeOffset now)
+    {
+        if (_slotActiveSec + _slotIdleSec <= 0) { _sessionSlotStart = now; return; }
+        // Stored on upload from fields; keep accumulating until upload clears.
+        _sessionSlotStart = now;
+    }
+
+    private void SampleApps(int sessionId, double elapsedMsBase)
+    {
+        var elapsedMs = (long)(elapsedMsBase * 1000);
+        var cpuNow = new Dictionary<int, TimeSpan>();
+        int topPid = -1;
+        double topDelta = 0;
+        foreach (var p in Process.GetProcesses())
+        {
+            try
+            {
+                if (p.SessionId != sessionId) { p.Dispose(); continue; }
+                var name = SafeName(p);
+                if (string.IsNullOrEmpty(name) || IsNoise(name)) { p.Dispose(); continue; }
+                TimeSpan cpu;
+                try { cpu = p.TotalProcessorTime; } catch { p.Dispose(); continue; }
+                cpuNow[p.Id] = cpu;
+                if (_prevCpu.TryGetValue(p.Id, out var prev))
+                {
+                    var d = (cpu - prev).TotalMilliseconds;
+                    if (d > topDelta) { topDelta = d; topPid = p.Id; }
+                }
+                var key = name;
+                if (!_apps.TryGetValue(key, out var cur))
+                    cur = (0, 0, false, Trunc(p.ProcessName, 120));
+                var elevated = false;
+                try { elevated = IsElevated(p); } catch { /* ignore */ }
+                cur.runningMs += elapsedMs;
+                cur.elevated |= elevated;
+                _apps[key] = cur;
+                p.Dispose();
+            }
+            catch { try { p.Dispose(); } catch { /* ignore */ } }
+        }
+        if (topPid > 0)
+        {
+            try
+            {
+                using var top = Process.GetProcessById(topPid);
+                if (top.SessionId == sessionId)
+                {
+                    var key = SafeName(top);
+                    if (!string.IsNullOrEmpty(key) && _apps.TryGetValue(key, out var cur))
+                    {
+                        cur.activeMs += elapsedMs;
+                        _apps[key] = cur;
+                    }
+                }
+            }
+            catch { /* process exited */ }
+        }
+        _prevCpu = cpuNow;
+    }
+
+    private static bool IsElevated(Process p)
+    {
+        try
+        {
+            // SYSTEM-owned interactive helpers often elevated; best-effort via Handle.
+            _ = p.Handle;
+            return false;
+        }
+        catch { return false; }
+    }
+
+    private void SampleDns(DateTimeOffset now)
+    {
+        foreach (var host in DnsHostsFromEventLog())
+        {
+            if (string.IsNullOrWhiteSpace(host) || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase)) continue;
+            if (host.EndsWith(".arpa", StringComparison.OrdinalIgnoreCase)) continue;
+            var h = host.Trim('.').ToLowerInvariant();
+            if (h.Length < 3 || h.Length > 253) continue;
+            var key = now.ToString("yyyy-MM-dd") + "|" + h;
+            if (!_seenDnsKeys.Add(key + "|" + now.Minute)) { /* allow multiple visits */ }
+            if (!_sites.TryGetValue(h, out var cur)) cur = (0, 0, now);
+            cur.visits += 1;
+            cur.activeSec += 5;
+            cur.last = now;
+            _sites[h] = cur;
+        }
+        // Cap memory
+        if (_sites.Count > 2000)
+        {
+            foreach (var old in _sites.OrderBy(kv => kv.Value.last).Take(_sites.Count - 1500).Select(kv => kv.Key).ToList())
+                _sites.Remove(old);
+        }
+        if (_seenDnsKeys.Count > 5000) _seenDnsKeys.Clear();
+    }
+
+    private static IEnumerable<string> DnsHostsFromEventLog()
+    {
+        var hosts = new List<string>();
+        try
+        {
+            var query = new System.Diagnostics.Eventing.Reader.EventLogQuery(
+                "Microsoft-Windows-DNS-Client/Operational",
+                System.Diagnostics.Eventing.Reader.PathType.LogName,
+                "*[System[(EventID=3008 or EventID=3018 or EventID=3020)]]")
+            { ReverseDirection = true };
+            using var reader = new System.Diagnostics.Eventing.Reader.EventLogReader(query);
+            for (var i = 0; i < 80; i++)
+            {
+                using var rec = reader.ReadEvent();
+                if (rec is null) break;
+                var msg = rec.FormatDescription() ?? "";
+                var m = Regex.Match(msg, @"([a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)+)");
+                if (m.Success) hosts.Add(m.Groups[1].Value);
+            }
+        }
+        catch
+        {
+            // Fallback: ipconfig /displaydns
+            try
+            {
+                var psi = new ProcessStartInfo("ipconfig", "/displaydns")
+                {
+                    RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true,
+                    StandardOutputEncoding = Encoding.GetEncoding(0)
+                };
+                using var p = Process.Start(psi);
+                if (p is null) return hosts;
+                var output = p.StandardOutput.ReadToEnd();
+                p.WaitForExit(8000);
+                foreach (Match m in Regex.Matches(output, @"Record Name[\s\.\.]*:\s*(\S+)", RegexOptions.IgnoreCase))
+                    hosts.Add(m.Groups[1].Value);
+            }
+            catch { /* ignore */ }
+        }
+        return hosts.Distinct(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private void SamplePrints(DateTimeOffset now)
+    {
+        try
+        {
+            var query = new System.Diagnostics.Eventing.Reader.EventLogQuery(
+                "Microsoft-Windows-PrintService/Operational",
+                System.Diagnostics.Eventing.Reader.PathType.LogName,
+                "*[System[(EventID=307)]]")
+            { ReverseDirection = true };
+            using var reader = new System.Diagnostics.Eventing.Reader.EventLogReader(query);
+            for (var i = 0; i < 40; i++)
+            {
+                using var rec = reader.ReadEvent();
+                if (rec is null) break;
+                if (rec.TimeCreated is { } tc && tc < now.AddHours(-6)) break;
+                var key = (rec.RecordId ?? 0L).ToString();
+                if (!_seenPrintKeys.Add(key)) continue;
+                var msg = rec.FormatDescription() ?? "";
+                var doc = Trunc(Regex.Match(msg, @"Document(?: owned by|,)\s*([^,\r\n]+)", RegexOptions.IgnoreCase).Groups[1].Value, 200);
+                var printer = Trunc(Regex.Match(msg, @"on\s+(.+?)\s+owned", RegexOptions.IgnoreCase).Groups[1].Value, 120);
+                if (string.IsNullOrEmpty(printer))
+                    printer = Trunc(Regex.Match(msg, @"printer\s+(.+?)[\.\r\n]", RegexOptions.IgnoreCase).Groups[1].Value, 120);
+                var pages = 1;
+                var pm = Regex.Match(msg, @"(\d+)\s+pages?", RegexOptions.IgnoreCase);
+                if (pm.Success && int.TryParse(pm.Groups[1].Value, out var pg)) pages = pg;
+                _prints.Add(new ActivityPrintDto
+                {
+                    ObservedAt = (rec.TimeCreated ?? now).ToUniversalTime().ToString("o"),
+                    Printer = string.IsNullOrEmpty(printer) ? "unknown" : printer.Trim(),
+                    DocumentName = string.IsNullOrEmpty(doc) ? "" : doc.Trim(),
+                    Pages = pages,
+                    JobStatus = "printed",
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.LogDebug(ex, "Print event scan skipped");
+        }
+        if (_prints.Count > 500) _prints.RemoveRange(0, _prints.Count - 400);
+        if (_seenPrintKeys.Count > 2000) _seenPrintKeys.Clear();
+    }
+
+    private void SampleBandwidth(DateTimeOffset now)
+    {
+        long bin = 0, bout = 0;
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up) continue;
+                if (nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
+                var s = nic.GetIPStatistics();
+                bin += s.BytesReceived;
+                bout += s.BytesSent;
+            }
+        }
+        catch { return; }
+        var day = now.UtcDateTime.ToString("yyyy-MM-dd");
+        if (_bwDay != day) { _bwDay = day; _dayInLocal = _dayOutLocal = _dayInInet = _dayOutInet = 0; }
+        if (!_haveNicBaseline) { _prevBytesIn = bin; _prevBytesOut = bout; _haveNicBaseline = true; return; }
+        var dIn = Math.Max(0, bin - _prevBytesIn);
+        var dOut = Math.Max(0, bout - _prevBytesOut);
+        _prevBytesIn = bin; _prevBytesOut = bout;
+        // Without per-flow classification, attribute majority to internet (ops-visible); local left at 0 unless we later add ConnTrack.
+        _dayInInet += (long)dIn;
+        _dayOutInet += (long)dOut;
+    }
+
+    private async Task UploadAsync(AgentApiClient client, CancellationToken ct)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var day = now.UtcDateTime.ToString("yyyy-MM-dd");
+        var batch = new ActivityBatch { Account = _account, CollectedAt = now.ToString("o") };
+
+        if (_policy.WorkTime && (_slotActiveSec > 0 || _slotIdleSec > 0))
+        {
+            batch.Sessions.Add(new ActivitySessionDto
+            {
+                StartedAt = _sessionSlotStart.ToString("o"),
+                EndedAt = now.ToString("o"),
+                ActiveSeconds = _slotActiveSec,
+                IdleSeconds = _slotIdleSec,
+            });
+        }
+        if (_policy.Apps)
+        {
+            foreach (var (exe, v) in _apps)
+            {
+                batch.Apps.Add(new ActivityAppDto
+                {
+                    Day = day, ExeName = Trunc(exe, 180), DisplayName = Trunc(v.display, 180),
+                    ActiveMs = v.activeMs, RunningMs = v.runningMs, Elevated = v.elevated,
+                });
+            }
+        }
+        if (_policy.Websites)
+        {
+            foreach (var (host, v) in _sites)
+            {
+                batch.Websites.Add(new ActivityWebsiteDto
+                {
+                    Day = day, Host = Trunc(host, 253), Visits = v.visits,
+                    ActiveSeconds = v.activeSec, LastSeenAt = v.last.ToString("o"),
+                });
+            }
+        }
+        if (_policy.Prints) batch.Prints.AddRange(_prints);
+        if (_policy.Bandwidth)
+        {
+            batch.Bandwidth = new ActivityBandwidthDto
+            {
+                Day = string.IsNullOrEmpty(_bwDay) ? day : _bwDay,
+                BytesInLocal = _dayInLocal, BytesOutLocal = _dayOutLocal,
+                BytesInInternet = _dayInInet, BytesOutInternet = _dayOutInet,
+            };
+        }
+        if (_policy.Screenshots) batch.Screenshots.AddRange(_screenshots);
+        if (_policy.Emails) batch.Emails.AddRange(_emails);
+        batch.UsbFiles.AddRange(_usbFiles.Drain());
+
+        if (batch.Sessions.Count == 0 && batch.Apps.Count == 0 && batch.Websites.Count == 0
+            && batch.Prints.Count == 0 && batch.Bandwidth is null
+            && batch.Screenshots.Count == 0 && batch.Emails.Count == 0 && batch.UsbFiles.Count == 0)
+        {
+            _log.LogDebug("Activity batch empty — skip upload");
+            return;
+        }
+
+        await client.ActivityAsync(batch, ct);
+        _log.LogInformation("Activity uploaded: sessions={S} apps={A} sites={W} prints={P} shots={Sc} mail={E} usb={U}",
+            batch.Sessions.Count, batch.Apps.Count, batch.Websites.Count, batch.Prints.Count,
+            batch.Screenshots.Count, batch.Emails.Count, batch.UsbFiles.Count);
+
+        _slotActiveSec = 0; _slotIdleSec = 0; _sessionSlotStart = now;
+        _apps.Clear(); _sites.Clear(); _prints.Clear();
+        _screenshots.Clear(); _emails.Clear();
+        _dayInLocal = _dayOutLocal = _dayInInet = _dayOutInet = 0;
+    }
+
+    private static string SafeName(Process p)
+    {
+        try { return Path.GetFileName(p.MainModule?.FileName ?? p.ProcessName + ".exe"); }
+        catch { return p.ProcessName + ".exe"; }
+    }
+
+    private static bool IsNoise(string name) =>
+        name.Equals("Idle", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("System", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("Registry", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("svchost", StringComparison.OrdinalIgnoreCase);
+
+    private static string Trunc(string s, int n)
+    {
+        s = (s ?? "").Trim();
+        return s.Length <= n ? s : s[..n];
+    }
+}
+
+[SupportedOSPlatform("windows")]
+internal static class WtsHelper
+{
+    private const int WTSActive = 0;
+    private const int WTSConnected = 4;
+
+    public static (int sessionId, string user) ActiveConsoleUser()
+    {
+        var sid = WTSGetActiveConsoleSessionId();
+        if (sid == 0xFFFFFFFF) return (-1, "");
+        if (!TryQueryUser(sid, out var user)) user = "";
+        return ((int)sid, user);
+    }
+
+    public static double SecondsSinceLastInput(int sessionId)
+    {
+        if (!WTSQuerySessionInformation(IntPtr.Zero, sessionId, WTS_INFO_CLASS.WTSSessionInfo, out var ptr, out _))
+            return double.MaxValue;
+        try
+        {
+            var info = Marshal.PtrToStructure<WTSINFO>(ptr);
+            // LastInputTime is FILETIME-like large integer (UTC 100ns since 1601) on some builds; treat 0 as unknown.
+            if (info.LastInputTime == 0) return 0;
+            var dt = DateTime.FromFileTimeUtc(info.LastInputTime);
+            return Math.Max(0, (DateTime.UtcNow - dt).TotalSeconds);
+        }
+        catch { return 0; }
+        finally { WTSFreeMemory(ptr); }
+    }
+
+    private static bool TryQueryUser(uint sessionId, out string user)
+    {
+        user = "";
+        if (!WTSQuerySessionInformation(IntPtr.Zero, (int)sessionId, WTS_INFO_CLASS.WTSUserName, out var ptr, out var len) || ptr == IntPtr.Zero)
+            return false;
+        try
+        {
+            user = Marshal.PtrToStringUni(ptr)?.Trim() ?? "";
+            return !string.IsNullOrEmpty(user);
+        }
+        finally { WTSFreeMemory(ptr); }
+    }
+
+    private enum WTS_INFO_CLASS
+    {
+        WTSUserName = 5,
+        WTSSessionInfo = 24,
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WTSINFO
+    {
+        public int State;
+        public int SessionId;
+        public int IncomingBytes;
+        public int OutgoingBytes;
+        public int IncomingFrames;
+        public int OutgoingFrames;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string WinStationName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 17)] public string Domain;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 21)] public string UserName;
+        public long ConnectTime;
+        public long DisconnectTime;
+        public long LastInputTime;
+        public long LogonTime;
+        public long CurrentTime;
+    }
+
+    [DllImport("kernel32.dll")] private static extern uint WTSGetActiveConsoleSessionId();
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    private static extern bool WTSQuerySessionInformation(IntPtr hServer, int sessionId, WTS_INFO_CLASS wtsInfoClass, out IntPtr ppBuffer, out int pBytesReturned);
+    [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr pMemory);
+}
