@@ -72,6 +72,8 @@ type AgentRow struct {
 	OS            string     `json:"os"`
 	AgentVersion  string     `json:"agent_version"`
 	Status        string     `json:"status"`
+	EnrolledAt    *time.Time `json:"enrolled_at,omitempty"`
+	RevokedAt     *time.Time `json:"revoked_at,omitempty"`
 	Online        bool       `json:"online"`
 	LastHeartbeat *time.Time `json:"last_heartbeat"`
 	LastIP        string     `json:"last_ip"`
@@ -84,7 +86,7 @@ type AgentRow struct {
 // ListAgents returns agents with derived fields, optionally scoped to tenant/branch.
 func (s *Store) ListAgents(ctx context.Context, tenantID, branchID string) ([]AgentRow, error) {
 	q := `SELECT g.id::text, COALESCE(g.tenant_id::text,''), COALESCE(g.branch_id::text,''), COALESCE(t.name,'—'), COALESCE(b.name,''),
-		g.hostname, g.os_version, g.agent_version, g.status::text,
+		g.hostname, g.os_version, g.agent_version, g.status::text, g.enrolled_at, g.revoked_at,
 		COALESCE(g.status='active' AND g.last_heartbeat_at > now() - interval '3 minutes', false), g.last_heartbeat_at, COALESCE(host(g.last_ip),''), g.cert_not_after,
 		(SELECT count(*) FROM patch_status p WHERE p.agent_id=g.id AND NOT p.installed), COALESCE(pol.min_agent_version,'0.0.0')
 		FROM agents g LEFT JOIN tenants t ON t.id=g.tenant_id LEFT JOIN branches b ON b.id=g.branch_id
@@ -105,7 +107,7 @@ func (s *Store) ListAgents(ctx context.Context, tenantID, branchID string) ([]Ag
 	}
 	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (AgentRow, error) {
 		var a AgentRow
-		return a, r.Scan(&a.ID, &a.TenantID, &a.BranchID, &a.Client, &a.Branch, &a.Hostname, &a.OS, &a.AgentVersion, &a.Status, &a.Online, &a.LastHeartbeat, &a.LastIP, &a.CertNotAfter, &a.MissingKB, &a.MinVersion)
+		return a, r.Scan(&a.ID, &a.TenantID, &a.BranchID, &a.Client, &a.Branch, &a.Hostname, &a.OS, &a.AgentVersion, &a.Status, &a.EnrolledAt, &a.RevokedAt, &a.Online, &a.LastHeartbeat, &a.LastIP, &a.CertNotAfter, &a.MissingKB, &a.MinVersion)
 	})
 	if err != nil {
 		return nil, err
@@ -161,6 +163,48 @@ func RevokeAgentTx(ctx context.Context, tx pgx.Tx, id string, reason string) (st
 	return host, nil
 }
 
+// ErrAgentNotDeletable is returned when a revoked agent was enrolled (paired) or is not revoked.
+var ErrAgentNotDeletable = errors.New("agent not deletable")
+
+// DeleteUnpairedRevokedAgentTx permanently removes a revoked agent that never enrolled
+// (not paired with a real computer). Paired/enrolled revoked agents must stay for inventory.
+func DeleteUnpairedRevokedAgentTx(ctx context.Context, tx pgx.Tx, id string) (hostname string, enrolled bool, err error) {
+	var host string
+	var enrolledAt *time.Time
+	var status string
+	err = tx.QueryRow(ctx, `SELECT hostname, enrolled_at, status::text FROM agents WHERE id=$1::uuid FOR UPDATE`, id).
+		Scan(&host, &enrolledAt, &status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, ErrNotFound
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if status != "revoked" || enrolledAt != nil {
+		return host, enrolledAt != nil, ErrAgentNotDeletable
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM security_events WHERE agent_id=$1::uuid`, id); err != nil {
+		return "", false, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM patch_status WHERE agent_id=$1::uuid`, id); err != nil {
+		return "", false, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE alerts SET agent_id=NULL WHERE agent_id=$1::uuid`, id); err != nil {
+		return "", false, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE enrollment_tokens SET used_by_agent_id=NULL WHERE used_by_agent_id=$1::uuid`, id); err != nil {
+		return "", false, err
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM agents WHERE id=$1::uuid AND status='revoked' AND enrolled_at IS NULL`, id)
+	if err != nil {
+		return "", false, err
+	}
+	if tag.RowsAffected() == 0 {
+		return "", false, ErrNotFound
+	}
+	return host, false, nil
+}
+
 // AgentDetail is the agent view with the latest inventory and certificate history.
 type AgentDetail struct {
 	ID            string           `json:"id"`
@@ -182,8 +226,11 @@ type AgentDetail struct {
 	Modules       map[string]any   `json:"modules_status"`
 	Inventory     map[string]any   `json:"inventory"`
 	InventoryAt   *time.Time       `json:"inventory_at"`
-	Certs         []AgentCert      `json:"certs"`
-	Commands      []map[string]any `json:"commands"`
+	Certs           []AgentCert      `json:"certs"`
+	Commands        []map[string]any `json:"commands"`
+	PendingPatches  []Patch          `json:"pending_patches"`
+	PendingKBCount  int              `json:"pending_kb_count"`
+	PrimaryUser     *HostUserRow     `json:"primary_user,omitempty"`
 }
 
 // AgentCert is one issued client certificate.
@@ -238,31 +285,55 @@ func (s *Store) GetAgentDetail(ctx context.Context, id string) (*AgentDetail, er
 		err := r.Scan(&cid, &typ, &st, &created, &fin)
 		return map[string]any{"id": cid, "type": typ, "status": st, "created_at": created, "finished_at": fin}, err
 	})
-	return d, err
+	if err != nil {
+		return nil, err
+	}
+	patches, err := s.ListPatches(ctx, true, "", "", id)
+	if err != nil {
+		return nil, err
+	}
+	d.PendingPatches = patches
+	d.PendingKBCount = len(patches)
+	if d.Inventory != nil {
+		users := flattenHostUsers(d.ID, d.Hostname, d.Client, d.Branch, false, d.LastIP, d.InventoryAt, d.Inventory)
+		if p := pickPrimaryUser(users); p != nil {
+			cp := *p
+			d.PrimaryUser = &cp
+		}
+	}
+	return d, nil
 }
 
-// EnrollmentToken row (hash only).
+// EnrollmentToken row (hash only — plaintext never stored after create).
 type EnrollmentToken struct {
-	ID          string     `json:"id"`
-	Tenant      string     `json:"tenant"`
-	Description string     `json:"description"`
-	ExpiresAt   time.Time  `json:"expires_at"`
-	UsedAt      *time.Time `json:"used_at"`
-	RevokedAt   *time.Time `json:"revoked_at"`
-	CreatedBy   string     `json:"created_by"`
-	CreatedAt   time.Time  `json:"created_at"`
+	ID              string     `json:"id"`
+	Tenant          string     `json:"tenant"`
+	Description     string     `json:"description"`
+	ExpiresAt       time.Time  `json:"expires_at"`
+	UsedAt          *time.Time `json:"used_at"`
+	UsedByAgentID   string     `json:"used_by_agent_id,omitempty"`
+	UsedByHostname  string     `json:"used_by_hostname,omitempty"`
+	RevokedAt       *time.Time `json:"revoked_at"`
+	CreatedBy       string     `json:"created_by"`
+	CreatedAt       time.Time  `json:"created_at"`
 }
 
-// ListEnrollmentTokens returns recent tokens.
+// ListEnrollmentTokens returns recent tokens with used-by agent info when available.
 func (s *Store) ListEnrollmentTokens(ctx context.Context) ([]EnrollmentToken, error) {
-	rows, err := s.DB.Query(ctx, `SELECT e.id::text, t.name, e.description, e.expires_at, e.used_at, e.revoked_at, COALESCE(u.email,'system'), e.created_at
-		FROM enrollment_tokens e JOIN tenants t ON t.id=e.tenant_id LEFT JOIN users u ON u.id=e.created_by ORDER BY e.created_at DESC LIMIT 50`)
+	rows, err := s.DB.Query(ctx, `SELECT e.id::text, t.name, e.description, e.expires_at, e.used_at, e.revoked_at,
+		COALESCE(u.email,'system'), e.created_at,
+		COALESCE(e.used_by_agent_id::text,''), COALESCE(a.hostname,'')
+		FROM enrollment_tokens e
+		JOIN tenants t ON t.id=e.tenant_id
+		LEFT JOIN users u ON u.id=e.created_by
+		LEFT JOIN agents a ON a.id=e.used_by_agent_id
+		ORDER BY e.created_at DESC LIMIT 100`)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (EnrollmentToken, error) {
 		var e EnrollmentToken
-		return e, r.Scan(&e.ID, &e.Tenant, &e.Description, &e.ExpiresAt, &e.UsedAt, &e.RevokedAt, &e.CreatedBy, &e.CreatedAt)
+		return e, r.Scan(&e.ID, &e.Tenant, &e.Description, &e.ExpiresAt, &e.UsedAt, &e.RevokedAt, &e.CreatedBy, &e.CreatedAt, &e.UsedByAgentID, &e.UsedByHostname)
 	})
 }
 
@@ -486,11 +557,17 @@ type Patch struct {
 }
 
 // ListPatches lists patch status; missingOnly filters not installed.
-func (s *Store) ListPatches(ctx context.Context, missingOnly bool, tenantID, branchID string) ([]Patch, error) {
+// agentID, when non-empty, restricts to one host.
+func (s *Store) ListPatches(ctx context.Context, missingOnly bool, tenantID, branchID string, agentID ...string) ([]Patch, error) {
+	aid := ""
+	if len(agentID) > 0 {
+		aid = agentID[0]
+	}
 	rows, err := s.DB.Query(ctx, `SELECT p.agent_id::text, g.hostname, COALESCE(t.name,'—'), p.kb, p.title, p.classification, p.severity, p.installed, p.reboot_required, p.detected_at
 		FROM patch_status p JOIN agents g ON g.id=p.agent_id LEFT JOIN tenants t ON t.id=g.tenant_id
 		WHERE (NOT $1 OR NOT p.installed) AND ($2 = '' OR g.tenant_id = $2::uuid) AND ($3 = '' OR g.branch_id = $3::uuid)
-		ORDER BY p.severity='Critical' DESC, g.hostname, p.kb LIMIT 1000`, missingOnly, tenantID, branchID)
+		  AND ($4 = '' OR p.agent_id = $4::uuid)
+		ORDER BY p.severity='Critical' DESC, g.hostname, p.kb LIMIT 1000`, missingOnly, tenantID, branchID, aid)
 	if err != nil {
 		return nil, err
 	}

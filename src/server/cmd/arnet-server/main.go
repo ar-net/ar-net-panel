@@ -243,6 +243,45 @@ func serve() error {
 			}
 		}
 	}()
+	go func() {
+		t := time.NewTicker(1 * time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if n, err := st.RunUpdateSchedules(ctx, srv.CmdSigner); err != nil {
+					slog.Error("update schedules", "err", err)
+				} else if n > 0 {
+					slog.Info("update schedules queued commands", "count", n)
+				}
+			}
+		}
+	}()
+	go func() {
+		t := time.NewTicker(2 * time.Minute)
+		defer t.Stop()
+		// Kick once shortly after boot so empty maps fill without waiting for the first interval.
+		time.Sleep(20 * time.Second)
+		if n, err := srv.RunNetworkDiscovery(ctx); err != nil {
+			slog.Error("network discovery", "err", err)
+		} else if n > 0 {
+			slog.Info("network discovery started", "sites", n)
+		}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if n, err := srv.RunNetworkDiscovery(ctx); err != nil {
+					slog.Error("network discovery", "err", err)
+				} else if n > 0 {
+					slog.Info("network discovery started", "sites", n)
+				}
+			}
+		}
+	}()
 	select {
 	case <-ctx.Done():
 	case err := <-errc:

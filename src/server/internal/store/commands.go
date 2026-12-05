@@ -27,10 +27,16 @@ func wirePayload(stored []byte) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// EnqueueCommand inserts a signed agent command.
+// EnqueueCommand inserts a signed agent command ready to deliver immediately.
+func EnqueueCommand(ctx context.Context, tx pgx.Tx, signer *cmdsign.Signer, agentID, typ string, payload any, ttl time.Duration, requestedBy, approvedBy *string) (cmdID string, err error) {
+	return EnqueueCommandAt(ctx, tx, signer, agentID, typ, payload, time.Time{}, ttl, requestedBy, approvedBy)
+}
+
+// EnqueueCommandAt inserts a signed agent command. When notBefore is non-zero, the agent
+// will not see the command until that time (install window / scheduled WU).
 // The signature covers the compact JSON payload that GET /agent/v1/commands emits
 // (json.Encoder compactifies RawMessage), not the spaced jsonb text PG stores.
-func EnqueueCommand(ctx context.Context, tx pgx.Tx, signer *cmdsign.Signer, agentID, typ string, payload any, ttl time.Duration, requestedBy, approvedBy *string) (cmdID string, err error) {
+func EnqueueCommandAt(ctx context.Context, tx pgx.Tx, signer *cmdsign.Signer, agentID, typ string, payload any, notBefore time.Time, ttl time.Duration, requestedBy, approvedBy *string) (cmdID string, err error) {
 	if ttl <= 0 {
 		ttl = 2 * time.Hour
 	}
@@ -57,19 +63,26 @@ func EnqueueCommand(ctx context.Context, tx pgx.Tx, signer *cmdsign.Signer, agen
 	if approvedBy != nil {
 		appr = *approvedBy
 	}
-	var notBefore, expiresAt time.Time
+	var nb, expiresAt time.Time
 	var stored []byte
 	err = tx.QueryRow(ctx, `INSERT INTO commands (agent_id, type, payload, nonce, expires_at, requested_by, approved_by)
 		VALUES ($1,$2,$3::jsonb,$4, now()+$5::interval, $6::uuid, $7::uuid)
 		RETURNING id::text, not_before, expires_at, payload`,
-		agentID, typ, raw, nonce, fmt.Sprintf("%d seconds", int(ttl.Seconds())), req, appr).Scan(&cmdID, &notBefore, &expiresAt, &stored)
+		agentID, typ, raw, nonce, fmt.Sprintf("%d seconds", int(ttl.Seconds())), req, appr).Scan(&cmdID, &nb, &expiresAt, &stored)
 	if err != nil {
 		return "", err
 	}
 	// Whole-second UTC — matches agent canonical timestamps (yyyy-MM-ddTHH:mm:ssZ).
-	notBefore = notBefore.UTC().Truncate(time.Second)
+	if !notBefore.IsZero() {
+		nb = notBefore.UTC().Truncate(time.Second)
+		if expiresAt.Before(nb.Add(ttl)) {
+			expiresAt = nb.Add(ttl).UTC().Truncate(time.Second)
+		}
+	} else {
+		nb = nb.UTC().Truncate(time.Second)
+	}
 	expiresAt = expiresAt.UTC().Truncate(time.Second)
-	if _, err := tx.Exec(ctx, `UPDATE commands SET not_before=$2, expires_at=$3 WHERE id=$1::uuid`, cmdID, notBefore, expiresAt); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE commands SET not_before=$2, expires_at=$3 WHERE id=$1::uuid`, cmdID, nb, expiresAt); err != nil {
 		return "", err
 	}
 	if signer != nil {
@@ -77,7 +90,7 @@ func EnqueueCommand(ctx context.Context, tx pgx.Tx, signer *cmdsign.Signer, agen
 		if err != nil {
 			return "", fmt.Errorf("command payload compact: %w", err)
 		}
-		sig, err := signer.Sign(cmdID, typ, agentID, notBefore, expiresAt, nonce, toSign)
+		sig, err := signer.Sign(cmdID, typ, agentID, nb, expiresAt, nonce, toSign)
 		if err != nil {
 			return "", err
 		}

@@ -26,8 +26,17 @@ type HostUserRow struct {
 	LoggedOn       bool       `json:"logged_on"`
 	SessionState   string     `json:"session_state,omitempty"`
 	InventoryAt    *time.Time `json:"inventory_at,omitempty"`
-	HasPassword    bool       `json:"has_password"`
+	HasPassword     bool       `json:"has_password"`
 	PasswordUpdated *time.Time `json:"password_updated_at,omitempty"`
+	IsPrimary       bool       `json:"is_primary"`
+	BuiltinAdmin    bool       `json:"builtin_admin,omitempty"` // RID-500 style Administrator
+}
+
+// HostUsersView splits inventory accounts into one primary per host (Axence-like) and the rest.
+type HostUsersView struct {
+	Users     []HostUserRow `json:"users"`
+	Primaries []HostUserRow `json:"primaries"`
+	Others    []HostUserRow `json:"others"`
 }
 
 // ListHostUsers flattens latest agent inventory (local_users, local_admins, logged_on) for the Users tab.
@@ -70,6 +79,133 @@ func (s *Store) ListHostUsers(ctx context.Context, tenantID, branchID string) ([
 		out = append(out, flattenHostUsers(agentID, host, client, branch, online, lastIP, at, data)...)
 	}
 	return out, rows.Err()
+}
+
+// ListHostUsersView returns all accounts plus primary/others split for the Users UI.
+func (s *Store) ListHostUsersView(ctx context.Context, tenantID, branchID string) (HostUsersView, error) {
+	rows, err := s.ListHostUsers(ctx, tenantID, branchID)
+	if err != nil {
+		return HostUsersView{}, err
+	}
+	return SplitHostUsers(rows), nil
+}
+
+// SplitHostUsers marks one primary account per agent and partitions the list.
+func SplitHostUsers(rows []HostUserRow) HostUsersView {
+	byHost := map[string][]int{}
+	for i := range rows {
+		byHost[rows[i].AgentID] = append(byHost[rows[i].AgentID], i)
+	}
+	for _, idxs := range byHost {
+		var cand []HostUserRow
+		for _, i := range idxs {
+			cand = append(cand, rows[i])
+		}
+		if p := pickPrimaryUser(cand); p != nil {
+			for _, i := range idxs {
+				if strings.EqualFold(rows[i].Account, p.Account) && rows[i].Kind == p.Kind {
+					rows[i].IsPrimary = true
+					break
+				}
+			}
+		}
+	}
+	var primaries, others []HostUserRow
+	for _, u := range rows {
+		if u.IsPrimary {
+			primaries = append(primaries, u)
+		} else if u.Kind != "group" {
+			others = append(others, u)
+		}
+	}
+	if primaries == nil {
+		primaries = []HostUserRow{}
+	}
+	if others == nil {
+		others = []HostUserRow{}
+	}
+	return HostUsersView{Users: rows, Primaries: primaries, Others: others}
+}
+
+func pickPrimaryUser(users []HostUserRow) *HostUserRow {
+	if len(users) == 0 {
+		return nil
+	}
+	isSystem := func(u HostUserRow) bool {
+		n := strings.ToUpper(u.Name)
+		if n == "" {
+			n = strings.ToUpper(u.Account)
+		}
+		return strings.Contains(n, "SYSTEM") || strings.HasSuffix(n, "\\SYSTEM") || n == "LOCAL SERVICE" || n == "NETWORK SERVICE"
+	}
+	isBuiltinSkip := func(u HostUserRow) bool {
+		n := strings.ToLower(u.Name)
+		if n == "" {
+			parts := strings.Split(u.Account, "\\")
+			n = strings.ToLower(parts[len(parts)-1])
+		}
+		switch n {
+		case "guest", "defaultaccount", "wdagutilityaccount", "defaultuser0":
+			return true
+		}
+		return false
+	}
+	isDisabled := func(u HostUserRow) bool {
+		return u.Disabled != nil && *u.Disabled
+	}
+	isLocked := func(u HostUserRow) bool {
+		return u.Locked != nil && *u.Locked
+	}
+	interactive := func(u HostUserRow) bool {
+		if !u.LoggedOn || isSystem(u) {
+			return false
+		}
+		st := strings.ToLower(u.SessionState)
+		return st == "" || strings.Contains(st, "active") || strings.Contains(st, "console") || st == "connected"
+	}
+
+	// 1) Interactive logged-on session (not SYSTEM).
+	for i := range users {
+		u := &users[i]
+		if interactive(*u) && !isBuiltinSkip(*u) {
+			return u
+		}
+	}
+	// 2) Active non-builtin local/session users; prefer non-Administrator.
+	var active, admins []int
+	for i := range users {
+		u := users[i]
+		if u.Kind == "group" || isSystem(u) || isBuiltinSkip(u) || isDisabled(u) || isLocked(u) {
+			continue
+		}
+		if u.Kind == "local" || u.Kind == "admin_user" || u.Kind == "session" {
+			n := strings.ToLower(u.Name)
+			if n == "" {
+				parts := strings.Split(u.Account, "\\")
+				n = strings.ToLower(parts[len(parts)-1])
+			}
+			if n == "administrator" || u.BuiltinAdmin {
+				admins = append(admins, i)
+			} else {
+				active = append(active, i)
+			}
+		}
+	}
+	if len(active) > 0 {
+		return &users[active[0]]
+	}
+	if len(admins) > 0 {
+		return &users[admins[0]]
+	}
+	// 3) Fallback: first local/session account.
+	for i := range users {
+		u := users[i]
+		if u.Kind == "group" || isSystem(u) || isBuiltinSkip(u) {
+			continue
+		}
+		return &users[i]
+	}
+	return nil
 }
 
 func flattenHostUsers(agentID, host, client, branch string, online bool, lastIP string, at *time.Time, data map[string]any) []HostUserRow {
@@ -127,10 +263,14 @@ func flattenHostUsers(agentID, host, client, branch string, online bool, lastIP 
 		disabled := asBoolPtr(raw["disabled"])
 		locked := asBoolPtr(raw["locked"])
 		st, on := logged[strings.ToLower(acct)]
+		builtin := false
+		if b, ok := raw["builtin_admin"].(bool); ok {
+			builtin = b
+		}
 		add(HostUserRow{
 			Account: acct, Name: name, Domain: domain, Kind: "local",
 			IsAdmin: adminKeys[strings.ToLower(acct)], Disabled: disabled, Locked: locked,
-			LoggedOn: on, SessionState: st,
+			LoggedOn: on, SessionState: st, BuiltinAdmin: builtin,
 		})
 	}
 
@@ -152,10 +292,14 @@ func flattenHostUsers(agentID, host, client, branch string, online bool, lastIP 
 			kind = "admin_user"
 		}
 		st, on := logged[strings.ToLower(acct)]
+		builtin := false
+		if b, ok := raw["builtin_admin"].(bool); ok {
+			builtin = b
+		}
 		add(HostUserRow{
 			Account: acct, Name: str(raw["name"]), Domain: str(raw["domain"]), Kind: kind,
 			IsAdmin: true, Disabled: asBoolPtr(raw["disabled"]),
-			LoggedOn: on, SessionState: st,
+			LoggedOn: on, SessionState: st, BuiltinAdmin: builtin,
 		})
 	}
 

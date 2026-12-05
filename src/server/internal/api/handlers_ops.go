@@ -233,6 +233,39 @@ func (s *Server) handleTokenRevoke(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
+// handleTokenDelete removes expired or revoked enrollment tokens (not active unused ones).
+func (s *Server) handleTokenDelete(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono tokenu.")
+		return
+	}
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		tag, err := tx.Exec(r.Context(), `
+			DELETE FROM enrollment_tokens
+			WHERE id=$1::uuid
+			  AND (
+			    revoked_at IS NOT NULL
+			    OR expires_at < now()
+			  )`, id)
+		if err == nil && tag.RowsAffected() == 0 {
+			err = userErr{409, "not_deletable", "Można usuwać tylko tokeny wygasłe lub unieważnione (nie aktywne)."}
+		}
+		return audit.Entry{Action: "enrollment_token.delete", ObjectType: "enrollment_token", ObjectID: id}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
 func (s *Server) handleAgentDetail(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if !reUUID.MatchString(id) {
@@ -271,6 +304,40 @@ func (s *Server) handleAgentRevoke(w http.ResponseWriter, r *http.Request) {
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		host, err := store.RevokeAgentTx(r.Context(), tx, id, trunc(strings.TrimSpace(req.Reason), 200))
 		return audit.Entry{Action: "agent.revoke", ObjectType: "agent", ObjectID: id, Details: map[string]any{"hostname": host, "reason": trunc(req.Reason, 200)}}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// handleAgentDelete removes a revoked agent that was never enrolled (not paired with a computer).
+func (s *Server) handleAgentDelete(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		host, enrolled, err := store.DeleteUnpairedRevokedAgentTx(r.Context(), tx, id)
+		if errors.Is(err, store.ErrAgentNotDeletable) {
+			if enrolled {
+				err = userErr{409, "paired", "Agent był sparowany z komputerem — odwołany wpis zostaje na liście."}
+			} else {
+				err = userErr{409, "not_revoked", "Usunąć można tylko agenta odwołanego, który nie był zarejestrowany."}
+			}
+		}
+		return audit.Entry{Action: "agent.delete", ObjectType: "agent", ObjectID: id, Details: map[string]any{"hostname": host}}, err
 	})
 	if err != nil {
 		s.txErr(w, r, err)
@@ -383,11 +450,12 @@ func (s *Server) queueAgentSelfUpdate(r *http.Request, agentID string, force boo
 // ZIP from /agent/v1/package/download (mTLS) and replaces its binary.
 func (s *Server) handleHostUsers(w http.ResponseWriter, r *http.Request) {
 	tid, bid := tenantScope(current(r).User)
-	rows, err := s.Store.ListHostUsers(r.Context(), tid, bid)
+	view, err := s.Store.ListHostUsersView(r.Context(), tid, bid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
 	}
+	rows := view.Users
 	if rows == nil {
 		rows = []store.HostUserRow{}
 	}
@@ -417,11 +485,27 @@ func (s *Server) handleHostUsers(w http.ResponseWriter, r *http.Request) {
 			withPass++
 		}
 	}
+	var primaries, others []store.HostUserRow
+	for _, u := range rows {
+		if u.IsPrimary {
+			primaries = append(primaries, u)
+		} else if u.Kind != "group" {
+			others = append(others, u)
+		}
+	}
+	if primaries == nil {
+		primaries = []store.HostUserRow{}
+	}
+	if others == nil {
+		others = []store.HostUserRow{}
+	}
 	writeJSON(w, 200, map[string]any{
-		"users": rows,
+		"users":     rows,
+		"primaries": primaries,
+		"others":    others,
 		"stats": map[string]any{
-			"accounts": len(rows), "hosts": len(hosts), "admins": admins, "logged_on": logged, "disabled": disabled,
-			"with_password": withPass,
+			"accounts": len(rows), "hosts": len(hosts), "primaries": len(primaries), "others": len(others),
+			"admins": admins, "logged_on": logged, "disabled": disabled, "with_password": withPass,
 		},
 		"note": "Passwords are operator-managed in the panel vault (AES-GCM). Windows does not expose existing passwords — agents never exfiltrate them.",
 	})
@@ -945,12 +1029,79 @@ func (s *Server) handleNakivoSync(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePatches(w http.ResponseWriter, r *http.Request) {
 	tid, bid := tenantScope(current(r).User)
-	list, err := s.Store.ListPatches(r.Context(), r.URL.Query().Get("missing") != "0", tid, bid)
+	agentID := strings.TrimSpace(r.URL.Query().Get("agent_id"))
+	list, err := s.Store.ListPatches(r.Context(), r.URL.Query().Get("missing") != "0", tid, bid, agentID)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"items": nz(list)})
+}
+
+func (s *Server) handleAgentWuScan(w http.ResponseWriter, r *http.Request) {
+	s.enqueueAgentWu(w, r, "wu_scan")
+}
+
+func (s *Server) handleAgentWuInstall(w http.ResponseWriter, r *http.Request) {
+	s.enqueueAgentWu(w, r, "wu_install")
+}
+
+func (s *Server) enqueueAgentWu(w http.ResponseWriter, r *http.Request, cmdType string) {
+	agentID := chi.URLParam(r, "id")
+	var req struct {
+		TOTPCode    string `json:"totp_code"`
+		KBFilter    string `json:"kb_filter"`
+		AllowReboot bool   `json:"allow_reboot"`
+		NotBefore   string `json:"not_before"` // RFC3339 or empty = now
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !reUUID.MatchString(agentID) {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	var host, status string
+	err := s.Store.DB.QueryRow(r.Context(), `SELECT hostname, status::text FROM agents WHERE id=$1::uuid`, agentID).Scan(&host, &status)
+	if err == pgx.ErrNoRows {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	if status == "revoked" {
+		writeErr(w, 409, "revoked", "Agent jest odwołany.")
+		return
+	}
+	var nb time.Time
+	if strings.TrimSpace(req.NotBefore) != "" {
+		nb, err = time.Parse(time.RFC3339, req.NotBefore)
+		if err != nil {
+			writeErr(w, 400, "bad_request", "not_before musi być RFC3339.")
+			return
+		}
+	}
+	uid := current(r).User.ID
+	payload := map[string]any{"kb_filter": strings.TrimSpace(req.KBFilter), "allow_reboot": req.AllowReboot, "mode": map[string]string{"wu_scan": "scan", "wu_install": "install"}[cmdType]}
+	var cmdID string
+	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var e error
+		cmdID, e = store.EnqueueCommandAt(r.Context(), tx, s.CmdSigner, agentID, cmdType, payload, nb, 6*time.Hour, &uid, &uid)
+		return audit.Entry{Action: "updates." + cmdType, ObjectType: "agent", ObjectID: agentID, Details: map[string]any{
+			"hostname": host, "command_id": cmdID, "kb_filter": req.KBFilter, "not_before": req.NotBefore,
+		}}, e
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "command_id": cmdID, "hostname": host, "type": cmdType,
+		"note": "Komenda " + cmdType + " w kolejce dla " + host + "."})
 }
 
 func (s *Server) handleUpdatePlans(w http.ResponseWriter, r *http.Request) {

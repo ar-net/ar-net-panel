@@ -185,12 +185,12 @@
 
   // ---------- shell ----------
   const NAV_OPS = [
-    ["przeglad", "Przegląd"], ["agenci", "Agenci"], ["users", "Users"], ["siec", "Sieć"], ["zdarzenia", "Zdarzenia"], ["kopie", "Kopie"],
-    ["aktualizacje", "Aktualizacje"], ["przywracanie", "Przywracanie"],
+    ["przeglad", "Przegląd"], ["computers", "Computers"], ["agenci", "Agenci"], ["users", "Users"], ["siec", "Sieć"],
+    ["zdarzenia", "Zdarzenia"], ["kopie", "Kopie"], ["aktualizacje", "Aktualizacje"], ["przywracanie", "Przywracanie"],
   ];
   const NAV_CLIENT = [
-    ["przeglad", "Przegląd"], ["agenci", "Agenci"], ["users", "Users"], ["siec", "Sieć"], ["zdarzenia", "Zdarzenia"],
-    ["kopie", "Kopie"], ["aktualizacje", "Aktualizacje"], ["ustawienia", "Ustawienia"],
+    ["przeglad", "Przegląd"], ["computers", "Computers"], ["agenci", "Agenci"], ["users", "Users"], ["siec", "Sieć"],
+    ["zdarzenia", "Zdarzenia"], ["kopie", "Kopie"], ["aktualizacje", "Aktualizacje"], ["ustawienia", "Ustawienia"],
   ];
   // First-class admin console (MSP) — not buried only under Settings tabs.
   const NAV_ADMIN = [
@@ -231,11 +231,16 @@
 
   function render() {
     if (!state.me) return;
-    state.route = (location.hash || "#/przeglad").replace(/^#\/?/, "") || "przeglad";
-    const r = state.route.split("/")[0];
+    state.route = (location.hash || "#/przeglad").replace(/^#\/?/, "").split("?")[0] || "przeglad";
+    const parts = state.route.split("/");
+    const r = parts[0];
+    if ((r === "agenci" || r === "computers") && parts[1]) {
+      viewAgentPage(parts[1], parts[2] || "podstawowe", r === "computers" ? "computers" : "agenci");
+      return;
+    }
     const views = {
-      przeglad: viewOverview, agenci: viewAgents, users: viewHostUsers, siec: viewNetwork, zdarzenia: viewEvents, kopie: viewBackups,
-      aktualizacje: viewUpdates, przywracanie: viewRestore,
+      przeglad: viewOverview, computers: viewComputers, agenci: viewAgents, users: viewHostUsers, siec: viewNetwork,
+      zdarzenia: viewEvents, kopie: viewBackups, aktualizacje: viewUpdates, przywracanie: viewRestore,
       klienci: viewClientsAdmin, uzytkownicy: viewUsersAdmin, audyt: viewAuditAdmin, bezpieczenstwo: viewSecurityAdmin,
       ustawienia: viewSettings,
     };
@@ -369,66 +374,108 @@
   async function act(fn) { try { await fn(); render(); } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); } }
 
   // ---------- Users (Axence-like: Windows accounts on agents) ----------
+  function userStatusBadge(u) {
+    if (u.disabled === true) return h("span", { class: "badge" }, "wyłączone");
+    if (u.locked === true) return h("span", { class: "badge warn" }, "zablokowane");
+    return h("span", { class: "badge ok" }, "aktywne");
+  }
+  function hostUserRow(u, opts) {
+    const pw = u.has_password
+      ? h("span", { class: "badge ok", title: u.password_updated_at ? fmtDate(u.password_updated_at) : "" }, "w panelu")
+      : h("span", { class: "muted" }, "—");
+    return h("tr", {
+      class: opts && opts.selected ? "active-row" : "",
+      onclick: opts && opts.onSelect ? () => opts.onSelect(u) : undefined,
+      style: opts && opts.onSelect ? "cursor:pointer" : undefined,
+    },
+      h("td", { class: "mono" }, u.account),
+      h("td", { class: "mono" }, h("a", { href: "#/computers/" + encodeURIComponent(u.agent_id) + "/users", onclick: (ev) => ev.stopPropagation() }, u.hostname),
+        u.online ? " " : null, u.online ? h("span", { class: "badge ok" }, "online") : null),
+      h("td", {}, u.client),
+      opts && opts.showKind ? h("td", {}, u.kind || "—") : null,
+      h("td", {}, u.is_admin ? h("span", { class: "badge warn" }, "admin") : "—"),
+      h("td", {}, u.logged_on ? h("span", { class: "badge ok" }, u.session_state || "tak") : "—"),
+      h("td", {}, userStatusBadge(u)),
+      h("td", {}, pw),
+      h("td", {}, h("span", { class: "row-actions", onclick: (ev) => ev.stopPropagation() },
+        h("button", {
+          class: "btn sm", type: "button", title: "Kopiuj konto",
+          onclick: () => navigator.clipboard.writeText(u.account).catch(() => {}),
+        }, "Kopiuj"),
+        hostCredentialActions(u))));
+  }
   function viewHostUsers() {
     return loadInto(async () => {
       const r = await api("GET", "/host-users");
       const st = r.stats || {};
+      const primaries = r.primaries || (r.users || []).filter((u) => u.is_primary);
+      const others = r.others || (r.users || []).filter((u) => !u.is_primary && u.kind !== "group");
       const q = inp({ placeholder: "Szukaj konta / hosta / klienta…", type: "search" });
       const filter = sel([
-        ["", "Wszystkie"],
-        ["admin", "Administratorzy"],
+        ["", "Główne konta"],
+        ["admin", "Administratorzy (główne)"],
         ["logged", "Zalogowani"],
-        ["disabled", "Wyłączone"],
+        ["disabled", "Wyłączone (panel boczny)"],
         ["local", "Konta lokalne"],
       ], "");
-      const box = h("div");
+      // Prefer online host, else first primary — side panel useful immediately.
+      let selectedHost = (primaries.find((u) => u.online) || primaries[0] || {}).agent_id || "";
+      const mainBox = h("div");
+      const sideBox = h("div", { class: "users-side" });
+      const hostName = (agentId) =>
+        ((others.find((x) => x.agent_id === agentId) || primaries.find((x) => x.agent_id === agentId) || {}).hostname) || "hoście";
       const draw = () => {
         const term = q.value.toLowerCase(), f = filter.value;
-        const list = (r.users || []).filter((u) => {
+        const list = primaries.filter((u) => {
           if (term && !(u.account + " " + u.hostname + " " + u.client + " " + (u.domain || "")).toLowerCase().includes(term)) return false;
           if (f === "admin" && !u.is_admin) return false;
           if (f === "logged" && !u.logged_on) return false;
-          if (f === "disabled" && !(u.disabled === true)) return false;
           if (f === "local" && u.kind !== "local") return false;
+          // "disabled" keeps the primary list visible; side panel shows disabled accounts.
           return true;
         });
-        box.replaceChildren(table(
-          ["Konto", "Host", "Klient", "Typ", "Admin", "Zalogowany", "Status", "Hasło", ""],
-          list.map((u) => {
-            const status = u.disabled === true ? h("span", { class: "badge" }, "wyłączone")
-              : u.locked === true ? h("span", { class: "badge warn" }, "zablokowane")
-              : h("span", { class: "badge ok" }, "aktywne");
-            const pw = u.has_password
-              ? h("span", { class: "badge ok", title: u.password_updated_at ? fmtDate(u.password_updated_at) : "" }, "w panelu")
-              : h("span", { class: "muted" }, "—");
-            return h("tr", {},
-              h("td", { class: "mono" }, u.account),
-              h("td", { class: "mono" }, h("a", { href: "#", onclick: (ev) => { ev.preventDefault(); agentDetail(u.agent_id); } }, u.hostname),
-                u.online ? " " : null, u.online ? h("span", { class: "badge ok" }, "online") : null),
-              h("td", {}, u.client),
-              h("td", {}, u.kind || "—"),
-              h("td", {}, u.is_admin ? h("span", { class: "badge warn" }, "admin") : "—"),
-              h("td", {}, u.logged_on ? h("span", { class: "badge ok" }, u.session_state || "tak") : "—"),
-              h("td", {}, status),
-              h("td", {}, pw),
-              h("td", {}, h("span", { class: "row-actions" },
-                h("button", {
-                  class: "btn sm", type: "button", title: "Kopiuj konto",
-                  onclick: () => navigator.clipboard.writeText(u.account).catch(() => {}),
-                }, "Kopiuj"),
-                hostCredentialActions(u))));
-          }),
-          list.length ? null : "Brak kont — wymagany agent ≥ 0.5.5 z odświeżoną inwentaryzacją."));
+        // Keep side panel anchored when the selected host disappears from the filtered main list.
+        if (selectedHost && !list.some((u) => u.agent_id === selectedHost)) {
+          selectedHost = (list[0] && list[0].agent_id) || selectedHost;
+        }
+        mainBox.replaceChildren(table(
+          ["Konto", "Host", "Klient", "Admin", "Zalogowany", "Status", "Hasło", ""],
+          list.map((u) => hostUserRow(u, {
+            selected: selectedHost === u.agent_id,
+            onSelect: (row) => { selectedHost = row.agent_id; draw(); },
+          })),
+          list.length ? null : "Brak głównych kont — wymagany agent ≥ 0.5.5 z odświeżoną inwentaryzacją."));
+        const sideFilter = f === "disabled"
+          ? others.filter((u) => u.disabled === true || u.locked === true)
+          : others.filter((u) => u.agent_id === selectedHost);
+        const sideTitle = f === "disabled"
+          ? "Wyłączone / zablokowane (wszystkie hosty)"
+          : (selectedHost ? "Pozostałe konta na " + hostName(selectedHost) : "Wybierz host z listy głównej");
+        const sideList = (f === "disabled" || selectedHost) ? sideFilter.filter((u) => {
+          if (term && !(u.account + " " + u.hostname).toLowerCase().includes(term)) return false;
+          if (f === "local" && u.kind !== "local") return false;
+          return true;
+        }) : [];
+        sideBox.replaceChildren(
+          h("h3", {}, sideTitle),
+          selectedHost || f === "disabled"
+            ? table(
+              ["Konto", "Host", "Klient", "Typ", "Admin", "Zalogowany", "Status", "Hasło", ""],
+              sideList.map((u) => hostUserRow(u, { showKind: true })),
+              sideList.length ? null : (f === "disabled" ? "Brak wyłączonych kont." : "Brak dodatkowych kont na tym hoście."))
+            : h("p", { class: "muted" }, "Kliknij wiersz głównego konta, aby zobaczyć pozostałe konta Windows na tym komputerze."));
       };
       q.oninput = draw; filter.onchange = draw; draw();
       shell(h("div", { class: "stack" },
         pageHead("Users",
-          `${st.accounts || 0} kont · ${st.hosts || 0} hostów · ${st.admins || 0} admin · ${st.logged_on || 0} zalogowanych` +
-          (st.with_password ? ` · ${st.with_password} z hasłem w panelu` : "") +
+          `${st.primaries || primaries.length} głównych · ${st.others || others.length} dodatkowych · ${st.hosts || 0} hostów` +
+          (st.logged_on ? ` · ${st.logged_on} zalogowanych` : "") +
           (st.disabled ? ` · ${st.disabled} wyłączonych` : "")),
-        h("p", { class: "note" }, "Konta Windows z agentów (jak Axence). Hasła w panelu są szyfrowane (AES-GCM) i ustawiane przez operatora — Windows nie udostępnia istniejących haseł, agent ich nie wyciąga. Po zapisie z „ustaw na hoście” agent ≥ 0.5.6 zmienia hasło lokalnie, a panel aktualizuje skarbiec."),
-        h("div", { class: "toolbar" }, q, filter),
-        h("section", { class: "card" }, box)));
+        h("p", { class: "note" }, "Jak Axence: jedno główne konto na komputer (zalogowany użytkownik interaktywny, inaczej aktywne konto lokalne). Pozostałe — w panelu obok."),
+        h("div", { class: "toolbar filters" }, q, filter),
+        h("div", { class: "users-split" },
+          h("section", { class: "card" }, h("h2", {}, "Główne konta"), mainBox),
+          h("section", { class: "card users-side-card" }, sideBox))));
     });
   }
 
@@ -462,6 +509,81 @@
     return h("span", { class: "row-actions" }, setPw, reveal);
   }
 
+  // ---------- Computers (Axence-like inventory) ----------
+  function viewComputers() {
+    return loadInto(async () => {
+      const [r, hu] = await Promise.all([
+        api("GET", "/agents"),
+        api("GET", "/host-users").catch(() => ({ primaries: [] })),
+      ]);
+      const primaryBy = {};
+      (hu.primaries || []).forEach((u) => { if (u.agent_id) primaryBy[u.agent_id] = u.account || ""; });
+      const q = inp({ placeholder: "Szukaj hosta / klienta / użytkownika…", type: "search" });
+      const st = sel([
+        ["", "Wszystkie"],
+        ["online", "Online"],
+        ["offline", "Offline"],
+        ["patches", "Z brakującymi KB"],
+        ["outdated", "Agent do aktualizacji"],
+        ["revoked", "Odwołane"],
+      ], "");
+      const box = h("div");
+      const paired = (a) => !!a.enrolled_at;
+      const draw = () => {
+        const term = q.value.toLowerCase(), f = st.value;
+        const list = (r.agents || []).filter((a) => {
+          // Computers = only hosts that enrolled; unpaired revoked stay off this list (delete on Agenci).
+          if (!paired(a)) return false;
+          const primary = primaryBy[a.id] || "";
+          if (term && !(a.hostname + " " + a.client + " " + (a.branch || "") + " " + (a.last_ip || "") + " " + primary).toLowerCase().includes(term)) return false;
+          if (f === "online") return a.online;
+          if (f === "offline") return a.status === "active" && !a.online;
+          if (f === "patches") return (a.missing_kb || 0) > 0;
+          if (f === "outdated") return !!a.outdated;
+          if (f === "revoked") return a.status === "revoked";
+          return true;
+        });
+        box.replaceChildren(table(
+          ["Host", "Klient", "Oddział", "System", "Główny użytkownik", "IP", "Brak. KB", "Status", ""],
+          list.map((a) => h("tr", {
+            style: "cursor:pointer",
+            onclick: () => { location.hash = "#/computers/" + encodeURIComponent(a.id); },
+          },
+            h("td", { class: "mono" }, h("a", {
+              href: "#/computers/" + encodeURIComponent(a.id),
+              onclick: (ev) => ev.stopPropagation(),
+            }, a.hostname)),
+            h("td", {}, a.client),
+            h("td", {}, a.branch || "—"),
+            h("td", {}, a.os || "—"),
+            h("td", { class: "mono" }, primaryBy[a.id] || "—"),
+            h("td", { class: "mono" }, a.last_ip || "—"),
+            h("td", {}, (a.missing_kb || 0) > 0
+              ? h("a", { href: "#/computers/" + encodeURIComponent(a.id) + "/patches", onclick: (ev) => ev.stopPropagation() },
+                h("span", { class: "badge warn" }, String(a.missing_kb)))
+              : "0"),
+            h("td", {}, statusBadge(a.status, a.online)),
+            h("td", {}, a.status !== "revoked" && can("operator") ? h("span", { class: "row-actions", onclick: (ev) => ev.stopPropagation() },
+              h("button", { class: "btn sm primary", type: "button", onclick: () => openRemoteDesktop(a.id, a.hostname, false) }, "Pulpit"),
+              h("button", { class: "btn sm", type: "button", onclick: () => openRemoteDesktop(a.id, a.hostname, true) }, "Podgląd"),
+              h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(a.id) }, "Szczegóły")) : null))),
+          list.length ? null : "Brak komputerów spełniających kryteria."));
+      };
+      q.oninput = draw; st.onchange = draw; draw();
+      const inventory = (r.agents || []).filter((a) => paired(a));
+      const live = inventory.filter((a) => a.status !== "revoked");
+      const revokedN = inventory.filter((a) => a.status === "revoked").length;
+      const on = live.filter((a) => a.online).length;
+      const kb = live.reduce((n, a) => n + (a.missing_kb || 0), 0);
+      shell(h("div", { class: "stack" },
+        pageHead("Computers", `${live.length} komputerów · ${on} online` + (revokedN ? ` · ${revokedN} odwołanych` : "") + (kb ? ` · ${kb} brakujących KB` : ""),
+          h("a", { class: "btn sm", href: "#/agenci" }, "Zarządzanie agentami")),
+        h("p", { class: "note" }, "Inwentaryzacja komputerów (jak Axence): odwołane hosty zostają na liście. Wpis bez rejestracji usuwasz w Agenci."),
+        h("div", { class: "toolbar filters" }, q, st),
+        h("section", { class: "card" }, box)));
+    });
+  }
+
   // ---------- Agenci ----------
   function viewAgents() {
     return loadInto(async () => {
@@ -474,36 +596,77 @@
         const list = r.agents.filter((a) => (!term || (a.hostname + " " + a.client).toLowerCase().includes(term)) &&
           (!f || (f === "online" && a.online) || (f === "offline" && a.status === "active" && !a.online) || (f === "outdated" && a.outdated) || a.status === f));
         box.replaceChildren(table(["Klient", "Oddział", "Host", "System", "Agent", "Heartbeat", "IP", "Brak. KB", "Status", ""], list.map((a) => h("tr", {},
-          h("td", {}, a.client), h("td", {}, a.branch || "—"), h("td", { class: "mono" }, h("a", { href: "#", title: "Szczegóły agenta", onclick: (ev) => { ev.preventDefault(); agentDetail(a.id); } }, a.hostname)), h("td", {}, a.os || "—"),
+          h("td", {}, a.client), h("td", {}, a.branch || "—"), h("td", { class: "mono" }, h("a", { href: "#/agenci/" + encodeURIComponent(a.id), title: "Szczegóły komputera" }, a.hostname)), h("td", {}, a.os || "—"),
           h("td", { class: "mono" }, a.agent_version || "—", " ", a.outdated ? h("span", { class: "badge warn", title: "min. " + a.min_version }, "do aktualizacji") : null),
           h("td", {}, ago(a.last_heartbeat)), h("td", { class: "mono" }, a.last_ip || "—"), h("td", {}, String(a.missing_kb)), h("td", {}, statusBadge(a.status, a.online)),
-          h("td", {}, a.status !== "revoked" && can("operator") ? h("span", { class: "row-actions" },
-            h("button", { class: "btn sm primary", title: "Pulpit zdalny (sterowanie)", onclick: () => openRemoteDesktop(a.id, a.hostname, false) }, "Pulpit"),
-            h("button", { class: "btn sm", title: "Tylko podgląd", onclick: () => openRemoteDesktop(a.id, a.hostname, true) }, "Podgląd"),
-            can("admin") ? h("button", { class: "btn sm", title: "Przypisz oddział", onclick: async () => {
-              let clients = { branches: [] };
-              try { clients = await api("GET", "/clients"); } catch (_) { /* ignore */ }
-              const opts = [["", "— bez oddziału"]].concat(
-                (clients.branches || []).filter((b) => !a.tenant_id || b.tenant_id === a.tenant_id).map((b) => [b.id, b.name]));
-              const ans = await ask("Przypisz oddział", [
-                { text: a.hostname + " · " + a.client },
-                { name: "branch_id", label: "Oddział", options: opts },
-                totpField,
-              ], "Zapisz");
-              if (!ans) return;
-              try {
-                await api("POST", "/agents/" + encodeURIComponent(a.id) + "/branch", { branch_id: ans.branch_id || "", totp_code: ans.totp_code });
-                render();
-              } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-            } }, "Oddział") : null,
-            can("admin") && a.outdated ? h("button", { class: "btn sm primary", title: "Zleć self_update — agent pobierze najnowszy ZIP po mTLS", onclick: () => withTotp("Aktualizuj agenta",
-              `Wysłanie komendy self_update do ${a.hostname} (obecnie ${a.agent_version || "?"} → ${r.latest_package || "najnowsza paczka"}). Wymagany agent ≥ 0.4.3 i podpis ZIP.sig.`,
-              async (code) => {
-                const res = await api("POST", "/agents/" + encodeURIComponent(a.id) + "/update", { totp_code: code });
-                info("Aktualizacja zlecona", h("p", {}, `${res.hostname}: ${res.from_version || "?"} → ${res.target_version}`), h("p", { class: "muted" }, res.note || ""));
-              }).then((ok) => ok && setTimeout(render, 500)) }, "Aktualizuj") : null,
-            can("admin") ? h("button", { class: "btn sm danger", onclick: () => withTotp("Odwołaj agenta", `Odwołanie ${a.hostname} — certyfikat zostanie unieważniony, agent przestanie wykonywać komendy.`,
-            (code) => api("POST", "/agents/" + encodeURIComponent(a.id) + "/revoke", { totp_code: code, reason: "panel" })).then((ok) => ok && render()) }, "Odwołaj") : null) : null))),
+          h("td", {}, (() => {
+            const actions = [];
+            if (a.status !== "revoked" && can("operator")) {
+              actions.push(
+                h("button", { class: "btn sm primary", title: "Pulpit zdalny (sterowanie)", onclick: () => openRemoteDesktop(a.id, a.hostname, false) }, "Pulpit"),
+                h("button", { class: "btn sm", title: "Tylko podgląd", onclick: () => openRemoteDesktop(a.id, a.hostname, true) }, "Podgląd"));
+              if (can("admin")) {
+                actions.push(h("button", { class: "btn sm", title: "Przypisz oddział", onclick: async () => {
+                  let clients = { branches: [] };
+                  try { clients = await api("GET", "/clients"); } catch (_) { /* ignore */ }
+                  const opts = [["", "— bez oddziału"]].concat(
+                    (clients.branches || []).filter((b) => !a.tenant_id || b.tenant_id === a.tenant_id).map((b) => [b.id, b.name]));
+                  const ans = await ask("Przypisz oddział", [
+                    { text: a.hostname + " · " + a.client },
+                    { name: "branch_id", label: "Oddział", options: opts },
+                    totpField,
+                  ], "Zapisz");
+                  if (!ans) return;
+                  try {
+                    await api("POST", "/agents/" + encodeURIComponent(a.id) + "/branch", { branch_id: ans.branch_id || "", totp_code: ans.totp_code });
+                    render();
+                  } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+                } }, "Oddział"));
+                if (a.outdated) {
+                  actions.push(h("button", { class: "btn sm primary", title: "Zleć self_update — agent pobierze najnowszy ZIP po mTLS", onclick: () => withTotp("Aktualizuj agenta",
+                    `Wysłanie komendy self_update do ${a.hostname} (obecnie ${a.agent_version || "?"} → ${r.latest_package || "najnowsza paczka"}). Wymagany agent ≥ 0.4.3 i podpis ZIP.sig.`,
+                    async (code) => {
+                      const res = await api("POST", "/agents/" + encodeURIComponent(a.id) + "/update", { totp_code: code });
+                      info("Aktualizacja zlecona", h("p", {}, `${res.hostname}: ${res.from_version || "?"} → ${res.target_version}`), h("p", { class: "muted" }, res.note || ""));
+                    }).then((ok) => ok && setTimeout(render, 500)) }, "Aktualizuj"));
+                }
+                actions.push(h("button", { class: "btn sm danger", title: "Wymaga wpisania nazwy hosta", onclick: async () => {
+                  const conf = await ask("Odwołaj agenta — potwierdzenie", [
+                    { text: `Trwałe odwołanie ${a.hostname} (${a.client}). Certyfikat mTLS zostanie unieważniony — agent przestanie działać. Tej operacji nie da się cofnąć.` },
+                    { name: "confirm", label: `Aby potwierdzić, wpisz dokładnie: ${a.hostname}`, placeholder: a.hostname },
+                  ], "Odwołaj trwale");
+                  if (!conf) return;
+                  if ((conf.confirm || "").trim().toLowerCase() !== String(a.hostname || "").trim().toLowerCase()) {
+                    info("Anulowano", h("p", { class: "err" }, "Nazwa hosta nie zgadza się — odwołanie przerwane."));
+                    return;
+                  }
+                  try {
+                    await api("POST", "/agents/" + encodeURIComponent(a.id) + "/revoke", { totp_code: "", reason: "panel" });
+                    render();
+                  } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+                } }, "Odwołaj"));
+              }
+            }
+            // Revoked + never enrolled → removable; enrolled revoked stay on inventory lists.
+            if (a.status === "revoked" && !a.enrolled_at && can("admin")) {
+              actions.push(h("button", { class: "btn sm danger", title: "Usuń wpis (nigdy nie zarejestrowany)", onclick: async () => {
+                const conf = await ask("Usuń wpis agenta", [
+                  { text: `${a.hostname} nie był sparowany z komputerem (brak rejestracji). Usunięcie kasuje wpis z listy.` },
+                  { name: "confirm", label: `Aby potwierdzić, wpisz dokładnie: ${a.hostname}`, placeholder: a.hostname },
+                ], "Usuń");
+                if (!conf) return;
+                if ((conf.confirm || "").trim().toLowerCase() !== String(a.hostname || "").trim().toLowerCase()) {
+                  info("Anulowano", h("p", { class: "err" }, "Nazwa hosta nie zgadza się — usuwanie przerwane."));
+                  return;
+                }
+                try {
+                  await api("DELETE", "/agents/" + encodeURIComponent(a.id), { totp_code: "" });
+                  render();
+                } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Usuń"));
+            }
+            return actions.length ? h("span", { class: "row-actions" }, ...actions) : null;
+          })()))),
           "Brak agentów spełniających kryteria."));
       };
       q.addEventListener("input", draw); st.addEventListener("change", draw); draw();
@@ -658,60 +821,247 @@ Get-Service ArNetAgent
     }
   }
 
-  async function agentDetail(id) {
-    try {
-      const d = await api("GET", "/agents/" + encodeURIComponent(id));
+  function diskCards(disks) {
+    if (!Array.isArray(disks) || !disks.length) return h("p", { class: "muted" }, "Brak danych o dyskach.");
+    return h("div", { class: "device-metrics" }, disks.map((d) => {
+      const total = Number(d.total_gb) || 0, free = Number(d.free_gb) || 0;
+      const used = Math.max(0, total - free);
+      const pct = total > 0 ? Math.round((used / total) * 100) : 0;
+      return h("div", { class: "metric-card" },
+        h("div", { class: "label" }, d.name || "Dysk"),
+        h("div", { class: "value" }, pct + "%"),
+        h("div", { class: "sub" }, used.toFixed(1) + " / " + total.toFixed(1) + " GB · " + (d.fs || "")),
+        h("div", { class: "bar" + (pct >= 90 ? " hot" : "") }, h("i", { style: "width:" + pct + "%" })));
+    }));
+  }
+  // mode: "host" = scan + install-all + schedule; "kb" = install-one + schedule (no redundant scan)
+  function wuActions(agentId, hostname, kb, mode) {
+    if (!can("operator")) return null;
+    const kind = mode || (kb ? "kb" : "host");
+    const scan = kind === "host" ? h("button", { class: "btn sm", type: "button", onclick: () => withTotp("Skan WU — " + hostname, "Wyszukaj brakujące aktualizacje (WUA).",
+      async () => {
+        const res = await api("POST", "/agents/" + encodeURIComponent(agentId) + "/wu/scan", {});
+        info("Skan zlecony", h("p", {}, res.note || "OK"), h("p", { class: "muted" }, "Komenda: " + (res.command_id || "—")));
+      }).then((ok) => ok && setTimeout(render, 800)) }, "Skanuj") : null;
+    const installOne = kind === "kb" && kb ? h("button", { class: "btn sm primary", type: "button", onclick: () => withTotp("Instaluj " + kb, hostname + " — instalacja teraz.",
+      async () => {
+        const res = await api("POST", "/agents/" + encodeURIComponent(agentId) + "/wu/install", { kb_filter: kb, allow_reboot: false });
+        info("Instalacja zlecona", h("p", {}, res.note || "OK"), h("p", { class: "muted" }, "Komenda: " + (res.command_id || "—")));
+      }).then((ok) => ok && setTimeout(render, 800)) }, "Instaluj") : null;
+    const installAll = kind === "host" ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+      const a = await ask("Instalacja WU — " + hostname, [
+        { text: "Zainstaluj wszystkie brakujące poprawki." },
+        { name: "reboot", label: "Zezwól na restart (tak/nie)", placeholder: "nie" },
+      ], "Zleć teraz");
+      if (!a) return;
+      try {
+        const res = await api("POST", "/agents/" + encodeURIComponent(agentId) + "/wu/install", {
+          allow_reboot: /^(t|y|1)/i.test(a.reboot || ""),
+        });
+        info("Instalacja zlecona", h("p", {}, res.note || "OK"), h("p", { class: "muted" }, "Komenda: " + (res.command_id || "—")));
+        setTimeout(render, 800);
+      } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+    } }, "Instaluj wszystkie") : null;
+    const schedule = h("button", { class: "btn sm", type: "button", onclick: async () => {
+      const def = new Date(Date.now() + 60 * 60 * 1000);
+      def.setMinutes(0, 0, 0);
+      const pad = (n) => String(n).padStart(2, "0");
+      const localDefault = `${def.getFullYear()}-${pad(def.getMonth() + 1)}-${pad(def.getDate())}T${pad(def.getHours())}:${pad(def.getMinutes())}`;
+      const a = await ask("Zaplanuj instalację — " + hostname, [
+        { text: kb ? ("KB: " + kb) : "Wszystkie brakujące KB" },
+        { name: "at", label: "Data i godzina (czas lokalny)", type: "datetime-local", value: localDefault },
+        { name: "reboot", label: "Zezwól na restart (tak/nie)", placeholder: "nie" },
+      ], "Zaplanuj");
+      if (!a || !a.at) return;
+      try {
+        const dt = new Date(a.at);
+        if (Number.isNaN(dt.getTime())) { info("Błąd", h("p", { class: "err" }, "Nieprawidłowa data.")); return; }
+        if (dt.getTime() < Date.now() - 60 * 1000) {
+          info("Błąd", h("p", { class: "err" }, "Termin nie może być w przeszłości."));
+          return;
+        }
+        const res = await api("POST", "/agents/" + encodeURIComponent(agentId) + "/wu/install", {
+          kb_filter: kb || "", allow_reboot: /^(t|y|1)/i.test(a.reboot || ""),
+          not_before: dt.toISOString(),
+        });
+        info("Zaplanowano", h("p", {}, res.note || "OK"), h("p", { class: "muted" }, "Od: " + fmtDate(dt.toISOString())));
+      } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+    } }, "Zaplanuj…");
+    return h("span", { class: "row-actions" }, scan, installOne, installAll, schedule);
+  }
+  function viewAgentPage(id, tabName, listBase) {
+    const base = listBase === "agenci" ? "agenci" : "computers";
+    const listHref = "#/" + base;
+    const listLabel = base === "computers" ? "← Computers" : "← Agenci";
+    return loadInto(async () => {
+      let d;
+      try { d = await api("GET", "/agents/" + encodeURIComponent(id)); }
+      catch (e) {
+        shell(h("div", { class: "stack" }, pageHead("Komputer", "Błąd"), h("p", { class: "err" }, e.message),
+          h("a", { class: "btn", href: listHref }, listLabel)));
+        return;
+      }
       const inv = d.inventory || {};
       const kv = (k, v) => h("tr", {}, h("th", {}, k), h("td", { class: "mono" }, v === undefined || v === null || v === "" ? "—" : String(v)));
       const up = d.uptime_sec ? `${Math.floor(d.uptime_sec / 86400)} d ${Math.floor((d.uptime_sec % 86400) / 3600)} h` : "—";
-      const mods = Object.entries(d.modules_status || {}).map(([k, v]) => `${k}: ${v}`).join(", ");
-      const invRows = Object.entries(inv).filter(([, v]) => typeof v !== "object").slice(0, 24).map(([k, v]) => kv(k, v));
-      const admins = Array.isArray(inv.local_admins) ? inv.local_admins : [];
-      const adminRows = admins.map((a) => {
-        const acct = a.account || ((a.domain || "") + "\\" + (a.name || ""));
-        const flags = [
-          a.type || "",
-          a.builtin_admin ? "RID-500" : "",
-          a.disabled === true ? "wyłączone" : a.disabled === false ? "aktywne" : "",
-        ].filter(Boolean).join(" · ");
-        return h("tr", {},
-          h("td", { class: "mono", title: a.sid || "" }, acct),
-          h("td", {}, flags || "—"),
-          h("td", {}, h("button", {
-            class: "btn sm", type: "button", title: "Kopiuj konto do schowka",
-            onclick: () => { navigator.clipboard.writeText(acct).catch(() => {}); },
-          }, "Kopiuj")));
-      });
-      const hostIp = d.last_ip || d.hostname;
-      const installHint = admins.length
-        ? h("p", { class: "note" },
-          "Konta lokalnych administratorów (same nazwy, bez haseł) — do zdalnej instalacji / PsExec, np. ",
-          h("span", { class: "mono" }, `\\\\${hostIp}`), " z kontem ",
-          h("span", { class: "mono" }, admins[0].account || admins[0].name || "HOST\\Administrator"),
-          ". Agent ≥ 0.5.4.")
-        : h("p", { class: "muted" }, "Brak listy lokalnych administratorów w inwentaryzacji (wymagany agent ≥ 0.5.4 albo odśwież inwentaryzację).");
-      info("Agent " + d.hostname,
-        h("table", { class: "kv" }, h("tbody", {}, kv("Klient", d.client), kv("Oddział", d.branch || "—"), kv("Status", d.status + (d.revoke_reason ? " (" + d.revoke_reason + ")" : "")), kv("ID", d.id), kv("MachineGuid", d.machine_guid),
-          kv("System", d.os), kv("Wersja agenta", d.agent_version), kv("Zarejestrowany", d.enrolled_at ? fmtDate(d.enrolled_at) : "—"), kv("Heartbeat", d.last_heartbeat ? fmtDate(d.last_heartbeat) : "—"),
-          kv("IP", d.last_ip), kv("Uptime", up), kv("Moduły", mods))),
-        h("h3", {}, "Administratorzy lokalni"),
-        installHint,
-        h("p", {}, h("button", {
+      const online = d.status === "active" && d.last_heartbeat && (Date.now() - new Date(d.last_heartbeat).getTime() < 3 * 60 * 1000);
+      const memMb = inv.memory_mb != null ? Number(inv.memory_mb) : null;
+      const tabs = ["podstawowe", "patches", "users", "admini", "certyfikaty", "komendy"];
+      let tab = tabName || "podstawowe";
+      if (!tabs.includes(tab)) tab = "podstawowe";
+      const setTab = (t) => { location.hash = "#/" + base + "/" + encodeURIComponent(id) + "/" + t; };
+
+      const header = h("div", { class: "device-header" },
+        h("div", {},
+          h("a", { class: "btn sm", href: listHref }, listLabel),
+          h("h1", { class: "device-title" }, d.hostname),
+          h("div", { class: "muted" },
+            (d.last_ip || "—") + (inv.fqdn ? " · " + inv.fqdn : "") +
+            (inv.domain || inv.workgroup ? " · " + (inv.domain || inv.workgroup) : "") +
+            " · " + (d.client || "") + (d.branch ? " / " + d.branch : ""))),
+        h("div", { class: "device-header-actions" },
+          statusBadge(d.status, online),
+          h("span", { class: "badge " + (online ? "ok" : "") }, online ? "Agent połączony" : "Agent niedostępny"),
+          h("span", { class: "mono muted" }, d.agent_version || "—"),
+          d.status !== "revoked" && can("operator") ? h("span", { class: "row-actions" },
+            h("button", { class: "btn primary", onclick: () => openRemoteDesktop(d.id, d.hostname, false) }, "Pulpit"),
+            h("button", { class: "btn", onclick: () => openRemoteDesktop(d.id, d.hostname, true) }, "Podgląd")) : null,
+          d.status === "revoked" && !d.enrolled_at && can("admin") ? h("button", { class: "btn danger", type: "button", onclick: async () => {
+            const conf = await ask("Usuń wpis agenta", [
+              { text: `${d.hostname} nie był sparowany z komputerem. Usunięcie kasuje wpis z listy.` },
+              { name: "confirm", label: `Aby potwierdzić, wpisz dokładnie: ${d.hostname}`, placeholder: d.hostname },
+            ], "Usuń");
+            if (!conf) return;
+            if ((conf.confirm || "").trim().toLowerCase() !== String(d.hostname || "").trim().toLowerCase()) {
+              info("Anulowano", h("p", { class: "err" }, "Nazwa hosta nie zgadza się — usuwanie przerwane."));
+              return;
+            }
+            try {
+              await api("DELETE", "/agents/" + encodeURIComponent(d.id), { totp_code: "" });
+              location.hash = listHref;
+            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+          } }, "Usuń wpis") : null));
+
+      const metrics = h("div", { class: "device-metrics" },
+        h("div", { class: "metric-card" }, h("div", { class: "label" }, "CPU"), h("div", { class: "value" }, String(inv.cpu_count || "—")), h("div", { class: "sub" }, inv.cpu_model || d.os || "rdzenie")),
+        h("div", { class: "metric-card" }, h("div", { class: "label" }, "RAM"), h("div", { class: "value" }, memMb != null ? (memMb / 1024).toFixed(1) + " GB" : "—"), h("div", { class: "sub" }, "pamięć fizyczna")),
+        h("div", { class: "metric-card" }, h("div", { class: "label" }, "Uptime"), h("div", { class: "value" }, up), h("div", { class: "sub" }, "od ostatniego restartu")),
+        h("div", { class: "metric-card" + ((d.pending_kb_count || 0) > 0 ? " warn" : "") },
+          h("div", { class: "label" }, "Brakujące KB"),
+          h("div", { class: "value" }, String(d.pending_kb_count || 0)),
+          h("div", { class: "sub" }, "Windows Update"),
+          (d.pending_kb_count || 0) > 0
+            ? h("button", { class: "btn sm", type: "button", style: "margin-top:8px", onclick: () => setTab("patches") }, "Zobacz")
+            : null));
+
+      const tabBar = h("div", { class: "tabs" }, tabs.map((t) => h("a", {
+        href: "#/" + base + "/" + encodeURIComponent(id) + "/" + t,
+        class: tab === t ? "active" : "",
+        onclick: (ev) => { ev.preventDefault(); setTab(t); },
+      }, ({ podstawowe: "Podstawowe", patches: "Aktualizacje", users: "Users", admini: "Administratorzy", certyfikaty: "Certyfikaty", komendy: "Komendy" })[t])));
+
+      let body;
+      if (tab === "patches") {
+        const patches = d.pending_patches || [];
+        body = h("section", { class: "card" },
+          h("h2", {}, `Brakujące poprawki (${patches.length})`, wuActions(d.id, d.hostname, null, "host")),
+          table(["KB", "Tytuł", "Ważność", "Restart", "Wykryto", ""],
+            patches.map((p) => h("tr", {},
+              h("td", { class: "mono" }, p.kb), h("td", {}, p.title), h("td", {}, sevBadge(p.severity)),
+              h("td", {}, p.reboot_required ? h("span", { class: "badge warn" }, "tak") : "—"),
+              h("td", { class: "muted" }, ago(p.detected_at)),
+              h("td", {}, wuActions(d.id, d.hostname, p.kb, "kb")))),
+            "Brak brakujących KB — uruchom skan WUA."));
+      } else if (tab === "users") {
+        const pu = d.primary_user;
+        const locals = Array.isArray(inv.local_users) ? inv.local_users : [];
+        const logged = Array.isArray(inv.logged_on) ? inv.logged_on : [];
+        const primaryKey = pu ? String(pu.account || "").toLowerCase() : "";
+        const extra = locals.filter((u) => {
+          const acct = String(u.account || ((u.domain || "") + "\\" + (u.name || ""))).toLowerCase();
+          return acct && acct !== primaryKey;
+        });
+        const refreshInv = can("operator") ? h("button", {
           class: "btn sm", type: "button",
-          onclick: () => withTotp("Odśwież inwentaryzację", d.hostname, async (code) => {
-            const res = await api("POST", "/agents/" + encodeURIComponent(id) + "/inventory-refresh", { totp_code: code });
-            info("Inwentaryzacja zlecona", h("p", {}, res.note || "OK"), h("p", { class: "muted" }, "Komenda: " + (res.command_id || "—")));
-          }),
-        }, "Odśwież inwentaryzację")),
-        adminRows.length
-          ? table(["Konto", "Typ / status", ""], adminRows)
-          : null,
-        h("h3", {}, "Inwentaryzacja" + (d.inventory_at ? " (" + fmtDate(d.inventory_at) + ")" : "")),
-        invRows.length ? h("table", { class: "kv" }, h("tbody", {}, invRows)) : h("p", { class: "muted" }, "Brak danych inwentaryzacji."),
-        h("h3", {}, "Certyfikaty mTLS"),
-        table(["Serial", "Ważny do", "Status"], (d.certs || []).map((c) => h("tr", {}, h("td", { class: "mono", title: "SHA-256 " + c.fingerprint }, c.serial.slice(0, 16) + "…"), h("td", {}, fmtDate(c.not_after)),
-          h("td", {}, c.revoked_at ? h("span", { class: "badge" }, "odwołany") : c.superseded_at ? h("span", { class: "badge" }, "zastąpiony") : h("span", { class: "badge ok" }, "aktywny")))), "Brak certyfikatów (agent demo)."));
-    } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+          onclick: () => withTotp("Odśwież inwentaryzację", d.hostname, async () => {
+            const res = await api("POST", "/agents/" + encodeURIComponent(id) + "/inventory-refresh", {});
+            info("Inwentaryzacja zlecona", h("p", {}, res.note || "OK"));
+          }).then((ok) => ok && setTimeout(render, 1500)),
+        }, "Odśwież") : null;
+        body = h("div", { class: "stack" },
+          h("section", { class: "card" },
+            h("h2", {}, "Główne konto", h("span", { class: "row-actions" },
+              h("a", { class: "btn sm", href: "#/users" }, "Widok Users"), refreshInv)),
+            pu
+              ? h("table", { class: "kv" }, h("tbody", {},
+                kv("Konto", pu.account),
+                kv("Status", pu.disabled ? "wyłączone" : (pu.locked ? "zablokowane" : "aktywne")),
+                kv("Admin", pu.is_admin ? "tak" : "nie"),
+                kv("Zalogowany", pu.logged_on ? (pu.session_state || "tak") : "nie")))
+              : h("p", { class: "muted" }, "Brak głównego konta w inwentaryzacji — uruchom Odśwież.")),
+          h("section", { class: "card" },
+            h("h2", {}, "Pozostałe konta lokalne"),
+            table(["Konto", "Status"], extra.map((u) => {
+              const acct = u.account || ((u.domain || "") + "\\" + (u.name || ""));
+              const st = u.disabled === true ? "wyłączone" : (u.locked === true ? "zablokowane" : "aktywne");
+              return h("tr", {}, h("td", { class: "mono" }, acct), h("td", {}, st));
+            }), "Brak innych kont lokalnych.")),
+          logged.length ? h("section", { class: "card" },
+            h("h2", {}, "Sesje"),
+            table(["Konto", "Stan"], logged.map((s) => h("tr", {},
+              h("td", { class: "mono" }, s.account || ((s.domain || "") + "\\" + (s.name || ""))),
+              h("td", {}, s.state || "—"))), "—")) : null);
+      } else if (tab === "admini") {
+        const admins = Array.isArray(inv.local_admins) ? inv.local_admins : [];
+        body = h("section", { class: "card" },
+          h("h2", {}, "Administratorzy lokalni", h("button", {
+            class: "btn sm", type: "button",
+            onclick: () => withTotp("Odśwież inwentaryzację", d.hostname, async () => {
+              const res = await api("POST", "/agents/" + encodeURIComponent(id) + "/inventory-refresh", {});
+              info("Inwentaryzacja zlecona", h("p", {}, res.note || "OK"));
+            }).then((ok) => ok && setTimeout(render, 1500)),
+          }, "Odśwież")),
+          table(["Konto", "Typ / status", ""], admins.map((a) => {
+            const acct = a.account || ((a.domain || "") + "\\" + (a.name || ""));
+            const flags = [a.type || "", a.builtin_admin ? "RID-500" : "", a.disabled === true ? "wyłączone" : a.disabled === false ? "aktywne" : ""].filter(Boolean).join(" · ");
+            return h("tr", {}, h("td", { class: "mono" }, acct), h("td", {}, flags || "—"),
+              h("td", {}, h("button", { class: "btn sm", type: "button", onclick: () => navigator.clipboard.writeText(acct).catch(() => {}) }, "Kopiuj")));
+          }), "Brak danych (agent ≥ 0.5.4)."));
+      } else if (tab === "certyfikaty") {
+        body = h("section", { class: "card" }, h("h2", {}, "Certyfikaty mTLS"),
+          table(["Serial", "Ważny do", "Status"], (d.certs || []).map((c) => h("tr", {},
+            h("td", { class: "mono", title: "SHA-256 " + c.fingerprint }, (c.serial || "").slice(0, 16) + "…"),
+            h("td", {}, fmtDate(c.not_after)),
+            h("td", {}, c.revoked_at ? h("span", { class: "badge" }, "odwołany") : c.superseded_at ? h("span", { class: "badge" }, "zastąpiony") : h("span", { class: "badge ok" }, "aktywny")))),
+            "Brak certyfikatów."));
+      } else if (tab === "komendy") {
+        body = h("section", { class: "card" }, h("h2", {}, "Ostatnie komendy"),
+          table(["Typ", "Status", "Utworzono", "Zakończono"], (d.commands || []).map((c) => h("tr", {},
+            h("td", { class: "mono" }, c.type), h("td", {}, c.status),
+            h("td", {}, fmtDate(c.created_at)), h("td", {}, fmtDate(c.finished_at)))),
+            "Brak komend."));
+      } else {
+        const skip = new Set(["cpu_count", "memory_mb", "cpu_model"]);
+        const scalarRows = Object.entries(inv)
+          .filter(([k, v]) => typeof v !== "object" && !skip.has(k))
+          .slice(0, 24)
+          .map(([k, v]) => kv(k, v));
+        body = h("div", { class: "stack" },
+          h("section", { class: "card" }, h("h2", {}, "Dyski"), diskCards(inv.disks)),
+          h("section", { class: "card" }, h("h2", {}, "Podstawowe"),
+            h("table", { class: "kv" }, h("tbody", {},
+              kv("Klient", d.client), kv("Oddział", d.branch || "—"), kv("System", d.os),
+              kv("MachineGuid", d.machine_guid), kv("Zarejestrowany", d.enrolled_at ? fmtDate(d.enrolled_at) : "—"),
+              kv("Heartbeat", d.last_heartbeat ? fmtDate(d.last_heartbeat) : "—"),
+              kv("ID", d.id),
+              d.primary_user ? kv("Główny użytkownik", d.primary_user.account) : null))),
+          scalarRows.length ? h("section", { class: "card" },
+            h("h2", {}, "Inwentaryzacja" + (d.inventory_at ? " (" + fmtDate(d.inventory_at) + ")" : "")),
+            h("table", { class: "kv" }, h("tbody", {}, scalarRows))) : null);
+      }
+
+      shell(h("div", { class: "stack device-page" }, header, metrics, tabBar, body));
+    });
   }
   function tokenCard(r) {
     const tenant = sel(r.tenants.map((t) => [t.id, t.name]), r.tenants[0] && r.tenants[0].id);
@@ -737,12 +1087,70 @@ Get-Service ArNetAgent
         modal.addEventListener("close", () => render(), { once: true });
       } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
     } }, field("tk-tenant", "Klient", tenant), field("tk-desc", "Opis", desc), field("tk-ttl", "Ważność", ttl), h("button", { class: "btn primary", type: "submit" }, "Generuj token"));
-    const st = (t) => t.revoked_at ? h("span", { class: "badge" }, "unieważniony") : t.used_at ? h("span", { class: "badge ok" }, "użyty") : new Date(t.expires_at) < new Date() ? h("span", { class: "badge" }, "wygasł") : h("span", { class: "badge warn" }, "aktywny");
+    const isExpired = (t) => new Date(t.expires_at) < new Date();
+    const st = (t) => t.revoked_at ? h("span", { class: "badge" }, "unieważniony") : t.used_at ? h("span", { class: "badge ok" }, "użyty") : isExpired(t) ? h("span", { class: "badge" }, "wygasł") : h("span", { class: "badge warn" }, "aktywny");
+    const tkv = (k, v) => h("tr", {}, h("th", {}, k), h("td", { class: "mono" }, v === undefined || v === null || v === "" ? "—" : String(v)));
+    const showToken = (t) => {
+      const rows = [
+        tkv("Klient", t.tenant),
+        tkv("Opis", t.description || "—"),
+        tkv("Utworzono", fmtDate(t.created_at)),
+        tkv("Utworzył", t.created_by || "—"),
+        tkv("Wygasa", fmtDate(t.expires_at)),
+        tkv("Status", t.revoked_at ? "unieważniony" : t.used_at ? "użyty" : isExpired(t) ? "wygasł" : "aktywny"),
+      ];
+      if (t.used_at) {
+        rows.push(tkv("Użyty", fmtDate(t.used_at)));
+        rows.push(tkv("Agent", t.used_by_hostname || t.used_by_agent_id || "—"));
+        if (t.used_by_agent_id) {
+          rows.push(h("tr", {}, h("th", {}, ""), h("td", {},
+            h("a", { class: "btn sm", href: "#/agenci/" + encodeURIComponent(t.used_by_agent_id) }, "Otwórz komputer"))));
+        }
+      }
+      if (t.revoked_at) rows.push(tkv("Unieważniony", fmtDate(t.revoked_at)));
+      info("Token rejestracji — podgląd",
+        h("p", { class: "muted" }, "Plaintext tokenu nie jest przechowywany po utworzeniu — poniżej metadane."),
+        h("table", { class: "kv" }, h("tbody", {}, rows)));
+    };
+    const tokenActions = (t) => {
+      const btns = [];
+      if (t.used_at || t.revoked_at || isExpired(t)) {
+        btns.push(h("button", { class: "btn sm", type: "button", onclick: () => showToken(t) }, "Podgląd"));
+      }
+      if (!t.revoked_at && !t.used_at && !isExpired(t)) {
+        btns.push(h("button", { class: "btn sm danger", type: "button", onclick: () => withTotp("Unieważnij token", t.description || t.id,
+          (code) => api("POST", "/enrollment-tokens/" + t.id + "/revoke", { totp_code: code })).then((ok) => ok && render()) }, "Unieważnij"));
+      }
+      if (t.revoked_at || isExpired(t)) {
+        btns.push(h("button", { class: "btn sm danger", type: "button", onclick: async () => {
+          const conf = await ask("Usuń token", [
+            { text: `Usunąć wpis tokenu „${t.description || t.id.slice(0, 8)}” (${t.revoked_at ? "unieważniony" : "wygasły"})?` },
+          ], "Usuń");
+          if (!conf) return;
+          try {
+            await api("DELETE", "/enrollment-tokens/" + t.id, {});
+            render();
+          } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+        } }, "Usuń"));
+      }
+      return btns.length ? h("span", { class: "row-actions" }, ...btns) : null;
+    };
     return h("section", { class: "card" }, h("h2", {}, "Tokeny rejestracji agentów"), form,
-      table(["Utworzono", "Klient", "Opis", "Wygasa", "Utworzył", "Status", ""], (r.tokens || []).map((t) => h("tr", {}, h("td", {}, fmtDate(t.created_at)), h("td", {}, t.tenant), h("td", {}, t.description || "—"),
-        h("td", {}, fmtDate(t.expires_at)), h("td", { class: "muted" }, t.created_by), h("td", {}, st(t)),
-        h("td", {}, !t.revoked_at && !t.used_at && new Date(t.expires_at) > new Date() ? h("button", { class: "btn sm danger", onclick: () => withTotp("Unieważnij token", t.description || t.id,
-          (code) => api("POST", "/enrollment-tokens/" + t.id + "/revoke", { totp_code: code })).then((ok) => ok && render()) }, "Unieważnij") : null))), "Brak tokenów."));
+      h("p", { class: "note" }, "Użyte tokeny — podgląd (host, data). Wygasłe / unieważnione — można usunąć z listy. Aktywne — tylko unieważnienie."),
+      table(["Utworzono", "Klient", "Opis", "Wygasa", "Użyty przez", "Utworzył", "Status", ""], (r.tokens || []).map((t) => h("tr", {},
+        h("td", {}, fmtDate(t.created_at)),
+        h("td", {}, t.tenant),
+        h("td", {}, t.description || "—"),
+        h("td", {}, fmtDate(t.expires_at)),
+        h("td", {}, t.used_at
+          ? h("span", {}, t.used_by_hostname
+            ? h("a", { class: "mono", href: "#/agenci/" + encodeURIComponent(t.used_by_agent_id || "") }, t.used_by_hostname)
+            : "—",
+            h("div", { class: "muted" }, ago(t.used_at)))
+          : "—"),
+        h("td", { class: "muted" }, t.created_by),
+        h("td", {}, st(t)),
+        h("td", {}, tokenActions(t)))), "Brak tokenów."));
   }
 
   // ---------- Sieć ----------
@@ -835,10 +1243,12 @@ Get-Service ArNetAgent
       } }, "Dodaj urządzenie") : null;
       const siteRows = siteList.map((s) => h("tr", { class: s.id === selected ? "active-row" : "" },
         h("td", {}, h("a", { href: "#/siec/" + s.id }, s.name)), h("td", {}, s.branch || "—"), h("td", { class: "mono" }, (s.cidrs || []).join(", ") || "—"),
-        h("td", {}, String(s.device_count)), h("td", {}, String(s.open_alerts)),
+        h("td", {}, String(s.up_count != null ? s.up_count : s.device_count) + (s.device_count != null ? " / " + s.device_count : "")),
+        h("td", {}, String(s.open_alerts)),
         h("td", {}, s.probe_agent_id
           ? h("span", { class: "mono", title: s.probe_agent_id }, probeLabel(s.probe_agent_id))
           : h("span", { class: "badge ok" }, "Panel")),
+        h("td", { class: "muted" }, s.last_probe_at ? ago(s.last_probe_at) : "—"),
         h("td", {}, s.enabled ? h("span", { class: "badge ok" }, "aktywna") : h("span", { class: "badge" }, "wył.")),
         h("td", {}, h("span", { class: "row-actions" },
           can("admin") ? h("button", { class: "btn sm", onclick: async () => {
@@ -877,37 +1287,40 @@ Get-Service ArNetAgent
                 probe_agent_id: a.probe_agent_id || "panel",
                 persist: true,
               });
-              if (res.source === "panel") {
-                info("Sonda (panel)", h("p", {}, `Sprawdzono ${res.targets || "?"} celów, up=${res.up ?? "?"}. Wyniki zapisane od razu.`),
-                  h("p", { class: "muted" }, res.note || ""));
-              } else {
-                info("Sonda (agent)", h("p", {}, `Komenda network_probe w kolejce (${res.targets || "?"} celów) — wyniki ~60 s.`));
-              }
-              render();
+              info(res.source === "panel" ? "Sonda (panel)" : "Sonda (agent)",
+                h("p", {}, res.note || `Cele: ${res.targets || "?"}`),
+                res.async ? h("p", { class: "muted" }, "Skan CIDR trwa w tle — odśwież widok za 1–2 minuty.") : null);
+              setTimeout(render, res.async ? 2500 : 800);
             } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
           } }, "Sonda") : null))));
       const mapNodes = {};
       const mapDevs = map.devices || [];
-      const mapBox = h("div", { class: "net-map" },
+      const canEditMap = can("operator") && !!selected;
+      // Spread new devices without saved coords so they don't stack on top of each other.
+      const taken = new Set(Object.keys(layout).filter((id) => layout[id] && layout[id].x != null).map((id) => {
+        const p = layout[id];
+        return Math.round(p.x) + ":" + Math.round(p.y);
+      }));
+      const nextSlot = (i) => {
+        for (let n = i; n < i + 64; n++) {
+          const x = 10 + (n % 7) * 13;
+          const y = 14 + Math.floor(n / 7) * 16;
+          const key = Math.round(x) + ":" + Math.round(y);
+          if (!taken.has(key)) { taken.add(key); return { x, y }; }
+        }
+        return { x: 50, y: 50 };
+      };
+      const mapBox = h("div", { class: "net-map" + (canEditMap ? "" : " readonly") },
         mapDevs.length
           ? mapDevs.map((d, i) => {
             const saved = layout[d.id] || {};
-            const x = saved.x != null ? saved.x : (8 + (i % 8) * 12);
-            const y = saved.y != null ? saved.y : (12 + Math.floor(i / 8) * 18);
-            mapNodes[d.id] = { x, y };
+            const pos = (saved.x != null && saved.y != null) ? { x: saved.x, y: saved.y } : nextSlot(i);
+            mapNodes[d.id] = { x: pos.x, y: pos.y };
             return h("div", {
-              class: "net-node" + (d.has_agent ? " has-agent" : ""),
-              title: (d.hostname || d.ip) + (d.has_agent ? " (agent)" : " (bez agenta)"),
-              style: `left:${x}%;top:${y}%`,
-              draggable: can("admin"),
-              ondragend: can("admin") ? (ev) => {
-                const box = ev.currentTarget.parentElement.getBoundingClientRect();
-                const nx = Math.max(2, Math.min(98, ((ev.clientX - box.left) / box.width) * 100));
-                const ny = Math.max(4, Math.min(96, ((ev.clientY - box.top) / box.height) * 100));
-                mapNodes[d.id] = { x: Math.round(nx * 10) / 10, y: Math.round(ny * 10) / 10 };
-                ev.currentTarget.style.left = mapNodes[d.id].x + "%";
-                ev.currentTarget.style.top = mapNodes[d.id].y + "%";
-              } : null,
+              class: "net-node" + (d.has_agent ? " has-agent" : "") + (canEditMap ? "" : " locked"),
+              "data-id": d.id,
+              title: (d.hostname || d.ip) + (d.has_agent ? " (agent)" : " (bez agenta)") + (canEditMap ? " — przeciągnij" : ""),
+              style: `left:${pos.x}%;top:${pos.y}%`,
             },
               h("div", { class: "net-dot " + (d.status === "up" ? "ok" : d.status === "down" ? "hot" : "") + (d.has_agent ? " agent" : "") }),
               h("div", { class: "mono net-label" }, d.hostname || d.ip));
@@ -915,16 +1328,64 @@ Get-Service ArNetAgent
           : h("div", { class: "net-map-empty" },
               h("p", {}, "Mapa jest pusta — brak urządzeń w tej lokalizacji."),
               h("p", { class: "muted" }, "Dodaj lokalizację z CIDR (automatycznie pojawia się gateway .1), uruchom ", h("b", {}, "Sondę"), " z przypisanym agentem albo ", h("b", {}, "Dodaj urządzenie"), " ręcznie.")));
-      const saveMap = can("admin") && selected ? h("button", { class: "btn sm", onclick: () => withTotp("Zapisz układ mapy", selected, (code) =>
-        api("PUT", "/network/sites/" + selected + "/map", { nodes: mapNodes, totp_code: code }).then((ok) => ok && info("Mapa", h("p", {}, "Układ zapisany.")))) }, "Zapisz układ mapy") : null;
+      if (canEditMap && mapDevs.length) {
+        let drag = null;
+        const clampPos = (clientX, clientY) => {
+          const box = mapBox.getBoundingClientRect();
+          if (box.width < 1 || box.height < 1) return null;
+          return {
+            x: Math.round(Math.max(3, Math.min(97, ((clientX - box.left) / box.width) * 100)) * 10) / 10,
+            y: Math.round(Math.max(5, Math.min(95, ((clientY - box.top) / box.height) * 100)) * 10) / 10,
+          };
+        };
+        mapBox.addEventListener("pointerdown", (ev) => {
+          if (ev.button != null && ev.button !== 0) return;
+          const node = ev.target.closest(".net-node");
+          if (!node || !mapBox.contains(node)) return;
+          ev.preventDefault();
+          node.setPointerCapture(ev.pointerId);
+          drag = { el: node, id: node.getAttribute("data-id"), moved: false };
+          node.classList.add("dragging");
+        });
+        mapBox.addEventListener("pointermove", (ev) => {
+          if (!drag) return;
+          const pos = clampPos(ev.clientX, ev.clientY);
+          if (!pos || !drag.id) return;
+          drag.moved = true;
+          mapNodes[drag.id] = pos;
+          drag.el.style.left = pos.x + "%";
+          drag.el.style.top = pos.y + "%";
+          mapBox.classList.add("dirty");
+        });
+        const endDrag = () => {
+          if (!drag) return;
+          drag.el.classList.remove("dragging");
+          drag = null;
+        };
+        mapBox.addEventListener("pointerup", endDrag);
+        mapBox.addEventListener("pointercancel", endDrag);
+        mapBox.addEventListener("lostpointercapture", endDrag);
+      }
+      const saveMap = canEditMap ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+        try {
+          await api("PUT", "/network/sites/" + selected + "/map", { nodes: mapNodes });
+          mapBox.classList.remove("dirty");
+          info("Mapa", h("p", {}, "Układ zapisany."));
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Zapisz układ mapy") : null;
       const discAgents = discovery.agents_with_agent || [];
       const discMissing = (discovery.hosts_without_agent || []).filter((d) => !selected || d.site_id === selected);
       const host = location.hostname.includes(":") ? "[" + location.hostname + "]" : location.hostname;
       const srv = `https://${host}:8443`;
       shell(h("div", {},
         h("div", { class: "page-head" }, h("h1", {}, "Sieć"), h("div", { class: "row-actions" }, addDev, create)),
-        h("section", { class: "card" }, h("h2", {}, "Lokalizacje"), table(["Nazwa", "Oddział", "CIDR", "Urządzenia", "Alerty", "Sonda", "Status", ""], siteRows, "Brak lokalizacji — dodaj pierwszą.")),
-        h("section", { class: "card mt" }, h("h2", {}, "Mapa", saveMap), mapBox, h("p", { class: "note" }, "Przeciągnij węzły (admin) i zapisz układ. Zielona obwódka = host z agentem. Status z ostatniej sondy.")),
+        h("section", { class: "card" }, h("h2", {}, "Lokalizacje"),
+          h("p", { class: "note" }, "Odkrywanie ciągłe: panel/agent skanuje cały CIDR (nie tylko znane IP), domyślnie co 5 min. Ręczna „Sonda” uruchamia skan od razu."),
+          table(["Nazwa", "Oddział", "CIDR", "Up / wszystkie", "Alerty", "Sonda", "Ostatni skan", "Status", ""], siteRows, "Brak lokalizacji — dodaj pierwszą.")),
+        h("section", { class: "card mt" }, h("h2", {}, "Mapa", h("span", { class: "net-map-toolbar" }, saveMap)), mapBox,
+          h("p", { class: "note" }, canEditMap
+            ? "Przeciągnij węzły myszą (lub palcem), potem „Zapisz układ mapy”. Zielona obwódka = host z agentem. Status z ostatniej sondy."
+            : "Podgląd mapy (tylko odczyt). Zielona obwódka = host z agentem.")),
         h("section", { class: "card mt" }, h("h2", {}, "Discovery — agenci vs hosty bez agenta"),
           h("p", { class: "muted" }, "Porównanie agentów zapisanych w panelu z hostami odkrytymi w lokalizacjach (sonda / ręczne IP). Na hostach bez agenta zainstaluj MSI z zakładki Agenci."),
           h("div", { class: "cols" },
@@ -1072,13 +1533,28 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   }
   async function updKB() {
     const r = await api("GET", "/patches?missing=1");
-    const byHost = {}; r.items.forEach((p) => { byHost[p.host] = (byHost[p.host] || 0) + 1; });
+    const byHost = {}; const byAgent = {};
+    r.items.forEach((p) => {
+      byHost[p.host] = (byHost[p.host] || 0) + 1;
+      byAgent[p.host] = p.agent_id;
+    });
     return h("div", { class: "stack" },
-      h("div", { class: "chips" }, Object.entries(byHost).map(([k, v]) => h("span", { class: "chip" }, h("b", {}, String(v)), " " + k))),
-      h("section", { class: "card" }, h("h2", {}, `Brakujące aktualizacje (${r.items.length})`, can("operator") ? h("a", { class: "btn sm primary", href: "#/aktualizacje/plany" }, "Zaplanuj instalację") : null),
-        table(["Klient", "Host", "KB", "Tytuł", "Klasyfikacja", "Ważność", "Restart", "Wykryto"], r.items.map((p) => h("tr", {}, h("td", {}, p.client), h("td", { class: "mono" }, p.host),
-          h("td", { class: "mono" }, p.kb), h("td", {}, p.title), h("td", {}, p.classification), h("td", {}, sevBadge(p.severity)), h("td", {}, p.reboot_required ? h("span", { class: "badge warn" }, "wymagany") : "—"),
-          h("td", { class: "muted" }, ago(p.detected_at)))), "Wszystkie hosty są aktualne (lub brak danych z agentów — skan WUA od wersji F2/F5).")));
+      h("div", { class: "chips" }, Object.entries(byHost).map(([k, v]) => h("span", {
+        class: "chip", title: "Otwórz komputer",
+        onclick: () => { if (byAgent[k]) location.hash = "#/computers/" + encodeURIComponent(byAgent[k]) + "/patches"; },
+      }, h("b", {}, String(v)), " " + k))),
+      h("section", { class: "card" }, h("h2", {}, `Brakujące aktualizacje (${r.items.length})`,
+        can("operator") ? h("span", { class: "row-actions" },
+          h("a", { class: "btn sm primary", href: "#/aktualizacje/plany" }, "Zaplanuj instalację")) : null),
+        table(["Klient", "Host", "KB", "Tytuł", "Klasyfikacja", "Ważność", "Restart", "Wykryto", ""], r.items.map((p) => h("tr", {},
+          h("td", {}, p.client),
+          h("td", { class: "mono" }, h("a", { href: "#/computers/" + encodeURIComponent(p.agent_id) + "/patches" }, p.host)),
+          h("td", { class: "mono" }, p.kb), h("td", {}, p.title), h("td", {}, p.classification),
+          h("td", {}, sevBadge(p.severity)),
+          h("td", {}, p.reboot_required ? h("span", { class: "badge warn" }, "wymagany") : "—"),
+          h("td", { class: "muted" }, ago(p.detected_at)),
+          h("td", {}, wuActions(p.agent_id, p.host, p.kb, "kb")))),
+          "Wszystkie hosty są aktualne (lub brak danych z agentów — skan WUA).")));
   }
   async function updPlans() {
     const [plans, ag] = await Promise.all([api("GET", "/updates/plans"), api("GET", "/agents")]);
@@ -1120,7 +1596,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     return h("div", { class: "stack" },
       can("operator") ? h("section", { class: "card" }, h("h2", {}, "Nowy plan aktualizacji"), live.length ? form : h("div", { class: "empty" }, "Brak agentów — plan wymaga co najmniej jednego hosta.")) : null,
       h("section", { class: "card" }, h("h2", {}, "Plany"), table(["Utworzono", "Tryb", "Hosty", "Okno", "Restart", "Zlecił", "Status", ""], rows, "Brak planów.")),
-      h("p", { class: "note" }, "Po potwierdzeniu użyj „Wyślij do agentów” — komendy wu_scan/wu_install są podpisywane ECDSA P-256."));
+      h("p", { class: "note" }, "Po potwierdzeniu „Wyślij do agentów” ustawia not_before na początek okna serwisowego (Europe/Warsaw). Komendy są podpisane ECDSA P-256."));
   }
   async function updSchedules() {
     const r = await api("GET", "/updates/schedules");
@@ -1143,7 +1619,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           h("td", {}, s.name), h("td", { class: "mono" }, s.cron_expr), h("td", {}, s.mode),
           h("td", {}, s.window_start + "–" + s.window_end), h("td", {}, s.allow_reboot ? "tak" : "nie"),
           h("td", {}, fmtDate(s.last_run_at)), h("td", {}, s.enabled ? h("span", { class: "badge ok" }, "on") : h("span", { class: "badge" }, "off")))),
-          "Brak harmonogramów.")));
+          "Brak harmonogramów."),
+        h("p", { class: "note" }, "Worker serwera sprawdza cron co minutę (Europe/Warsaw) i w oknie czasowym kolejkuje wu_scan / wu_install do agentów.")));
   }
   async function updOTA() {
     const [r, ro] = await Promise.all([api("GET", "/agent-updates"), api("GET", "/agent-rollouts")]);

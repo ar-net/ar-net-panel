@@ -44,11 +44,14 @@ public static class WuExecutor
                         kb = "KB" + u.KBArticleIDs.Item(0).ToString();
                 }
                 catch { /* ignore */ }
+                bool reboot = false;
+                try { reboot = (bool)u.RebootRequired; } catch { /* ignore */ }
                 list.Add(new Dictionary<string, object?>
                 {
                     ["title"] = (string)u.Title,
                     ["kb"] = kb,
                     ["severity"] = (string)u.MsrcSeverity,
+                    ["reboot_required"] = reboot,
                 });
                 if (list.Count >= 200) break;
             }
@@ -76,6 +79,7 @@ public static class WuExecutor
             Type? collType = Type.GetTypeFromProgID("Microsoft.Update.UpdateColl");
             dynamic toInstall = Activator.CreateInstance(collType!)!;
             int matched = 0;
+            var installedKbs = new List<string>();
             for (int i = 0; i < (int)result.Updates.Count; i++)
             {
                 dynamic u = result.Updates.Item(i);
@@ -92,11 +96,12 @@ public static class WuExecutor
                     continue;
                 if (!(bool)u.EulaAccepted) u.AcceptEula();
                 toInstall.Add(u);
+                if (!string.IsNullOrEmpty(kb)) installedKbs.Add(kb);
                 matched++;
                 if (matched >= 50) break;
             }
             if (matched == 0)
-                return (true, "brak pasujących aktualizacji do instalacji", new Dictionary<string, object?> { ["installed"] = 0 });
+                return (true, "brak pasujących aktualizacji do instalacji", new Dictionary<string, object?> { ["installed"] = 0, ["installed_kbs"] = installedKbs });
 
             dynamic installer = session.CreateUpdateInstaller();
             installer.Updates = toInstall;
@@ -120,7 +125,7 @@ public static class WuExecutor
             }
             return (code is 2 or 3, // orcSucceeded / orcSucceededWithErrors
                 $"zainstalowano {matched}, result_code={code}, reboot_required={reboot}, reboot_scheduled={reboot && allowReboot}",
-                new Dictionary<string, object?> { ["installed"] = matched, ["result_code"] = code, ["reboot_required"] = reboot });
+                new Dictionary<string, object?> { ["installed"] = matched, ["installed_kbs"] = installedKbs, ["result_code"] = code, ["reboot_required"] = reboot });
         }
         catch (Exception ex)
         {

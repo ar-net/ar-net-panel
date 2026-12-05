@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -13,6 +14,31 @@ import (
 	"github.com/ar-net/ar-net-panel/server/internal/reports"
 	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
+
+// planWindowStart returns Europe/Warsaw start of the service window, or zero (= deliver now)
+// when the window has already begun or cannot be parsed.
+func planWindowStart(date, startHHMM string) time.Time {
+	date = strings.TrimSpace(date)
+	startHHMM = strings.TrimSpace(startHHMM)
+	if date == "" || startHHMM == "" {
+		return time.Time{}
+	}
+	loc, err := time.LoadLocation("Europe/Warsaw")
+	if err != nil {
+		loc = time.FixedZone("CET", 3600)
+	}
+	if len(startHHMM) > 5 {
+		startHHMM = startHHMM[:5]
+	}
+	t, err := time.ParseInLocation("2006-01-02 15:04", date+" "+startHHMM, loc)
+	if err != nil {
+		return time.Time{}
+	}
+	if !t.After(time.Now().In(loc)) {
+		return time.Time{} // window already open — deliver immediately
+	}
+	return t.UTC()
+}
 
 func (s *Server) handleRolloutList(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.Store.DB.Query(r.Context(), `
@@ -233,8 +259,10 @@ func (s *Server) handleUpdatePlanDispatch(w http.ResponseWriter, r *http.Request
 		var agents []string
 		var status string
 		var allowReboot bool
-		if err := tx.QueryRow(r.Context(), `SELECT mode, kb_filter, agent_ids::text[], status, allow_reboot FROM update_plans WHERE id=$1::uuid FOR UPDATE`, id).
-			Scan(&mode, &filter, &agents, &status, &allowReboot); err != nil {
+		var windowDate, windowStart string
+		if err := tx.QueryRow(r.Context(), `SELECT mode, kb_filter, agent_ids::text[], status, allow_reboot, window_date::text, window_start::text
+			FROM update_plans WHERE id=$1::uuid FOR UPDATE`, id).
+			Scan(&mode, &filter, &agents, &status, &allowReboot, &windowDate, &windowStart); err != nil {
 			return audit.Entry{}, err
 		}
 		if status != "scheduled" && status != "pending_confirm" {
@@ -244,9 +272,10 @@ func (s *Server) handleUpdatePlanDispatch(w http.ResponseWriter, r *http.Request
 		if mode == "install" {
 			cmdType = "wu_install"
 		}
+		nb := planWindowStart(windowDate, windowStart)
 		for _, agentID := range agents {
 			payload := map[string]any{"plan_id": id, "kb_filter": filter, "allow_reboot": allowReboot, "mode": mode}
-			if _, err := store.EnqueueCommand(r.Context(), tx, s.CmdSigner, agentID, cmdType, payload, 6*time.Hour, &uid, &uid); err != nil {
+			if _, err := store.EnqueueCommandAt(r.Context(), tx, s.CmdSigner, agentID, cmdType, payload, nb, 6*time.Hour, &uid, &uid); err != nil {
 				return audit.Entry{}, err
 			}
 			queued++

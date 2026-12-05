@@ -7,35 +7,59 @@ namespace ArNet.Agent.Network;
 
 /// <summary>
 /// Site network probe: ICMP ping, TCP port checks, lightweight SNMP GET (sysDescr).
-/// Targets come from the signed command payload (no autonomous aggressive scanning).
+/// Targets come from the signed command payload (CIDR sweep from the panel).
 /// </summary>
 public static class NetworkProbe
 {
+    private const int MaxParallel = 48;
+
     public static async Task<(bool ok, string log, Dictionary<string, object?>? details)> RunAsync(JsonElement payload, CancellationToken ct)
     {
-        var results = new List<Dictionary<string, object?>>();
         if (!payload.TryGetProperty("targets", out var targets) || targets.ValueKind != JsonValueKind.Array)
             return (false, "payload.targets wymagane", null);
 
-        foreach (var t in targets.EnumerateArray())
+        var list = targets.EnumerateArray().ToList();
+        var results = new Dictionary<string, object?>[list.Count];
+        using var gate = new SemaphoreSlim(MaxParallel, MaxParallel);
+        var tasks = new List<Task>(list.Count);
+        for (var i = 0; i < list.Count; i++)
         {
-            ct.ThrowIfCancellationRequested();
-            var host = t.TryGetProperty("host", out var h) ? h.GetString() ?? "" : "";
-            var kind = t.TryGetProperty("kind", out var k) ? k.GetString() ?? "icmp" : "icmp";
-            if (string.IsNullOrWhiteSpace(host)) continue;
-            Dictionary<string, object?> row = kind switch
+            var idx = i;
+            var t = list[i];
+            tasks.Add(Task.Run(async () =>
             {
-                "tcp_port" => await TcpCheckAsync(host, t.TryGetProperty("port", out var p) ? p.GetInt32() : 0, ct),
-                "snmp" => await SnmpSysDescrAsync(host, t, ct),
-                _ => await PingAsync(host, ct),
-            };
-            row["host"] = host;
-            row["kind"] = kind;
-            results.Add(row);
+                await gate.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var host = t.TryGetProperty("host", out var h) ? h.GetString() ?? "" : "";
+                    var kind = t.TryGetProperty("kind", out var k) ? k.GetString() ?? "icmp" : "icmp";
+                    if (string.IsNullOrWhiteSpace(host))
+                    {
+                        results[idx] = new Dictionary<string, object?> { ["host"] = host, ["kind"] = kind, ["ok"] = false, ["message"] = "empty host" };
+                        return;
+                    }
+                    Dictionary<string, object?> row = kind switch
+                    {
+                        "tcp_port" => await TcpCheckAsync(host, t.TryGetProperty("port", out var p) ? p.GetInt32() : 0, ct).ConfigureAwait(false),
+                        "snmp" => await SnmpSysDescrAsync(host, t, ct).ConfigureAwait(false),
+                        _ => await PingAsync(host, ct).ConfigureAwait(false),
+                    };
+                    row["host"] = host;
+                    row["kind"] = kind;
+                    results[idx] = row;
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            }, ct));
         }
+        await Task.WhenAll(tasks).ConfigureAwait(false);
 
-        var up = results.Count(r => r.TryGetValue("ok", out var o) && o is true);
-        return (true, $"sprawdzono {results.Count}, up={up}", new Dictionary<string, object?> { ["results"] = results, ["up"] = up, ["total"] = results.Count });
+        var final = results.Where(r => r is not null).Cast<Dictionary<string, object?>>().ToList();
+        var up = final.Count(r => r.TryGetValue("ok", out var o) && o is true);
+        return (true, $"sprawdzono {final.Count}, up={up}", new Dictionary<string, object?> { ["results"] = final, ["up"] = up, ["total"] = final.Count });
     }
 
     private static async Task<Dictionary<string, object?>> PingAsync(string host, CancellationToken ct)
@@ -43,7 +67,7 @@ public static class NetworkProbe
         try
         {
             using var ping = new Ping();
-            var reply = await ping.SendPingAsync(host, 2000);
+            var reply = await ping.SendPingAsync(host, 1200).WaitAsync(ct).ConfigureAwait(false);
             return new Dictionary<string, object?>
             {
                 ["ok"] = reply.Status == IPStatus.Success,
@@ -67,10 +91,10 @@ public static class NetworkProbe
             using var client = new TcpClient();
             using var reg = ct.Register(() => { try { client.Dispose(); } catch { /* ignore */ } });
             var connect = client.ConnectAsync(host, port);
-            var done = await Task.WhenAny(connect, Task.Delay(3000, CancellationToken.None));
+            var done = await Task.WhenAny(connect, Task.Delay(1500, CancellationToken.None)).ConfigureAwait(false);
             if (done != connect || !client.Connected)
                 return new Dictionary<string, object?> { ["ok"] = false, ["latency_ms"] = sw.Elapsed.TotalMilliseconds, ["message"] = "timeout/refused", ["port"] = port };
-            await connect;
+            await connect.ConfigureAwait(false);
             return new Dictionary<string, object?> { ["ok"] = true, ["latency_ms"] = sw.Elapsed.TotalMilliseconds, ["port"] = port, ["message"] = "open" };
         }
         catch (Exception ex)
@@ -87,10 +111,10 @@ public static class NetworkProbe
         {
             var packet = BuildSnmpGet(community);
             using var udp = new UdpClient();
-            await udp.SendAsync(packet, packet.Length, host, port);
+            await udp.SendAsync(packet, packet.Length, host, port).ConfigureAwait(false);
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(2000);
-            var resp = await udp.ReceiveAsync(cts.Token);
+            var resp = await udp.ReceiveAsync(cts.Token).ConfigureAwait(false);
             var descr = TryExtractOctetString(resp.Buffer);
             return new Dictionary<string, object?>
             {

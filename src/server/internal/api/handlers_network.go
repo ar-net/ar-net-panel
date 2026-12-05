@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
@@ -40,7 +41,9 @@ func (s *Server) handleNetworkSites(w http.ResponseWriter, r *http.Request) {
 		SELECT s.id::text, s.name, s.cidrs, s.probe_agent_id::text, s.enabled, s.created_at,
 			COALESCE(s.tenant_id::text,''), COALESCE(s.branch_id::text,''), COALESCE(b.name,''),
 			(SELECT count(*) FROM network_devices d WHERE d.site_id=s.id),
-			(SELECT count(*) FROM network_alerts a WHERE a.site_id=s.id AND a.status='open')
+			(SELECT count(*) FROM network_devices d WHERE d.site_id=s.id AND d.status='up'),
+			(SELECT count(*) FROM network_alerts a WHERE a.site_id=s.id AND a.status='open'),
+			s.last_probe_at, COALESCE(s.probe_interval_min, 5)
 		FROM network_sites s LEFT JOIN branches b ON b.id=s.branch_id
 		WHERE ($1 = '' OR s.tenant_id = $1::uuid) AND ($2 = '' OR s.branch_id = $2::uuid)
 		ORDER BY s.name`, tid, bid)
@@ -56,21 +59,26 @@ func (s *Server) handleNetworkSites(w http.ResponseWriter, r *http.Request) {
 		var probe *string
 		var enabled bool
 		var created time.Time
-		var devices, alerts int
-		if err := rows.Scan(&id, &name, &cidrs, &probe, &enabled, &created, &tenantID, &branchID, &branchName, &devices, &alerts); err != nil {
+		var devices, upDevices, alerts, intervalMin int
+		var lastProbe *time.Time
+		if err := rows.Scan(&id, &name, &cidrs, &probe, &enabled, &created, &tenantID, &branchID, &branchName, &devices, &upDevices, &alerts, &lastProbe, &intervalMin); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
 		list = append(list, map[string]any{
 			"id": id, "name": name, "cidrs": cidrs, "probe_agent_id": probe, "enabled": enabled,
 			"tenant_id": tenantID, "branch_id": branchID, "branch": branchName,
-			"created_at": created, "device_count": devices, "open_alerts": alerts,
+			"created_at": created, "device_count": devices, "up_count": upDevices, "open_alerts": alerts,
+			"last_probe_at": lastProbe, "probe_interval_min": intervalMin,
 		})
 	}
 	if list == nil {
 		list = []map[string]any{}
 	}
-	writeJSON(w, 200, map[string]any{"sites": list})
+	writeJSON(w, 200, map[string]any{"sites": list, "discovery": map[string]any{
+		"mode": "continuous", "default_interval_min": 5,
+		"note": "Sonda skanuje cały CIDR (nie tylko znane IP) i powtarza się automatycznie.",
+	}})
 }
 
 func (s *Server) handleNetworkSiteCreate(w http.ResponseWriter, r *http.Request) {
@@ -508,23 +516,11 @@ func (s *Server) handleNetworkProbeRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if usePanel {
-		results := runPanelProbe(r.Context(), targets)
-		payload, _ := json.Marshal(map[string]any{"site_id": siteID, "cidrs": cidrs, "targets": targets, "source": "panel"})
-		details := map[string]any{"results": results, "up": countProbeUp(results), "total": len(results), "source": "panel"}
-		err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
-			if err := agentapi.ApplyNetworkProbeResult(r.Context(), tx, "", payload, details); err != nil {
-				return audit.Entry{}, err
-			}
-			return audit.Entry{Action: "network.probe_run", ObjectType: "network_site", ObjectID: siteID,
-				Details: map[string]any{"source": "panel", "targets": len(targets), "up": details["up"]}}, nil
-		})
-		if err != nil {
-			s.txErr(w, r, err)
-			return
-		}
+		// Full CIDR scans can take minutes — run in background so the API stays responsive.
+		go s.runPanelProbeJob(siteID, cidrs, targets)
 		writeJSON(w, 200, map[string]any{
-			"ok": true, "source": "panel", "targets": len(targets), "up": details["up"], "results": len(results),
-			"note": "Sonda wykonana z serwera panelu (TCP). ICMP wymaga CAP_NET_RAW — w kontenerze używamy TCP 445/443/80.",
+			"ok": true, "source": "panel", "targets": len(targets), "async": true,
+			"note": fmt.Sprintf("Sonda panelu uruchomiona w tle (%d adresów z CIDR). Odśwież mapę za chwilę — odkryte hosty pojawią się automatycznie.", len(targets)),
 		})
 		return
 	}
@@ -542,49 +538,76 @@ func (s *Server) handleNetworkProbeRun(w http.ResponseWriter, r *http.Request) {
 		s.txErr(w, r, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "command_id": cmdID, "targets": len(targets), "probe_agent_id": chosen, "source": "agent"})
+	writeJSON(w, 200, map[string]any{"ok": true, "command_id": cmdID, "targets": len(targets), "probe_agent_id": chosen, "source": "agent",
+		"note": fmt.Sprintf("Sonda agenta w kolejce — pełny skan CIDR (%d hostów).", len(targets))})
 }
 
+const maxDiscoveryHosts = 1024
+
 func (s *Server) buildProbeTargets(ctx context.Context, siteID string, cidrs []string) ([]map[string]any, error) {
-	drows, err := s.Store.DB.Query(ctx, `SELECT host(ip) FROM network_devices WHERE site_id=$1::uuid LIMIT 200`, siteID)
+	_ = s.seedSiteDevices(ctx, siteID, cidrs)
+	seen := map[string]bool{}
+	var hosts []string
+	add := func(ip string) {
+		ip = strings.TrimSpace(ip)
+		if ip == "" || seen[ip] {
+			return
+		}
+		seen[ip] = true
+		hosts = append(hosts, ip)
+	}
+	// Always sweep configured CIDRs (this was the bug: known devices short-circuited discovery).
+	for _, c := range cidrs {
+		for _, host := range cidrSeedHosts(c, maxDiscoveryHosts) {
+			add(host)
+			if len(hosts) >= maxDiscoveryHosts {
+				break
+			}
+		}
+		if len(hosts) >= maxDiscoveryHosts {
+			break
+		}
+	}
+	drows, err := s.Store.DB.Query(ctx, `SELECT host(ip) FROM network_devices WHERE site_id=$1::uuid`, siteID)
 	if err != nil {
 		return nil, err
 	}
 	defer drows.Close()
-	var targets []map[string]any
 	for drows.Next() {
 		var ip string
 		if err := drows.Scan(&ip); err != nil {
 			return nil, err
 		}
-		targets = append(targets, map[string]any{"host": ip, "kind": "icmp"})
-		targets = append(targets, map[string]any{"host": ip, "kind": "tcp_port", "port": 445})
+		add(ip)
 	}
-	if len(targets) > 0 {
-		return targets, nil
-	}
-	_ = s.seedSiteDevices(ctx, siteID, cidrs)
-	seen := map[string]bool{}
-	for _, c := range cidrs {
-		for _, host := range cidrSeedHosts(c, 32) {
-			if seen[host] {
-				continue
-			}
-			seen[host] = true
-			targets = append(targets, map[string]any{"host": host, "kind": "icmp"})
-			if host == gatewayGuess(c) {
-				targets = append(targets, map[string]any{"host": host, "kind": "tcp_port", "port": 443})
-				targets = append(targets, map[string]any{"host": host, "kind": "tcp_port", "port": 80})
-			} else {
-				targets = append(targets, map[string]any{"host": host, "kind": "tcp_port", "port": 445})
-			}
-		}
-		if len(seen) > 0 {
-			break
-		}
+	targets := make([]map[string]any, 0, len(hosts))
+	for _, host := range hosts {
+		// One liveness probe per host (ICMP on agent / TCP common ports on panel).
+		targets = append(targets, map[string]any{"host": host, "kind": "icmp"})
 	}
 	return targets, nil
 }
+
+func (s *Server) runPanelProbeJob(siteID string, cidrs []string, targets []map[string]any) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	results := runPanelProbe(ctx, targets)
+	payload, _ := json.Marshal(map[string]any{"site_id": siteID, "cidrs": cidrs, "targets": targets, "source": "panel"})
+	details := map[string]any{"results": results, "up": countProbeUp(results), "total": len(results), "source": "panel"}
+	err := pgx.BeginFunc(ctx, s.Store.DB, func(tx pgx.Tx) error {
+		if err := agentapi.ApplyNetworkProbeResult(ctx, tx, "", payload, details); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE network_sites SET last_probe_at=now() WHERE id=$1::uuid`, siteID)
+		return err
+	})
+	if err != nil {
+		slog.Error("panel probe job", "site", siteID, "err", err)
+		return
+	}
+	slog.Info("panel probe done", "site", siteID, "targets", len(targets), "up", details["up"])
+}
+
 
 func countProbeUp(results []map[string]any) int {
 	n := 0
@@ -599,7 +622,13 @@ func countProbeUp(results []map[string]any) int {
 // runPanelProbe checks targets from the panel host (TCP). ICMP is emulated via common TCP ports
 // because the distroless container has no CAP_NET_RAW.
 func runPanelProbe(ctx context.Context, targets []map[string]any) []map[string]any {
-	const workers = 16
+	workers := 64
+	if len(targets) < workers {
+		workers = len(targets)
+	}
+	if workers < 1 {
+		return nil
+	}
 	type job struct {
 		idx int
 		t   map[string]any
@@ -684,7 +713,7 @@ func tcpProbe(ctx context.Context, host string, port int) (bool, float64, string
 	if port < 1 || port > 65535 {
 		return false, 0, "bad port"
 	}
-	d := net.Dialer{Timeout: 2 * time.Second}
+	d := net.Dialer{Timeout: 800 * time.Millisecond}
 	start := time.Now()
 	c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	lat := float64(time.Since(start).Milliseconds())
@@ -806,7 +835,8 @@ func (s *Server) handleNetworkAlerts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"alerts": list})
 }
 
-// seedSiteDevices inserts gateway (+ a few early hosts) when the site has no devices yet.
+// seedSiteDevices inserts only the likely gateway when the site has no devices yet
+// (full discovery comes from CIDR sweeps, not from seeding).
 func (s *Server) seedSiteDevices(ctx context.Context, siteID string, cidrs []string) error {
 	var n int
 	if err := s.Store.DB.QueryRow(ctx, `SELECT count(*) FROM network_devices WHERE site_id=$1::uuid`, siteID).Scan(&n); err != nil {
@@ -815,42 +845,27 @@ func (s *Server) seedSiteDevices(ctx context.Context, siteID string, cidrs []str
 	if n > 0 {
 		return nil
 	}
-	hosts := cidrSeedHosts(firstCIDR(cidrs), 8)
 	gw := gatewayGuess(firstCIDR(cidrs))
-	for _, host := range hosts {
-		hn, dtype := "", "host"
-		if host == gw {
-			hn, dtype = "gateway", "router"
-		}
-		if _, err := s.Store.DB.Exec(ctx, `
-			INSERT INTO network_devices (site_id, ip, hostname, device_type, status)
-			VALUES ($1::uuid,$2::inet,$3,$4,'unknown')
-			ON CONFLICT (site_id, ip) DO NOTHING`, siteID, host, hn, dtype); err != nil {
-			return err
-		}
+	if gw == "" {
+		return nil
 	}
-	return nil
+	_, err := s.Store.DB.Exec(ctx, `
+		INSERT INTO network_devices (site_id, ip, hostname, device_type, status)
+		VALUES ($1::uuid,$2::inet,'gateway','router','unknown')
+		ON CONFLICT (site_id, ip) DO NOTHING`, siteID, gw)
+	return err
 }
 
 func seedSiteDevicesTx(ctx context.Context, tx pgx.Tx, siteID string, cidrs []string) error {
-	hosts := cidrSeedHosts(firstCIDR(cidrs), 8)
-	if len(hosts) == 0 {
+	gw := gatewayGuess(firstCIDR(cidrs))
+	if gw == "" {
 		return nil
 	}
-	gw := gatewayGuess(firstCIDR(cidrs))
-	for _, host := range hosts {
-		hn, dtype := "", "host"
-		if host == gw {
-			hn, dtype = "gateway", "router"
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO network_devices (site_id, ip, hostname, device_type, status)
-			VALUES ($1::uuid,$2::inet,$3,$4,'unknown')
-			ON CONFLICT (site_id, ip) DO NOTHING`, siteID, host, hn, dtype); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := tx.Exec(ctx, `
+		INSERT INTO network_devices (site_id, ip, hostname, device_type, status)
+		VALUES ($1::uuid,$2::inet,'gateway','router','unknown')
+		ON CONFLICT (site_id, ip) DO NOTHING`, siteID, gw)
+	return err
 }
 
 func cleanText(s string, max int) string {

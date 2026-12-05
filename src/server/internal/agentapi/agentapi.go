@@ -667,6 +667,10 @@ func (h *Handler) handleCommandResult(w http.ResponseWriter, r *http.Request) {
 				if err := applyWuScanResult(r.Context(), tx, a.ID, req.Details); err != nil {
 					return err
 				}
+			case "wu_install":
+				if err := applyWuInstallResult(r.Context(), tx, a.ID, payload, req.Details); err != nil {
+					return err
+				}
 			}
 		}
 		if typ == "self_update" {
@@ -747,6 +751,12 @@ func applyNetworkProbeResult(ctx context.Context, tx pgx.Tx, agentID string, pay
 		return nil
 	}
 	raw, _ := details["results"].([]any)
+	// Collapse multiple checks per host — any success means the host is up.
+	type hostAgg struct {
+		ok   bool
+		best map[string]any
+	}
+	byHost := map[string]*hostAgg{}
 	for _, item := range raw {
 		m, ok := item.(map[string]any)
 		if !ok {
@@ -757,24 +767,61 @@ func applyNetworkProbeResult(ctx context.Context, tx pgx.Tx, agentID string, pay
 			continue
 		}
 		okProbe, _ := m["ok"].(bool)
-		status := "down"
-		if okProbe {
-			status = "up"
+		agg := byHost[host]
+		if agg == nil {
+			agg = &hostAgg{best: m}
+			byHost[host] = agg
 		}
+		if okProbe {
+			agg.ok = true
+			agg.best = m
+		} else if !agg.ok && agg.best == nil {
+			agg.best = m
+		}
+	}
+	for host, agg := range byHost {
+		m := agg.best
+		if m == nil {
+			continue
+		}
+		okProbe := agg.ok
 		msg, _ := m["message"].(string)
 		sys, _ := m["sysdescr"].(string)
 		kind, _ := m["kind"].(string)
 		var deviceID string
-		if err := tx.QueryRow(ctx, `
-			INSERT INTO network_devices (site_id, ip, hostname, status, last_seen_at, snmp_sysdescr)
-			VALUES ($1::uuid, $2::inet, $3, $4, now(), $5)
-			ON CONFLICT (site_id, ip) DO UPDATE SET
-				status=EXCLUDED.status,
-				last_seen_at=now(),
-				hostname=CASE WHEN EXCLUDED.hostname='' THEN network_devices.hostname ELSE EXCLUDED.hostname END,
-				snmp_sysdescr=CASE WHEN EXCLUDED.snmp_sysdescr='' THEN network_devices.snmp_sysdescr ELSE EXCLUDED.snmp_sysdescr END
-			RETURNING id::text`, siteID, host, host, status, sys).Scan(&deviceID); err != nil {
-			return err
+		if okProbe {
+			if err := tx.QueryRow(ctx, `
+				INSERT INTO network_devices (site_id, ip, hostname, status, last_seen_at, snmp_sysdescr)
+				VALUES ($1::uuid, $2::inet, $3, 'up', now(), $4)
+				ON CONFLICT (site_id, ip) DO UPDATE SET
+					status='up',
+					last_seen_at=now(),
+					hostname=CASE WHEN EXCLUDED.hostname='' THEN network_devices.hostname ELSE EXCLUDED.hostname END,
+					snmp_sysdescr=CASE WHEN EXCLUDED.snmp_sysdescr='' THEN network_devices.snmp_sysdescr ELSE EXCLUDED.snmp_sysdescr END
+				RETURNING id::text`, siteID, host, host, sys).Scan(&deviceID); err != nil {
+				return err
+			}
+			_, _ = tx.Exec(ctx, `UPDATE network_alerts SET status='closed', closed_at=now()
+				WHERE site_id=$1::uuid AND device_id=$2::uuid AND status='open' AND title LIKE $3`,
+				siteID, deviceID, "Host niedostępny: "+host+"%")
+		} else {
+			// Do not invent devices for silent IPs during CIDR sweeps — only update known ones.
+			err := tx.QueryRow(ctx, `
+				UPDATE network_devices SET status='down', last_seen_at=now()
+				WHERE site_id=$1::uuid AND ip=$2::inet
+				RETURNING id::text`, siteID, host).Scan(&deviceID)
+			if err != nil {
+				continue
+			}
+			_, _ = tx.Exec(ctx, `
+				INSERT INTO network_alerts (site_id, device_id, severity, title, details)
+				SELECT $1::uuid, $2::uuid, 'warning', $3, $4::jsonb
+				WHERE NOT EXISTS (
+					SELECT 1 FROM network_alerts WHERE site_id=$1::uuid AND device_id=$2::uuid AND status='open' AND title=$3
+				)`, siteID, deviceID, "Host niedostępny: "+host+" ("+kind+")", m)
+		}
+		if deviceID == "" {
+			continue
 		}
 		if kind == "icmp" || kind == "tcp_port" || kind == "snmp" {
 			var checkID string
@@ -794,23 +841,16 @@ func applyNetworkProbeResult(ctx context.Context, tx pgx.Tx, agentID string, pay
 				}
 			}
 		}
-		if !okProbe {
-			_, _ = tx.Exec(ctx, `
-				INSERT INTO network_alerts (site_id, device_id, severity, title, details)
-				SELECT $1::uuid, $2::uuid, 'warning', $3, $4::jsonb
-				WHERE NOT EXISTS (
-					SELECT 1 FROM network_alerts WHERE site_id=$1::uuid AND device_id=$2::uuid AND status='open' AND title=$3
-				)`, siteID, deviceID, "Host niedostępny: "+host+" ("+kind+")", m)
-		} else {
-			_, _ = tx.Exec(ctx, `UPDATE network_alerts SET status='closed', closed_at=now()
-				WHERE site_id=$1::uuid AND device_id=$2::uuid AND status='open' AND title LIKE $3`,
-				siteID, deviceID, "Host niedostępny: "+host+"%")
-		}
 	}
+	_, _ = tx.Exec(ctx, `UPDATE network_sites SET last_probe_at=now() WHERE id=$1::uuid`, siteID)
 	return nil
 }
 
 func applyWuScanResult(ctx context.Context, tx pgx.Tx, agentID string, details map[string]any) error {
+	// Full replace of missing patches for this agent (same model as telemetry patches).
+	if _, err := tx.Exec(ctx, `DELETE FROM patch_status WHERE agent_id=$1::uuid AND NOT installed`, agentID); err != nil {
+		return err
+	}
 	updates, _ := details["updates"].([]any)
 	for _, item := range updates {
 		m, ok := item.(map[string]any)
@@ -820,6 +860,7 @@ func applyWuScanResult(ctx context.Context, tx pgx.Tx, agentID string, details m
 		kb, _ := m["kb"].(string)
 		title, _ := m["title"].(string)
 		sev, _ := m["severity"].(string)
+		reboot, _ := m["reboot_required"].(bool)
 		if kb == "" && title == "" {
 			continue
 		}
@@ -827,15 +868,51 @@ func applyWuScanResult(ctx context.Context, tx pgx.Tx, agentID string, details m
 			kb = cleanText(title, 40)
 		}
 		kb = cleanText(kb, 40)
-		var n int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM patch_status WHERE agent_id=$1::uuid AND kb=$2 AND NOT installed`, agentID, kb).Scan(&n); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO patch_status (agent_id, kb, title, classification, severity, installed, reboot_required)
+			VALUES ($1::uuid,$2,$3,'Update',$4,false,$5)`, agentID, kb, cleanText(title, 300), cleanText(sev, 40), reboot); err != nil {
 			return err
 		}
-		if n > 0 {
-			continue
+	}
+	return nil
+}
+
+func applyWuInstallResult(ctx context.Context, tx pgx.Tx, agentID string, payload json.RawMessage, details map[string]any) error {
+	mark := func(kb string) error {
+		kb = cleanText(kb, 40)
+		if kb == "" {
+			return nil
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO patch_status (agent_id, kb, title, classification, severity, installed)
-			VALUES ($1::uuid,$2,$3,'Update',$4,false)`, agentID, kb, cleanText(title, 300), cleanText(sev, 40)); err != nil {
+		_, err := tx.Exec(ctx, `UPDATE patch_status SET installed=true, detected_at=now() WHERE agent_id=$1::uuid AND kb=$2`, agentID, kb)
+		return err
+	}
+	// Prefer explicit KB list from agent ≥ 0.5.26 (even when empty = nothing installed).
+	if details != nil {
+		if raw, ok := details["installed_kbs"].([]any); ok {
+			for _, item := range raw {
+				if s, ok := item.(string); ok {
+					if err := mark(s); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}
+	}
+	var pl struct {
+		KBFilter string `json:"kb_filter"`
+	}
+	_ = json.Unmarshal(payload, &pl)
+	filter := strings.TrimSpace(pl.KBFilter)
+	if filter != "" {
+		_, err := tx.Exec(ctx, `UPDATE patch_status SET installed=true, detected_at=now()
+			WHERE agent_id=$1::uuid AND NOT installed AND (kb ILIKE $2 OR title ILIKE $2)`,
+			agentID, "%"+filter+"%")
+		return err
+	}
+	if details != nil {
+		if n, ok := details["installed"].(float64); ok && n > 0 {
+			// Legacy agents without installed_kbs: mark all pending after a successful bulk install.
+			_, err := tx.Exec(ctx, `UPDATE patch_status SET installed=true, detected_at=now() WHERE agent_id=$1::uuid AND NOT installed`, agentID)
 			return err
 		}
 	}
