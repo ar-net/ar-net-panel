@@ -42,6 +42,17 @@ func activityRange(r *http.Request) (from, to time.Time) {
 	return from, to
 }
 
+// appendAccountFilter adds client self-scope Windows account predicate when configured.
+func appendAccountFilter(r *http.Request, col, where string, args []any) (string, []any) {
+	accts := activityAccounts(r)
+	if len(accts) == 0 {
+		return where, args
+	}
+	args = append(args, accts)
+	where += ` AND ` + sqlAccountMatch(col, len(args))
+	return where, args
+}
+
 func (s *Server) handleActivitySummary(w http.ResponseWriter, r *http.Request) {
 	tid, bid := requestScope(r)
 	from, to := activityRange(r)
@@ -202,13 +213,16 @@ func (s *Server) handleActivitySummary(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleActivityWorkTime(w http.ResponseWriter, r *http.Request) {
 	tid, bid := requestScope(r)
 	from, to := activityRange(r)
+	where := `($1='' OR s.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
+		  AND s.started_at >= $3 AND s.started_at <= $4`
+	args := []any{tid, bid, from, to}
+	where, args = appendAccountFilter(r, "s.account", where, args)
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT s.started_at, s.ended_at, s.account, s.active_seconds, s.idle_seconds,
 			COALESCE(a.hostname,''), COALESCE(a.id::text,'')
 		FROM activity_sessions s LEFT JOIN agents a ON a.id=s.agent_id
-		WHERE ($1='' OR s.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
-		  AND s.started_at >= $3 AND s.started_at <= $4
-		ORDER BY s.started_at DESC LIMIT 500`, tid, bid, from, to)
+		WHERE `+where+`
+		ORDER BY s.started_at DESC LIMIT 500`, args...)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -243,13 +257,17 @@ func (s *Server) handleActivityApps(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
+	where := `($1='' OR u.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
+		  AND u.day >= $3::date AND u.day <= $4::date`
+	args := []any{tid, bid, from, to}
+	where, args = appendAccountFilter(r, "u.account", where, args)
+	args = append(args, limit)
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT u.day, u.account, u.exe_name, u.display_name, u.active_ms, u.running_ms, u.elevated,
 			COALESCE(a.hostname,''), COALESCE(a.id::text,'')
 		FROM activity_app_usage u LEFT JOIN agents a ON a.id=u.agent_id
-		WHERE ($1='' OR u.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
-		  AND u.day >= $3::date AND u.day <= $4::date
-		ORDER BY u.active_ms DESC LIMIT $5`, tid, bid, from, to, limit)
+		WHERE `+where+`
+		ORDER BY u.active_ms DESC LIMIT $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -279,14 +297,17 @@ func (s *Server) handleActivityApps(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleActivityWebsites(w http.ResponseWriter, r *http.Request) {
 	tid, bid := requestScope(r)
 	from, to := activityRange(r)
+	where := `($1='' OR w.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
+		  AND w.day >= $3::date AND w.day <= $4::date`
+	args := []any{tid, bid, from, to}
+	where, args = appendAccountFilter(r, "w.account", where, args)
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT w.day, w.account, w.host, w.visits, w.active_seconds, w.last_seen_at,
 			COALESCE(w.last_title,''), COALESCE(w.last_url,''),
 			COALESCE(a.hostname,''), COALESCE(a.id::text,'')
 		FROM activity_websites w LEFT JOIN agents a ON a.id=w.agent_id
-		WHERE ($1='' OR w.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
-		  AND w.day >= $3::date AND w.day <= $4::date
-		ORDER BY w.visits DESC LIMIT 500`, tid, bid, from, to)
+		WHERE `+where+`
+		ORDER BY w.visits DESC LIMIT 500`, args...)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -318,13 +339,16 @@ func (s *Server) handleActivityPrints(w http.ResponseWriter, r *http.Request) {
 	tid, bid := requestScope(r)
 	from, to := activityRange(r)
 	cost := activityPrintCost(r.Context(), s, tid)
+	where := `($1='' OR p.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
+		  AND p.observed_at >= $3 AND p.observed_at <= $4`
+	args := []any{tid, bid, from, to}
+	where, args = appendAccountFilter(r, "p.account", where, args)
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT p.observed_at, p.account, p.printer, p.document_name, p.pages, p.job_status,
 			COALESCE(a.hostname,''), COALESCE(a.id::text,''), COALESCE(p.tenant_id::text,'')
 		FROM activity_prints p LEFT JOIN agents a ON a.id=p.agent_id
-		WHERE ($1='' OR p.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
-		  AND p.observed_at >= $3 AND p.observed_at <= $4
-		ORDER BY p.observed_at DESC LIMIT 500`, tid, bid, from, to)
+		WHERE `+where+`
+		ORDER BY p.observed_at DESC LIMIT 500`, args...)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return

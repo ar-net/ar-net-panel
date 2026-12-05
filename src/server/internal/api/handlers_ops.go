@@ -286,6 +286,51 @@ func (s *Server) handleAgentDetail(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, d)
 }
 
+func (s *Server) handleAgentLiveMetrics(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	d, err := s.Store.GetAgentDetail(r.Context(), id)
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	tid, bid := requestScope(r)
+	if tid != "" && (d.TenantID != tid || (bid != "" && d.BranchID != bid)) {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT observed_at, cpu_pct, mem_pct, disk_pct
+		FROM agent_live_metrics
+		WHERE agent_id=$1::uuid AND observed_at > now() - interval '24 hours'
+		ORDER BY observed_at ASC LIMIT 1500`, id)
+	if err != nil {
+		// Pre-migrate: empty series.
+		writeJSON(w, 200, map[string]any{"points": []any{}, "hours": 24})
+		return
+	}
+	defer rows.Close()
+	var points []map[string]any
+	for rows.Next() {
+		var at time.Time
+		var cpu, mem, disk *float64
+		if err := rows.Scan(&at, &cpu, &mem, &disk); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		points = append(points, map[string]any{
+			"t": at, "cpu_pct": cpu, "mem_pct": mem, "disk_pct": disk,
+		})
+	}
+	if points == nil {
+		points = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"points": points, "hours": 24})
+}
+
 func (s *Server) handleAgentInventoryChanges(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if !reUUID.MatchString(id) {

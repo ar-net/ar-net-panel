@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/ar-net/ar-net-panel/server/internal/auth"
@@ -61,6 +62,35 @@ func (s *Server) withTenantOverride(next http.Handler) http.Handler {
 // isClientUser is true for tenant-scoped portal accounts.
 func isClientUser(u *store.User) bool {
 	return u != nil && auth.IsClientRole(u.Role)
+}
+
+// activityAccounts returns Windows SAM accounts to filter SmartTime/Activity for client users.
+// Empty slice = no extra account filter (tenant/branch scope only).
+func activityAccounts(r *http.Request) []string {
+	u := current(r).User
+	if u == nil || !auth.IsClientRole(u.Role) {
+		return nil
+	}
+	out := make([]string, 0, len(u.WindowsAccounts))
+	for _, a := range u.WindowsAccounts {
+		a = strings.TrimSpace(a)
+		if a != "" {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// sqlAccountMatch is a SQL predicate fragment: account matches any of the given Windows accounts
+// (exact or DOMAIN\sam / sam suffix). Placeholder $N is the text[] param.
+func sqlAccountMatch(col string, paramIdx int) string {
+	p := strconv.Itoa(paramIdx)
+	return `(` + col + ` = ANY($` + p + `::text[])
+		OR EXISTS (
+			SELECT 1 FROM unnest($` + p + `::text[]) AS wa(a)
+			WHERE lower(` + col + `) = lower(wa.a)
+			   OR lower(` + col + `) LIKE '%\\' || lower(wa.a)
+		))`
 }
 
 // siteVisible reports whether the user may see a network site.

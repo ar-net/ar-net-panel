@@ -143,6 +143,7 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/dashboard/overview", s.handleOverview)
 					r.Get("/agents", s.handleAgents)
 					r.Get("/agents/{id}", s.handleAgentDetail)
+					r.Get("/agents/{id}/live-metrics", s.handleAgentLiveMetrics)
 					r.Get("/agents/{id}/inventory-changes", s.handleAgentInventoryChanges)
 					r.Get("/host-users", s.handleHostUsers)
 					r.Get("/agent-packages", s.handleAgentPackages)

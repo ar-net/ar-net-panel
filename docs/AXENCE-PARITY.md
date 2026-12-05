@@ -8,8 +8,8 @@
 - [Przegląd PL](https://axence.net/help/nVision17/pl/program_overview.html)
 
 **Zakres produktu Ar-Net:** pełna kompatybilność operacyjna z modułami Network, Inventory, Users, DataGuard i SmartTime **bez** modułu HelpDesk.
-**Agent docelowy:** ≥ **0.10.7** · Migracje goose: **00016–00024**.  
-**Ostatnia fala:** DataGuard policy per oddział/mapa, live CPU/RAM/disk w heartbeat, AgentProtect ACL, Office keys, WWW History.
+**Agent docelowy:** ≥ **0.10.8** · Migracje goose: **00016–00025**.  
+**Ostatnia fala:** TCP LAN/Internet share, client Windows self-scope, live metrics 24h sparkline.
 
 Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie) · **HD** = wyłącznie HelpDesk (nie wdrażamy)
 
@@ -26,7 +26,7 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | PING / TCP / HTTP | OK | Checki + scheduler |
 | SNMP v1/2c counters | Partial | SNMP GET sysDescr/uptime/ifNumber + **snmp_oid** (check); bez trendów ifIn/ifOut |
 | SNMP v3 | Out | — |
-| WMI counters (CPU/RAM/disk live) | Partial | Heartbeat `live_*_pct` (≥ 0.10.7); bez historii/sparkline 24h |
+| WMI counters (CPU/RAM/disk live) | Partial | Heartbeat `live_*_pct` + historia 24h / sparkline (≥ 0.10.7/00025); bez alertów progów |
 | Event Log / usługi Windows | OK | Security + System/Application Error/Critical (`/system-errors`, zakładka Logi) + inventory usług (snapshot) |
 | Syslog / SNMP traps | Out | — |
 | Port mapping switchy / NetFlow | Out | — |
@@ -64,12 +64,12 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Blokowanie WWW | OK | Hosts file sinkhole |
 | Wydruki + koszty | OK | PrintService + `print_cost_per_page` w polityce, UI Wydruki/summary + CSV |
 | Nagłówki e-mail | OK | Outlook COM / .eml |
-| Użycie łącza LAN/Internet | Partial | Heurystyka NIC RFC1918 (≥ 0.10.3); bez ConnTrack / pełnego flow class |
+| Użycie łącza LAN/Internet | Partial | NIC + share z `GetExtendedTcpTable` (≥ 0.10.8); bez pełnego ConnTrack/DPI |
 | Screenshoty aktywności | OK | JPEG periodyczne (policy) |
 | Kategorie produktywności | OK | CRUD + score 7 dni **per użytkownik Windows** (usage × reguły) w UI/API/CSV |
 | Digest dzienny produktywności | OK | `productivity_digest` (≥07:00 PL) |
 | Dane w WWW | OK | Zakładki Users Activity |
-| Dostęp przełożonych / własne dane | Partial | Rola `client` + scope tenanta (nie pełny tree AD) |
+| Dostęp przełożonych / własne dane | Partial | `client` + tenant/branch; opcjonalnie `windows_accounts` → filtr Activity (self); bez AD tree |
 
 ## 4. DataGuard
 
@@ -114,6 +114,7 @@ Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 | 0.10.5 | AgentProtect service+install ACL; Office/M365 partial keys; SMART FailurePredictStatus |
 | 0.10.6 | WWW Chromium History (last_title/last_url); migracja 00023 |
 | 0.10.7 | Live CPU/RAM/disk w heartbeat; DataGuard UI branch/mapa; migracja 00024 |
+| 0.10.8 | TCP table bandwidth share; client windows_accounts; live metrics 24h (00025) |
 
 ## Świadomie poza zakresem (nie-HelpDesk)
 

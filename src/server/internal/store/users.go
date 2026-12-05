@@ -34,6 +34,7 @@ type User struct {
 	LockedUntil        *time.Time `json:"locked_until,omitempty"`
 	LastLoginAt        *time.Time `json:"last_login_at,omitempty"`
 	Disabled           bool       `json:"disabled"`
+	WindowsAccounts    []string   `json:"windows_accounts,omitempty"`
 	CreatedAt          time.Time  `json:"created_at"`
 }
 
@@ -41,7 +42,8 @@ const userCols = `u.id::text, u.email, u.display_name, u.password_hash, u.role::
 	COALESCE(u.tenant_id::text,''), COALESCE(u.branch_id::text,''),
 	COALESCE(t.name,''), COALESCE(b.name,''),
 	u.totp_secret_enc, u.totp_enabled, u.totp_last_step,
-	u.must_change_password, u.failed_attempts, u.locked_until, u.last_login_at, u.disabled, u.created_at`
+	u.must_change_password, u.failed_attempts, u.locked_until, u.last_login_at, u.disabled,
+	COALESCE(u.windows_accounts, '{}'), u.created_at`
 
 const userFrom = `users u LEFT JOIN tenants t ON t.id=u.tenant_id LEFT JOIN branches b ON b.id=u.branch_id`
 
@@ -50,7 +52,10 @@ func scanUser(row pgx.Row) (*User, error) {
 	err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &u.PasswordHash, &u.Role,
 		&u.TenantID, &u.BranchID, &u.TenantName, &u.BranchName,
 		&u.TOTPSecretEnc, &u.TOTPEnabled, &u.TOTPLastStep,
-		&u.MustChangePassword, &u.FailedAttempts, &u.LockedUntil, &u.LastLoginAt, &u.Disabled, &u.CreatedAt)
+		&u.MustChangePassword, &u.FailedAttempts, &u.LockedUntil, &u.LastLoginAt, &u.Disabled, &u.WindowsAccounts, &u.CreatedAt)
+	if u.WindowsAccounts == nil {
+		u.WindowsAccounts = []string{}
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -186,6 +191,15 @@ func SetDisabledTx(ctx context.Context, tx pgx.Tx, id string, disabled bool) err
 		return err
 	}
 	_, err := tx.Exec(ctx, `DELETE FROM sessions WHERE user_id=$1`, id)
+	return err
+}
+
+// SetWindowsAccountsTx stores SAM accounts used to filter Activity for client portal users.
+func SetWindowsAccountsTx(ctx context.Context, tx pgx.Tx, id string, accounts []string) error {
+	if accounts == nil {
+		accounts = []string{}
+	}
+	_, err := tx.Exec(ctx, `UPDATE users SET windows_accounts=$2 WHERE id=$1`, id, accounts)
 	return err
 }
 

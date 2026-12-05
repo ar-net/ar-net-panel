@@ -28,6 +28,7 @@ type meResp struct {
 	BranchID           string     `json:"branch_id,omitempty"`
 	TenantName         string     `json:"tenant_name,omitempty"`
 	BranchName         string     `json:"branch_name,omitempty"`
+	WindowsAccounts    []string   `json:"windows_accounts,omitempty"`
 	TOTPEnabled        bool       `json:"totp_enabled"`
 	MustChangePassword bool       `json:"must_change_password"`
 	LastLoginAt        *time.Time `json:"last_login_at"`
@@ -276,6 +277,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	left, _ := s.Store.RemainingRecoveryCodes(r.Context(), c.User.ID)
 	writeJSON(w, 200, meResp{ID: c.User.ID, Email: c.User.Email, DisplayName: c.User.DisplayName, Role: c.User.Role,
 		TenantID: c.User.TenantID, BranchID: c.User.BranchID, TenantName: c.User.TenantName, BranchName: c.User.BranchName,
+		WindowsAccounts: c.User.WindowsAccounts,
 		TOTPEnabled: c.User.TOTPEnabled, MustChangePassword: c.User.MustChangePassword, LastLoginAt: c.User.LastLoginAt,
 		CSRF: c.Sess.CSRFToken, SessionExpiresAt: c.Sess.ExpiresAt, IdleTimeoutSec: int(SessionIdle.Seconds()),
 		RecoveryCodesLeft: left, Demo: s.Cfg.DemoData, Version: s.Version})

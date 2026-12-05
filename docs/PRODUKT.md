@@ -23,7 +23,7 @@ Ar-Net Control Panel to konsola MSP utrzymania IT w schemacie Axence nVision (be
 |---|---|
 | Panel WWW | SPA (vanilla JS), Go API `/api/v1`, TLS przez Caddy |
 | Agenci | Windows .NET 8, mTLS na `:8443`, OTA podpisane ECDSA |
-| Dane | PostgreSQL 16, migracje goose (00001–00024) |
+| Dane | PostgreSQL 16, migracje goose (00001–00025) |
 | Extra | Nakivo Director — sync jobów, RPO, restore dual-approve |
 
 Dostęp: allowlist IP (Caddy + panel), logowanie e-mail + hasło + **TOTP obowiązkowe**, RBAC (`admin` / `operator` / `readonly` / `client`).
@@ -81,8 +81,9 @@ Trasa: `#/users/…` — konta Windows + Activity.
 | Polityka | flagi Activity + branch override | ≥ 0.10.0 |
 
 **Partial:** WWW = DNS + Chromium History (last title/URL, ≥ 0.10.6); bez pełnej osi per-URL.  
-**Partial:** rola `client` = scope tenanta, nie pełne drzewo AD.  
-**Partial:** live CPU/RAM/disk w heartbeat (≥ 0.10.7), bez wykresu 24h.
+**Partial:** rola `client` = tenant/branch + opcjonalny filtr `windows_accounts` (Activity self).  
+**Partial:** live CPU/RAM/disk + sparkline 24h (≥ 0.10.7/00025).  
+**Partial:** łącze LAN/Internet = NIC + TCP table share (≥ 0.10.8).
 
 ### 2.5 DataGuard
 
@@ -143,6 +144,7 @@ Klienci/oddziały · użytkownicy panelu · audyt (łańcuch hashy) · IP allowl
 | **0.10.5** | AgentProtect ACL; Office partial keys; SMART FailurePredict |
 | **0.10.6** | WWW Chromium History (title/URL) |
 | **0.10.7** | Live CPU/RAM/disk w heartbeat; DataGuard UI per oddział/mapa |
+| **0.10.8** | TCP bandwidth share; windows_accounts self-scope; sparkline 24h |
 
 **AgentProtect (≥ 0.10.5):** `start=auto` + recovery + service SDDL (IU bez stop/delete) + `icacls` RX Users. Admin/SYSTEM nadal może odinstalować.
 

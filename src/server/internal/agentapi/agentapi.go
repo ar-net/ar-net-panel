@@ -462,6 +462,26 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 			clampPct(req.CpuPct), clampPct(req.MemPct), clampPct(req.DiskPct)); err != nil {
 			return err
 		}
+		if req.CpuPct != nil || req.MemPct != nil || req.DiskPct != nil {
+			// Throttle history to ~1/min; prune older than 24h.
+			if _, err := tx.Exec(r.Context(), `
+				INSERT INTO agent_live_metrics (agent_id, observed_at, cpu_pct, mem_pct, disk_pct)
+				SELECT $1::uuid, now(), $2::real, $3::real, $4::real
+				WHERE NOT EXISTS (
+					SELECT 1 FROM agent_live_metrics
+					WHERE agent_id=$1::uuid AND observed_at > now() - interval '50 seconds'
+				)`,
+				a.ID, clampPct(req.CpuPct), clampPct(req.MemPct), clampPct(req.DiskPct)); err != nil {
+				// Table may be missing before migrate — ignore soft.
+				if !strings.Contains(err.Error(), "agent_live_metrics") {
+					return err
+				}
+			} else if _, err := tx.Exec(r.Context(), `
+				DELETE FROM agent_live_metrics
+				WHERE agent_id=$1::uuid AND observed_at < now() - interval '24 hours'`, a.ID); err != nil {
+				return err
+			}
+		}
 		if prevStatus == "offline" {
 			if _, err := tx.Exec(r.Context(), `UPDATE alerts SET status='closed', closed_at=now() WHERE agent_id=$1 AND kind='agent_offline' AND status<>'closed'`, a.ID); err != nil {
 				return err

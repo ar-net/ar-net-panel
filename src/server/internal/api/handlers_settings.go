@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -250,18 +251,38 @@ func (s *Server) handleUserPatch(w http.ResponseWriter, r *http.Request) {
 	c := current(r)
 	id := chi.URLParam(r, "id")
 	var req struct {
-		Disabled *bool  `json:"disabled"`
-		ResetMFA bool   `json:"reset_mfa"`
-		TOTPCode string `json:"totp_code"`
+		Disabled         *bool    `json:"disabled"`
+		ResetMFA         bool     `json:"reset_mfa"`
+		WindowsAccounts  []string `json:"windows_accounts"`
+		SetWindowsAccts  bool     `json:"-"`
+		TOTPCode         string   `json:"totp_code"`
 	}
-	if !decode(w, r, &req) {
+	var raw map[string]json.RawMessage
+	if !decode(w, r, &raw) {
 		return
 	}
-	if id == c.User.ID {
+	if v, ok := raw["totp_code"]; ok {
+		_ = json.Unmarshal(v, &req.TOTPCode)
+	}
+	if v, ok := raw["disabled"]; ok {
+		var d bool
+		if err := json.Unmarshal(v, &d); err == nil {
+			req.Disabled = &d
+		}
+	}
+	if v, ok := raw["reset_mfa"]; ok {
+		_ = json.Unmarshal(v, &req.ResetMFA)
+	}
+	if v, ok := raw["windows_accounts"]; ok {
+		req.SetWindowsAccts = true
+		_ = json.Unmarshal(v, &req.WindowsAccounts)
+	}
+	selfAccountsOnly := id == c.User.ID && req.SetWindowsAccts && req.Disabled == nil && !req.ResetMFA
+	if id == c.User.ID && !selfAccountsOnly {
 		writeErr(w, 400, "self_change", "Nie możesz wyłączyć ani zresetować MFA własnego konta z panelu.")
 		return
 	}
-	if req.Disabled == nil && !req.ResetMFA {
+	if req.Disabled == nil && !req.ResetMFA && !req.SetWindowsAccts {
 		writeErr(w, 400, "bad_request", "Brak zmian.")
 		return
 	}
@@ -276,6 +297,31 @@ func (s *Server) handleUserPatch(w http.ResponseWriter, r *http.Request) {
 	if !s.reauth(w, r, req.TOTPCode) {
 		return
 	}
+	if req.SetWindowsAccts {
+		cleaned := make([]string, 0, len(req.WindowsAccounts))
+		seen := map[string]struct{}{}
+		for _, a := range req.WindowsAccounts {
+			a = strings.TrimSpace(a)
+			if a == "" {
+				continue
+			}
+			if len([]rune(a)) > 120 {
+				writeErr(w, 400, "bad_account", "Konto Windows zbyt długie (max 120).")
+				return
+			}
+			key := strings.ToLower(a)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			cleaned = append(cleaned, a)
+			if len(cleaned) > 16 {
+				writeErr(w, 400, "bad_account", "Maksymalnie 16 kont Windows.")
+				return
+			}
+		}
+		req.WindowsAccounts = cleaned
+	}
 	err = pgx.BeginFunc(r.Context(), s.Store.DB, func(tx pgx.Tx) error {
 		details := map[string]any{"email": target.Email}
 		if req.Disabled != nil {
@@ -289,6 +335,12 @@ func (s *Server) handleUserPatch(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			details["reset_mfa"] = true
+		}
+		if req.SetWindowsAccts {
+			if err := store.SetWindowsAccountsTx(r.Context(), tx, id, req.WindowsAccounts); err != nil {
+				return err
+			}
+			details["windows_accounts"] = req.WindowsAccounts
 		}
 		return audit.RecordTx(r.Context(), tx, audit.Entry{ActorType: "user", ActorID: c.User.ID, IP: clientIP(r), Action: "user.update",
 			ObjectType: "user", ObjectID: id, Result: "ok", Details: details})

@@ -1715,6 +1715,38 @@ Get-Service ArNetAgent
 
       const fmtPct = (v) => (v == null || v === "") ? "—" : (Number(v).toFixed(0) + "%");
       const liveSub = d.live_metrics_at ? ("live · " + ago(d.live_metrics_at)) : "agent ≥ 0.10.7";
+      const sparkWrap = h("div", { class: "metric-card", style: "grid-column: 1 / -1" },
+        h("div", { class: "label" }, "Obciążenie 24 h (CPU / RAM / dysk)"),
+        h("div", { class: "muted" }, "Ładowanie…"));
+      api("GET", "/agents/" + encodeURIComponent(id) + "/live-metrics").then((res) => {
+        const pts = res.points || [];
+        if (!pts.length) {
+          sparkWrap.replaceChildren(
+            h("div", { class: "label" }, "Obciążenie 24 h"),
+            h("div", { class: "muted" }, "Brak próbek — agent ≥ 0.10.7 + migracja 00025."));
+          return;
+        }
+        const series = (key, stroke) => {
+          const vals = pts.map((p) => Number(p[key] ?? 0));
+          const w = 320, ht = 36, pad = 2;
+          const step = vals.length > 1 ? (w - pad * 2) / (vals.length - 1) : 0;
+          const poly = vals.map((v, i) => {
+            const x = pad + i * step;
+            const y = pad + (ht - pad * 2) * (1 - Math.max(0, Math.min(100, v)) / 100);
+            return x.toFixed(1) + "," + y.toFixed(1);
+          }).join(" ");
+          return h("polyline", { points: poly, fill: "none", stroke, "stroke-width": "1.5" });
+        };
+        sparkWrap.replaceChildren(
+          h("div", { class: "label" }, "Obciążenie 24 h · " + pts.length + " próbek"),
+          h("svg", { viewBox: "0 0 320 36", width: "100%", height: "36", style: "display:block;max-width:480px" },
+            series("cpu_pct", "#c45c26"),
+            series("mem_pct", "#2a6f97"),
+            series("disk_pct", "#52796f")),
+          h("div", { class: "sub muted" }, "pomarańcz CPU · niebieski RAM · zieleń dysk"));
+      }).catch(() => {
+        sparkWrap.replaceChildren(h("div", { class: "label" }, "Obciążenie 24 h"), h("div", { class: "err" }, "Nie udało się wczytać."));
+      });
       const metrics = h("div", { class: "device-metrics" },
         h("div", { class: "metric-card" }, h("div", { class: "label" }, "CPU load"), h("div", { class: "value" }, fmtPct(d.live_cpu_pct)), h("div", { class: "sub" }, (inv.cpu_count ? inv.cpu_count + " rdzeni · " : "") + liveSub)),
         h("div", { class: "metric-card" }, h("div", { class: "label" }, "RAM load"), h("div", { class: "value" }, fmtPct(d.live_mem_pct)), h("div", { class: "sub" }, memMb != null ? ((memMb / 1024).toFixed(1) + " GB · " + liveSub) : liveSub)),
@@ -1726,7 +1758,8 @@ Get-Service ArNetAgent
           h("div", { class: "sub" }, "Windows Update"),
           (d.pending_kb_count || 0) > 0
             ? h("button", { class: "btn sm", type: "button", style: "margin-top:8px", onclick: () => setTab("patches") }, "Zobacz")
-            : null));
+            : null),
+        sparkWrap);
 
       const invBanner = !d.inventory_at
         ? h("p", { class: "note" }, "Brak snapshotu inwentaryzacji — użyj „Odśwież inv.” (agent ≥ 0.6.5; pełne HW/SW/Users od 0.10.x). Zakładki Sprzęt/Oprogramowanie/Usługi będą puste do czasu pierwszego uploadu.")
@@ -3808,15 +3841,32 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       catch (e) { err.textContent = e.message; }
     };
     const items = r.items || [];
+    const setWinAccts = (u) => async () => {
+      const cur = Array.isArray(u.windows_accounts) ? u.windows_accounts.join(", ") : "";
+      const a = await ask("Konta Windows (Activity self-scope)", [
+        { text: u.email + " · " + (u.role || "") },
+        { name: "accounts", label: "SAM / DOMAIN\\user (przecinki)", value: cur, placeholder: "jkowalski, FIRMA\\jkowalski" },
+        totpField,
+      ], "Zapisz");
+      if (!a) return;
+      const list = (a.accounts || "").split(",").map((x) => x.trim()).filter(Boolean);
+      try {
+        await api("PATCH", "/users/" + encodeURIComponent(u.id), { windows_accounts: list, totp_code: a.totp_code });
+        tabUsers(body);
+      } catch (e) { err.textContent = e.message; }
+    };
     const rows = items.map((u) => h("tr", {}, h("td", {}, u.email), h("td", {}, u.display_name),
       h("td", {}, h("span", { class: "badge info" }, u.role)),
       h("td", {}, u.tenant_name || (u.role === "client" ? "—" : "MSP")),
       h("td", {}, u.branch_name || "—"),
+      h("td", { class: "mono muted" }, Array.isArray(u.windows_accounts) && u.windows_accounts.length ? u.windows_accounts.join(", ") : "—"),
       h("td", {}, u.totp_enabled ? h("span", { class: "badge ok" }, "TOTP") : h("span", { class: "badge warn" }, "brak")),
       h("td", {}, u.disabled ? h("span", { class: "badge hot" }, "wyłączony") : "aktywny"), h("td", { class: "muted" }, fmtDate(u.last_login_at)),
-      h("td", {}, u.id === state.me.id ? h("span", { class: "muted" }, "to Ty") : h("span", {},
-        h("button", { class: "btn sm", onclick: act(u, { disabled: !u.disabled }, u.disabled ? "Włącz konto" : "Wyłącz konto") }, u.disabled ? "Włącz" : "Wyłącz"), " ",
-        h("button", { class: "btn sm danger", onclick: act(u, { reset_mfa: true }, "Reset TOTP") }, "Reset TOTP")))));
+      h("td", {}, h("span", { class: "row-actions" },
+        h("button", { class: "btn sm", onclick: setWinAccts(u) }, "Windows"),
+        u.id === state.me.id ? h("span", { class: "muted" }, "to Ty") : h("span", {},
+          h("button", { class: "btn sm", onclick: act(u, { disabled: !u.disabled }, u.disabled ? "Włącz konto" : "Wyłącz konto") }, u.disabled ? "Włącz" : "Wyłącz"), " ",
+          h("button", { class: "btn sm danger", onclick: act(u, { reset_mfa: true }, "Reset TOTP") }, "Reset TOTP")))));
     const byRole = (role) => items.filter((u) => u.role === role).length;
     body.replaceChildren(
       h("div", { class: "kpis" },
@@ -3825,7 +3875,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         h("div", { class: "card kpi" }, h("div", { class: "label" }, "Operator / RO"), h("div", { class: "value" }, String(byRole("operator") + byRole("readonly")))),
         h("div", { class: "card kpi ok" }, h("div", { class: "label" }, "Klienci"), h("div", { class: "value" }, String(byRole("client"))))),
       h("section", { class: "card" }, h("h2", {}, "Użytkownicy i role", h("a", { class: "btn sm", href: "#/klienci" }, "Klienci i oddziały")),
-        h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["E-mail", "Nazwa", "Rola", "Klient", "Oddział", "MFA", "Status", "Ostatnie logowanie", ""].map((x) => h("th", {}, x)))), h("tbody", {}, rows)))),
+        h("p", { class: "note" }, "Dla roli client: „Windows” mapuje konta SAM — Activity (czas/app/WWW/wydruki) filtruje do tych kont."),
+        h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["E-mail", "Nazwa", "Rola", "Klient", "Oddział", "Windows", "MFA", "Status", "Ostatnie logowanie", ""].map((x) => h("th", {}, x)))), h("tbody", {}, rows)))),
       h("section", { class: "card" }, h("h2", {}, "Nowy użytkownik"),
         h("p", { class: "note" }, "Personel MSP: bez klienta. Rola „client” wymaga wybranego tenanta (opcjonalnie oddziału)."),
         form, err));

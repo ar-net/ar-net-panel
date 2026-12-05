@@ -425,6 +425,7 @@ public sealed class ActivityService : IDisposable
     private void SampleBandwidth(DateTimeOffset now)
     {
         long binLocal = 0, boutLocal = 0, binInet = 0, boutInet = 0;
+        long binAll = 0, boutAll = 0;
         try
         {
             foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
@@ -434,6 +435,8 @@ public sealed class ActivityService : IDisposable
                 var s = nic.GetIPStatistics();
                 var recv = s.BytesReceived;
                 var sent = s.BytesSent;
+                binAll += recv;
+                boutAll += sent;
                 if (NicLooksLan(nic))
                 {
                     binLocal += recv;
@@ -447,6 +450,18 @@ public sealed class ActivityService : IDisposable
             }
         }
         catch { return; }
+
+        // Prefer TCP remote classification when enough established peers exist.
+        double? tcpLanShare = null;
+        try { if (OperatingSystem.IsWindows()) tcpLanShare = TcpTableSampler.LanShare(); } catch { /* ignore */ }
+        if (tcpLanShare is { } share)
+        {
+            binLocal = (long)(binAll * share);
+            boutLocal = (long)(boutAll * share);
+            binInet = binAll - binLocal;
+            boutInet = boutAll - boutLocal;
+        }
+
         var day = now.UtcDateTime.ToString("yyyy-MM-dd");
         if (_bwDay != day)
         {
