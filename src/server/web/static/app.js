@@ -1713,9 +1713,12 @@ Get-Service ArNetAgent
             } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
           } }, "Usuń wpis") : null));
 
+      const fmtPct = (v) => (v == null || v === "") ? "—" : (Number(v).toFixed(0) + "%");
+      const liveSub = d.live_metrics_at ? ("live · " + ago(d.live_metrics_at)) : "agent ≥ 0.10.7";
       const metrics = h("div", { class: "device-metrics" },
-        h("div", { class: "metric-card" }, h("div", { class: "label" }, "CPU"), h("div", { class: "value" }, String(inv.cpu_count || "—")), h("div", { class: "sub" }, inv.cpu_model || d.os || "rdzenie")),
-        h("div", { class: "metric-card" }, h("div", { class: "label" }, "RAM"), h("div", { class: "value" }, memMb != null ? (memMb / 1024).toFixed(1) + " GB" : "—"), h("div", { class: "sub" }, "pamięć fizyczna")),
+        h("div", { class: "metric-card" }, h("div", { class: "label" }, "CPU load"), h("div", { class: "value" }, fmtPct(d.live_cpu_pct)), h("div", { class: "sub" }, (inv.cpu_count ? inv.cpu_count + " rdzeni · " : "") + liveSub)),
+        h("div", { class: "metric-card" }, h("div", { class: "label" }, "RAM load"), h("div", { class: "value" }, fmtPct(d.live_mem_pct)), h("div", { class: "sub" }, memMb != null ? ((memMb / 1024).toFixed(1) + " GB · " + liveSub) : liveSub)),
+        h("div", { class: "metric-card" }, h("div", { class: "label" }, "Dysk load"), h("div", { class: "value" }, fmtPct(d.live_disk_pct)), h("div", { class: "sub" }, liveSub)),
         h("div", { class: "metric-card" }, h("div", { class: "label" }, "Uptime"), h("div", { class: "value" }, up), h("div", { class: "sub" }, "od ostatniego restartu")),
         h("div", { class: "metric-card" + ((d.pending_kb_count || 0) > 0 ? " warn" : "") },
           h("div", { class: "label" }, "Brakujące KB"),
@@ -2892,12 +2895,15 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           h("td", {}, a.client || "—"), h("td", {}, bl), h("td", {}, fw)));
       }
       const addPol = can("admin") ? h("button", { class: "btn primary", onclick: async () => {
-        let clients = { clients: [] };
+        let clients = { clients: [], branches: [] };
         try { clients = await api("GET", "/clients"); } catch (_) { /* ignore */ }
         const tenantOpts = (clients.clients || []).map((c) => [c.id, c.name]);
         if (!tenantOpts.length) { info("Brak klientów", h("p", {}, "Dodaj klienta w Administracji.")); return; }
+        const branchOpts = [["", "Cały klient (wszystkie oddziały)"]].concat(
+          (clients.branches || []).map((b) => [b.id, (b.tenant || "") + " / " + b.name]));
         const a = await ask("Polityka USB", [
           { name: "tenant_id", label: "Klient", options: tenantOpts },
+          { name: "branch_id", label: "Oddział / lokalizacja (mapa)", options: branchOpts },
           { name: "mode", label: "Tryb", options: [["audit", "Tylko audyt"], ["block", "Blokuj zapis removable (MVP)"]], value: "audit" },
           { name: "name", label: "Nazwa", placeholder: "USB biuro", value: "USB policy" },
           { name: "allow_list", label: "Allow-list Hardware ID (przecinki)", placeholder: "USB\\VID_0781&PID_5567" },
@@ -2906,7 +2912,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         try {
           const allow = (a.allow_list || "").split(",").map((x) => x.trim()).filter(Boolean);
           await api("POST", "/dataguard/policies", {
-            tenant_id: a.tenant_id, name: a.name || "USB policy", mode: a.mode || "audit",
+            tenant_id: a.tenant_id, branch_id: a.branch_id || "", name: a.name || "USB policy", mode: a.mode || "audit",
             allow_list: allow, totp_code: "",
           });
           render();
@@ -2918,11 +2924,13 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           ["USB audit", "File-audit", "Polityki", "BitLocker", "Firewall"],
           [h("a", { class: "btn sm", href: "#/powiadomienia" }, "Reguły alertów"),
            h("a", { class: "btn sm", href: "#/raporty" }, "Raport USB")]),
-        pageHead("Polityki i zdarzenia", "Agent ≥ 0.10.0 (file-audit) · USB policy od 0.8.0"),
+        pageHead("Polityki i zdarzenia", "Agent ≥ 0.10.0 (file-audit) · USB policy od 0.8.0 · oddział = mapa sieci"),
         h("section", { class: "card" }, h("h2", {}, `Polityki USB (${(policies.policies || []).length})`, addPol),
-          h("p", { class: "note" }, "Heartbeat usb_policy. Block bez allow-list → Deny_Write Removable/WPD/CD. Block z allow-list (Hardware ID, np. USB\\VID_xxxx&PID_yyyy) → DeviceInstall DenyUnspecified + AllowDeviceIDs (agent ≥ 0.10.4)."),
-          table(["Klient", "Nazwa", "Tryb", "Allow-list", "Status", ""], (policies.policies || []).map((p) => h("tr", {},
-            h("td", {}, p.tenant || "—"), h("td", {}, p.name),
+          h("p", { class: "note" }, "Heartbeat usb_policy (branch nadpisuje tenant). Block bez allow-list → Deny_Write Removable/WPD/CD. Block z allow-list → DeviceInstall AllowDeviceIDs (≥ 0.10.4). Oddział wiąże politykę z lokalizacją mapy (network_sites.branch_id)."),
+          table(["Klient", "Oddział / mapa", "Nazwa", "Tryb", "Allow-list", "Status", ""], (policies.policies || []).map((p) => h("tr", {},
+            h("td", {}, p.tenant || "—"),
+            h("td", {}, p.branch || (p.branch_id ? p.branch_id.slice(0, 8) : "cały klient")),
+            h("td", {}, p.name),
             h("td", {}, p.mode),
             h("td", { class: "mono muted" }, Array.isArray(p.allow_list) && p.allow_list.length ? p.allow_list.join(", ") : "—"),
             h("td", {}, p.enabled ? h("span", { class: "badge ok" }, "on") : "off"),

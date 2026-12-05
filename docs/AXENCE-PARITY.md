@@ -8,8 +8,8 @@
 - [Przegląd PL](https://axence.net/help/nVision17/pl/program_overview.html)
 
 **Zakres produktu Ar-Net:** pełna kompatybilność operacyjna z modułami Network, Inventory, Users, DataGuard i SmartTime **bez** modułu HelpDesk.
-**Agent docelowy:** ≥ **0.10.6** · Migracje goose: **00016–00023**.  
-**Ostatnia fala:** AgentProtect ACL, Office partial keys, SMART FailurePredict, WWW Chrome/Edge History (title/URL).
+**Agent docelowy:** ≥ **0.10.7** · Migracje goose: **00016–00024**.  
+**Ostatnia fala:** DataGuard policy per oddział/mapa, live CPU/RAM/disk w heartbeat, AgentProtect ACL, Office keys, WWW History.
 
 Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie) · **HD** = wyłącznie HelpDesk (nie wdrażamy)
 
@@ -24,9 +24,9 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Oddziały / lokalizacje | OK | `network_sites` + CIDR + MSP branches |
 | Wielu administratorów, RBAC, audyt | OK | Role admin/operator/client + audit chain |
 | PING / TCP / HTTP | OK | Checki + scheduler |
-| SNMP v1/2c counters | OK | SNMP GET sysDescr/uptime/ifNumber + **snmp_oid** (UI check params) |
+| SNMP v1/2c counters | Partial | SNMP GET sysDescr/uptime/ifNumber + **snmp_oid** (check); bez trendów ifIn/ifOut |
 | SNMP v3 | Out | — |
-| WMI counters (CPU/RAM/disk live) | Partial | Inventory / metryki hosta (snapshot, nie ciągłe wykresy WMI) |
+| WMI counters (CPU/RAM/disk live) | Partial | Heartbeat `live_*_pct` (≥ 0.10.7); bez historii/sparkline 24h |
 | Event Log / usługi Windows | OK | Security + System/Application Error/Critical (`/system-errors`, zakładka Logi) + inventory usług (snapshot) |
 | Syslog / SNMP traps | Out | — |
 | Port mapping switchy / NetFlow | Out | — |
@@ -79,7 +79,7 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Audyt operacji na nośnikach | OK | `usb_file_events` (USB + network shares) |
 | Polityki audit/block zapisu | OK | Deny_Write (block bez listy) lub DeviceInstall AllowDeviceIDs (block + allow_list, ≥ 0.10.4) |
 | ACL read/write/execute per user/AD | Out | — |
-| Polityki per mapa / grupa AD | Partial | Tenant + branch USB / Activity policies |
+| Polityki per mapa / grupa AD | Partial | USB + Activity per tenant/branch (UI oddział = mapa `network_sites.branch_id`); bez grup AD |
 | Alerty podłączenia / pliki | OK | Alert engine + notify |
 | BitLocker / Firewall widok | OK | Inventory security |
 
@@ -113,6 +113,7 @@ Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 | 0.10.4 | DataGuard allow_list (DeviceInstall); Win32_Share inventory; print cost w UI |
 | 0.10.5 | AgentProtect service+install ACL; Office/M365 partial keys; SMART FailurePredictStatus |
 | 0.10.6 | WWW Chromium History (last_title/last_url); migracja 00023 |
+| 0.10.7 | Live CPU/RAM/disk w heartbeat; DataGuard UI branch/mapa; migracja 00024 |
 
 ## Świadomie poza zakresem (nie-HelpDesk)
 

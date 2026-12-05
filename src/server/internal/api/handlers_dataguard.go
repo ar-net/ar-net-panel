@@ -18,10 +18,13 @@ import (
 func (s *Server) handleDataGuardPolicies(w http.ResponseWriter, r *http.Request) {
 	tid, bid := requestScope(r)
 	rows, err := s.Store.DB.Query(r.Context(), `
-		SELECT p.id::text, p.tenant_id::text, t.name, COALESCE(p.branch_id::text,''), p.name, p.mode, p.enabled, p.allow_list, p.created_at
-		FROM usb_policies p JOIN tenants t ON t.id=p.tenant_id
+		SELECT p.id::text, p.tenant_id::text, t.name, COALESCE(p.branch_id::text,''), COALESCE(b.name,''),
+			p.name, p.mode, p.enabled, p.allow_list, p.created_at
+		FROM usb_policies p
+		JOIN tenants t ON t.id=p.tenant_id
+		LEFT JOIN branches b ON b.id=p.branch_id
 		WHERE ($1='' OR p.tenant_id=$1::uuid) AND ($2='' OR p.branch_id IS NULL OR p.branch_id=$2::uuid)
-		ORDER BY t.name, p.name`, tid, bid)
+		ORDER BY t.name, COALESCE(b.name,''), p.name`, tid, bid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -29,18 +32,18 @@ func (s *Server) handleDataGuardPolicies(w http.ResponseWriter, r *http.Request)
 	defer rows.Close()
 	var list []map[string]any
 	for rows.Next() {
-		var id, tenantID, tenant, branchID, name, mode string
+		var id, tenantID, tenant, branchID, branchName, name, mode string
 		var enabled bool
 		var allow []byte
 		var created time.Time
-		if err := rows.Scan(&id, &tenantID, &tenant, &branchID, &name, &mode, &enabled, &allow, &created); err != nil {
+		if err := rows.Scan(&id, &tenantID, &tenant, &branchID, &branchName, &name, &mode, &enabled, &allow, &created); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
 		var allowList any = []any{}
 		_ = json.Unmarshal(allow, &allowList)
 		list = append(list, map[string]any{
-			"id": id, "tenant_id": tenantID, "tenant": tenant, "branch_id": branchID,
+			"id": id, "tenant_id": tenantID, "tenant": tenant, "branch_id": branchID, "branch": branchName,
 			"name": name, "mode": mode, "enabled": enabled, "allow_list": allowList, "created_at": created,
 		})
 	}

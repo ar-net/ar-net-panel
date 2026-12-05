@@ -402,9 +402,25 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		ModulesStatus map[string]string `json:"modules_status"`
 		Hostname      string            `json:"hostname"`
 		OSVersion     string            `json:"os_version"`
+		CpuPct        *float64          `json:"cpu_pct"`
+		MemPct        *float64          `json:"mem_pct"`
+		DiskPct       *float64          `json:"disk_pct"`
 	}
 	if !decode(w, r, &req, 64<<10) {
 		return
+	}
+	clampPct := func(p *float64) any {
+		if p == nil {
+			return nil
+		}
+		v := *p
+		if v < 0 {
+			v = 0
+		}
+		if v > 100 {
+			v = 100
+		}
+		return v
 	}
 	if req.AgentVersion != "" && !reVersion.MatchString(req.AgentVersion) {
 		writeErr(w, 400, "bad_version", "Nieprawidłowa wersja agenta.")
@@ -436,8 +452,14 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, err := tx.Exec(r.Context(), `UPDATE agents SET last_heartbeat_at=now(), last_ip=$2, status='active',
 			agent_version=COALESCE(NULLIF($3,''), agent_version), uptime_sec=$4, modules_status=$5,
-			hostname=COALESCE(NULLIF($6,''), hostname), os_version=COALESCE(NULLIF($7,''), os_version) WHERE id=$1`,
-			a.ID, nullIP(ip), req.AgentVersion, req.UptimeSec, mods, req.Hostname, cleanText(req.OSVersion, 200)); err != nil {
+			hostname=COALESCE(NULLIF($6,''), hostname), os_version=COALESCE(NULLIF($7,''), os_version),
+			live_cpu_pct=COALESCE($8::real, live_cpu_pct),
+			live_mem_pct=COALESCE($9::real, live_mem_pct),
+			live_disk_pct=COALESCE($10::real, live_disk_pct),
+			live_metrics_at=CASE WHEN $8::real IS NOT NULL OR $9::real IS NOT NULL OR $10::real IS NOT NULL THEN now() ELSE live_metrics_at END
+			WHERE id=$1`,
+			a.ID, nullIP(ip), req.AgentVersion, req.UptimeSec, mods, req.Hostname, cleanText(req.OSVersion, 200),
+			clampPct(req.CpuPct), clampPct(req.MemPct), clampPct(req.DiskPct)); err != nil {
 			return err
 		}
 		if prevStatus == "offline" {

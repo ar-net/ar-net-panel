@@ -7,7 +7,15 @@ public sealed record EnrollRequest(string EnrollmentToken, string CsrPem, string
 
 public sealed record EnrollResponse(string AgentId, string TenantId, string CertPem, string CaChainPem, string CertSerial, DateTimeOffset CertNotAfter, int HeartbeatIntervalSec, string? ServerVersion, string? ServerSignPubkey);
 
-public sealed record HeartbeatRequest(string AgentVersion, long UptimeSec, Dictionary<string, string> ModulesStatus, string Hostname, string OsVersion);
+public sealed record HeartbeatRequest(
+    string AgentVersion,
+    long UptimeSec,
+    Dictionary<string, string> ModulesStatus,
+    string Hostname,
+    string OsVersion,
+    double? CpuPct = null,
+    double? MemPct = null,
+    double? DiskPct = null);
 
 public sealed record HeartbeatResponse(string Status, string AgentId, DateTimeOffset ServerTime, int HeartbeatIntervalSec, int CommandsPending,
     bool RenewRecommended, DateTimeOffset CertNotAfter, bool UpdateAvailable, string? MinAgentVersion, string? ServerSignPubkey,

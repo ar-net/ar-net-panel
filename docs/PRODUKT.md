@@ -23,7 +23,7 @@ Ar-Net Control Panel to konsola MSP utrzymania IT w schemacie Axence nVision (be
 |---|---|
 | Panel WWW | SPA (vanilla JS), Go API `/api/v1`, TLS przez Caddy |
 | Agenci | Windows .NET 8, mTLS na `:8443`, OTA podpisane ECDSA |
-| Dane | PostgreSQL 16, migracje goose (00001–00020) |
+| Dane | PostgreSQL 16, migracje goose (00001–00024) |
 | Extra | Nakivo Director — sync jobów, RPO, restore dual-approve |
 
 Dostęp: allowlist IP (Caddy + panel), logowanie e-mail + hasło + **TOTP obowiązkowe**, RBAC (`admin` / `operator` / `readonly` / `client`).
@@ -80,8 +80,9 @@ Trasa: `#/users/…` — konta Windows + Activity.
 | Produktywność | kategorie + digest dzienny | ≥ 0.10.1 |
 | Polityka | flagi Activity + branch override | ≥ 0.10.0 |
 
-**Partial:** WWW bez pełnych URL/title (tylko DNS).  
-**Partial:** rola `client` = scope tenanta, nie pełne drzewo AD.
+**Partial:** WWW = DNS + Chromium History (last title/URL, ≥ 0.10.6); bez pełnej osi per-URL.  
+**Partial:** rola `client` = scope tenanta, nie pełne drzewo AD.  
+**Partial:** live CPU/RAM/disk w heartbeat (≥ 0.10.7), bez wykresu 24h.
 
 ### 2.5 DataGuard
 
@@ -139,8 +140,11 @@ Klienci/oddziały · użytkownicy panelu · audyt (łańcuch hashy) · IP allowl
 | 0.10.2 | DNS WWW PL + displaydns |
 | **0.10.3** | LAN/Internet, Windows key, DataGuard WPD/CD, AgentProtect auto+failureflag |
 | **0.10.4** | DataGuard allow_list (DeviceInstall), udziały SMB, koszt wydruku w UI |
+| **0.10.5** | AgentProtect ACL; Office partial keys; SMART FailurePredict |
+| **0.10.6** | WWW Chromium History (title/URL) |
+| **0.10.7** | Live CPU/RAM/disk w heartbeat; DataGuard UI per oddział/mapa |
 
-**AgentProtect (0.10.3):** `start=auto` + recovery restart + `failureflag`. Nie blokuje świadomego uninstall przez admina SYSTEM.
+**AgentProtect (≥ 0.10.5):** `start=auto` + recovery + service SDDL (IU bez stop/delete) + `icacls` RX Users. Admin/SYSTEM nadal może odinstalować.
 
 ---
 

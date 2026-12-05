@@ -224,6 +224,10 @@ type AgentDetail struct {
 	LastIP        string           `json:"last_ip"`
 	UptimeSec     int64            `json:"uptime_sec"`
 	Modules       map[string]any   `json:"modules_status"`
+	LiveCpuPct    *float64         `json:"live_cpu_pct,omitempty"`
+	LiveMemPct    *float64         `json:"live_mem_pct,omitempty"`
+	LiveDiskPct   *float64         `json:"live_disk_pct,omitempty"`
+	LiveMetricsAt *time.Time       `json:"live_metrics_at,omitempty"`
 	Inventory     map[string]any   `json:"inventory"`
 	InventoryAt   *time.Time       `json:"inventory_at"`
 	Certs           []AgentCert      `json:"certs"`
@@ -249,9 +253,11 @@ func (s *Store) GetAgentDetail(ctx context.Context, id string) (*AgentDetail, er
 	d := &AgentDetail{}
 	err := s.DB.QueryRow(ctx, `SELECT g.id::text, COALESCE(g.tenant_id::text,''), COALESCE(g.branch_id::text,''), COALESCE(t.name,'—'), COALESCE(b.name,''),
 		g.hostname, g.machine_guid, g.os_version, g.agent_version, g.status::text, g.enrolled_at, g.revoked_at, g.revoke_reason,
-		g.last_heartbeat_at, COALESCE(host(g.last_ip),''), g.uptime_sec, g.modules_status
+		g.last_heartbeat_at, COALESCE(host(g.last_ip),''), g.uptime_sec, g.modules_status,
+		g.live_cpu_pct, g.live_mem_pct, g.live_disk_pct, g.live_metrics_at
 		FROM agents g LEFT JOIN tenants t ON t.id=g.tenant_id LEFT JOIN branches b ON b.id=g.branch_id WHERE g.id=$1`, id).
-		Scan(&d.ID, &d.TenantID, &d.BranchID, &d.Client, &d.Branch, &d.Hostname, &d.MachineGUID, &d.OS, &d.AgentVersion, &d.Status, &d.EnrolledAt, &d.RevokedAt, &d.RevokeReason, &d.LastHeartbeat, &d.LastIP, &d.UptimeSec, &d.Modules)
+		Scan(&d.ID, &d.TenantID, &d.BranchID, &d.Client, &d.Branch, &d.Hostname, &d.MachineGUID, &d.OS, &d.AgentVersion, &d.Status, &d.EnrolledAt, &d.RevokedAt, &d.RevokeReason, &d.LastHeartbeat, &d.LastIP, &d.UptimeSec, &d.Modules,
+			&d.LiveCpuPct, &d.LiveMemPct, &d.LiveDiskPct, &d.LiveMetricsAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
