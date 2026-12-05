@@ -1,0 +1,213 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/ar-net/ar-net-panel/server/internal/agentapi"
+	"github.com/ar-net/ar-net-panel/server/internal/store"
+)
+
+const networkCheckMinAgent = "0.6.0"
+
+type dueCheck struct {
+	ID, DeviceID, SiteID, IP, Kind string
+	Params                         []byte
+	IntervalSec                    int
+	ThresholdMs                    *float64
+	FailThreshold                  int
+	ProbeAgentID                   string
+	Name                           string
+}
+
+// RunNetworkChecks finds enabled checks whose interval elapsed and runs them
+// via the site probe agent (or panel host for icmp/tcp/http).
+func (s *Server) RunNetworkChecks(ctx context.Context) (int, error) {
+	rows, err := s.Store.DB.Query(ctx, `
+		SELECT c.id::text, c.device_id::text, d.site_id::text, host(d.ip), c.kind, c.params,
+		       c.interval_sec, c.threshold_ms, c.fail_threshold, COALESCE(s.probe_agent_id::text,''), c.name
+		FROM network_checks c
+		JOIN network_devices d ON d.id = c.device_id
+		JOIN network_sites s ON s.id = d.site_id
+		WHERE c.enabled = true
+		  AND s.enabled = true
+		  AND (c.last_run_at IS NULL OR c.last_run_at < now() - make_interval(secs => GREATEST(c.interval_sec, 15)))
+		ORDER BY c.last_run_at NULLS FIRST
+		LIMIT 200`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+
+	var due []dueCheck
+	for rows.Next() {
+		var it dueCheck
+		var params []byte
+		if err := rows.Scan(&it.ID, &it.DeviceID, &it.SiteID, &it.IP, &it.Kind, &params,
+			&it.IntervalSec, &it.ThresholdMs, &it.FailThreshold, &it.ProbeAgentID, &it.Name); err != nil {
+			return 0, err
+		}
+		it.Params = params
+		due = append(due, it)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if len(due) == 0 {
+		return 0, nil
+	}
+
+	byAgent := map[string][]dueCheck{}
+	var panel []dueCheck
+	for _, c := range due {
+		agentID := c.ProbeAgentID
+		if agentID == "" {
+			agentID = s.pickProbeAgentInCIDR(ctx, siteCIDRs(ctx, s, c.SiteID))
+		}
+		// Prefer agent when available (real ICMP/SNMP); panel for tcp/http without agent.
+		if agentID == "" {
+			panel = append(panel, c)
+			continue
+		}
+		byAgent[agentID] = append(byAgent[agentID], c)
+	}
+
+	started := 0
+	if len(panel) > 0 {
+		go s.runPanelChecks(panel)
+		started += len(panel)
+	}
+	for agentID, checks := range byAgent {
+		var ver string
+		_ = s.Store.DB.QueryRow(ctx, `SELECT COALESCE(agent_version,''), status::text FROM agents WHERE id=$1::uuid`, agentID).Scan(&ver, new(string))
+		var st string
+		_ = s.Store.DB.QueryRow(ctx, `SELECT status::text FROM agents WHERE id=$1::uuid`, agentID).Scan(&st)
+		if st == "revoked" || st == "" {
+			go s.runPanelChecks(checks)
+			started += len(checks)
+			continue
+		}
+		if store.CompareVersions(ver, networkCheckMinAgent) < 0 && hasSNMP(checks) {
+			// Old agents: panel fallback for non-SNMP; skip SNMP with soft fail later via panel substitute.
+			go s.runPanelChecks(checks)
+			started += len(checks)
+			continue
+		}
+		payloadChecks := make([]map[string]any, 0, len(checks))
+		ids := make([]string, 0, len(checks))
+		for _, c := range checks {
+			ids = append(ids, c.ID)
+			payloadChecks = append(payloadChecks, checkToTarget(c))
+		}
+		err := pgx.BeginFunc(ctx, s.Store.DB, func(tx pgx.Tx) error {
+			_, err := store.EnqueueCommand(ctx, tx, s.CmdSigner, agentID, "network_check_run",
+				map[string]any{"checks": payloadChecks, "source": "scheduler"},
+				15*time.Minute, nil, nil)
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, `UPDATE network_checks SET last_run_at=now() WHERE id = ANY($1::uuid[])`, ids)
+			return err
+		})
+		if err != nil {
+			slog.Error("network checks enqueue", "agent", agentID, "err", err)
+			go s.runPanelChecks(checks)
+		}
+		started += len(checks)
+	}
+	return started, nil
+}
+
+func hasSNMP(checks []dueCheck) bool {
+	for _, c := range checks {
+		if c.Kind == "snmp" {
+			return true
+		}
+	}
+	return false
+}
+
+func siteCIDRs(ctx context.Context, s *Server, siteID string) []string {
+	var cidrs []string
+	_ = s.Store.DB.QueryRow(ctx, `SELECT cidrs FROM network_sites WHERE id=$1::uuid`, siteID).Scan(&cidrs)
+	return cidrs
+}
+
+func checkToTarget(c dueCheck) map[string]any {
+	m := map[string]any{
+		"check_id": c.ID,
+		"host":     c.IP,
+		"kind":     c.Kind,
+		"name":     c.Name,
+	}
+	if c.ThresholdMs != nil {
+		m["threshold_ms"] = *c.ThresholdMs
+	}
+	var params map[string]any
+	_ = json.Unmarshal(c.Params, &params)
+	for k, v := range params {
+		m[k] = v
+	}
+	return m
+}
+
+func (s *Server) runPanelChecks(checks []dueCheck) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	targets := make([]map[string]any, len(checks))
+	for i, c := range checks {
+		targets[i] = checkToTarget(c)
+	}
+	results := runPanelProbe(ctx, targets)
+	// Attach check_id from targets (panel probe preserves host/kind but not always check_id).
+	for i := range results {
+		if results[i] == nil {
+			results[i] = map[string]any{}
+		}
+		if _, ok := results[i]["check_id"]; !ok {
+			results[i]["check_id"] = checks[i].ID
+		}
+		results[i]["host"] = checks[i].IP
+		results[i]["kind"] = checks[i].Kind
+	}
+	if err := agentapi.ApplyNetworkCheckResults(ctx, s.Store.DB, results); err != nil {
+		slog.Error("panel checks apply", "err", err)
+	}
+}
+
+func httpProbe(ctx context.Context, url string) (bool, float64, string) {
+	url = strings.TrimSpace(url)
+	if url == "" {
+		return false, 0, "empty url"
+	}
+	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
+		url = "http://" + url
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return false, 0, err.Error()
+	}
+	client := &http.Client{Timeout: 4 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return fmt.Errorf("too many redirects")
+		}
+		return nil
+	}}
+	start := time.Now()
+	resp, err := client.Do(req)
+	lat := float64(time.Since(start).Milliseconds())
+	if err != nil {
+		return false, lat, err.Error()
+	}
+	defer resp.Body.Close()
+	ok := resp.StatusCode >= 200 && resp.StatusCode < 400
+	return ok, lat, "HTTP " + strconv.Itoa(resp.StatusCode)
+}

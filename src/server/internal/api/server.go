@@ -24,6 +24,7 @@ import (
 	"github.com/ar-net/ar-net-panel/server/internal/cmdsign"
 	"github.com/ar-net/ar-net-panel/server/internal/config"
 	"github.com/ar-net/ar-net-panel/server/internal/ipallow"
+	"github.com/ar-net/ar-net-panel/server/internal/notify"
 	"github.com/ar-net/ar-net-panel/server/internal/pki"
 	"github.com/ar-net/ar-net-panel/server/internal/remotedesk"
 	"github.com/ar-net/ar-net-panel/server/internal/secretbox"
@@ -56,6 +57,7 @@ type Server struct {
 	CA         *pki.CA
 	CmdSigner  *cmdsign.Signer
 	Remote     *remotedesk.Hub
+	Notify     *notify.Dispatcher
 	trusted    *ipallow.Matcher
 	health     *ipallow.Matcher
 	loginRL    *auth.RateLimiter
@@ -86,6 +88,7 @@ func New(cfg *config.Config, st *store.Store, box *secretbox.Box, static fs.FS, 
 	s.AgentGuard = ipallow.NewGuard(func(ctx context.Context) ([]netip.Prefix, error) { return st.AllowPrefixes(ctx, "agent") }, AllowlistCacheTTL, s.trusted)
 	s.PanelGuard.OnDeny = s.logDeny("panel")
 	s.AgentGuard.OnDeny = s.logDeny("agent")
+	s.Notify = &notify.Dispatcher{DB: st.DB, Box: box}
 	return s
 }
 
@@ -136,11 +139,15 @@ func (s *Server) PanelHandler() http.Handler {
 				r.Post("/auth/password", s.handlePassword)
 				r.Group(func(r chi.Router) {
 					r.Use(s.passwordGate)
+					r.Use(s.withTenantOverride)
 					r.Get("/dashboard/overview", s.handleOverview)
 					r.Get("/agents", s.handleAgents)
 					r.Get("/agents/{id}", s.handleAgentDetail)
+					r.Get("/agents/{id}/inventory-changes", s.handleAgentInventoryChanges)
 					r.Get("/host-users", s.handleHostUsers)
 					r.Get("/agent-packages", s.handleAgentPackages)
+					r.Get("/licenses", s.handleLicenseList)
+					r.Get("/msi-packages", s.handleMSIPackages)
 					r.Get("/agent-packages/{name}", s.handleAgentPackageDownload)
 					r.Get("/security-events", s.handleSecurityEvents)
 					r.Get("/alerts", s.handleAlerts)
@@ -152,12 +159,19 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/restore/plans", s.handleRestorePlans)
 					r.Get("/network/sites", s.handleNetworkSites)
 					r.Get("/network/devices", s.handleNetworkDevices)
+					r.Get("/network/devices/{id}/checks", s.handleDeviceChecks)
+					r.Get("/network/devices/{id}/status-history", s.handleDeviceStatusHistory)
+					r.Get("/network/checks/{id}/results", s.handleCheckResults)
 					r.Get("/network/discovery", s.handleNetworkDiscovery)
 					r.Get("/network/sites/{id}/map", s.handleNetworkMap)
 					r.Get("/network/alerts", s.handleNetworkAlerts)
 					r.Get("/updates/schedules", s.handleUpdateScheduleList)
 					r.Get("/notifications/channels", s.handleNotificationChannels)
 					r.Get("/clients", s.handleClientsList)
+					r.Get("/dataguard/policies", s.handleDataGuardPolicies)
+					r.Get("/dataguard/usb-events", s.handleDataGuardUSBEvents)
+					r.Get("/alert-rules", s.handleAlertRules)
+					r.Get("/reports/schedules", s.handleReportSchedules)
 					r.Group(func(r chi.Router) {
 						r.Use(requireRole(auth.RoleOperator))
 						r.Post("/alerts/{id}/ack", s.handleAlertStatus("ack"))
@@ -167,13 +181,21 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/updates/plans/{id}/cancel", s.handleUpdatePlanAction("cancel"))
 						r.Post("/updates/plans/{id}/dispatch", s.handleUpdatePlanDispatch)
 						r.Post("/updates/schedules", s.handleUpdateScheduleCreate)
+						r.Post("/updates/scan-all", s.handleUpdatesScanAll)
+						r.Post("/updates/install-missing", s.handleUpdatesInstallMissing)
 						r.Post("/restore/plans", s.handleRestoreCreate)
 						r.Post("/reports", s.handleReportCreate)
+						r.Post("/reports/schedules", s.handleReportScheduleCreate)
 						r.Post("/network/devices", s.handleNetworkDeviceCreate)
+						r.Post("/network/devices/{id}/checks", s.handleDeviceCheckCreate)
+						r.Patch("/network/checks/{id}", s.handleCheckPatch)
+						r.Delete("/network/checks/{id}", s.handleCheckDelete)
+						r.Post("/network/checks/{id}/run", s.handleCheckRun)
 						r.Put("/network/sites/{id}/map", s.handleNetworkMapPut)
 						r.Post("/network/alerts/{id}/ack", s.handleNetworkAlertAck)
 						r.Post("/network/sites/{id}/probe", s.handleNetworkProbeRun)
 						r.Post("/agents/{id}/inventory-refresh", s.handleAgentInventoryRefresh)
+						r.Post("/agents/{id}/deploy-msi", s.handleAgentDeployMSI)
 						r.Post("/agents/{id}/wu/scan", s.handleAgentWuScan)
 						r.Post("/agents/{id}/wu/install", s.handleAgentWuInstall)
 						r.Post("/agents/{id}/host-credentials", s.handleHostCredentialSet)
@@ -202,7 +224,13 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/agent-rollouts/{id}/evaluate", s.handleRolloutAction("evaluate"))
 						r.Post("/network/sites", s.handleNetworkSiteCreate)
 						r.Patch("/network/sites/{id}", s.handleNetworkSiteUpdate)
+						r.Post("/licenses", s.handleLicenseCreate)
+						r.Delete("/licenses/{id}", s.handleLicenseDelete)
 						r.Post("/notifications/channels", s.handleNotificationChannelCreate)
+						r.Post("/dataguard/policies", s.handleDataGuardPolicyCreate)
+						r.Delete("/dataguard/policies/{id}", s.handleDataGuardPolicyDelete)
+						r.Post("/alert-rules", s.handleAlertRuleCreate)
+						r.Delete("/alert-rules/{id}", s.handleAlertRuleDelete)
 						r.Get("/settings/nakivo", s.handleNakivoGet)
 						r.Put("/settings/nakivo", s.handleNakivoPut)
 						r.Post("/settings/nakivo/sync", s.handleNakivoSync)

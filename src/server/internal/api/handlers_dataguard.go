@@ -1,0 +1,177 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/ar-net/ar-net-panel/server/internal/audit"
+	"github.com/ar-net/ar-net-panel/server/internal/notify"
+	"github.com/ar-net/ar-net-panel/server/internal/store"
+)
+
+func (s *Server) handleDataGuardPolicies(w http.ResponseWriter, r *http.Request) {
+	tid, bid := requestScope(r)
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT p.id::text, p.tenant_id::text, t.name, COALESCE(p.branch_id::text,''), p.name, p.mode, p.enabled, p.allow_list, p.created_at
+		FROM usb_policies p JOIN tenants t ON t.id=p.tenant_id
+		WHERE ($1='' OR p.tenant_id=$1::uuid) AND ($2='' OR p.branch_id IS NULL OR p.branch_id=$2::uuid)
+		ORDER BY t.name, p.name`, tid, bid)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var id, tenantID, tenant, branchID, name, mode string
+		var enabled bool
+		var allow []byte
+		var created time.Time
+		if err := rows.Scan(&id, &tenantID, &tenant, &branchID, &name, &mode, &enabled, &allow, &created); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		var allowList any = []any{}
+		_ = json.Unmarshal(allow, &allowList)
+		list = append(list, map[string]any{
+			"id": id, "tenant_id": tenantID, "tenant": tenant, "branch_id": branchID,
+			"name": name, "mode": mode, "enabled": enabled, "allow_list": allowList, "created_at": created,
+		})
+	}
+	if list == nil {
+		list = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"policies": list})
+}
+
+func (s *Server) handleDataGuardPolicyCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TenantID  string   `json:"tenant_id"`
+		BranchID  string   `json:"branch_id"`
+		Name      string   `json:"name"`
+		Mode      string   `json:"mode"`
+		AllowList []string `json:"allow_list"`
+		TOTPCode  string   `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	tid, bid := requestScope(r)
+	if tid != "" {
+		req.TenantID = tid
+		if bid != "" {
+			req.BranchID = bid
+		}
+	}
+	if req.TenantID == "" {
+		writeErr(w, 400, "tenant_required", "Wybierz klienta (tenant).")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" {
+		req.Name = "USB policy"
+	}
+	if req.Mode != "block" {
+		req.Mode = "audit"
+	}
+	if req.AllowList == nil {
+		req.AllowList = []string{}
+	}
+	allowJSON, _ := json.Marshal(req.AllowList)
+	var id string
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		err := tx.QueryRow(r.Context(), `
+			INSERT INTO usb_policies (tenant_id, branch_id, name, mode, allow_list)
+			VALUES ($1::uuid, NULLIF($2,'')::uuid, $3, $4, $5::jsonb) RETURNING id::text`,
+			req.TenantID, req.BranchID, req.Name, req.Mode, allowJSON).Scan(&id)
+		return audit.Entry{Action: "dataguard.policy_create", ObjectType: "usb_policy", ObjectID: id,
+			Details: map[string]any{"tenant_id": req.TenantID, "mode": req.Mode, "name": req.Name}}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) handleDataGuardPolicyDelete(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	_ = decode(w, r, &req)
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	tid, _ := requestScope(r)
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		tag, err := tx.Exec(r.Context(), `
+			DELETE FROM usb_policies WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)`, id, tid)
+		if err != nil {
+			return audit.Entry{}, err
+		}
+		if tag.RowsAffected() == 0 {
+			return audit.Entry{}, store.ErrNotFound
+		}
+		return audit.Entry{Action: "dataguard.policy_delete", ObjectType: "usb_policy", ObjectID: id}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleDataGuardUSBEvents(w http.ResponseWriter, r *http.Request) {
+	tid, bid := requestScope(r)
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT e.id, e.observed_at, COALESCE(a.hostname,''), e.device_id, e.device_name, e.device_class, e.action
+		FROM usb_events e
+		LEFT JOIN agents a ON a.id=e.agent_id
+		WHERE ($1='' OR e.tenant_id=$1::uuid OR a.tenant_id=$1::uuid)
+		  AND ($2='' OR a.branch_id=$2::uuid)
+		ORDER BY e.observed_at DESC LIMIT 200`, tid, bid)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var id int64
+		var at time.Time
+		var host, did, dname, dclass, action string
+		if err := rows.Scan(&id, &at, &host, &did, &dname, &dclass, &action); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		list = append(list, map[string]any{
+			"id": id, "observed_at": at, "hostname": host,
+			"device_id": did, "device_name": dname, "device_class": dclass, "action": action,
+		})
+	}
+	if list == nil {
+		list = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"events": list})
+}
+
+func (s *Server) fireNotify(ev notify.Event) {
+	if s.Notify == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		s.Notify.Send(ctx, ev)
+	}()
+}

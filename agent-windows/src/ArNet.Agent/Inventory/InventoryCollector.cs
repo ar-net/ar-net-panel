@@ -75,11 +75,20 @@ public static class InventoryCollector
             ["domain"] = SafeDomain(),
             ["ipv4"] = string.Join(", ", Addresses()),
             ["disks"] = Disks(),
+            ["hardware"] = HardwareCollector.Collect(),
+            ["software"] = SoftwareCollector.Collect(),
+            ["services_snapshot"] = ServicesCollector.Collect(),
+            ["security"] = OperatingSystem.IsWindows() ? SecurityCollector.Collect() : new Dictionary<string, object?>(),
             ["local_admins"] = LocalAdminsCollector.Collect(),
             ["local_users"] = LocalUsersCollector.Collect(),
             ["logged_on"] = LoggedOnUsersCollector.Collect(),
             ["collected_by"] = "ArNetAgent",
         };
+        // Promote CPU name for dashboard metrics.
+        if (d["hardware"] is Dictionary<string, object?> hw &&
+            hw.TryGetValue("cpu", out var cpuObj) && cpuObj is Dictionary<string, object?> cpu &&
+            cpu.TryGetValue("name", out var cpuName) && cpuName is string cn && cn.Length > 0)
+            d["cpu_model"] = cn;
         return d;
     }
 

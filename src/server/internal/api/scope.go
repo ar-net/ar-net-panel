@@ -2,10 +2,16 @@ package api
 
 import (
 	"context"
+	"net/http"
+	"strings"
 
 	"github.com/ar-net/ar-net-panel/server/internal/auth"
 	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
+
+type scopeCtxKey int
+
+const tenantOverrideKey scopeCtxKey = 1
 
 // tenantScope returns tenant/branch filters for the current user.
 // Empty tenantID means MSP staff (unscoped — all clients).
@@ -17,6 +23,39 @@ func tenantScope(u *store.User) (tenantID, branchID string) {
 		return u.TenantID, u.BranchID
 	}
 	return "", ""
+}
+
+// requestScope applies MSP context switch via X-ArNet-Tenant when the user is unscoped staff.
+func requestScope(r *http.Request) (tenantID, branchID string) {
+	tid, bid := tenantScope(current(r).User)
+	if tid != "" {
+		return tid, bid
+	}
+	if v, ok := r.Context().Value(tenantOverrideKey).(string); ok && v != "" {
+		return v, ""
+	}
+	return "", ""
+}
+
+// withTenantOverride lets MSP operator/admin filter the panel to one client.
+func (s *Server) withTenantOverride(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u := current(r).User
+		if u != nil && !auth.IsClientRole(u.Role) && u.TenantID == "" {
+			ht := strings.TrimSpace(r.Header.Get("X-ArNet-Tenant"))
+			if ht == "" {
+				ht = strings.TrimSpace(r.URL.Query().Get("tenant_id"))
+			}
+			if ht != "" {
+				var ok bool
+				_ = s.Store.DB.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM tenants WHERE id=$1::uuid)`, ht).Scan(&ok)
+				if ok {
+					r = r.WithContext(context.WithValue(r.Context(), tenantOverrideKey, ht))
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // isClientUser is true for tenant-scoped portal accounts.

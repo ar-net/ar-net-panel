@@ -1,5 +1,6 @@
 using ArNet.Agent.Api;
 using ArNet.Agent.Configuration;
+using ArNet.Agent.DataGuard;
 using ArNet.Agent.Inventory;
 using ArNet.Agent.Security;
 using ArNet.Agent.Telemetry;
@@ -51,6 +52,8 @@ public sealed class AgentWorker : BackgroundService
                     InventoryCollector.Hostname(), InventoryCollector.OsVersion()), ct);
                 ApplyAgentId(hb.AgentId);
                 ApplyServerSignPubkey(hb.ServerSignPubkey);
+                if (OperatingSystem.IsWindows())
+                    UsbPolicyEnforcer.Apply(hb.UsbPolicy, _log);
                 backoff = TimeSpan.FromSeconds(5);
 
                 if (DateTimeOffset.UtcNow >= nextInventory)
@@ -244,6 +247,16 @@ public sealed class AgentWorker : BackgroundService
                     await _client.AckAsync(c.Id, ct);
                     var (netOk, netMsg, netDet) = await Network.NetworkProbe.RunAsync(c.Payload, ct);
                     await _client.ResultAsync(c.Id, new CommandResult(netOk ? "succeeded" : "failed", netOk ? 0 : 1, netMsg, netDet), ct);
+                    break;
+                case "network_check_run":
+                    await _client.AckAsync(c.Id, ct);
+                    var (chkOk, chkMsg, chkDet) = await Network.NetworkProbe.RunChecksAsync(c.Payload, ct);
+                    await _client.ResultAsync(c.Id, new CommandResult(chkOk ? "succeeded" : "failed", chkOk ? 0 : 1, chkMsg, chkDet), ct);
+                    break;
+                case "deploy_msi":
+                    await _client.AckAsync(c.Id, ct);
+                    var (msiOk, msiMsg) = await Update.MsiDeployer.RunAsync(_client, c.Payload, ct);
+                    await _client.ResultAsync(c.Id, new CommandResult(msiOk ? "succeeded" : "failed", msiOk ? 0 : 1, msiMsg, null), ct);
                     break;
                 case "set_local_password":
                     await _client.AckAsync(c.Id, ct);

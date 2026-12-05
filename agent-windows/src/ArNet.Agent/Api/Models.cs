@@ -10,7 +10,8 @@ public sealed record EnrollResponse(string AgentId, string TenantId, string Cert
 public sealed record HeartbeatRequest(string AgentVersion, long UptimeSec, Dictionary<string, string> ModulesStatus, string Hostname, string OsVersion);
 
 public sealed record HeartbeatResponse(string Status, string AgentId, DateTimeOffset ServerTime, int HeartbeatIntervalSec, int CommandsPending,
-    bool RenewRecommended, DateTimeOffset CertNotAfter, bool UpdateAvailable, string? MinAgentVersion, string? ServerSignPubkey);
+    bool RenewRecommended, DateTimeOffset CertNotAfter, bool UpdateAvailable, string? MinAgentVersion, string? ServerSignPubkey,
+    JsonElement? UsbPolicy = null);
 
 public sealed record InventoryRequest(DateTimeOffset CollectedAt, Dictionary<string, object?> Data);
 

@@ -36,6 +36,8 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -473,7 +475,7 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if pending > 0 {
 		hbSec = 3
 	}
-	writeJSON(w, 200, map[string]any{
+	resp := map[string]any{
 		"status":                 "active",
 		"agent_id":               a.ID,
 		"server_time":            now.UTC(),
@@ -485,7 +487,40 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		"update_available":       updateAvail,
 		"min_agent_version":      minVer,
 		"server_sign_pubkey":     pub,
-	})
+	}
+	if pol := loadUSBPolicyForAgent(r.Context(), h.DB, a.ID, a.TenantID); pol != nil {
+		resp["usb_policy"] = pol
+	}
+	writeJSON(w, 200, resp)
+}
+
+// loadUSBPolicyForAgent returns the most specific enabled USB policy for the agent's tenant/branch.
+func loadUSBPolicyForAgent(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, agentID, tenantID string) map[string]any {
+	if tenantID == "" {
+		return nil
+	}
+	var branchID string
+	_ = db.QueryRow(ctx, `SELECT COALESCE(branch_id::text,'') FROM agents WHERE id=$1::uuid`, agentID).Scan(&branchID)
+	var id, name, mode string
+	var enabled bool
+	var allow []byte
+	err := db.QueryRow(ctx, `
+		SELECT id::text, name, mode, enabled, allow_list
+		FROM usb_policies
+		WHERE tenant_id=$1::uuid AND enabled
+		  AND (branch_id IS NULL OR branch_id=NULLIF($2,'')::uuid)
+		ORDER BY CASE WHEN branch_id IS NOT NULL THEN 0 ELSE 1 END
+		LIMIT 1`, tenantID, branchID).Scan(&id, &name, &mode, &enabled, &allow)
+	if err != nil {
+		return nil
+	}
+	var allowList any = []any{}
+	_ = json.Unmarshal(allow, &allowList)
+	return map[string]any{
+		"id": id, "name": name, "mode": mode, "enabled": enabled, "allow_list": allowList,
+	}
 }
 
 // ---------- inventory ----------
@@ -534,7 +569,12 @@ func (h *Handler) storeInventory(ctx context.Context, a *agentCtx, at *time.Time
 		guid = ""
 	}
 	return pgx.BeginFunc(ctx, h.DB, func(tx pgx.Tx) error {
+		var prev map[string]any
+		_ = tx.QueryRow(ctx, `SELECT data FROM agent_inventory WHERE agent_id=$1 ORDER BY collected_at DESC LIMIT 1`, a.ID).Scan(&prev)
 		if _, err := tx.Exec(ctx, `INSERT INTO agent_inventory (agent_id, collected_at, data) VALUES ($1,$2,$3)`, a.ID, t, data); err != nil {
+			return err
+		}
+		if err := recordInventoryDiff(ctx, tx, a.ID, a.TenantID, prev, data); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE agents SET hostname=COALESCE(NULLIF($2,''),hostname), os_version=COALESCE(NULLIF($3,''),os_version),
@@ -663,6 +703,17 @@ func (h *Handler) handleCommandResult(w http.ResponseWriter, r *http.Request) {
 				if err := applyNetworkProbeResult(r.Context(), tx, a.ID, payload, req.Details); err != nil {
 					return err
 				}
+			case "network_check_run":
+				raw, _ := req.Details["results"].([]any)
+				var results []map[string]any
+				for _, item := range raw {
+					if m, ok := item.(map[string]any); ok {
+						results = append(results, m)
+					}
+				}
+				if err := applyNetworkCheckResultsTx(r.Context(), tx, results); err != nil {
+					return err
+				}
 			case "wu_scan":
 				if err := applyWuScanResult(r.Context(), tx, a.ID, req.Details); err != nil {
 					return err
@@ -672,6 +723,14 @@ func (h *Handler) handleCommandResult(w http.ResponseWriter, r *http.Request) {
 					return err
 				}
 			}
+		} else if req.Status == "failed" && (typ == "wu_install" || typ == "wu_scan") {
+			_, _ = tx.Exec(r.Context(), `INSERT INTO alerts (tenant_id, agent_id, kind, severity, title, details)
+				SELECT NULLIF($2,'')::uuid, $1::uuid, 'wu_failed', 'warning',
+					'WU nieudane: ' || $3, jsonb_build_object('command_id',$4,'type',$5,'exit_code',$6,'log', $7)
+				WHERE NOT EXISTS (
+					SELECT 1 FROM alerts WHERE agent_id=$1::uuid AND kind='wu_failed' AND status<>'closed'
+					  AND created_at > now() - interval '2 hours'
+				)`, a.ID, a.TenantID, a.Hostname, id, typ, req.ExitCode, cleanText(req.LogTail, 300))
 		}
 		if typ == "self_update" {
 			_, _ = tx.Exec(r.Context(), `UPDATE agent_rollout_results SET status=$3, log_tail=$4, updated_at=now()
@@ -868,8 +927,12 @@ func applyWuScanResult(ctx context.Context, tx pgx.Tx, agentID string, details m
 			kb = cleanText(title, 40)
 		}
 		kb = cleanText(kb, 40)
+		classif, _ := m["classification"].(string)
+		if classif == "" {
+			classif = "Update"
+		}
 		if _, err := tx.Exec(ctx, `INSERT INTO patch_status (agent_id, kb, title, classification, severity, installed, reboot_required)
-			VALUES ($1::uuid,$2,$3,'Update',$4,false,$5)`, agentID, kb, cleanText(title, 300), cleanText(sev, 40), reboot); err != nil {
+			VALUES ($1::uuid,$2,$3,$4,$5,false,$6)`, agentID, kb, cleanText(title, 300), cleanText(classif, 80), cleanText(sev, 40), reboot); err != nil {
 			return err
 		}
 	}
@@ -1146,6 +1209,28 @@ func (h *Handler) handlePackageMeta(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handlePackageDownload(w http.ResponseWriter, r *http.Request) {
 	a := current(r)
+	// Optional ?name= for operator-deployed MSI/EXE from downloads (deploy_msi).
+	if name := filepath.Base(strings.TrimSpace(r.URL.Query().Get("name"))); name != "" && name != "." && name != ".." {
+		low := strings.ToLower(name)
+		if (strings.HasSuffix(low, ".msi") || strings.HasSuffix(low, ".exe")) && !strings.HasPrefix(low, "arnetagent") {
+			path := filepath.Join(h.distDir(), name)
+			if st, err := os.Stat(path); err == nil && !st.IsDir() {
+				_ = pgx.BeginFunc(r.Context(), h.DB, func(tx pgx.Tx) error {
+					return audit.RecordTx(r.Context(), tx, audit.Entry{
+						ActorType: "agent", ActorID: a.ID, IP: clientIP(r),
+						Action: "agent.deploy_download", ObjectType: "deploy_package", ObjectID: name, Result: "ok",
+						Details: map[string]any{"size": st.Size()},
+					})
+				})
+				w.Header().Set("Content-Type", "application/octet-stream")
+				w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				w.Header().Set("Cache-Control", "no-store")
+				http.ServeFile(w, r, path)
+				return
+			}
+		}
+	}
 	pkg, err := agentpkg.Latest(h.distDir())
 	if err != nil {
 		internalErr(w, r, err)

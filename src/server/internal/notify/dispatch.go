@@ -1,0 +1,127 @@
+package notify
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/ar-net/ar-net-panel/server/internal/secretbox"
+)
+
+// Dispatcher loads notification_subscriptions and delivers events.
+type Dispatcher struct {
+	DB  *pgxpool.Pool
+	Box *secretbox.Box
+}
+
+// Send looks up enabled channels subscribed to ev.Type (optionally scoped by tenant) and delivers.
+func (d *Dispatcher) Send(ctx context.Context, ev Event) {
+	if d == nil || d.DB == nil || ev.Type == "" {
+		return
+	}
+	if ev.At.IsZero() {
+		ev.At = time.Now().UTC()
+	}
+	rows, err := d.DB.Query(ctx, `
+		SELECT c.id::text, c.kind, c.config_enc, COALESCE(c.tenant_id::text,'')
+		FROM notification_subscriptions s
+		JOIN notification_channels c ON c.id=s.channel_id
+		WHERE s.event_type=$1 AND c.enabled
+		  AND ($2='' OR c.tenant_id IS NULL OR c.tenant_id=$2::uuid)`, ev.Type, ev.TenantID)
+	if err != nil {
+		slog.Warn("notify query", "err", err, "type", ev.Type)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, kind string
+		var enc []byte
+		var channelTenant string
+		if err := rows.Scan(&id, &kind, &enc, &channelTenant); err != nil {
+			continue
+		}
+		if err := d.deliver(ctx, kind, enc, ev); err != nil {
+			slog.Warn("notify deliver", "channel", id, "kind", kind, "err", err)
+		}
+	}
+}
+
+// SendToChannel delivers to one explicit notification channel (alert_rules).
+func (d *Dispatcher) SendToChannel(ctx context.Context, channelID string, ev Event) {
+	if d == nil || d.DB == nil || channelID == "" {
+		return
+	}
+	if ev.At.IsZero() {
+		ev.At = time.Now().UTC()
+	}
+	var kind string
+	var enc []byte
+	err := d.DB.QueryRow(ctx, `
+		SELECT kind, config_enc FROM notification_channels WHERE id=$1::uuid AND enabled`, channelID).Scan(&kind, &enc)
+	if err != nil {
+		slog.Warn("notify channel", "id", channelID, "err", err)
+		return
+	}
+	if err := d.deliver(ctx, kind, enc, ev); err != nil {
+		slog.Warn("notify deliver", "channel", channelID, "kind", kind, "err", err)
+	}
+}
+
+func (d *Dispatcher) deliver(ctx context.Context, kind string, enc []byte, ev Event) error {
+	if d.Box == nil {
+		return fmt.Errorf("notify: no secret box")
+	}
+	plain, err := d.Box.Open(enc, []byte("notify:"+kind))
+	if err != nil {
+		return err
+	}
+	subject := ev.Title
+	if subject == "" {
+		subject = ev.Type
+	}
+	body := fmt.Sprintf("%s\nseverity: %s\ntype: %s\nat: %s\n", subject, ev.Severity, ev.Type, ev.At.Format(time.RFC3339))
+	if len(ev.Details) > 0 {
+		b, _ := json.MarshalIndent(ev.Details, "", "  ")
+		body += string(b) + "\n"
+	}
+	switch kind {
+	case "email":
+		var cfg EmailConfig
+		if err := json.Unmarshal(plain, &cfg); err != nil {
+			return err
+		}
+		return SendEmail(ctx, cfg, "[Ar-Net] "+subject, body)
+	case "webhook":
+		var cfg WebhookConfig
+		if err := json.Unmarshal(plain, &cfg); err != nil {
+			return err
+		}
+		return SendWebhook(ctx, cfg, ev)
+	default:
+		return fmt.Errorf("unknown channel kind %q", kind)
+	}
+}
+
+// KnownEventTypes documents subscription / alert_rule keys used by the panel.
+var KnownEventTypes = []string{
+	"agent_offline", "check_down", "network_down", "missing_kb", "wu_failed",
+	"usb_connect", "usb", "backup_rpo", "patch_critical",
+}
+
+// NormalizeEventType maps UI aliases to stored keys.
+func NormalizeEventType(s string) string {
+	s = strings.TrimSpace(strings.ToLower(s))
+	switch s {
+	case "network_check_down", "check_fail":
+		return "check_down"
+	case "usb_event", "usb":
+		return "usb_connect"
+	default:
+		return s
+	}
+}

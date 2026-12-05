@@ -274,16 +274,27 @@ func (s *Store) GetAgentDetail(ctx context.Context, id string) (*AgentDetail, er
 	}); err != nil {
 		return nil, err
 	}
-	rows, err = s.DB.Query(ctx, `SELECT id::text, type, status, created_at, finished_at FROM commands WHERE agent_id=$1 ORDER BY created_at DESC LIMIT 10`, id)
+	rows, err = s.DB.Query(ctx, `
+		SELECT id::text, type, status, created_at, finished_at,
+			COALESCE(result->>'log_tail',''),
+			COALESCE(result->'details'->>'count','')
+		FROM commands WHERE agent_id=$1 ORDER BY created_at DESC LIMIT 15`, id)
 	if err != nil {
 		return nil, err
 	}
 	d.Commands, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (map[string]any, error) {
-		var cid, typ, st string
+		var cid, typ, st, logTail, count string
 		var created time.Time
 		var fin *time.Time
-		err := r.Scan(&cid, &typ, &st, &created, &fin)
-		return map[string]any{"id": cid, "type": typ, "status": st, "created_at": created, "finished_at": fin}, err
+		err := r.Scan(&cid, &typ, &st, &created, &fin, &logTail, &count)
+		m := map[string]any{"id": cid, "type": typ, "status": st, "created_at": created, "finished_at": fin}
+		if logTail != "" {
+			m["log_tail"] = logTail
+		}
+		if count != "" {
+			m["result_count"] = count
+		}
+		return m, err
 	})
 	if err != nil {
 		return nil, err
@@ -520,11 +531,27 @@ type NakivoConn struct {
 	UpdatedAt      *time.Time `json:"updated_at"`
 }
 
-// GetNakivo returns the default-tenant connection or nil.
-func (s *Store) GetNakivo(ctx context.Context) (*NakivoConn, error) {
+// ResolveNakivoTenant returns tenant UUID: explicit id, else slug 'default'.
+func (s *Store) ResolveNakivoTenant(ctx context.Context, tenantID string) (string, error) {
+	if tenantID != "" {
+		var id string
+		err := s.DB.QueryRow(ctx, `SELECT id::text FROM tenants WHERE id=$1::uuid`, tenantID).Scan(&id)
+		return id, err
+	}
+	var id string
+	err := s.DB.QueryRow(ctx, `SELECT id::text FROM tenants WHERE slug='default'`).Scan(&id)
+	return id, err
+}
+
+// GetNakivo returns connection for tenant (empty = default slug) or nil.
+func (s *Store) GetNakivo(ctx context.Context, tenantID string) (*NakivoConn, error) {
+	tid, err := s.ResolveNakivoTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
 	var c NakivoConn
-	err := s.DB.QueryRow(ctx, `SELECT base_url, username, secret_enc IS NOT NULL, tls_fingerprint, last_poll_at, last_error, updated_at
-		FROM nakivo_connections WHERE tenant_id=(SELECT id FROM tenants WHERE slug='default')`).
+	err = s.DB.QueryRow(ctx, `SELECT base_url, username, secret_enc IS NOT NULL, tls_fingerprint, last_poll_at, last_error, updated_at
+		FROM nakivo_connections WHERE tenant_id=$1::uuid`, tid).
 		Scan(&c.BaseURL, &c.Username, &c.SecretSet, &c.TLSFingerprint, &c.LastPollAt, &c.LastError, &c.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -532,13 +559,13 @@ func (s *Store) GetNakivo(ctx context.Context) (*NakivoConn, error) {
 	return &c, err
 }
 
-// UpsertNakivoTx stores connection; secretEnc nil keeps the existing secret.
-func UpsertNakivoTx(ctx context.Context, tx pgx.Tx, baseURL, user, fp string, secretEnc []byte, by string) error {
+// UpsertNakivoTx stores connection for tenantID; secretEnc nil keeps the existing secret.
+func UpsertNakivoTx(ctx context.Context, tx pgx.Tx, tenantID, baseURL, user, fp string, secretEnc []byte, by string) error {
 	_, err := tx.Exec(ctx, `INSERT INTO nakivo_connections (tenant_id, base_url, username, tls_fingerprint, secret_enc, updated_by)
-		VALUES ((SELECT id FROM tenants WHERE slug='default'), $1, $2, $3, $4, $5)
+		VALUES ($1::uuid, $2, $3, $4, $5, $6)
 		ON CONFLICT (tenant_id) DO UPDATE SET base_url=EXCLUDED.base_url, username=EXCLUDED.username, tls_fingerprint=EXCLUDED.tls_fingerprint,
 		secret_enc=COALESCE(EXCLUDED.secret_enc, nakivo_connections.secret_enc), updated_by=EXCLUDED.updated_by, updated_at=now(),
-		last_error=''`, baseURL, user, fp, secretEnc, by)
+		last_error=''`, tenantID, baseURL, user, fp, secretEnc, by)
 	return err
 }
 

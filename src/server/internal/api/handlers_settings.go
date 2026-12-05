@@ -19,7 +19,7 @@ import (
 )
 
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
-	tid, bid := tenantScope(current(r).User)
+	tid, bid := requestScope(r)
 	o, err := s.Store.RealOverview(r.Context(), tid, bid)
 	if err != nil {
 		s.internalErr(w, r, err)

@@ -282,6 +282,45 @@ func serve() error {
 			}
 		}
 	}()
+	go func() {
+		t := time.NewTicker(30 * time.Second)
+		defer t.Stop()
+		time.Sleep(35 * time.Second)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if n, err := srv.RunNetworkChecks(ctx); err != nil {
+					slog.Error("network checks", "err", err)
+				} else if n > 0 {
+					slog.Info("network checks started", "count", n)
+				}
+			}
+		}
+	}()
+	go func() {
+		t := time.NewTicker(1 * time.Minute)
+		defer t.Stop()
+		time.Sleep(45 * time.Second)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if n, err := srv.RunAlertNotify(ctx); err != nil {
+					slog.Error("alert notify", "err", err)
+				} else if n > 0 {
+					slog.Info("notifications sent", "count", n)
+				}
+				if n, err := srv.RunReportSchedules(ctx); err != nil {
+					slog.Error("report schedules", "err", err)
+				} else if n > 0 {
+					slog.Info("report schedules ran", "count", n)
+				}
+			}
+		}
+	}()
 	select {
 	case <-ctx.Done():
 	case err := <-errc:

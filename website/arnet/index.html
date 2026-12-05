@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ar-Net — infrastruktura IT, Control Panel, backup | </title>
+  <meta name="description" content="Utrzymanie serwerów Windows/Linux, Hyper-V, VMware, Nakivo oraz Ar-Net Control Panel (agenci, patche, sieć, DataGuard). Okno 20:00–2:00. , Szczecin." />
+  <meta name="theme-color" content="#05060d" />
+  <meta name="robots" content="index,follow" />
+  <link rel="canonical" href="https://ar-net.info/" />
+  <meta property="og:locale" content="pl_PL" />
+  <meta property="og:site_name" content="Ar-Net" />
+  <meta property="og:title" content="Ar-Net — infrastruktura IT i Control Panel" />
+  <meta property="og:description" content="Serwery, backup, sieci oraz własny panel operatorski. Abonament 20:00–2:00. " />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://ar-net.info/" />
+  <meta name="twitter:card" content="summary" />
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <script>document.documentElement.classList.add("js");</script>
+</head>
+<body>
+  <a class="skip" href="#main">Przejdź do treści</a>
+  <div class="fx" aria-hidden="true">
+    <canvas class="chamber" id="chamber"></canvas>
+    <div class="field"><div class="grid"><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
+    <div class="core"></div>
+  </div>
+
+  <header class="top app-bar">
+    <a class="brand" href="#top"><span class="brand-mark" aria-hidden="true"></span>Ar-Net<small></small></a>
+    <button type="button" class="nav-toggle" id="navToggle" aria-label="Otwórz menu" aria-controls="nav" aria-expanded="false">☰</button>
+    <nav class="nav" id="nav" aria-label="Główne">
+      <a href="#oferta">Oferta</a>
+      <a href="#panel">Control Panel</a>
+      <a href="#pakiety">Pakiety</a>
+      <a href="#cennik">Cennik</a>
+      <a href="#zaufanie">Zaufanie</a>
+      <a href="#kontakt" class="btn btn-sm">Kontakt</a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="hero" id="top">
+      <div class="hero-copy">
+      <p class="eyebrow" data-arrive>Infrastruktura · Control Panel · Backup</p>
+      <h1 data-arrive>Odporna infrastruktura IT<br /><span class="accent">dla firm i instytucji</span></h1>
+      <p class="lead" data-arrive>Projektujemy, wdrażamy i utrzymujemy serwery, wirtualizację oraz kopie zapasowe — z własnym <strong>Ar-Net Control Panel</strong>. Pracujemy w oknie <strong>20:00–2:00</strong>: jasny zakres, mierzalne SLA, bez obietnic na wyrost.</p>
+      <div class="hero-cta" data-arrive>
+        <a class="btn primary" href="mailto:biuro@ar-net.info?subject=Zapytanie%20o%20abonament%20Ar-Net">Zapytaj o abonament <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+        <a class="btn ghost" href="#panel">Poznaj panel</a>
+      </div>
+      <ul class="hero-points" data-arrive>
+        <li>Windows Server · Linux · Hyper-V · VMware</li>
+        <li>Ar-Net Control: agenci, patche, sieć</li>
+        <li>Nakivo · test restore · DataGuard</li>
+        <li>Okno 20:00–2:00 · SLA w umowie</li>
+      </ul>
+      </div>
+    </section>
+
+    <section id="oferta" class="section" data-reveal>
+      <h2><span class="accent">Oferta</span></h2>
+      <p class="section-lead">Konkretne usługi utrzymaniowe — bez katalogu „robimy wszystko”.</p>
+      <div class="cards">
+        <article class="card prompt" data-tone="cyan">
+          <h3>Serwery i wirtualizacja</h3>
+          <p>Windows Server, Linux, Hyper-V, VMware — konfiguracja usług, aktualizacje, health check hostów i maszyn wirtualnych.</p>
+        </article>
+        <article class="card prompt" data-tone="blue">
+          <h3>Backup i DR</h3>
+          <p>Nakivo (i podobne): joby, retencja, <strong>test restore</strong>, procedury odtworzenia, raport miesięczny.</p>
+        </article>
+        <article class="card prompt" data-tone="hot">
+          <h3>Sieci i usługi</h3>
+          <p>VPN, DNS/DHCP, udziały plików, IIS/nginx, monitoring (np. Zabbix, Uptime Kuma). Poza zakresem: Active Directory / GPO.</p>
+        </article>
+        <article class="card prompt" data-tone="cyan">
+          <h3>Bezpieczeństwo praktyczne</h3>
+          <p>Hardening, MFA, polityki dostępów, przegląd uprawnień. Bez fałszywego SOC 24/7 i bez pentestów „z marszu”.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="panel" class="section" data-reveal>
+      <h2><span class="accent">Ar-Net Control Panel</span></h2>
+      <p class="section-lead">Własny panel operatorski używany w utrzymaniu klientów — nie „kolejny HelpDesk”, tylko infrastruktura, patche i bezpieczeństwo nośników.</p>
+      <div class="cards">
+        <article class="card prompt" data-tone="cyan">
+          <h3>Agenci Windows</h3>
+          <p>Inwentaryzacja HW/SW, historia zmian, usługi, remote desktop, aktualizacje OTA agenta.</p>
+        </article>
+        <article class="card prompt" data-tone="blue">
+          <h3>Patche i sieć</h3>
+          <p>Windows Update (skan/instalacja, bulk), discovery lokalizacji, checki ICMP/TCP/HTTP/SNMP, mapa i alerty.</p>
+        </article>
+        <article class="card prompt" data-tone="hot">
+          <h3>Nakivo + DataGuard</h3>
+          <p>Joby backupu i RPO w panelu; audyt USB, status BitLocker i Firewall. MSP: wielu klientów w jednym konzolu.</p>
+        </article>
+        <article class="card prompt" data-tone="cyan">
+          <h3>Raporty i alerty</h3>
+          <p>Szablony CSV/PDF, reguły zdarzenie→e-mail, widgety na przeglądzie. Poza zakresem: tickety HelpDesk i SmartTime (app/WWW).</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="pakiety" class="section" data-reveal>
+      <h2><span class="accent">Pakiety</span></h2>
+      <p class="section-lead">Ceny netto. Po ok. 30 min rozmowy doprecyzowujemy zakres — bez zobowiązań.</p>
+      <div class="pricing">
+        <article class="card prompt price" data-tone="blue">
+          <p class="tier">Basic</p>
+          <h3>1 900 zł<span>/mies.</span></h3>
+          <ul>
+            <li>1 środowisko · do 6 h w pakiecie</li>
+            <li>Monitoring podstawowy</li>
+            <li>Okno serwisowe 20:00–2:00</li>
+            <li>Reakcja asynchroniczna na awarie</li>
+          </ul>
+          <a class="btn ghost block" href="mailto:biuro@ar-net.info?subject=Pakiet%20Basic">Wybierz Basic</a>
+        </article>
+        <article class="card prompt price featured" data-tone="cyan">
+          <p class="tier">Standard</p>
+          <h3>3 400 zł<span>/mies.</span></h3>
+          <ul>
+            <li>Wszystko z Basic · do 12 h</li>
+            <li>Nadzór Nakivo + test restore</li>
+            <li>Ar-Net Control · patch management</li>
+            <li>Miesięczny raport statusu</li>
+          </ul>
+          <a class="btn primary block" href="mailto:biuro@ar-net.info?subject=Pakiet%20Standard">Wybierz Standard</a>
+        </article>
+        <article class="card prompt price" data-tone="hot">
+          <p class="tier">Plus</p>
+          <h3>5 500 zł<span>/mies.</span></h3>
+          <ul>
+            <li>Do 3 lokalizacji · do 20 h</li>
+            <li>Priorytet w oknie 20:00–2:00</li>
+            <li>Backup, monitoring, patche</li>
+            <li>Raport + krótkie review miesięczne</li>
+          </ul>
+          <a class="btn ghost block" href="mailto:biuro@ar-net.info?subject=Pakiet%20Plus">Wybierz Plus</a>
+        </article>
+      </div>
+    </section>
+
+    <section id="cennik" class="section" data-reveal>
+      <h2><span class="accent">Cennik</span></h2>
+      <p class="section-lead">Stawki orientacyjne. Kwota końcowa po discovery — zawsze netto.</p>
+      <div class="cards rate-cards">
+        <article class="card prompt" data-tone="cyan">
+          <h3>Ponad limit abonamentu</h3>
+          <p><strong>220 zł/h</strong> w oknie 20:00–2:00</p>
+          <p class="muted-line">Poza oknem (gdy możliwa): <strong>330 zł/h</strong> albo osobne SLA</p>
+        </article>
+        <article class="card prompt" data-tone="blue">
+          <h3>Prace projektowe</h3>
+          <p><strong>200–280 zł/h</strong> — migracje, HA/DR, VPN, usługi, dokumentacja</p>
+        </article>
+        <article class="card prompt" data-tone="hot">
+          <h3>Audyt backupu</h3>
+          <p><strong>3 500–6 000 zł</strong> jednorazowo + test restore</p>
+        </article>
+        <article class="card prompt" data-tone="cyan">
+          <h3>Wdrożenie Nakivo / DR</h3>
+          <p><strong>5 000–12 000 zł</strong> zależnie od liczby hostów i jobów</p>
+        </article>
+      </div>
+      <p class="fineprint">Zakres nie obejmuje zarządzania Active Directory / GPO. Cennik nie stanowi oferty w rozumieniu Kodeksu cywilnego — wycena indywidualna.</p>
+    </section>
+
+    <section id="zaufanie" class="section" data-reveal>
+      <h2>Zaufanie i <span class="accent">kompetencje</span></h2>
+      <div class="split">
+        <div class="card prompt trust" data-tone="cyan">
+          <h3>Poświadczenie bezpieczeństwa</h3>
+          <p>Posiadamy <strong>poświadczenie bezpieczeństwa</strong> — możemy pracować w środowiskach wymagających potwierdzonej wiarygodności personelu (szczegóły klauzuli i poziomu na etapie umowy / NDA).</p>
+          <ul class="trust-list">
+            <li>Doświadczenie: samorząd, edukacja, SMB, lokalna infrastruktura krytyczna</li>
+            <li>Marka usług: <strong>Ar-Net</strong></li>
+            <li>Podmiot: <strong></strong> (Szczecin)</li>
+          </ul>
+        </div>
+        <div>
+          <p class="section-lead">Stack na co dzień:</p>
+          <ul class="tags">
+            <li>Hyper-V</li><li>VMware</li><li>Nakivo</li>
+            <li>Windows Server</li><li>Linux</li><li>Sieci LAN/WAN</li>
+            <li>VPN</li><li>Ar-Net Control</li><li>Backup / DR</li>
+          </ul>
+          <div class="card prompt note" data-tone="hot" style="margin-top:1rem">
+            <h3>Jak pracujemy</h3>
+            <p>Okno 20:00–2:00, praca asynchroniczna, dokumentacja i procedury odtworzenia. Bez dyżuru 24/7 — chyba że osobno ustalimy SLA.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="kontakt" class="section contact" data-reveal>
+      <h2><span class="accent">Kontakt</span></h2>
+      <p class="section-lead">Napisz: nazwa firmy, co utrzymujemy (backup, Hyper-V, sieć) i preferowane godziny w przedziale 20:00–2:00.</p>
+      <a class="btn primary lg" href="mailto:biuro@ar-net.info">biuro@ar-net.info</a>
+      <form class="contact-form" action="mailto:biuro@ar-net.info" method="get" enctype="text/plain">
+        <input type="hidden" name="subject" value="Zapytanie ze strony ar-net.info" />
+        <label>Imię / firma
+          <input name="body" id="bodyField" placeholder="np. Firma X — nadzór Nakivo + Hyper-V" required autocomplete="organization" />
+        </label>
+        <button type="submit" class="btn ghost">Wyślij maila</button>
+      </form>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p><strong>Ar-Net</strong> — marka usług IT</p>
+    <p>Usługi świadczone przez <strong></strong> ·  ·  ·  · Szczecin</p>
+    <p class="faint">© <span id="y"></span> Ar-Net · Ceny netto, wycena indywidualna</p>
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>

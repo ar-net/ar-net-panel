@@ -63,6 +63,7 @@ Szczegóły: **docs/AGENT-F2.md**, **agent-windows/README.md**.
 | `tools/test-agent-enroll.sh` | symulator agenta (openssl + curl): enroll → heartbeat → inventory → komendy → telemetria |
 | `CHANGELOG.md` | zmiany wersji |
 | `INSTALL.md`, `SECURITY.md` | pełna instrukcja i model bezpieczeństwa |
+| `website/` | **osobny produkt** — strona marketingowa `ar-net.info` (statyczna, osobny serwer); **nie** w paczce panelu / Docker Compose |
 
 ## Codzienna obsługa
 

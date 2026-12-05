@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net.Http;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -42,11 +43,14 @@ public static class NetworkProbe
                     Dictionary<string, object?> row = kind switch
                     {
                         "tcp_port" => await TcpCheckAsync(host, t.TryGetProperty("port", out var p) ? p.GetInt32() : 0, ct).ConfigureAwait(false),
+                        "http" => await HttpCheckAsync(host, t, ct).ConfigureAwait(false),
                         "snmp" => await SnmpSysDescrAsync(host, t, ct).ConfigureAwait(false),
                         _ => await PingAsync(host, ct).ConfigureAwait(false),
                     };
                     row["host"] = host;
                     row["kind"] = kind;
+                    if (t.TryGetProperty("check_id", out var cid) && cid.ValueKind == JsonValueKind.String)
+                        row["check_id"] = cid.GetString();
                     results[idx] = row;
                 }
                 finally
@@ -103,24 +107,77 @@ public static class NetworkProbe
         }
     }
 
+    private static async Task<Dictionary<string, object?>> HttpCheckAsync(string host, JsonElement t, CancellationToken ct)
+    {
+        var url = t.TryGetProperty("url", out var u) ? u.GetString() ?? "" : "";
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            var port = t.TryGetProperty("port", out var p) ? p.GetInt32() : 80;
+            url = $"http://{host}:{port}/";
+        }
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
+            using var resp = await http.GetAsync(url, ct).ConfigureAwait(false);
+            var code = (int)resp.StatusCode;
+            var ok = code is >= 200 and < 400;
+            return new Dictionary<string, object?>
+            {
+                ["ok"] = ok,
+                ["latency_ms"] = sw.Elapsed.TotalMilliseconds,
+                ["message"] = $"HTTP {code}",
+                ["url"] = url,
+            };
+        }
+        catch (Exception ex)
+        {
+            return new Dictionary<string, object?>
+            {
+                ["ok"] = false,
+                ["latency_ms"] = sw.Elapsed.TotalMilliseconds,
+                ["message"] = ex.Message,
+                ["url"] = url,
+            };
+        }
+    }
+
     private static async Task<Dictionary<string, object?>> SnmpSysDescrAsync(string host, JsonElement t, CancellationToken ct)
     {
         var community = t.TryGetProperty("community", out var c) ? c.GetString() ?? "public" : "public";
         var port = t.TryGetProperty("port", out var p) ? p.GetInt32() : 161;
         try
         {
-            var packet = BuildSnmpGet(community);
+            // sysDescr + sysUpTime + ifNumber (light inventory)
+            var oids = new[]
+            {
+                new[] { 1, 3, 6, 1, 2, 1, 1, 1, 0 }, // sysDescr
+                new[] { 1, 3, 6, 1, 2, 1, 1, 3, 0 }, // sysUpTime
+                new[] { 1, 3, 6, 1, 2, 1, 2, 1, 0 }, // ifNumber
+            };
             using var udp = new UdpClient();
-            await udp.SendAsync(packet, packet.Length, host, port).ConfigureAwait(false);
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(2000);
-            var resp = await udp.ReceiveAsync(cts.Token).ConfigureAwait(false);
-            var descr = TryExtractOctetString(resp.Buffer);
+            string? descr = null;
+            string? uptime = null;
+            string? ifNumber = null;
+            for (var oi = 0; oi < oids.Length; oi++)
+            {
+                var packet = BuildSnmpGet(community, oids[oi]);
+                await udp.SendAsync(packet, packet.Length, host, port).ConfigureAwait(false);
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(2000);
+                var resp = await udp.ReceiveAsync(cts.Token).ConfigureAwait(false);
+                if (oi == 0) descr = TryExtractOctetString(resp.Buffer);
+                else if (oi == 1) uptime = TryExtractNumber(resp.Buffer);
+                else ifNumber = TryExtractNumber(resp.Buffer);
+            }
+            var ok = descr != null || uptime != null;
             return new Dictionary<string, object?>
             {
-                ["ok"] = descr != null,
-                ["message"] = descr ?? "brak sysDescr",
+                ["ok"] = ok,
+                ["message"] = descr ?? (ok ? "sysUpTime=" + uptime : "brak odpowiedzi SNMP"),
                 ["sysdescr"] = descr ?? "",
+                ["sysuptime"] = uptime ?? "",
+                ["if_number"] = ifNumber ?? "",
             };
         }
         catch (Exception ex)
@@ -129,9 +186,35 @@ public static class NetworkProbe
         }
     }
 
-    private static byte[] BuildSnmpGet(string community)
+    /// <summary>Run scheduled service checks (payload.checks[] with check_id).</summary>
+    public static async Task<(bool ok, string log, Dictionary<string, object?>? details)> RunChecksAsync(JsonElement payload, CancellationToken ct)
     {
-        var oid = EncodeOid(new[] { 1, 3, 6, 1, 2, 1, 1, 1, 0 });
+        if (!payload.TryGetProperty("checks", out var checks) || checks.ValueKind != JsonValueKind.Array)
+            return (false, "payload.checks wymagane", null);
+        // Reuse probe runner by wrapping checks as targets.
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["targets"] = checks.EnumerateArray().Select(c =>
+            {
+                var d = new Dictionary<string, object?>();
+                foreach (var p in c.EnumerateObject())
+                    d[p.Name] = p.Value.ValueKind switch
+                    {
+                        JsonValueKind.String => p.Value.GetString(),
+                        JsonValueKind.Number => p.Value.TryGetInt32(out var i) ? i : p.Value.GetDouble(),
+                        JsonValueKind.True => true,
+                        JsonValueKind.False => false,
+                        _ => p.Value.GetRawText(),
+                    };
+                return d;
+            }).ToList(),
+        }));
+        return await RunAsync(doc.RootElement, ct).ConfigureAwait(false);
+    }
+
+    private static byte[] BuildSnmpGet(string community, int[] oidParts)
+    {
+        var oid = EncodeOid(oidParts);
         var varbind = Seq(Oid(oid), Null());
         var varbindList = Seq(varbind);
         var pdu = Concat(new byte[] { 0xA0 }, Len(Concat(Int(1), Int(0), Int(0), varbindList)));
@@ -195,6 +278,21 @@ public static class NetworkProbe
             var s = System.Text.Encoding.UTF8.GetString(buf, i + 2, len);
             if (s.Length > 0 && s.All(ch => !char.IsControl(ch) || ch is '\r' or '\n' or '\t'))
                 return s.Trim();
+        }
+        return null;
+    }
+
+    private static string? TryExtractNumber(byte[] buf)
+    {
+        for (int i = 0; i < buf.Length - 2; i++)
+        {
+            // Integer (0x02) or TimeTicks (0x43)
+            if (buf[i] is not (0x02 or 0x43)) continue;
+            int len = buf[i + 1];
+            if (len is < 1 or > 8 || i + 2 + len > buf.Length) continue;
+            long v = 0;
+            for (int j = 0; j < len; j++) v = (v << 8) | buf[i + 2 + j];
+            return v.ToString();
         }
         return null;
     }

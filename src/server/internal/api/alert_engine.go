@@ -1,0 +1,312 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/ar-net/ar-net-panel/server/internal/notify"
+	"github.com/ar-net/ar-net-panel/server/internal/reports"
+)
+
+// RunAlertNotify delivers notifications for recent open alerts / network check downs / USB events.
+func (s *Server) RunAlertNotify(ctx context.Context) (int, error) {
+	if s.Notify == nil {
+		return 0, nil
+	}
+	n := 0
+	n += s.notifyOpenAlerts(ctx)
+	n += s.notifyNetworkCheckDown(ctx)
+	n += s.notifyUSBEvents(ctx)
+	n += s.notifyMissingKB(ctx)
+	return n, nil
+}
+
+func (s *Server) notifyOpenAlerts(ctx context.Context) int {
+	rows, err := s.Store.DB.Query(ctx, `
+		SELECT a.id::text, a.kind, a.severity, a.title, COALESCE(a.tenant_id::text,''), COALESCE(g.hostname,''), a.details
+		FROM alerts a LEFT JOIN agents g ON g.id=a.agent_id
+		WHERE a.status<>'closed' AND a.created_at > now() - interval '10 minutes'
+		  AND COALESCE(a.details->>'notified','') <> '1'
+		LIMIT 50`)
+	if err != nil {
+		slog.Warn("alert notify query", "err", err)
+		return 0
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var id, kind, sev, title, tid, host string
+		var details []byte
+		if err := rows.Scan(&id, &kind, &sev, &title, &tid, &host, &details); err != nil {
+			continue
+		}
+		evType := kind
+		switch kind {
+		case "usb":
+			evType = "usb_connect"
+		}
+		det := map[string]any{"alert_id": id, "host": host}
+		_ = json.Unmarshal(details, &det)
+		s.Notify.Send(ctx, notify.Event{Type: evType, Severity: sev, Title: title, TenantID: tid, Details: det, At: time.Now().UTC()})
+		s.dispatchAlertRules(ctx, evType, tid, sev, title, det)
+		_, _ = s.Store.DB.Exec(ctx, `UPDATE alerts SET details = COALESCE(details,'{}'::jsonb) || '{"notified":"1"}'::jsonb WHERE id=$1::uuid`, id)
+		n++
+	}
+	return n
+}
+
+func (s *Server) notifyNetworkCheckDown(ctx context.Context) int {
+	rows, err := s.Store.DB.Query(ctx, `
+		SELECT a.id::text, a.severity, a.title, COALESCE(s.tenant_id::text,''), COALESCE(host(d.ip),'')
+		FROM network_alerts a
+		JOIN network_sites s ON s.id=a.site_id
+		LEFT JOIN network_devices d ON d.id=a.device_id
+		WHERE a.status='open' AND a.created_at > now() - interval '10 minutes'
+		  AND COALESCE(a.details->>'notified','') <> '1'
+		LIMIT 50`)
+	if err != nil {
+		return 0
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var id, sev, title, tid, ip string
+		if err := rows.Scan(&id, &sev, &title, &tid, &ip); err != nil {
+			continue
+		}
+		det := map[string]any{"network_alert_id": id, "ip": ip}
+		s.Notify.Send(ctx, notify.Event{Type: "check_down", Severity: sev, Title: title, TenantID: tid, Details: det, At: time.Now().UTC()})
+		s.Notify.Send(ctx, notify.Event{Type: "network_down", Severity: sev, Title: title, TenantID: tid, Details: det, At: time.Now().UTC()})
+		s.dispatchAlertRules(ctx, "check_down", tid, sev, title, det)
+		_, _ = s.Store.DB.Exec(ctx, `UPDATE network_alerts SET details = COALESCE(details,'{}'::jsonb) || '{"notified":"1"}'::jsonb WHERE id=$1::uuid`, id)
+		n++
+	}
+	return n
+}
+
+func (s *Server) notifyUSBEvents(ctx context.Context) int {
+	rows, err := s.Store.DB.Query(ctx, `
+		SELECT e.id, COALESCE(e.tenant_id::text,''), COALESCE(a.hostname,''), e.device_name, e.device_id, e.action
+		FROM usb_events e LEFT JOIN agents a ON a.id=e.agent_id
+		WHERE e.observed_at > now() - interval '10 minutes'
+		  AND COALESCE(e.details->>'notified','') <> '1'
+		ORDER BY e.id DESC LIMIT 50`)
+	if err != nil {
+		return 0
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var id int64
+		var tid, host, dname, did, action string
+		if err := rows.Scan(&id, &tid, &host, &dname, &did, &action); err != nil {
+			continue
+		}
+		title := fmt.Sprintf("USB %s: %s @ %s", action, firstNonEmpty(dname, did), host)
+		det := map[string]any{"usb_event_id": id, "host": host, "device": firstNonEmpty(dname, did)}
+		s.Notify.Send(ctx, notify.Event{
+			Type: "usb_connect", Severity: "info", Title: title, TenantID: tid,
+			Details: det, At: time.Now().UTC(),
+		})
+		// Legacy subscription key
+		s.Notify.Send(ctx, notify.Event{
+			Type: "usb", Severity: "info", Title: title, TenantID: tid,
+			Details: det, At: time.Now().UTC(),
+		})
+		s.dispatchAlertRules(ctx, "usb_connect", tid, "info", title, det)
+		_, _ = s.Store.DB.Exec(ctx, `UPDATE usb_events SET details = COALESCE(details,'{}'::jsonb) || '{"notified":"1"}'::jsonb WHERE id=$1`, id)
+		n++
+	}
+	return n
+}
+
+func (s *Server) notifyMissingKB(ctx context.Context) int {
+	// one digest per tenant for critical missing KB newly detected
+	rows, err := s.Store.DB.Query(ctx, `
+		SELECT COALESCE(g.tenant_id::text,''), count(*)
+		FROM patch_status p JOIN agents g ON g.id=p.agent_id
+		WHERE NOT p.installed AND lower(p.severity) IN ('critical','important')
+		  AND p.detected_at > now() - interval '15 minutes'
+		  AND g.status<>'revoked'
+		GROUP BY g.tenant_id`)
+	if err != nil {
+		return 0
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var tid string
+		var cnt int
+		if err := rows.Scan(&tid, &cnt); err != nil || cnt == 0 {
+			continue
+		}
+		title := fmt.Sprintf("Brakujące krytyczne KB: %d", cnt)
+		det := map[string]any{"count": cnt}
+		s.Notify.Send(ctx, notify.Event{
+			Type: "missing_kb", Severity: "warning",
+			Title: title, TenantID: tid,
+			Details: det, At: time.Now().UTC(),
+		})
+		s.dispatchAlertRules(ctx, "missing_kb", tid, "warning", title, det)
+		n++
+	}
+	return n
+}
+
+// dispatchAlertRules applies explicit alert_rules (event→email / create_alert) for a tenant.
+func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, sev, title string, details map[string]any) {
+	if s.Notify == nil {
+		return
+	}
+	rows, err := s.Store.DB.Query(ctx, `
+		SELECT id::text, actions, COALESCE(channel_id::text,''), threshold
+		FROM alert_rules
+		WHERE enabled AND event_type=$1
+		  AND (tenant_id IS NULL OR ($2<>'' AND tenant_id=$2::uuid))`, eventType, tenantID)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, channelID string
+		var actionsRaw []byte
+		var threshold int
+		if err := rows.Scan(&id, &actionsRaw, &channelID, &threshold); err != nil {
+			continue
+		}
+		if threshold > 0 {
+			cnt := 0
+			if details != nil {
+				switch v := details["count"].(type) {
+				case int:
+					cnt = v
+				case float64:
+					cnt = int(v)
+				}
+			}
+			if cnt > 0 && cnt < threshold {
+				continue
+			}
+		}
+		var actions []string
+		_ = json.Unmarshal(actionsRaw, &actions)
+		wantEmail, wantAlert := false, false
+		for _, a := range actions {
+			switch strings.ToLower(a) {
+			case "email":
+				wantEmail = true
+			case "create_alert", "alert":
+				wantAlert = true
+			}
+		}
+		if wantAlert && tenantID != "" {
+			_, _ = s.Store.DB.Exec(ctx, `
+				INSERT INTO alerts (tenant_id, kind, severity, title, details)
+				SELECT $1::uuid, $2, $3, $4, $5::jsonb
+				WHERE NOT EXISTS (
+					SELECT 1 FROM alerts WHERE tenant_id=$1::uuid AND kind=$2 AND status<>'closed'
+					  AND title=$4 AND created_at > now() - interval '30 minutes'
+				)`, tenantID, eventType, sev, title, mustJSONMap(details))
+		}
+		if wantEmail {
+			ev := notify.Event{Type: eventType, Severity: sev, Title: title, TenantID: tenantID, Details: details, At: time.Now().UTC()}
+			if channelID != "" {
+				s.Notify.SendToChannel(ctx, channelID, ev)
+			} else {
+				s.Notify.Send(ctx, ev)
+			}
+		}
+	}
+}
+
+func mustJSONMap(m map[string]any) []byte {
+	if m == nil {
+		return []byte("{}")
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return []byte("{}")
+	}
+	return b
+}
+
+func firstNonEmpty(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return a
+	}
+	return b
+}
+
+// RunReportSchedules builds due cyclic reports and emails them when channel is set.
+// cron_expr MVP: "0 H * * D" (minute hour dow) — runs when local Warsaw hour matches and last_run is older than 20h.
+func (s *Server) RunReportSchedules(ctx context.Context) (int, error) {
+	loc, err := time.LoadLocation("Europe/Warsaw")
+	if err != nil {
+		loc = time.FixedZone("CET", 3600)
+	}
+	now := time.Now().In(loc)
+	rows, err := s.Store.DB.Query(ctx, `
+		SELECT id::text, tenant_id::text, kind, format, cron_expr, COALESCE(channel_id::text,''), last_run_at
+		FROM report_schedules WHERE enabled`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var id, tid, kind, format, cron, channelID string
+		var last *time.Time
+		if err := rows.Scan(&id, &tid, &kind, &format, &cron, &channelID, &last); err != nil {
+			continue
+		}
+		if last != nil && time.Since(*last) < 20*time.Hour {
+			continue
+		}
+		if !cronDue(cron, now) {
+			continue
+		}
+		path, err := reports.Build(ctx, s.Store.DB, "/tmp/arnet-reports", kind, format, tid)
+		if err != nil {
+			slog.Warn("report schedule build", "id", id, "err", err)
+			continue
+		}
+		_, _ = s.Store.DB.Exec(ctx, `UPDATE report_schedules SET last_run_at=now() WHERE id=$1::uuid`, id)
+		if channelID != "" && s.Notify != nil {
+			s.Notify.Send(ctx, notify.Event{
+				Type: "backup_rpo", // generic mail trigger via any subscribed channel — also try report_ready
+				Severity: "info", Title: "Raport cykliczny: " + kind, TenantID: tid,
+				Details: map[string]any{"path": path, "kind": kind, "format": format, "schedule_id": id},
+				At: time.Now().UTC(),
+			})
+		}
+		n++
+	}
+	return n, nil
+}
+
+func cronDue(expr string, now time.Time) bool {
+	parts := strings.Fields(expr)
+	if len(parts) < 5 {
+		return now.Hour() == 7 && now.Weekday() == time.Monday
+	}
+	// minute hour * * dow
+	wantH := -1
+	fmt.Sscanf(parts[1], "%d", &wantH)
+	if wantH >= 0 && now.Hour() != wantH {
+		return false
+	}
+	if parts[4] != "*" {
+		var dow int
+		if _, err := fmt.Sscanf(parts[4], "%d", &dow); err == nil {
+			// cron: 0=Sun .. 6=Sat; Go: Sunday=0
+			if int(now.Weekday()) != dow {
+				return false
+			}
+		}
+	}
+	return true
+}

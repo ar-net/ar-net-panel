@@ -123,7 +123,7 @@ func (e userErr) Error() string { return e.msg }
 
 func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 	c := current(r)
-	tid, bid := tenantScope(c.User)
+	tid, bid := requestScope(r)
 	agents, err := s.Store.ListAgents(r.Context(), tid, bid)
 	if err != nil {
 		s.internalErr(w, r, err)
@@ -277,12 +277,57 @@ func (s *Server) handleAgentDetail(w http.ResponseWriter, r *http.Request) {
 		s.txErr(w, r, err)
 		return
 	}
-	tid, bid := tenantScope(current(r).User)
+	tid, bid := requestScope(r)
 	if tid != "" && (d.TenantID != tid || (bid != "" && d.BranchID != bid)) {
 		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
 		return
 	}
 	writeJSON(w, 200, d)
+}
+
+func (s *Server) handleAgentInventoryChanges(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	d, err := s.Store.GetAgentDetail(r.Context(), id)
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	tid, bid := requestScope(r)
+	if tid != "" && (d.TenantID != tid || (bid != "" && d.BranchID != bid)) {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT id, observed_at, category, change_type, item_key, summary
+		FROM inventory_changes WHERE agent_id=$1::uuid
+		ORDER BY observed_at DESC LIMIT 200`, id)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var rid int64
+		var at time.Time
+		var cat, typ, key, summary string
+		if err := rows.Scan(&rid, &at, &cat, &typ, &key, &summary); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		list = append(list, map[string]any{
+			"id": rid, "observed_at": at, "category": cat, "change_type": typ,
+			"item_key": key, "summary": summary,
+		})
+	}
+	if list == nil {
+		list = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"changes": list})
 }
 
 func (s *Server) handleAgentRevoke(w http.ResponseWriter, r *http.Request) {
@@ -861,13 +906,13 @@ func (s *Server) handleAlertStatus(status string) http.HandlerFunc {
 // ---------- backups / Nakivo ----------
 
 func (s *Server) handleBackupJobs(w http.ResponseWriter, r *http.Request) {
-	tid, _ := tenantScope(current(r).User)
+	tid, _ := requestScope(r)
 	jobs, err := s.Store.ListBackupJobs(r.Context(), tid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
 	}
-	conn, err := s.Store.GetNakivo(r.Context())
+	conn, err := s.Store.GetNakivo(r.Context(), tid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -890,18 +935,24 @@ func (s *Server) handleBackupJobs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleNakivoGet(w http.ResponseWriter, r *http.Request) {
-	conn, err := s.Store.GetNakivo(r.Context())
+	tid, _ := requestScope(r)
+	if q := strings.TrimSpace(r.URL.Query().Get("tenant_id")); q != "" && tid == "" {
+		tid = q
+	}
+	conn, err := s.Store.GetNakivo(r.Context(), tid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"connection": conn})
+	resolved, _ := s.Store.ResolveNakivoTenant(r.Context(), tid)
+	writeJSON(w, 200, map[string]any{"connection": conn, "tenant_id": resolved})
 }
 
 var reFingerprint = regexp.MustCompile(`^([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$`)
 
 func (s *Server) handleNakivoPut(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		TenantID       string `json:"tenant_id"`
 		BaseURL        string `json:"base_url"`
 		Username       string `json:"username"`
 		Password       string `json:"password"`
@@ -933,17 +984,27 @@ func (s *Server) handleNakivoPut(w http.ResponseWriter, r *http.Request) {
 	if !s.reauth(w, r, req.TOTPCode) {
 		return
 	}
+	scopeTid, _ := requestScope(r)
+	if scopeTid != "" {
+		req.TenantID = scopeTid
+	}
+	tid, err := s.Store.ResolveNakivoTenant(r.Context(), req.TenantID)
+	if err != nil {
+		writeErr(w, 400, "bad_tenant", "Nieznany klient (tenant).")
+		return
+	}
+	aad := []byte("nakivo:" + tid)
 	var enc []byte
 	if req.Password != "" {
-		if enc, err = s.Box.Seal([]byte(req.Password), []byte("nakivo:default")); err != nil {
+		if enc, err = s.Box.Seal([]byte(req.Password), aad); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
 	}
 	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
-		err := store.UpsertNakivoTx(r.Context(), tx, u.String(), user, fp, enc, current(r).User.ID)
-		return audit.Entry{Action: "nakivo.connection_update", ObjectType: "nakivo_connection", ObjectID: "default",
-			Details: map[string]any{"base_url": u.String(), "username": user, "secret_changed": enc != nil, "tls_fingerprint_set": fp != ""}}, err
+		err := store.UpsertNakivoTx(r.Context(), tx, tid, u.String(), user, fp, enc, current(r).User.ID)
+		return audit.Entry{Action: "nakivo.connection_update", ObjectType: "nakivo_connection", ObjectID: tid,
+			Details: map[string]any{"tenant_id": tid, "base_url": u.String(), "username": user, "secret_changed": enc != nil, "tls_fingerprint_set": fp != ""}}, err
 	})
 	if err != nil {
 		s.txErr(w, r, err)
@@ -952,8 +1013,18 @@ func (s *Server) handleNakivoPut(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
+func (s *Server) openNakivoSecret(enc []byte, tenantID string) ([]byte, error) {
+	plain, err := s.Box.Open(enc, []byte("nakivo:"+tenantID))
+	if err == nil {
+		return plain, nil
+	}
+	// legacy AAD for slug=default connections sealed before per-tenant migration
+	return s.Box.Open(enc, []byte("nakivo:default"))
+}
+
 func (s *Server) handleNakivoSync(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		TenantID string `json:"tenant_id"`
 		TOTPCode string `json:"totp_code"`
 	}
 	if !decode(w, r, &req) {
@@ -962,19 +1033,28 @@ func (s *Server) handleNakivoSync(w http.ResponseWriter, r *http.Request) {
 	if !s.reauth(w, r, req.TOTPCode) {
 		return
 	}
+	scopeTid, _ := requestScope(r)
+	if scopeTid != "" {
+		req.TenantID = scopeTid
+	}
+	tid, err := s.Store.ResolveNakivoTenant(r.Context(), req.TenantID)
+	if err != nil {
+		writeErr(w, 400, "bad_tenant", "Nieznany klient (tenant).")
+		return
+	}
 	var baseURL, user, fp string
 	var secretEnc []byte
-	err := s.Store.DB.QueryRow(r.Context(), `SELECT base_url, username, tls_fingerprint, secret_enc
-		FROM nakivo_connections WHERE tenant_id=(SELECT id FROM tenants WHERE slug='default')`).Scan(&baseURL, &user, &fp, &secretEnc)
+	err = s.Store.DB.QueryRow(r.Context(), `SELECT base_url, username, tls_fingerprint, secret_enc
+		FROM nakivo_connections WHERE tenant_id=$1::uuid`, tid).Scan(&baseURL, &user, &fp, &secretEnc)
 	if errors.Is(err, pgx.ErrNoRows) || len(secretEnc) == 0 {
-		writeErr(w, 409, "nakivo_not_configured", "Najpierw zapisz połączenie Nakivo (URL, konto, hasło).")
+		writeErr(w, 409, "nakivo_not_configured", "Najpierw zapisz połączenie Nakivo (URL, konto, hasło) dla tego klienta.")
 		return
 	}
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
 	}
-	plain, err := s.Box.Open(secretEnc, []byte("nakivo:default"))
+	plain, err := s.openNakivoSecret(secretEnc, tid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -984,32 +1064,31 @@ func (s *Server) handleNakivoSync(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 	if err := client.Login(ctx); err != nil {
-		_, _ = s.Store.DB.Exec(r.Context(), `UPDATE nakivo_connections SET last_error=$1, last_poll_at=now() WHERE tenant_id=(SELECT id FROM tenants WHERE slug='default')`, err.Error())
+		_, _ = s.Store.DB.Exec(r.Context(), `UPDATE nakivo_connections SET last_error=$1, last_poll_at=now() WHERE tenant_id=$2::uuid`, err.Error(), tid)
 		writeErr(w, 502, "nakivo_login_failed", err.Error())
 		return
 	}
 	jobs, err := client.ListJobs(ctx)
 	if err != nil {
-		_, _ = s.Store.DB.Exec(r.Context(), `UPDATE nakivo_connections SET last_error=$1, last_poll_at=now() WHERE tenant_id=(SELECT id FROM tenants WHERE slug='default')`, err.Error())
+		_, _ = s.Store.DB.Exec(r.Context(), `UPDATE nakivo_connections SET last_error=$1, last_poll_at=now() WHERE tenant_id=$2::uuid`, err.Error(), tid)
 		writeErr(w, 502, "nakivo_list_failed", err.Error())
 		return
 	}
 	err = pgx.BeginFunc(r.Context(), s.Store.DB, func(tx pgx.Tx) error {
 		var connID string
-		if err := tx.QueryRow(r.Context(), `SELECT id::text FROM nakivo_connections WHERE tenant_id=(SELECT id FROM tenants WHERE slug='default')`).Scan(&connID); err != nil {
+		if err := tx.QueryRow(r.Context(), `SELECT id::text FROM nakivo_connections WHERE tenant_id=$1::uuid`, tid).Scan(&connID); err != nil {
 			return err
 		}
 		for _, j := range jobs {
 			_, err := tx.Exec(r.Context(), `INSERT INTO backup_jobs (connection_id, tenant_id, external_id, name, type, last_run_at, last_success_at, last_status)
-				VALUES ($1::uuid,(SELECT tenant_id FROM nakivo_connections WHERE id=$1::uuid),$2,$3,$4,$5,$6,$7)
-				ON CONFLICT DO NOTHING`, // no unique on external_id — upsert manually
-				connID, j.ID, j.Name, j.Type, j.LastRunAt, j.LastSuccessAt, j.LastStatus)
+				VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8)
+				ON CONFLICT DO NOTHING`,
+				connID, tid, j.ID, j.Name, j.Type, j.LastRunAt, j.LastSuccessAt, j.LastStatus)
 			if err != nil {
 				return err
 			}
-			_, err = tx.Exec(r.Context(), `UPDATE backup_jobs SET name=$3, type=$4, last_run_at=$5, last_success_at=$6, last_status=$7,
-				tenant_id=COALESCE(tenant_id,(SELECT tenant_id FROM nakivo_connections WHERE id=$1::uuid))
-				WHERE connection_id=$1::uuid AND external_id=$2`, connID, j.ID, j.Name, j.Type, j.LastRunAt, j.LastSuccessAt, j.LastStatus)
+			_, err = tx.Exec(r.Context(), `UPDATE backup_jobs SET name=$3, type=$4, last_run_at=$5, last_success_at=$6, last_status=$7, tenant_id=$8::uuid
+				WHERE connection_id=$1::uuid AND external_id=$2`, connID, j.ID, j.Name, j.Type, j.LastRunAt, j.LastSuccessAt, j.LastStatus, tid)
 			if err != nil {
 				return err
 			}
@@ -1021,8 +1100,8 @@ func (s *Server) handleNakivoSync(w http.ResponseWriter, r *http.Request) {
 		s.internalErr(w, r, err)
 		return
 	}
-	_ = s.Audit.Record(r.Context(), audit.Entry{ActorType: "user", ActorID: current(r).User.ID, Action: "nakivo.sync", ObjectType: "nakivo_connection", ObjectID: "default", Result: "ok", Details: map[string]any{"jobs": len(jobs)}})
-	writeJSON(w, 200, map[string]any{"ok": true, "jobs": len(jobs)})
+	_ = s.Audit.Record(r.Context(), audit.Entry{ActorType: "user", ActorID: current(r).User.ID, Action: "nakivo.sync", ObjectType: "nakivo_connection", ObjectID: tid, Result: "ok", Details: map[string]any{"jobs": len(jobs), "tenant_id": tid}})
+	writeJSON(w, 200, map[string]any{"ok": true, "jobs": len(jobs), "tenant_id": tid})
 }
 
 // ---------- Windows Update ----------
@@ -1102,6 +1181,110 @@ func (s *Server) enqueueAgentWu(w http.ResponseWriter, r *http.Request, cmdType 
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "command_id": cmdID, "hostname": host, "type": cmdType,
 		"note": "Komenda " + cmdType + " w kolejce dla " + host + "."})
+}
+
+const wuBulkMinAgent = "0.5.28"
+
+type wuBulkQueued struct {
+	AgentID   string `json:"agent_id"`
+	Hostname  string `json:"hostname"`
+	CommandID string `json:"command_id"`
+}
+
+// handleUpdatesScanAll queues wu_scan for live agents (scope: all | missing KB only).
+func (s *Server) handleUpdatesScanAll(w http.ResponseWriter, r *http.Request) {
+	s.handleUpdatesBulkWu(w, r, "wu_scan")
+}
+
+// handleUpdatesInstallMissing queues wu_install for agents that have pending patches (or explicit IDs).
+func (s *Server) handleUpdatesInstallMissing(w http.ResponseWriter, r *http.Request) {
+	s.handleUpdatesBulkWu(w, r, "wu_install")
+}
+
+func (s *Server) handleUpdatesBulkWu(w http.ResponseWriter, r *http.Request, cmdType string) {
+	var req struct {
+		TOTPCode    string   `json:"totp_code"`
+		AllowReboot bool     `json:"allow_reboot"`
+		KBFilter    string   `json:"kb_filter"`
+		Scope       string   `json:"scope"` // "all" | "missing" (default missing for install, all for scan)
+		AgentIDs    []string `json:"agent_ids"`
+	}
+	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	scope := strings.TrimSpace(strings.ToLower(req.Scope))
+	if scope == "" {
+		if cmdType == "wu_install" {
+			scope = "missing"
+		} else {
+			scope = "all"
+		}
+	}
+	if scope != "all" && scope != "missing" {
+		writeErr(w, 400, "bad_scope", "scope musi być all lub missing.")
+		return
+	}
+	tid, bid := tenantScope(current(r).User)
+	agents, err := s.Store.ListAgents(r.Context(), tid, bid)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	want := map[string]bool{}
+	for _, id := range req.AgentIDs {
+		if reUUID.MatchString(id) {
+			want[id] = true
+		}
+	}
+	uid := current(r).User.ID
+	payload := map[string]any{
+		"kb_filter":    strings.TrimSpace(req.KBFilter),
+		"allow_reboot": req.AllowReboot && cmdType == "wu_install",
+		"mode":         map[string]string{"wu_scan": "scan", "wu_install": "install"}[cmdType],
+	}
+	var queued []wuBulkQueued
+	var skipped []map[string]any
+	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		for _, a := range agents {
+			if a.Status == "revoked" {
+				continue
+			}
+			if len(want) > 0 && !want[a.ID] {
+				continue
+			}
+			if scope == "missing" && a.MissingKB <= 0 {
+				skipped = append(skipped, map[string]any{"agent_id": a.ID, "hostname": a.Hostname, "reason": "brak brakujących KB"})
+				continue
+			}
+			if store.CompareVersions(a.AgentVersion, wuBulkMinAgent) < 0 {
+				skipped = append(skipped, map[string]any{"agent_id": a.ID, "hostname": a.Hostname, "reason": "agent_too_old", "need": wuBulkMinAgent, "have": a.AgentVersion})
+				continue
+			}
+			cmdID, e := store.EnqueueCommand(r.Context(), tx, s.CmdSigner, a.ID, cmdType, payload, 6*time.Hour, &uid, &uid)
+			if e != nil {
+				skipped = append(skipped, map[string]any{"agent_id": a.ID, "hostname": a.Hostname, "reason": e.Error()})
+				continue
+			}
+			queued = append(queued, wuBulkQueued{AgentID: a.ID, Hostname: a.Hostname, CommandID: cmdID})
+		}
+		return audit.Entry{Action: "updates.bulk_" + cmdType, ObjectType: "update_bulk", ObjectID: "",
+			Details: map[string]any{"scope": scope, "queued": len(queued), "skipped": len(skipped), "allow_reboot": req.AllowReboot}}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	if queued == nil {
+		queued = []wuBulkQueued{}
+	}
+	if skipped == nil {
+		skipped = []map[string]any{}
+	}
+	note := "Zlecono " + cmdType + " dla " + strconv.Itoa(len(queued)) + " host(ów)."
+	if len(skipped) > 0 {
+		note += " Pominięto: " + strconv.Itoa(len(skipped)) + "."
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "type": cmdType, "scope": scope, "queued": queued, "skipped": skipped, "note": note})
 }
 
 func (s *Server) handleUpdatePlans(w http.ResponseWriter, r *http.Request) {

@@ -1,0 +1,139 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/ar-net/ar-net-panel/server/internal/audit"
+	"github.com/ar-net/ar-net-panel/server/internal/notify"
+	"github.com/ar-net/ar-net-panel/server/internal/store"
+)
+
+func (s *Server) handleAlertRules(w http.ResponseWriter, r *http.Request) {
+	tid, _ := requestScope(r)
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT r.id::text, COALESCE(r.tenant_id::text,''), COALESCE(t.name,''), r.name, r.event_type,
+		       r.actions, COALESCE(r.channel_id::text,''), r.threshold, r.enabled, r.created_at
+		FROM alert_rules r
+		LEFT JOIN tenants t ON t.id=r.tenant_id
+		WHERE ($1='' OR r.tenant_id IS NULL OR r.tenant_id=$1::uuid)
+		ORDER BY r.event_type, r.name`, tid)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var id, tenantID, tenant, name, evType, channelID string
+		var actions []byte
+		var threshold int
+		var enabled bool
+		var created time.Time
+		if err := rows.Scan(&id, &tenantID, &tenant, &name, &evType, &actions, &channelID, &threshold, &enabled, &created); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		var acts any = []any{}
+		_ = json.Unmarshal(actions, &acts)
+		list = append(list, map[string]any{
+			"id": id, "tenant_id": tenantID, "tenant": tenant, "name": name,
+			"event_type": evType, "actions": acts, "channel_id": channelID,
+			"threshold": threshold, "enabled": enabled, "created_at": created,
+		})
+	}
+	if list == nil {
+		list = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"rules": list, "event_types": notify.KnownEventTypes})
+}
+
+func (s *Server) handleAlertRuleCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TenantID  string   `json:"tenant_id"`
+		Name      string   `json:"name"`
+		EventType string   `json:"event_type"`
+		Actions   []string `json:"actions"`
+		ChannelID string   `json:"channel_id"`
+		Threshold int      `json:"threshold"`
+		TOTPCode  string   `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	scopeTid, _ := requestScope(r)
+	if scopeTid != "" {
+		req.TenantID = scopeTid
+	}
+	req.EventType = notify.NormalizeEventType(req.EventType)
+	if req.EventType == "usb" {
+		req.EventType = "usb_connect"
+	}
+	allowed := map[string]bool{
+		"agent_offline": true, "check_down": true, "missing_kb": true,
+		"usb_connect": true, "wu_failed": true, "network_down": true, "patch_critical": true,
+	}
+	if !allowed[req.EventType] {
+		writeErr(w, 400, "bad_event_type", "Nieobsługiwany typ zdarzenia.")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" {
+		req.Name = req.EventType
+	}
+	if len(req.Actions) == 0 {
+		req.Actions = []string{"create_alert", "email"}
+	}
+	acts, _ := json.Marshal(req.Actions)
+	var id string
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		err := tx.QueryRow(r.Context(), `
+			INSERT INTO alert_rules (tenant_id, name, event_type, actions, channel_id, threshold)
+			VALUES (NULLIF($1,'')::uuid, $2, $3, $4::jsonb, NULLIF($5,'')::uuid, $6)
+			RETURNING id::text`,
+			req.TenantID, req.Name, req.EventType, acts, req.ChannelID, req.Threshold).Scan(&id)
+		return audit.Entry{Action: "alert_rule.create", ObjectType: "alert_rule", ObjectID: id,
+			Details: map[string]any{"event_type": req.EventType, "name": req.Name}}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) handleAlertRuleDelete(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	_ = decode(w, r, &req)
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	tid, _ := requestScope(r)
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		tag, err := tx.Exec(r.Context(), `
+			DELETE FROM alert_rules WHERE id=$1::uuid AND ($2='' OR tenant_id IS NULL OR tenant_id=$2::uuid)`, id, tid)
+		if err != nil {
+			return audit.Entry{}, err
+		}
+		if tag.RowsAffected() == 0 {
+			return audit.Entry{}, store.ErrNotFound
+		}
+		return audit.Entry{Action: "alert_rule.delete", ObjectType: "alert_rule", ObjectID: id}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}

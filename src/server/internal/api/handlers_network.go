@@ -409,7 +409,7 @@ func (s *Server) handleNetworkMap(w http.ResponseWriter, r *http.Request) {
 	_ = s.seedSiteDevices(r.Context(), siteID, cidrs)
 
 	devs, err := s.Store.DB.Query(r.Context(), `
-		SELECT id::text, host(ip), hostname, status FROM network_devices WHERE site_id=$1::uuid`, siteID)
+		SELECT id::text, host(ip), hostname, device_type, status FROM network_devices WHERE site_id=$1::uuid ORDER BY ip`, siteID)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -417,12 +417,12 @@ func (s *Server) handleNetworkMap(w http.ResponseWriter, r *http.Request) {
 	defer devs.Close()
 	var devices []map[string]any
 	for devs.Next() {
-		var id, ip, host, st string
-		if err := devs.Scan(&id, &ip, &host, &st); err != nil {
+		var id, ip, host, dtype, st string
+		if err := devs.Scan(&id, &ip, &host, &dtype, &st); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
-		devices = append(devices, map[string]any{"id": id, "ip": ip, "hostname": host, "status": st})
+		devices = append(devices, map[string]any{"id": id, "ip": ip, "hostname": host, "device_type": dtype, "status": st})
 	}
 	if devices == nil {
 		devices = []map[string]any{}
@@ -678,6 +678,23 @@ func probeOneTarget(ctx context.Context, t map[string]any) map[string]any {
 		row["latency_ms"] = lat
 		row["message"] = msg
 		row["port"] = port
+	case "http":
+		url, _ := t["url"].(string)
+		if url == "" {
+			port := 80
+			switch p := t["port"].(type) {
+			case float64:
+				port = int(p)
+			case int:
+				port = p
+			}
+			url = fmt.Sprintf("http://%s:%d/", host, port)
+		}
+		ok, lat, msg := httpProbe(ctx, url)
+		row["ok"] = ok
+		row["latency_ms"] = lat
+		row["message"] = msg
+		row["url"] = url
 	case "snmp":
 		// UDP SNMP needs more than TCP; treat as soft fail from panel (agent can do real SNMP).
 		ok, lat, msg := tcpProbe(ctx, host, 161)

@@ -304,13 +304,19 @@ func (s *Server) handleReportCreate(w http.ResponseWriter, r *http.Request) {
 	if req.Format == "" {
 		req.Format = "csv"
 	}
-	if req.TenantID == "" {
-		_ = s.Store.DB.QueryRow(r.Context(), `SELECT id::text FROM tenants WHERE slug='default'`).Scan(&req.TenantID)
+	scopeTid, _ := requestScope(r)
+	if scopeTid != "" {
+		req.TenantID = scopeTid
 	}
+	// empty tenant_id = MSP all-tenants report (Build filters with '')
 	uid := current(r).User.ID
+	jobTenant := req.TenantID
+	if jobTenant == "" {
+		_ = s.Store.DB.QueryRow(r.Context(), `SELECT id::text FROM tenants WHERE slug='default'`).Scan(&jobTenant)
+	}
 	var jobID string
 	err := s.Store.DB.QueryRow(r.Context(), `INSERT INTO report_jobs (tenant_id, kind, format, requested_by) VALUES ($1::uuid,$2,$3,$4::uuid) RETURNING id::text`,
-		req.TenantID, req.Kind, req.Format, uid).Scan(&jobID)
+		jobTenant, req.Kind, req.Format, uid).Scan(&jobID)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -329,6 +335,74 @@ func (s *Server) handleReportCreate(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("Content-Disposition", `attachment; filename="`+req.Kind+`.`+req.Format+`"`)
 	http.ServeFile(w, r, path)
+}
+
+func (s *Server) handleReportSchedules(w http.ResponseWriter, r *http.Request) {
+	tid, _ := requestScope(r)
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT s.id::text, s.tenant_id::text, t.name, s.kind, s.format, s.cron_expr, COALESCE(s.channel_id::text,''), s.enabled, s.last_run_at, s.created_at
+		FROM report_schedules s JOIN tenants t ON t.id=s.tenant_id
+		WHERE ($1='' OR s.tenant_id=$1::uuid) ORDER BY t.name, s.kind`, tid)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var id, tenantID, tenant, kind, format, cron, channelID string
+		var enabled bool
+		var lastRun, created *time.Time
+		if err := rows.Scan(&id, &tenantID, &tenant, &kind, &format, &cron, &channelID, &enabled, &lastRun, &created); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		list = append(list, map[string]any{
+			"id": id, "tenant_id": tenantID, "tenant": tenant, "kind": kind, "format": format,
+			"cron_expr": cron, "channel_id": channelID, "enabled": enabled, "last_run_at": lastRun, "created_at": created,
+		})
+	}
+	if list == nil {
+		list = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"schedules": list})
+}
+
+func (s *Server) handleReportScheduleCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TenantID  string `json:"tenant_id"`
+		Kind      string `json:"kind"`
+		Format    string `json:"format"`
+		CronExpr  string `json:"cron_expr"`
+		ChannelID string `json:"channel_id"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	scopeTid, _ := requestScope(r)
+	if scopeTid != "" {
+		req.TenantID = scopeTid
+	}
+	if req.TenantID == "" {
+		writeErr(w, 400, "tenant_required", "Wybierz klienta dla harmonogramu raportu.")
+		return
+	}
+	if req.Format == "" {
+		req.Format = "csv"
+	}
+	if req.CronExpr == "" {
+		req.CronExpr = "0 7 * * 1"
+	}
+	var id string
+	err := s.Store.DB.QueryRow(r.Context(), `
+		INSERT INTO report_schedules (tenant_id, kind, format, cron_expr, channel_id)
+		VALUES ($1::uuid,$2,$3,$4,NULLIF($5,'')::uuid) RETURNING id::text`,
+		req.TenantID, req.Kind, req.Format, req.CronExpr, req.ChannelID).Scan(&id)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"ok": true, "id": id})
 }
 
 func (s *Server) handleNotificationChannels(w http.ResponseWriter, r *http.Request) {
@@ -405,9 +479,11 @@ func (s *Server) handleNotificationChannelCreate(w http.ResponseWriter, r *http.
 	uid := current(r).User.ID
 	var id string
 	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
-		var tenant string
-		if err := tx.QueryRow(r.Context(), `SELECT id::text FROM tenants WHERE slug='default'`).Scan(&tenant); err != nil {
-			return audit.Entry{}, err
+		tenant, _ := requestScope(r)
+		if tenant == "" {
+			if err := tx.QueryRow(r.Context(), `SELECT id::text FROM tenants WHERE slug='default'`).Scan(&tenant); err != nil {
+				return audit.Entry{}, err
+			}
 		}
 		if err := tx.QueryRow(r.Context(), `INSERT INTO notification_channels (tenant_id, kind, name, config_enc, config_meta, created_by)
 			VALUES ($1::uuid,$2,$3,$4,$5::jsonb,$6::uuid) RETURNING id::text`, tenant, req.Kind, req.Name, enc, metaJSON, uid).Scan(&id); err != nil {
@@ -415,7 +491,7 @@ func (s *Server) handleNotificationChannelCreate(w http.ResponseWriter, r *http.
 		}
 		events := req.Events
 		if len(events) == 0 {
-			events = []string{"agent_offline", "network_down", "backup_rpo", "patch_critical"}
+			events = []string{"agent_offline", "check_down", "network_down", "missing_kb", "wu_failed", "usb_connect", "usb", "backup_rpo", "patch_critical"}
 		}
 		for _, ev := range events {
 			if _, err := tx.Exec(r.Context(), `INSERT INTO notification_subscriptions (channel_id, event_type) VALUES ($1::uuid,$2) ON CONFLICT DO NOTHING`, id, ev); err != nil {
