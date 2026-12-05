@@ -36,6 +36,8 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 			Visits        int    `json:"visits"`
 			ActiveSeconds int    `json:"active_seconds"`
 			LastSeenAt    string `json:"last_seen_at"`
+			LastTitle     string `json:"last_title"`
+			LastUrl       string `json:"last_url"`
 		} `json:"websites"`
 		Prints []struct {
 			ObservedAt   string `json:"observed_at"`
@@ -134,14 +136,18 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 			if last.IsZero() {
 				last = time.Now().UTC()
 			}
+			title := cleanText(site.LastTitle, 180)
+			url := cleanText(site.LastUrl, 500)
 			if _, err := tx.Exec(r.Context(), `
-				INSERT INTO activity_websites (agent_id, tenant_id, day, account, host, visits, active_seconds, last_seen_at)
-				VALUES ($1::uuid, NULLIF($2,'')::uuid, $3::date, $4, $5, $6, $7, $8)
+				INSERT INTO activity_websites (agent_id, tenant_id, day, account, host, visits, active_seconds, last_seen_at, last_title, last_url)
+				VALUES ($1::uuid, NULLIF($2,'')::uuid, $3::date, $4, $5, $6, $7, $8, $9, $10)
 				ON CONFLICT (agent_id, day, account, host) DO UPDATE SET
 					visits=activity_websites.visits + EXCLUDED.visits,
 					active_seconds=activity_websites.active_seconds + EXCLUDED.active_seconds,
-					last_seen_at=GREATEST(activity_websites.last_seen_at, EXCLUDED.last_seen_at)`,
-				a.ID, tid, day, account, host, max0i(site.Visits), max0i(site.ActiveSeconds), last); err != nil {
+					last_seen_at=GREATEST(activity_websites.last_seen_at, EXCLUDED.last_seen_at),
+					last_title=COALESCE(NULLIF(EXCLUDED.last_title,''), activity_websites.last_title),
+					last_url=COALESCE(NULLIF(EXCLUDED.last_url,''), activity_websites.last_url)`,
+				a.ID, tid, day, account, host, max0i(site.Visits), max0i(site.ActiveSeconds), last, title, url); err != nil {
 				return err
 			}
 		}

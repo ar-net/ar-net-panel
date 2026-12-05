@@ -73,6 +73,8 @@ public sealed class AgentApiClient : IDisposable
                 visits = w.Visits,
                 active_seconds = w.ActiveSeconds,
                 last_seen_at = w.LastSeenAt,
+                last_title = w.LastTitle,
+                last_url = w.LastUrl,
             }),
             prints = batch.Prints.Select(p => new
             {

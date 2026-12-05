@@ -795,7 +795,7 @@
         : null;
       shell(h("div", { class: "stack" },
         activityBanner(tabs, [csv]),
-        pageHead("Odwiedzone strony WWW", "Domeny z DNS Client / displaydns (PL+EN) · bez pełnych URL z query"),
+        pageHead("Odwiedzone strony WWW", "DNS + Chrome/Edge History (tytuł/URL) · agent ≥ 0.10.6"),
         activityRangeBar(fromEl, toEl, () => load(), collect),
         body));
       async function load() {
@@ -806,12 +806,15 @@
           body.replaceChildren(
             h("p", { class: "note" },
               `Zakres ${r.from ? String(r.from).slice(0, 10) : fromEl.value} → ${r.to ? String(r.to).slice(0, 10) : toEl.value} · ${list.length} domen. ` +
-              "Polityka: Users → Polityka → „Strony WWW”. Agent ≥ 0.10.2+ naprawia DNS na PL Windows."),
+              "Polityka: Users → Polityka → „Strony WWW”. History: Chrome/Edge/Brave (ostatni tytuł/URL per domena)."),
             h("section", { class: "card" },
-              table(["Dzień", "Host", "Konto", "Domena", "Wizyty", "Ostatnio"], list.map((w) => h("tr", {},
+              table(["Dzień", "Host", "Konto", "Domena", "Tytuł", "URL", "Wizyty", "Ostatnio"], list.map((w) => h("tr", {},
                 h("td", {}, w.day), h("td", { class: "mono" }, w.hostname || "—"), h("td", {}, w.account || "—"),
-                h("td", { class: "mono" }, w.host), h("td", {}, String(w.visits)), h("td", {}, fmtDate(w.last_seen_at)))),
-                "Brak odwiedzin w zakresie — włącz politykę websites, kliknij „Zbierz teraz”, poczekaj na upload (agent ≥ 0.9.0 / zalecane 0.10.2).")));
+                h("td", { class: "mono" }, w.host),
+                h("td", {}, w.last_title || "—"),
+                h("td", { class: "mono" }, w.last_url ? String(w.last_url).slice(0, 80) : "—"),
+                h("td", {}, String(w.visits)), h("td", {}, fmtDate(w.last_seen_at)))),
+                "Brak odwiedzin w zakresie — włącz politykę websites, kliknij „Zbierz teraz”, poczekaj na upload (agent ≥ 0.10.6).")));
         } catch (e) {
           body.replaceChildren(errorCard(e));
         }

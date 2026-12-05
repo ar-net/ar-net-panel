@@ -281,6 +281,7 @@ func (s *Server) handleActivityWebsites(w http.ResponseWriter, r *http.Request) 
 	from, to := activityRange(r)
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT w.day, w.account, w.host, w.visits, w.active_seconds, w.last_seen_at,
+			COALESCE(w.last_title,''), COALESCE(w.last_url,''),
 			COALESCE(a.hostname,''), COALESCE(a.id::text,'')
 		FROM activity_websites w LEFT JOIN agents a ON a.id=w.agent_id
 		WHERE ($1='' OR w.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
@@ -294,15 +295,16 @@ func (s *Server) handleActivityWebsites(w http.ResponseWriter, r *http.Request) 
 	var list []map[string]any
 	for rows.Next() {
 		var day, last time.Time
-		var account, host, hostname, agentID string
+		var account, host, title, url, hostname, agentID string
 		var visits, sec int
-		if err := rows.Scan(&day, &account, &host, &visits, &sec, &last, &hostname, &agentID); err != nil {
+		if err := rows.Scan(&day, &account, &host, &visits, &sec, &last, &title, &url, &hostname, &agentID); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
 		list = append(list, map[string]any{
 			"day": day.Format("2006-01-02"), "account": account, "host": host,
 			"visits": visits, "active_seconds": sec, "last_seen_at": last,
+			"last_title": title, "last_url": url,
 			"hostname": hostname, "agent_id": agentID,
 		})
 	}

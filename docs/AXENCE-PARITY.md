@@ -8,8 +8,8 @@
 - [Przegląd PL](https://axence.net/help/nVision17/pl/program_overview.html)
 
 **Zakres produktu Ar-Net:** pełna kompatybilność operacyjna z modułami Network, Inventory, Users, DataGuard i SmartTime **bez** modułu HelpDesk.
-**Agent docelowy:** ≥ **0.10.5** · Migracje goose: **00016–00022**.  
-**Ostatnia fala:** AgentProtect ACL (service + install dir), Office/M365 partial keys, SMART FailurePredictStatus, license_key + HW disk/RAM diff.
+**Agent docelowy:** ≥ **0.10.6** · Migracje goose: **00016–00023**.  
+**Ostatnia fala:** AgentProtect ACL, Office partial keys, SMART FailurePredict, WWW Chrome/Edge History (title/URL).
 
 Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie) · **HD** = wyłącznie HelpDesk (nie wdrażamy)
 
@@ -60,7 +60,7 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Czas pracy / przerwy | OK | `activity_sessions` |
 | Aplikacje (active/running, elevated) | OK | `activity_app_usage` |
 | Blokowanie aplikacji | OK | `BlockEnforcer` (kill) + reguły |
-| WWW (wizyty, czas) | Partial | DNS Client + displaydns PL/EN (agent ≥ 0.10.2; bez pełnych URL/title) |
+| WWW (wizyty, czas) | Partial | DNS + Chrome/Edge/Brave History (host + last title/URL, ≥ 0.10.6); bez pełnej osi czasu per-URL / DPI |
 | Blokowanie WWW | OK | Hosts file sinkhole |
 | Wydruki + koszty | OK | PrintService + `print_cost_per_page` w polityce, UI Wydruki/summary + CSV |
 | Nagłówki e-mail | OK | Outlook COM / .eml |
@@ -112,6 +112,7 @@ Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 | 0.10.3 | LAN/Internet NIC heuristic; Windows Product ID/key; DataGuard Deny_Write WPD/CD; AgentProtect auto+failureflag; UI system-errors |
 | 0.10.4 | DataGuard allow_list (DeviceInstall); Win32_Share inventory; print cost w UI |
 | 0.10.5 | AgentProtect service+install ACL; Office/M365 partial keys; SMART FailurePredictStatus |
+| 0.10.6 | WWW Chromium History (last_title/last_url); migracja 00023 |
 
 ## Świadomie poza zakresem (nie-HelpDesk)
 

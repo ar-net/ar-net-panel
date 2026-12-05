@@ -32,6 +32,8 @@ public sealed class ActivityService : IDisposable
     private string _account = "";
     private readonly Dictionary<string, (long activeMs, long runningMs, bool elevated, string display)> _apps = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (int visits, int activeSec, DateTimeOffset last)> _sites = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (string title, string url)> _siteMeta = new(StringComparer.OrdinalIgnoreCase);
+    private DateTimeOffset _lastBrowserHistory = DateTimeOffset.MinValue;
     private readonly List<ActivityPrintDto> _prints = new();
     private readonly List<ActivityScreenshotDto> _screenshots = new();
     private readonly List<ActivityEmailDto> _emails = new();
@@ -128,7 +130,14 @@ public sealed class ActivityService : IDisposable
         if (_policy.Apps && sessionId >= 0)
             SampleApps(sessionId, elapsed);
         if (_policy.Websites)
+        {
             SampleDns(now);
+            if (now - _lastBrowserHistory >= TimeSpan.FromMinutes(10))
+            {
+                SampleBrowserHistory(now);
+                _lastBrowserHistory = now;
+            }
+        }
         if (_policy.Prints && (now - _lastPrintScan).TotalMinutes >= 5)
         {
             SamplePrints(now);
@@ -261,13 +270,43 @@ public sealed class ActivityService : IDisposable
             cur.last = now;
             _sites[h] = cur;
         }
-        // Cap memory
-        if (_sites.Count > 2000)
-        {
-            foreach (var old in _sites.OrderBy(kv => kv.Value.last).Take(_sites.Count - 1500).Select(kv => kv.Key).ToList())
-                _sites.Remove(old);
-        }
+        CapSites();
         if (_seenDnsKeys.Count > 5000) _seenDnsKeys.Clear();
+    }
+
+    private void SampleBrowserHistory(DateTimeOffset now)
+    {
+        try
+        {
+            foreach (var hit in ChromiumHistorySampler.SampleRecent(TimeSpan.FromHours(6), 150))
+            {
+                var h = hit.Host;
+                var dedupe = "bh|" + now.ToString("yyyy-MM-dd-HH") + "|" + h + "|" + hit.Url;
+                if (!_seenDnsKeys.Add(dedupe)) continue;
+                if (!_sites.TryGetValue(h, out var cur)) cur = (0, 0, hit.LastSeen);
+                cur.visits += Math.Max(1, Math.Min(hit.Visits, 5));
+                cur.activeSec += Math.Max(15, Math.Min(hit.Visits * 20, 300));
+                if (hit.LastSeen > cur.last) cur.last = hit.LastSeen;
+                _sites[h] = cur;
+                if (!string.IsNullOrWhiteSpace(hit.Title) || !string.IsNullOrWhiteSpace(hit.Url))
+                    _siteMeta[h] = (hit.Title, hit.Url);
+            }
+            CapSites();
+        }
+        catch (Exception ex)
+        {
+            _log.LogDebug(ex, "browser history sample failed");
+        }
+    }
+
+    private void CapSites()
+    {
+        if (_sites.Count <= 2000) return;
+        foreach (var old in _sites.OrderBy(kv => kv.Value.last).Take(_sites.Count - 1500).Select(kv => kv.Key).ToList())
+        {
+            _sites.Remove(old);
+            _siteMeta.Remove(old);
+        }
     }
 
     private static IEnumerable<string> DnsHostsFromEventLog()
@@ -489,10 +528,13 @@ public sealed class ActivityService : IDisposable
         {
             foreach (var (host, v) in _sites)
             {
+                _siteMeta.TryGetValue(host, out var meta);
                 batch.Websites.Add(new ActivityWebsiteDto
                 {
                     Day = day, Host = Trunc(host, 253), Visits = v.visits,
                     ActiveSeconds = v.activeSec, LastSeenAt = v.last.ToString("o"),
+                    LastTitle = Trunc(meta.title ?? "", 180),
+                    LastUrl = Trunc(meta.url ?? "", 500),
                 });
             }
         }
@@ -524,7 +566,7 @@ public sealed class ActivityService : IDisposable
             batch.Screenshots.Count, batch.Emails.Count, batch.UsbFiles.Count);
 
         _slotActiveSec = 0; _slotIdleSec = 0; _sessionSlotStart = now;
-        _apps.Clear(); _sites.Clear(); _prints.Clear();
+        _apps.Clear(); _sites.Clear(); _siteMeta.Clear(); _prints.Clear();
         _screenshots.Clear(); _emails.Clear();
         _dayInLocal = _dayOutLocal = _dayInInet = _dayOutInet = 0;
     }

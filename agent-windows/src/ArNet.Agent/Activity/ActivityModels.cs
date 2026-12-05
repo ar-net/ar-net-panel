@@ -62,6 +62,8 @@ public sealed class ActivityWebsiteDto
     public int Visits { get; set; }
     public int ActiveSeconds { get; set; }
     public string LastSeenAt { get; set; } = "";
+    public string LastTitle { get; set; } = "";
+    public string LastUrl { get; set; } = "";
 }
 
 public sealed class ActivityPrintDto
