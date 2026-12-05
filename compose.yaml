@@ -47,8 +47,9 @@ services:
       ARNET_MIGRATE_PASSWORD_FILE: /run/secrets/db_owner_password
       ARNET_MASTER_KEY_FILE: /run/secrets/master_key
       ARNET_AUTO_MIGRATE: "true"
-      # Nagłówek X-Real-IP akceptowany wyłącznie od kontenera Caddy (stały adres w sieci proxy).
-      ARNET_TRUSTED_PROXIES: "172.30.57.10/32"
+      # X-Real-IP only from Caddy. After attaching edge (LAN/ports), Docker may route
+      # Caddy→server via edge (not proxy) — trust both fixed Caddy addresses.
+      ARNET_TRUSTED_PROXIES: "172.30.57.10/32,172.19.0.10/32"
       ARNET_HEALTH_ALLOWED: "127.0.0.1/32"
       ARNET_BOOTSTRAP_PANEL_CIDRS: ${ARNET_ALLOWLIST_CIDRS:?ustaw ARNET_ALLOWLIST_CIDRS w .env}
       ARNET_BOOTSTRAP_AGENT_CIDRS: ${ARNET_AGENT_ALLOWLIST_CIDRS:-}
@@ -67,7 +68,11 @@ services:
       - ./downloads:/opt/arnet/downloads:ro
       - ./caddy-local-root.crt:/opt/arnet/caddy-local-root.crt:ro
     # edge: outbound LAN (Nakivo Director etc.); backend/proxy stay internal
-    networks: [backend, proxy, edge]
+    networks:
+      backend: {}
+      proxy:
+        ipv4_address: 172.30.57.2
+      edge: {}
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -91,7 +96,8 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     networks:
-      edge: {}
+      edge:
+        ipv4_address: 172.19.0.10
       proxy:
         ipv4_address: 172.30.57.10
     cap_drop: [ALL]
@@ -100,7 +106,10 @@ services:
     logging: *logging
 
 networks:
-  edge: {}
+  edge:
+    ipam:
+      config:
+        - subnet: 172.19.0.0/24
   proxy:
     internal: true
     ipam:

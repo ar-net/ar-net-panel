@@ -39,7 +39,8 @@ https://__SITE__ {
 	request_body {
 		max_size 2MB
 	}
-	reverse_proxy server:8080 {
+	# Prefer fixed proxy-net address (not Docker DNS `server`, which may resolve via edge).
+	reverse_proxy 172.30.57.2:8080 {
 		header_up X-Real-IP {remote_host}
 	}
 	log {
@@ -81,7 +82,7 @@ https://__SITE__:8443 {
 	request_body {
 		max_size 10MB
 	}
-	reverse_proxy server:8081 {
+	reverse_proxy 172.30.57.2:8081 {
 		header_up X-Real-IP {remote_host}
 		# Zawsze nadpisywane (klient nie może ich podrobić); backend ufa im tylko od adresu Caddy.
 		header_up X-Arnet-Client-Cert-Fingerprint "{http.request.tls.client.fingerprint}"
