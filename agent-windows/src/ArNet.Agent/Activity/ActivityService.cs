@@ -608,14 +608,11 @@ public sealed class ActivityService : IDisposable
 [SupportedOSPlatform("windows")]
 internal static class WtsHelper
 {
-    private const int WTSActive = 0;
-    private const int WTSConnected = 4;
-
     public static (int sessionId, string user) ActiveConsoleUser()
     {
         var sid = WTSGetActiveConsoleSessionId();
         if (sid == 0xFFFFFFFF) return (-1, "");
-        if (!TryQueryUser(sid, out var user)) user = "";
+        if (!TryQueryAccount(sid, out var user)) user = "";
         return ((int)sid, user);
     }
 
@@ -635,22 +632,58 @@ internal static class WtsHelper
         finally { WTSFreeMemory(ptr); }
     }
 
-    private static bool TryQueryUser(uint sessionId, out string user)
+    /// <summary>Returns DOMAIN\user (or bare user). Must use WTSQuerySessionInformationW + PtrToStringUni.</summary>
+    private static bool TryQueryAccount(uint sessionId, out string account)
     {
-        user = "";
-        if (!WTSQuerySessionInformation(IntPtr.Zero, (int)sessionId, WTS_INFO_CLASS.WTSUserName, out var ptr, out var len) || ptr == IntPtr.Zero)
+        account = "";
+        if (!QueryWtsString((int)sessionId, WTS_INFO_CLASS.WTSUserName, out var user) || string.IsNullOrWhiteSpace(user))
+            return false;
+        user = SanitizeAccountToken(user);
+        if (user.Length == 0) return false;
+
+        var domain = "";
+        if (QueryWtsString((int)sessionId, WTS_INFO_CLASS.WTSDomainName, out var dom))
+            domain = SanitizeAccountToken(dom);
+
+        account = domain.Length > 0 && !domain.Equals(user, StringComparison.OrdinalIgnoreCase)
+            ? domain + "\\" + user
+            : user;
+        return account.Length > 0;
+    }
+
+    private static bool QueryWtsString(int sessionId, WTS_INFO_CLASS kind, out string value)
+    {
+        value = "";
+        // CharSet.Unicode → WTSQuerySessionInformationW (ANSI "A" + PtrToStringUni = CJK mojibake).
+        if (!WTSQuerySessionInformation(IntPtr.Zero, sessionId, kind, out var ptr, out _) || ptr == IntPtr.Zero)
             return false;
         try
         {
-            user = Marshal.PtrToStringUni(ptr)?.Trim() ?? "";
-            return !string.IsNullOrEmpty(user);
+            value = Marshal.PtrToStringUni(ptr)?.Trim() ?? "";
+            return value.Length > 0;
         }
         finally { WTSFreeMemory(ptr); }
+    }
+
+    private static string SanitizeAccountToken(string s)
+    {
+        if (string.IsNullOrWhiteSpace(s)) return "";
+        s = s.Trim().Trim('\0');
+        // Drop strings that look like UTF-16-as-ANSI mojibake (CJK ideographs from short Latin usernames).
+        var cjk = 0;
+        foreach (var ch in s)
+        {
+            if (ch < 32 && ch != '\t') return "";
+            if (ch >= 0x3400 && ch <= 0x9FFF) cjk++;
+        }
+        if (cjk > 0 && cjk >= s.Length / 2) return "";
+        return s.Length <= 120 ? s : s[..120];
     }
 
     private enum WTS_INFO_CLASS
     {
         WTSUserName = 5,
+        WTSDomainName = 7,
         WTSSessionInfo = 24,
     }
 
@@ -674,7 +707,7 @@ internal static class WtsHelper
     }
 
     [DllImport("kernel32.dll")] private static extern uint WTSGetActiveConsoleSessionId();
-    [DllImport("wtsapi32.dll", SetLastError = true)]
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool WTSQuerySessionInformation(IntPtr hServer, int sessionId, WTS_INFO_CLASS wtsInfoClass, out IntPtr ppBuffer, out int pBytesReturned);
     [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr pMemory);
 }

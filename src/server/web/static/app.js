@@ -720,10 +720,12 @@
     return loadInto(async () => {
       const r = await api("GET", "/activity/summary");
       const w = r.work || {};
-      const users = r.by_user || [];
+      const rawUsers = r.by_user || [];
+      const users = rawUsers.filter((u) => !lookGarbledAccount(u.account));
+      const garbled = rawUsers.length - users.length;
       shell(h("div", { class: "stack" },
         activityBanner(tabs),
-        pageHead("Podsumowanie aktywności", "Per użytkownik Windows · ostatnie 24 h"),
+        pageHead("Podsumowanie aktywności", "Per konto Windows · ostatnie 24 h"),
         h("div", { class: "kpis" },
           kpi("Użytkownicy", String(users.length), "konta w okresie", "ok"),
           kpi("Czas aktywny", fmtSec(w.active_seconds), "łącznie", "ok"),
@@ -731,10 +733,12 @@
           kpi("Wydruki", String((r.prints && r.prints.jobs) || 0),
             ((r.prints && r.prints.pages) || 0) + " stron" +
             (r.prints && r.prints.est_cost != null ? " · ~" + Number(r.prints.est_cost).toFixed(2) + " zł" : ""), "ok")),
-        h("section", { class: "card" }, h("h2", {}, "Per użytkownik"),
+        garbled ? h("p", { class: "note" },
+          garbled + " rekord(y) z błędnym kodowaniem nazwy ukryte — agent ≥ 0.10.9 naprawia WTS UTF-16.") : null,
+        h("section", { class: "card" }, h("h2", {}, "Per konto użytkownika"),
           table(["Konto", "Aktywny", "Przerwy", "Aplikacje", "Wydruki", "Koszt ~"],
             users.map((u) => h("tr", {},
-              h("td", { class: "mono" }, u.account || "(nieznane)"),
+              h("td", { class: "mono" }, fmtAccountLabel(u.account)),
               h("td", {}, fmtSec(u.active_seconds)),
               h("td", {}, fmtSec(u.idle_seconds)),
               h("td", {}, fmtMs(u.app_active_ms)),
@@ -1106,9 +1110,36 @@
     });
   }
 
+  function accountKey(s) {
+    return String(s || "").trim().toLowerCase().replace(/^.*\\/, "");
+  }
+  function lookGarbledAccount(s) {
+    const t = String(s || "");
+    let cjk = 0;
+    for (let i = 0; i < t.length; i++) {
+      const c = t.charCodeAt(i);
+      if (c >= 0x3400 && c <= 0x9fff) cjk++;
+    }
+    return cjk > 0 && cjk >= t.length / 2;
+  }
+  function fmtAccountLabel(s) {
+    if (!s) return "(nieznane)";
+    if (lookGarbledAccount(s)) return "(błąd kodowania — agent ≥ 0.10.9)";
+    return s;
+  }
   function viewHostUsersAccounts(tabs) {
     return loadInto(async () => {
       const r = await api("GET", "/host-users");
+      let act = { by_user: [] };
+      try { act = await api("GET", "/activity/summary"); } catch (_) { /* ignore */ }
+      const actBySam = {};
+      (act.by_user || []).forEach((u) => {
+        if (lookGarbledAccount(u.account)) return;
+        const k = accountKey(u.account);
+        if (!k) return;
+        const prev = actBySam[k];
+        if (!prev || (u.active_seconds || 0) > (prev.active_seconds || 0)) actBySam[k] = u;
+      });
       const st = r.stats || {};
       const primaries = r.primaries || (r.users || []).filter((u) => u.is_primary);
       const others = r.others || (r.users || []).filter((u) => !u.is_primary && u.kind !== "group");
@@ -1125,6 +1156,14 @@
       const sideBox = h("div", { class: "users-side" });
       const hostName = (agentId) =>
         ((others.find((x) => x.agent_id === agentId) || primaries.find((x) => x.agent_id === agentId) || {}).hostname) || "hoście";
+      const actCells = (u) => {
+        const a = actBySam[accountKey(u.account)] || actBySam[accountKey(u.name)] || {};
+        return [
+          h("td", {}, a.active_seconds != null ? fmtSec(a.active_seconds) : "—"),
+          h("td", {}, a.app_active_ms != null ? fmtSec(Math.round((a.app_active_ms || 0) / 1000)) : "—"),
+          h("td", {}, a.print_jobs != null ? String(a.print_jobs) + " / " + (a.print_pages || 0) + " str." : "—"),
+        ];
+      };
       const draw = () => {
         const term = q.value.toLowerCase(), f = filter.value;
         const list = primaries.filter((u) => {
@@ -1138,11 +1177,24 @@
           selectedHost = (list[0] && list[0].agent_id) || selectedHost;
         }
         mainBox.replaceChildren(table(
-          ["Konto", "Host", "Klient", "Admin", "Zalogowany", "Status", "Hasło", ""],
-          list.map((u) => hostUserRow(u, {
-            selected: selectedHost === u.agent_id,
-            onSelect: (row) => { selectedHost = row.agent_id; draw(); },
-          })),
+          ["Konto", "Host", "Klient", "Aktywny 24h", "Aplikacje", "Wydruki", "Admin", "Zalogowany", "Status", "Hasło", ""],
+          list.map((u) => h("tr", {
+            class: selectedHost === u.agent_id ? "active-row" : "",
+            style: "cursor:pointer",
+            onclick: () => { selectedHost = u.agent_id; draw(); },
+          },
+            h("td", { class: "mono" }, u.account),
+            h("td", { class: "mono" }, h("a", { href: "#/computers/" + encodeURIComponent(u.agent_id) + "/users", onclick: (ev) => ev.stopPropagation() }, u.hostname),
+              u.online ? " " : null, u.online ? h("span", { class: "badge ok" }, "online") : null),
+            h("td", {}, u.client),
+            ...actCells(u),
+            h("td", {}, u.is_admin ? h("span", { class: "badge warn" }, "admin") : "—"),
+            h("td", {}, u.logged_on ? h("span", { class: "badge ok" }, u.session_state || "tak") : "—"),
+            h("td", {}, userStatusBadge(u)),
+            h("td", {}, u.has_password ? h("span", { class: "badge ok" }, "w panelu") : h("span", { class: "muted" }, "—")),
+            h("td", {}, h("span", { class: "row-actions", onclick: (ev) => ev.stopPropagation() },
+              h("button", { class: "btn sm", type: "button", onclick: () => navigator.clipboard.writeText(u.account).catch(() => {}) }, "Kopiuj"),
+              hostCredentialActions(u))))),
           list.length ? null : "Brak głównych kont — wymagany agent ≥ 0.5.5 z odświeżoną inwentaryzacją."));
         const sideFilter = f === "disabled"
           ? others.filter((u) => u.disabled === true || u.locked === true)
@@ -1159,17 +1211,28 @@
           h("h3", {}, sideTitle),
           selectedHost || f === "disabled"
             ? table(
-              ["Konto", "Host", "Klient", "Typ", "Admin", "Zalogowany", "Status", "Hasło", ""],
-              sideList.map((u) => hostUserRow(u, { showKind: true })),
+              ["Konto", "Host", "Klient", "Typ", "Aktywny 24h", "Aplikacje", "Wydruki", "Admin", "Zalogowany", "Status", "Hasło", ""],
+              sideList.map((u) => h("tr", {},
+                h("td", { class: "mono" }, u.account),
+                h("td", { class: "mono" }, u.hostname),
+                h("td", {}, u.client || "—"),
+                h("td", {}, u.kind || "—"),
+                ...actCells(u),
+                h("td", {}, u.is_admin ? h("span", { class: "badge warn" }, "admin") : "—"),
+                h("td", {}, u.logged_on ? h("span", { class: "badge ok" }, "tak") : "—"),
+                h("td", {}, userStatusBadge(u)),
+                h("td", {}, u.has_password ? h("span", { class: "badge ok" }, "w panelu") : "—"),
+                h("td", {}, hostCredentialActions(u)))),
               sideList.length ? null : (f === "disabled" ? "Brak wyłączonych kont." : "Brak dodatkowych kont na tym hoście."))
             : h("p", { class: "muted" }, "Kliknij wiersz głównego konta, aby zobaczyć pozostałe konta Windows na tym komputerze."));
       };
       q.oninput = draw; filter.onchange = draw; draw();
       shell(h("div", { class: "stack" },
         moduleBanner("Users · konta hosta",
-          "Konta lokalne Windows, credentials, Event Log — oraz Activity (WWW/app/czas) w sąsiednich zakładkach.",
+          "Konta lokalne Windows + statystyki Activity per konto (24 h). Encoding nazw: agent ≥ 0.10.9.",
           ["Konta", "Activity", "Credentials", "Event Log"],
-          [h("a", { class: "btn sm", href: "#/users/www" }, "Strony WWW"),
+          [h("a", { class: "btn sm", href: "#/users/podsumowanie" }, "Podsumowanie"),
+           h("a", { class: "btn sm", href: "#/users/www" }, "Strony WWW"),
            h("a", { class: "btn sm", href: "#/zdarzenia" }, "Zdarzenia bezpieczeństwa"),
            h("a", { class: "btn sm", href: "#/computers" }, "Computers")]),
         tabs,
@@ -1177,10 +1240,10 @@
           `${st.primaries || primaries.length} głównych · ${st.others || others.length} dodatkowych · ${st.hosts || 0} hostów` +
           (st.logged_on ? ` · ${st.logged_on} zalogowanych` : "") +
           (st.disabled ? ` · ${st.disabled} wyłączonych` : "")),
-        h("p", { class: "note" }, "Jak Axence: jedno główne konto na komputer. Activity (SmartTime-light) — zakładki obok."),
+        h("p", { class: "note" }, "Kolumny Aktywny/Aplikacje/Wydruki = Activity z ostatnich 24 h dopasowane po SAM konta. Chińskie znaki w starych rekordach = błąd UTF-16 (naprawione w 0.10.9)."),
         h("div", { class: "toolbar filters" }, q, filter),
         h("div", { class: "users-split" },
-          h("section", { class: "card" }, h("h2", {}, "Główne konta"), mainBox),
+          h("section", { class: "card" }, h("h2", {}, "Główne konta (per użytkownik)"), mainBox),
           h("section", { class: "card users-side-card" }, sideBox))));
     });
   }
