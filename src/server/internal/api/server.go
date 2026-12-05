@@ -244,6 +244,7 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Delete("/network/sites/{id}", s.handleNetworkSiteDelete)
 						r.Patch("/backups/jobs/{id}", s.handleBackupJobRPO)
 						r.Post("/licenses", s.handleLicenseCreate)
+						r.Patch("/licenses/{id}", s.handleLicensePatch)
 						r.Delete("/licenses/{id}", s.handleLicenseDelete)
 						r.Post("/notifications/channels", s.handleNotificationChannelCreate)
 						r.Post("/notifications/channels/{id}/test", s.handleNotificationChannelTest)

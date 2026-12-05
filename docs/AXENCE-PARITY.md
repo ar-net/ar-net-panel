@@ -44,8 +44,8 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | SMART | Partial | `Win32_DiskDrive.Status` (nie atrybuty SMART) |
 | Udziały SMB | OK | `Win32_Share` w inventory (`shares`, agent ≥ 0.10.4) + UI Sprzęt |
 | Konta lokalne | OK | Users / admins |
-| Historia zmian HW/SW | Partial | Głównie SW + MB/CPU |
-| Licencje / seats | Partial | Seats vs substring nazwy; bez pola klucza / edycji seats |
+| Historia zmian HW/SW | Partial | SW + MB/CPU/RAM + dyski (add/remove); bez pełnej historii per atrybut SMART |
+| Licencje / seats | OK | Seats vs substring; edycja seats/wzorca; opcjonalny `license_key` |
 | Dystrybucja MSI | OK | `deploy_msi` |
 | Baza wzorców oprogramowania | Out | — |
 | Assets (ewidencja majątku, CSV, załączniki) | Out | — |

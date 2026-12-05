@@ -176,6 +176,48 @@ func diffHardwareSummary(ctx context.Context, tx pgx.Tx, agentID string, prev, c
 			}
 		}
 	}
+	// RAM total (MB) when present
+	pram := fmt.Sprintf("%v", firstNonEmpty(fmt.Sprint(prev["ram_mb"]), fmt.Sprint(prev["memory_mb"])))
+	cram := fmt.Sprintf("%v", firstNonEmpty(fmt.Sprint(curr["ram_mb"]), fmt.Sprint(curr["memory_mb"])))
+	if pram != cram && cram != "" && cram != "<nil>" {
+		if err := insertChange(ctx, tx, agentID, "hardware", "changed", "ram",
+			fmt.Sprintf("RAM: %s → %s MB", pram, cram),
+			map[string]any{"before": pram, "after": cram}); err != nil {
+			return err
+		}
+	}
+	// Disk identity set (model|serial|size)
+	diskKey := func(m map[string]any) string {
+		return strings.ToLower(fmt.Sprintf("%v|%v|%v", m["model"], m["serial"], m["size_bytes"]))
+	}
+	pDisks, cDisks := asMapSlice(prev["disks"]), asMapSlice(curr["disks"])
+	if len(pDisks) > 0 || len(cDisks) > 0 {
+		old := map[string]map[string]any{}
+		for _, d := range pDisks {
+			old[diskKey(d)] = d
+		}
+		seen := map[string]bool{}
+		for _, d := range cDisks {
+			k := diskKey(d)
+			seen[k] = true
+			if _, ok := old[k]; !ok {
+				model, _ := d["model"].(string)
+				if err := insertChange(ctx, tx, agentID, "hardware", "added", "disk:"+k,
+					fmt.Sprintf("Dysk dodany: %s", firstNonEmpty(model, k)), d); err != nil {
+					return err
+				}
+			}
+		}
+		for k, d := range old {
+			if !seen[k] {
+				model, _ := d["model"].(string)
+				if err := insertChange(ctx, tx, agentID, "hardware", "removed", "disk:"+k,
+					fmt.Sprintf("Dysk usunięty: %s", firstNonEmpty(model, k)), d); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	return nil
 }
 

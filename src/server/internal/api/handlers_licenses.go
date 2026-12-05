@@ -18,7 +18,8 @@ import (
 func (s *Server) handleLicenseList(w http.ResponseWriter, r *http.Request) {
 	tid, _ := tenantScope(current(r).User)
 	q := `
-		SELECT l.id::text, l.tenant_id::text, t.name, l.name, l.product_pattern, l.seats, l.notes, l.enabled, l.created_at
+		SELECT l.id::text, l.tenant_id::text, t.name, l.name, l.product_pattern, l.seats,
+			l.notes, COALESCE(l.license_key,''), l.enabled, l.created_at
 		FROM software_licenses l JOIN tenants t ON t.id=l.tenant_id
 		WHERE ($1 = '' OR l.tenant_id=$1::uuid)
 		ORDER BY t.name, l.name`
@@ -30,18 +31,19 @@ func (s *Server) handleLicenseList(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	var list []map[string]any
 	for rows.Next() {
-		var id, tenantID, tenant, name, pattern, notes string
+		var id, tenantID, tenant, name, pattern, notes, key string
 		var seats int
 		var enabled bool
 		var created time.Time
-		if err := rows.Scan(&id, &tenantID, &tenant, &name, &pattern, &seats, &notes, &enabled, &created); err != nil {
+		if err := rows.Scan(&id, &tenantID, &tenant, &name, &pattern, &seats, &notes, &key, &enabled, &created); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
 		installed := s.countSoftwareMatches(r, tenantID, pattern)
 		list = append(list, map[string]any{
 			"id": id, "tenant_id": tenantID, "tenant": tenant, "name": name,
-			"product_pattern": pattern, "seats": seats, "notes": notes, "enabled": enabled,
+			"product_pattern": pattern, "seats": seats, "notes": notes,
+			"license_key": key, "has_key": key != "", "enabled": enabled,
 			"created_at": created, "installed": installed,
 			"compliance": map[string]any{"ok": seats == 0 || installed <= seats, "delta": installed - seats},
 		})
@@ -95,6 +97,7 @@ func (s *Server) handleLicenseCreate(w http.ResponseWriter, r *http.Request) {
 		ProductPattern string `json:"product_pattern"`
 		Seats          int    `json:"seats"`
 		Notes          string `json:"notes"`
+		LicenseKey     string `json:"license_key"`
 		TOTPCode       string `json:"totp_code"`
 	}
 	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
@@ -110,9 +113,10 @@ func (s *Server) handleLicenseCreate(w http.ResponseWriter, r *http.Request) {
 	var id string
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		err := tx.QueryRow(r.Context(), `
-			INSERT INTO software_licenses (tenant_id, name, product_pattern, seats, notes)
-			VALUES ($1::uuid,$2,$3,$4,$5) RETURNING id::text`,
-			req.TenantID, cleanText(req.Name, 200), cleanText(req.ProductPattern, 200), req.Seats, cleanText(req.Notes, 500),
+			INSERT INTO software_licenses (tenant_id, name, product_pattern, seats, notes, license_key)
+			VALUES ($1::uuid,$2,$3,$4,$5,$6) RETURNING id::text`,
+			req.TenantID, cleanText(req.Name, 200), cleanText(req.ProductPattern, 200), req.Seats,
+			cleanText(req.Notes, 500), cleanText(req.LicenseKey, 500),
 		).Scan(&id)
 		return audit.Entry{Action: "license.create", ObjectType: "software_license", ObjectID: id}, err
 	})
@@ -121,6 +125,71 @@ func (s *Server) handleLicenseCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 201, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) handleLicensePatch(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono.")
+		return
+	}
+	var req struct {
+		Name           *string `json:"name"`
+		ProductPattern *string `json:"product_pattern"`
+		Seats          *int    `json:"seats"`
+		Notes          *string `json:"notes"`
+		LicenseKey     *string `json:"license_key"`
+		Enabled        *bool   `json:"enabled"`
+		TOTPCode       string  `json:"totp_code"`
+	}
+	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var curName, curPat, curNotes, curKey string
+		var curSeats int
+		var curEnabled bool
+		if err := tx.QueryRow(r.Context(), `
+			SELECT name, product_pattern, seats, notes, COALESCE(license_key,''), enabled
+			FROM software_licenses WHERE id=$1::uuid`, id).
+			Scan(&curName, &curPat, &curSeats, &curNotes, &curKey, &curEnabled); err != nil {
+			if err == pgx.ErrNoRows {
+				return audit.Entry{}, userErr{404, "not_found", "Nie znaleziono."}
+			}
+			return audit.Entry{}, err
+		}
+		if req.Name != nil {
+			curName = cleanText(*req.Name, 200)
+		}
+		if req.ProductPattern != nil {
+			curPat = cleanText(*req.ProductPattern, 200)
+		}
+		if req.Seats != nil {
+			curSeats = *req.Seats
+			if curSeats < 0 {
+				curSeats = 0
+			}
+		}
+		if req.Notes != nil {
+			curNotes = cleanText(*req.Notes, 500)
+		}
+		if req.LicenseKey != nil {
+			curKey = cleanText(*req.LicenseKey, 500)
+		}
+		if req.Enabled != nil {
+			curEnabled = *req.Enabled
+		}
+		_, err := tx.Exec(r.Context(), `
+			UPDATE software_licenses SET name=$2, product_pattern=$3, seats=$4, notes=$5, license_key=$6, enabled=$7
+			WHERE id=$1::uuid`, id, curName, curPat, curSeats, curNotes, curKey, curEnabled)
+		return audit.Entry{Action: "license.update", ObjectType: "software_license", ObjectID: id,
+			Details: map[string]any{"seats": curSeats, "enabled": curEnabled}}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleLicenseDelete(w http.ResponseWriter, r *http.Request) {

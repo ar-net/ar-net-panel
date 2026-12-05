@@ -2946,36 +2946,58 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           { name: "name", label: "Nazwa", placeholder: "Microsoft Office" },
           { name: "product_pattern", label: "Wzorzec nazwy (substring)", placeholder: "microsoft 365" },
           { name: "seats", label: "Liczba stanowisk (0=bez limitu)", placeholder: "10", value: "0" },
+          { name: "license_key", label: "Klucz / SN (opcjonalnie)", placeholder: "XXXXX-…" },
           { name: "notes", label: "Notatki", placeholder: "umowa #…" },
         ], "Dodaj");
         if (!a) return;
         try {
           await api("POST", "/licenses", {
             tenant_id: a.tenant_id, name: a.name, product_pattern: a.product_pattern || a.name,
-            seats: parseInt(a.seats || "0", 10) || 0, notes: a.notes || "", totp_code: "",
+            seats: parseInt(a.seats || "0", 10) || 0, license_key: a.license_key || "",
+            notes: a.notes || "", totp_code: "",
           });
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Dodaj licencję") : null;
       shell(h("div", { class: "stack" },
         moduleBanner("Inventory · Licencje",
-          "Zarządzanie licencjami jak w Axence Inventory (MVP): seats vs instalacje, wzorzec nazwy z registry. MSI operatorskie — nie HelpDesk file-drop.",
-          ["Seats", "Compliance", "Wzorce", "MSI"],
+          "Seats vs instalacje, edycja seats/klucza, wzorzec nazwy z registry. MSI operatorskie — nie HelpDesk file-drop.",
+          ["Seats", "Klucz", "Compliance", "MSI"],
           [h("a", { class: "btn sm", href: "#/computers" }, "Computers"),
            h("a", { class: "btn sm", href: "#/raporty" }, "Raport compliance")]),
-        pageHead("Lista licencji", "Zainstalowane vs zakupione · MSI na szczególe komputera"),
+        pageHead("Lista licencji", "Zainstalowane vs zakupione · edycja seats i klucza"),
         h("section", { class: "card" }, h("h2", {}, `Licencje (${(lic.licenses || []).length})`, add),
-          table(["Klient", "Nazwa", "Wzorzec", "Seats", "Zainstalowane", "Status", ""], (lic.licenses || []).map((l) => {
+          table(["Klient", "Nazwa", "Wzorzec", "Seats", "Klucz", "Zainstalowane", "Status", ""], (lic.licenses || []).map((l) => {
             const ok = !l.compliance || l.compliance.ok;
             return h("tr", {},
               h("td", {}, l.tenant), h("td", {}, l.name), h("td", { class: "mono" }, l.product_pattern),
-              h("td", {}, String(l.seats || "∞")), h("td", {}, String(l.installed || 0)),
+              h("td", {}, String(l.seats || "∞")),
+              h("td", { class: "mono muted" }, l.has_key ? "••••" : "—"),
+              h("td", {}, String(l.installed || 0)),
               h("td", {}, ok ? h("span", { class: "badge ok" }, "OK") : h("span", { class: "badge hot" }, "przekroczone +" + (l.compliance.delta || 0))),
-              h("td", {}, can("admin") ? h("button", { class: "btn sm", onclick: async () => {
-                if (!confirm("Usunąć licencję " + l.name + "?")) return;
-                try { await api("DELETE", "/licenses/" + encodeURIComponent(l.id), { totp_code: "" }); render(); }
-                catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-              } }, "Usuń") : null));
+              h("td", { class: "row-actions" },
+                can("admin") ? h("button", { class: "btn sm", onclick: async () => {
+                  const a = await ask("Edytuj licencję: " + l.name, [
+                    { name: "name", label: "Nazwa", value: l.name },
+                    { name: "product_pattern", label: "Wzorzec", value: l.product_pattern || "" },
+                    { name: "seats", label: "Seats (0=∞)", value: String(l.seats || 0) },
+                    { name: "license_key", label: "Klucz / SN", value: l.license_key || "", placeholder: "zostaw puste = bez zmiany" },
+                    { name: "notes", label: "Notatki", value: l.notes || "" },
+                  ], "Zapisz");
+                  if (!a) return;
+                  const body = {
+                    name: a.name, product_pattern: a.product_pattern, notes: a.notes || "",
+                    seats: parseInt(a.seats || "0", 10) || 0, totp_code: "",
+                  };
+                  if ((a.license_key || "").trim() !== "" || !l.has_key) body.license_key = a.license_key || "";
+                  try { await api("PATCH", "/licenses/" + encodeURIComponent(l.id), body); render(); }
+                  catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+                } }, "Edytuj") : null,
+                can("admin") ? h("button", { class: "btn sm", onclick: async () => {
+                  if (!confirm("Usunąć licencję " + l.name + "?")) return;
+                  try { await api("DELETE", "/licenses/" + encodeURIComponent(l.id), { totp_code: "" }); render(); }
+                  catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+                } }, "Usuń") : null));
           }), "Brak licencji.")),
         h("section", { class: "card" }, h("h2", {}, `Pakiety MSI/EXE (${(pkgs.packages || []).length})`),
           h("p", { class: "note" }, "Pliki w /opt/arnet/downloads (bez ArNetAgent). Instalacja z karty komputera → „Zainstaluj MSI…” (agent ≥ 0.7.0)."),
