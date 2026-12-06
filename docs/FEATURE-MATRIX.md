@@ -1,8 +1,8 @@
 # Ar-Net Control Panel — macierz funkcji
 
 **Zakres produktu:** Network · Inventory · Users · DataGuard · SmartTime · Alarmowanie · OTA. **Poza zakresem:** cały moduł HelpDesk.
-**Agent docelowy:** ≥ **0.10.25** · Migracje goose: **00016–00036**.  
-**Ostatnia fala:** static/dynamic split + WFP ALE, HTTPS strona blokady (0.10.25), publiczna `/dokumentacja`.
+**Agent docelowy:** ≥ **0.10.26** · Panel ≥ **0.10.19** · Migracje goose: **00016–00036**.  
+**Ostatnia fala:** static/dynamic split + WFP ALE, HTTPS strona blokady (0.10.25), DoH off (0.10.26), publiczna `/dokumentacja` + `/changelog`.
 
 Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie) · **HD** = HelpDesk (nie wdrażamy)
 
@@ -17,7 +17,7 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Oddziały / lokalizacje | OK | `network_sites` + CIDR + MSP branches |
 | Wielu administratorów, RBAC, audyt | OK | Role admin/operator/client + audit chain |
 | PING / TCP / HTTP | OK | Checki + scheduler |
-| SNMP v1/2c counters | Partial | SNMP GET sysDescr/uptime/ifNumber + **snmp_oid** (check); bez trendów ifIn/ifOut |
+| SNMP v1/2c counters | OK | SNMP GET sysDescr/uptime/ifNumber + **snmp_oid**; trendy ifIn/ifOut (`snmp_poll_interfaces`, agent ≥ 0.10.16, UI Sieć) |
 | SNMP v3 | Out | — |
 | WMI counters (CPU/RAM/disk live) | OK | Heartbeat `live_*_pct` + historia 24h / sparkline (≥ 0.10.7/00025) + alerty progów `live_*_high` (00026, domyślnie 90%) |
 | Event Log / usługi Windows | OK | Security + System/Application Error/Critical (`/system-errors`, zakładka Logi) + inventory usług (snapshot) |
@@ -39,7 +39,7 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Konta lokalne | OK | Users / admins |
 | Historia zmian HW/SW | OK | SW add/remove/**zmiana wersji** + MB/CPU/RAM/dyski + SMART status/predict_failure |
 | Licencje / seats | OK | Seats vs substring; edycja seats/wzorca; opcjonalny `license_key` |
-| Dystrybucja MSI/EXE | Partial | `deploy_msi` + upload/bulk katalogu operatorskiego; kiosk self-service — Missing |
+| Dystrybucja MSI/EXE | OK | `deploy_msi` + upload/bulk katalogu operatorskiego; kiosk self-service (`msi_catalog` + `catalog-deploy` dla roli `client`) |
 | Baza wzorców oprogramowania | Out | — |
 | Assets (ewidencja majątku, CSV, załączniki) | Out | — |
 | Offline scanner / kody kreskowe / Android | Out | — |
