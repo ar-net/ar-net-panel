@@ -2,6 +2,13 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 2026-12-07
+
+### Feature
+- Users: wymuszenie wyboru klienta (Atlas), zakres dat + CSV ze scope na zakładkach Activity; izolacja DELETE/collect/branch-policy/productivity.
+- Partial: Firefox places WWW, SMART FailurePredictData, Uninstall vendor keys, bandwidth top-PID, WFP także na static exact — agent ≥ 0.10.27; panel ≥ 0.10.20; migracja 00037.
+- Raporty CSV honorują `windows_accounts` (rola client) oraz `X-ArNet-Tenant`.
+
 ## 2026-12-06
 
 ### Feature

@@ -1,8 +1,8 @@
 # Ar-Net Control Panel — macierz funkcji
 
 **Zakres produktu:** Network · Inventory · Users · DataGuard · SmartTime · Alarmowanie · OTA. **Poza zakresem:** cały moduł HelpDesk.
-**Agent docelowy:** ≥ **0.10.26** · Panel ≥ **0.10.19** · Migracje goose: **00016–00036**.  
-**Ostatnia fala:** static/dynamic split + WFP ALE, HTTPS strona blokady (0.10.25), DoH off (0.10.26), publiczna `/dokumentacja` + `/changelog`.
+**Agent docelowy:** ≥ **0.10.27** · Panel ≥ **0.10.20** · Migracje goose: **00016–00037**.  
+**Ostatnia fala:** Users per-klient gate, Partial: Firefox WWW, SMART attrs, vendor keys, bandwidth per-PID, WFP static, CSV scope.
 
 Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie) · **HD** = HelpDesk (nie wdrażamy)
 
@@ -32,9 +32,9 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Funkcja | Status | Implementacja |
 |---|---|---|
 | Lista aplikacji + Windows Update | OK | Inventory SW + WUA |
-| Numery seryjne / klucze | Partial | HW S/N + Windows Product ID/OEM key (≥ 0.10.3) + Office/M365 partial (≥ 0.10.5); bez pełnych retail / Uninstall |
+| Numery seryjne / klucze | OK | HW S/N + Windows Product ID/OEM + Office/M365 partial + Uninstall DigitalProductID (Adobe/Autodesk ≥ 0.10.27); bez pełnych retail |
 | Szczegóły HW (CPU, RAM, dyski…) | OK | Inventory collectors |
-| SMART | Partial | `Win32_DiskDrive.Status` + `MSStorageDriver_FailurePredictStatus` (≥ 0.10.5); bez pełnych atrybutów vendor SMART |
+| SMART | OK | Status + FailurePredictStatus + FailurePredictData (temp / reallocated / POH ≥ 0.10.27); bez vendor IOCTL |
 | Udziały SMB | OK | `Win32_Share` w inventory (`shares`, agent ≥ 0.10.4) + UI Sprzęt |
 | Konta lokalne | OK | Users / admins |
 | Historia zmian HW/SW | OK | SW add/remove/**zmiana wersji** + MB/CPU/RAM/dyski + SMART status/predict_failure |
@@ -53,19 +53,19 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Czas pracy / przerwy | OK | `activity_sessions` |
 | Aplikacje (active/running, elevated) | OK | `activity_app_usage` |
 | Blokowanie aplikacji | OK | `BlockEnforcer` (kill) + reguły |
-| WWW (wizyty, czas) | Partial | DNS + Chromium History (domena + last title/URL) + **per-URL** `activity_website_pages` + atrybucja **per konto** z profilu `Users\{name}` (≥ 0.10.10); bez DPI / pełnej osi sekundowej |
+| WWW (wizyty, czas) | Partial | DNS + Chromium + Firefox places (≥ 0.10.27) + per-URL pages + per konto; bez DPI / pełnej osi sekundowej |
 | Blokada WWW + strona lokalna | OK | hosts → LAN :80/:443 + lokalny CA; HTTP+HTTPS komunikat (Schannel MachineKeySet, Firefox enterprise roots ≥ 0.10.25); `*.domena` NRPT+hosts; static w HB + dynamic CERT sync (≥ 0.10.24) |
 | Naruszenia blokad (WWW/app) | Yes | Users → Naruszenia; agent ≥ 0.10.22 raportuje próby (strona blokady / kill app); alert `block_violation` |
 | Listy WWW static / dynamic | OK | `activity_web_filter_lists` (00031): textarea multi-domena, URL `.txt` (max 10 MB), worker co 5 min, CERT.pl jako przykład; expand do `block_rules` agenta; opcjonalne okno czasowe |
-| Blokowanie WWW | Partial | Hosts/NRPT + HTML HTTP/HTTPS (static); WFP ALE na dynamic/CERT przy `tcpip_filter_enabled` (≥ 0.10.25); DoH off Chrome/Edge (≥ 0.10.26); bez kernel callout / MITM — `*.*` default-deny poza zakresem |
+| Blokowanie WWW | Partial | Hosts/NRPT + HTML HTTP/HTTPS; WFP ALE na dynamic + static exact (≥ 0.10.27) przy `tcpip_filter_enabled`; DoH off (≥ 0.10.26); bez kernel MITM / `*.*` |
 | Wydruki + koszty | OK | PrintService + `print_cost_per_page` w polityce, UI Wydruki/summary + CSV |
 | Nagłówki e-mail | OK | Outlook COM / .eml |
-| Użycie łącza LAN/Internet | Partial | NIC + share z `GetExtendedTcpTable` (≥ 0.10.8); bez pełnego ConnTrack/DPI |
+| Użycie łącza LAN/Internet | OK | NIC + TcpTable share + top procesy per-PID (≥ 0.10.27); bez ConnTrack/DPI |
 | Screenshoty aktywności | OK | JPEG periodyczne (policy) |
 | Kategorie produktywności | OK | CRUD + score 7 dni **per użytkownik Windows** (usage × reguły) w UI/API/CSV |
 | Digest dzienny produktywności | OK | `productivity_digest` (≥07:00 PL) |
 | Dane w WWW | OK | Zakładki Users Activity |
-| Dostęp przełożonych / własne dane | Partial | `client` + tenant/branch; opcjonalnie `windows_accounts` → filtr Activity (self); bez AD tree |
+| Dostęp przełożonych / własne dane | OK | `client` + tenant/branch; `windows_accounts` filtruje Activity + CSV/raporty; Users wymusza wybór klienta (MSP); bez AD tree |
 
 ## 4. DataGuard
 
@@ -75,7 +75,7 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Audyt operacji na nośnikach | OK | `usb_file_events` (USB + network shares) |
 | Polityki audit/block zapisu | OK | Deny_Write (block bez listy) lub DeviceInstall AllowDeviceIDs (block + allow_list, ≥ 0.10.4) |
 | ACL read/write/execute per user/AD | Out | — |
-| Polityki per mapa / grupa AD | Partial | USB + Activity per tenant/branch (UI oddział = mapa `network_sites.branch_id`); bez grup AD |
+| Polityki per mapa / grupa AD | OK | USB allow_list + Activity branch policy z walidacją branch∈tenant (mapa = oddział); bez grup AD |
 | Alerty podłączenia / pliki | OK | Alert engine + notify |
 | BitLocker / Firewall widok | OK | Inventory security |
 

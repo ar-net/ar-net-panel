@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -68,6 +69,14 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 			BytesOutLocal    int64  `json:"bytes_out_local"`
 			BytesInInternet  int64  `json:"bytes_in_internet"`
 			BytesOutInternet int64  `json:"bytes_out_internet"`
+			TopProcesses      []struct {
+				Pid              int    `json:"pid"`
+				Name             string `json:"name"`
+				BytesInLocal     int64  `json:"bytes_in_local"`
+				BytesOutLocal    int64  `json:"bytes_out_local"`
+				BytesInInternet  int64  `json:"bytes_in_internet"`
+				BytesOutInternet int64  `json:"bytes_out_internet"`
+			} `json:"top_processes"`
 		} `json:"bandwidth"`
 		Screenshots []struct {
 			TakenAt     string `json:"taken_at"`
@@ -238,6 +247,31 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 				a.ID, tid, strings.TrimSpace(b.Day), account,
 				max0(b.BytesInLocal), max0(b.BytesOutLocal), max0(b.BytesInInternet), max0(b.BytesOutInternet)); err != nil {
 				return err
+			}
+			for _, tp := range b.TopProcesses {
+				if tp.Pid <= 0 {
+					continue
+				}
+				name := cleanText(tp.Name, 120)
+				if name == "" {
+					name = fmt.Sprintf("pid:%d", tp.Pid)
+				}
+				if _, err := tx.Exec(r.Context(), `
+					INSERT INTO activity_bandwidth_processes (
+						agent_id, tenant_id, day, pid, name,
+						bytes_in_local, bytes_out_local, bytes_in_internet, bytes_out_internet)
+					VALUES ($1::uuid, NULLIF($2,'')::uuid, $3::date, $4, $5, $6, $7, $8, $9)
+					ON CONFLICT (agent_id, day, pid) DO UPDATE SET
+						name=EXCLUDED.name,
+						bytes_in_local=activity_bandwidth_processes.bytes_in_local + EXCLUDED.bytes_in_local,
+						bytes_out_local=activity_bandwidth_processes.bytes_out_local + EXCLUDED.bytes_out_local,
+						bytes_in_internet=activity_bandwidth_processes.bytes_in_internet + EXCLUDED.bytes_in_internet,
+						bytes_out_internet=activity_bandwidth_processes.bytes_out_internet + EXCLUDED.bytes_out_internet`,
+					a.ID, tid, strings.TrimSpace(b.Day), tp.Pid, name,
+					max0(tp.BytesInLocal), max0(tp.BytesOutLocal), max0(tp.BytesInInternet), max0(tp.BytesOutInternet)); err != nil {
+					// Table may be missing before migrate — ignore soft.
+					_ = err
+				}
 			}
 		}
 		for _, sh := range req.Screenshots {

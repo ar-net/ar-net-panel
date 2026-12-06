@@ -290,8 +290,11 @@ func (s *Server) handleWebFilterListDelete(w http.ResponseWriter, r *http.Reques
 	if !s.reauth(w, r, req.TOTPCode) {
 		return
 	}
+	tid, _ := requestScope(r)
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
-		tag, err := tx.Exec(r.Context(), `DELETE FROM activity_web_filter_lists WHERE id=$1::uuid`, id)
+		tag, err := tx.Exec(r.Context(), `
+			DELETE FROM activity_web_filter_lists
+			WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)`, id, tid)
 		if err != nil {
 			return audit.Entry{}, err
 		}

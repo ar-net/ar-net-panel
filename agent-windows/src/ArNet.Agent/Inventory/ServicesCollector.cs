@@ -146,6 +146,70 @@ public static class ServicesCollector
         }
         catch { /* WMI class may be absent on VMs / some controllers */ }
 
+        // FailurePredictData → common ATA SMART attrs (temp / reallocated / power-on hours).
+        try
+        {
+            using var data = new ManagementObjectSearcher(
+                @"root\wmi",
+                "SELECT InstanceName, VendorSpecific FROM MSStorageDriver_FailurePredictData");
+            var attrs = new List<(string Instance, Dictionary<string, object?> Attr)>();
+            foreach (ManagementBaseObject obj in data.Get())
+            {
+                using (obj)
+                {
+                    var inst = Convert.ToString(obj["InstanceName"])?.Trim() ?? "";
+                    if (obj["VendorSpecific"] is not byte[] raw || raw.Length < 2) continue;
+                    var parsed = ParseAtaSmart(raw);
+                    if (parsed.Count > 0)
+                        attrs.Add((inst, parsed));
+                }
+            }
+            if (attrs.Count > 0 && list.Count > 0)
+            {
+                for (var i = 0; i < list.Count; i++)
+                {
+                    var serial = (list[i]["serial"] as string) ?? "";
+                    var model = (list[i]["model"] as string) ?? "";
+                    var hit = attrs.FirstOrDefault(p =>
+                        (serial.Length >= 4 && p.Instance.Contains(serial, StringComparison.OrdinalIgnoreCase)) ||
+                        (model.Length >= 4 && p.Instance.Contains(model, StringComparison.OrdinalIgnoreCase)));
+                    if (hit.Instance is null && i < attrs.Count)
+                        hit = attrs[i];
+                    if (hit.Instance is null) continue;
+                    foreach (var kv in hit.Attr)
+                        list[i][kv.Key] = kv.Value;
+                }
+            }
+        }
+        catch { /* optional WMI */ }
+
         return list;
+    }
+
+    /// <summary>Parse ATA SMART attribute table from VendorSpecific blob (best-effort).</summary>
+    private static Dictionary<string, object?> ParseAtaSmart(byte[] raw)
+    {
+        var outDict = new Dictionary<string, object?>();
+        // Attribute entries typically start at offset 2, 12 bytes each: id, flags, value, worst, raw[6]
+        for (var off = 2; off + 11 < raw.Length && off < 362; off += 12)
+        {
+            var id = raw[off];
+            if (id == 0) continue;
+            long rawVal = raw[off + 5] | (raw[off + 6] << 8) | (raw[off + 7] << 16) | ((long)raw[off + 8] << 24);
+            switch (id)
+            {
+                case 5: // Reallocated Sector Count
+                    outDict["smart_reallocated"] = rawVal;
+                    break;
+                case 9: // Power-On Hours
+                    outDict["smart_power_on_hours"] = rawVal;
+                    break;
+                case 194: // Temperature Celsius (often raw[0])
+                case 190:
+                    outDict["smart_temperature_c"] = raw[off + 5];
+                    break;
+            }
+        }
+        return outDict;
     }
 }

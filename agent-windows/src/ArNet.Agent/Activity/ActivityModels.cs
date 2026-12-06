@@ -106,6 +106,17 @@ public sealed class ActivityBandwidthDto
     public long BytesOutLocal { get; set; }
     public long BytesInInternet { get; set; }
     public long BytesOutInternet { get; set; }
+    public List<ActivityBandwidthProcessDto>? TopProcesses { get; set; }
+}
+
+public sealed class ActivityBandwidthProcessDto
+{
+    public int Pid { get; set; }
+    public string Name { get; set; } = "";
+    public long BytesInLocal { get; set; }
+    public long BytesOutLocal { get; set; }
+    public long BytesInInternet { get; set; }
+    public long BytesOutInternet { get; set; }
 }
 
 public sealed class ActivityScreenshotDto

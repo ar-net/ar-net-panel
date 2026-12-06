@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/ar-net/ar-net-panel/server/internal/audit"
+	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
 
 func (s *Server) handleActivityBlocks(w http.ResponseWriter, r *http.Request) {
@@ -107,8 +108,14 @@ func (s *Server) handleActivityBlockDelete(w http.ResponseWriter, r *http.Reques
 	if !s.reauth(w, r, req.TOTPCode) {
 		return
 	}
+	tid, _ := requestScope(r)
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
-		_, err := tx.Exec(r.Context(), `DELETE FROM activity_block_rules WHERE id=$1::uuid`, id)
+		tag, err := tx.Exec(r.Context(), `
+			DELETE FROM activity_block_rules
+			WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)`, id, tid)
+		if err == nil && tag.RowsAffected() == 0 {
+			err = store.ErrNotFound
+		}
 		return audit.Entry{Action: "activity.block_delete", ObjectType: "activity_block_rule", ObjectID: id}, err
 	})
 	if err != nil {
@@ -172,12 +179,17 @@ func (s *Server) productivityScore(ctx context.Context, tenantID string, account
 		"top":            []map[string]any{},
 		"users":          []map[string]any{},
 	}
+	// Never mix rules×usage across tenants when Atlas scope is empty.
+	if strings.TrimSpace(tenantID) == "" {
+		out["note"] = "Wybierz klienta — score produktywności wymaga scope tenanta."
+		return out
+	}
 	type rule struct{ kind, pattern, level, category string }
 	var rules []rule
 	rq, err := s.Store.DB.Query(ctx, `
 		SELECT r.kind, lower(r.pattern), c.level, c.name
 		FROM productivity_rules r JOIN productivity_categories c ON c.id=r.category_id
-		WHERE ($1='' OR r.tenant_id=$1::uuid)`, tenantID)
+		WHERE r.tenant_id=$1::uuid`, tenantID)
 	if err != nil {
 		return out
 	}
@@ -245,7 +257,7 @@ func (s *Server) productivityScore(ctx context.Context, tenantID string, account
 		SELECT COALESCE(NULLIF(account,''), '(nieznane)'),
 			COALESCE(NULLIF(display_name,''), exe_name), SUM(active_ms)::bigint
 		FROM activity_app_usage
-		WHERE day >= (CURRENT_DATE - 7) AND ($1='' OR tenant_id=$1::uuid)
+		WHERE day >= (CURRENT_DATE - 7) AND tenant_id=$1::uuid
 		GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 2000`, tenantID)
 	if err == nil {
 		defer aq.Close()
@@ -261,7 +273,7 @@ func (s *Server) productivityScore(ctx context.Context, tenantID string, account
 	wq, err := s.Store.DB.Query(ctx, `
 		SELECT COALESCE(NULLIF(account,''), '(nieznane)'), host, SUM(active_seconds)::bigint*1000
 		FROM activity_websites
-		WHERE day >= (CURRENT_DATE - 7) AND ($1='' OR tenant_id=$1::uuid)
+		WHERE day >= (CURRENT_DATE - 7) AND tenant_id=$1::uuid
 		GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 2000`, tenantID)
 	if err == nil {
 		defer wq.Close()
@@ -425,8 +437,14 @@ func (s *Server) handleProductivityRuleDelete(w http.ResponseWriter, r *http.Req
 	if !s.reauth(w, r, req.TOTPCode) {
 		return
 	}
+	tid, _ := requestScope(r)
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
-		_, err := tx.Exec(r.Context(), `DELETE FROM productivity_rules WHERE id=$1::uuid`, id)
+		tag, err := tx.Exec(r.Context(), `
+			DELETE FROM productivity_rules
+			WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)`, id, tid)
+		if err == nil && tag.RowsAffected() == 0 {
+			err = store.ErrNotFound
+		}
 		return audit.Entry{Action: "productivity.rule_delete", ObjectType: "productivity_rule", ObjectID: id}, err
 	})
 	if err != nil {
@@ -626,6 +644,19 @@ func (s *Server) handleActivityBranchPolicyPut(w http.ResponseWriter, r *http.Re
 	}
 	if req.BranchID == "" || req.TenantID == "" {
 		writeErr(w, 400, "bad_request", "branch_id i tenant_id wymagane.")
+		return
+	}
+	var branchTenant string
+	if err := s.Store.DB.QueryRow(r.Context(), `SELECT tenant_id::text FROM branches WHERE id=$1::uuid`, req.BranchID).Scan(&branchTenant); err != nil {
+		writeErr(w, 404, "not_found", "Oddział nie istnieje.")
+		return
+	}
+	if branchTenant != req.TenantID {
+		writeErr(w, 400, "bad_request", "Oddział nie należy do wybranego klienta.")
+		return
+	}
+	if scopeTid, _ := requestScope(r); scopeTid != "" && scopeTid != req.TenantID {
+		writeErr(w, 403, "forbidden", "Poza zakresem klienta.")
 		return
 	}
 	b := func(p *bool, def bool) bool {

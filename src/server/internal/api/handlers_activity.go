@@ -569,7 +569,34 @@ func (s *Server) handleActivityBandwidth(w http.ResponseWriter, r *http.Request)
 	if list == nil {
 		list = []map[string]any{}
 	}
-	writeJSON(w, 200, map[string]any{"bandwidth": list, "from": from, "to": to})
+	tops := []map[string]any{}
+	trows, terr := s.Store.DB.Query(r.Context(), `
+		SELECT p.pid, p.name,
+			SUM(p.bytes_in_local)::bigint, SUM(p.bytes_out_local)::bigint,
+			SUM(p.bytes_in_internet)::bigint, SUM(p.bytes_out_internet)::bigint
+		FROM activity_bandwidth_processes p
+		LEFT JOIN agents a ON a.id=p.agent_id
+		WHERE ($1='' OR p.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
+		  AND p.day >= $3::date AND p.day <= $4::date
+		GROUP BY p.pid, p.name
+		ORDER BY (SUM(p.bytes_in_internet)+SUM(p.bytes_out_internet)+SUM(p.bytes_in_local)+SUM(p.bytes_out_local)) DESC
+		LIMIT 20`, tid, bid, from, to)
+	if terr == nil {
+		defer trows.Close()
+		for trows.Next() {
+			var pid int
+			var name string
+			var inL, outL, inI, outI int64
+			if trows.Scan(&pid, &name, &inL, &outL, &inI, &outI) == nil {
+				tops = append(tops, map[string]any{
+					"pid": pid, "name": name, "exe": name,
+					"bytes_in_local": inL, "bytes_out_local": outL,
+					"bytes_in_internet": inI, "bytes_out_internet": outI,
+				})
+			}
+		}
+	}
+	writeJSON(w, 200, map[string]any{"bandwidth": list, "top_processes": tops, "from": from, "to": to})
 }
 
 func (s *Server) handleActivityPolicyGet(w http.ResponseWriter, r *http.Request) {
@@ -729,11 +756,15 @@ func (s *Server) handleActivityCollect(w http.ResponseWriter, r *http.Request) {
 	if tid != "" {
 		req.TenantID = tid
 	}
+	if strings.TrimSpace(req.TenantID) == "" {
+		writeErr(w, 400, "bad_request", "Wybierz klienta (tenant_id) przed zbieraniem Activity.")
+		return
+	}
 	uid := current(r).User.ID
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT id::text, hostname FROM agents
 		WHERE status='active'
-		  AND ($1='' OR tenant_id=$1::uuid)
+		  AND tenant_id=$1::uuid
 		  AND ($2='' OR branch_id=$2::uuid)
 		ORDER BY hostname`, req.TenantID, bid)
 	if err != nil {

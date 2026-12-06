@@ -47,6 +47,7 @@ public sealed class ActivityService : IDisposable
     private bool _haveNicBaseline;
     private long _dayInLocal, _dayOutLocal, _dayInInet, _dayOutInet;
     private string _bwDay = "";
+    private List<ActivityBandwidthProcessDto>? _bwTop;
     private readonly HashSet<string> _seenDnsKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _seenPrintKeys = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<int, TimeSpan> _prevCpu = new();
@@ -371,7 +372,9 @@ public sealed class ActivityService : IDisposable
     {
         try
         {
-            foreach (var hit in ChromiumHistorySampler.SampleRecent(TimeSpan.FromHours(6), 150))
+            var browserHits = ChromiumHistorySampler.SampleRecent(TimeSpan.FromHours(6), 150)
+                .Concat(FirefoxHistorySampler.SampleRecent(TimeSpan.FromHours(6), 80));
+            foreach (var hit in browserHits)
             {
                 var h = hit.Host;
                 var acct = !string.IsNullOrWhiteSpace(hit.WindowsUser)
@@ -580,6 +583,33 @@ public sealed class ActivityService : IDisposable
             binInet = binAll - binLocal;
             boutInet = boutAll - boutLocal;
         }
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                var tops = TcpTableSampler.TopByPid(10);
+                var totalConn = tops.Sum(t => t.Lan + t.Internet);
+                if (totalConn > 0 && binAll + boutAll > 0)
+                {
+                    _bwTop = tops.Select(t =>
+                    {
+                        var w = (double)(t.Lan + t.Internet) / totalConn;
+                        var lanW = totalConn > 0 ? (double)t.Lan / totalConn : 0;
+                        var inetW = totalConn > 0 ? (double)t.Internet / totalConn : 0;
+                        return new ActivityBandwidthProcessDto
+                        {
+                            Pid = t.Pid,
+                            Name = t.Name,
+                            BytesInLocal = (long)(_dayInLocal * lanW),
+                            BytesOutLocal = (long)(_dayOutLocal * lanW),
+                            BytesInInternet = (long)(_dayInInet * inetW),
+                            BytesOutInternet = (long)(_dayOutInet * inetW),
+                        };
+                    }).ToList();
+                }
+            }
+        }
+        catch { /* ignore */ }
 
         var day = now.UtcDateTime.ToString("yyyy-MM-dd");
         if (_bwDay != day)
@@ -695,6 +725,7 @@ public sealed class ActivityService : IDisposable
                 Day = string.IsNullOrEmpty(_bwDay) ? day : _bwDay,
                 BytesInLocal = _dayInLocal, BytesOutLocal = _dayOutLocal,
                 BytesInInternet = _dayInInet, BytesOutInternet = _dayOutInet,
+                TopProcesses = _bwTop,
             };
         }
         if (_policy.Screenshots) batch.Screenshots.AddRange(_screenshots);

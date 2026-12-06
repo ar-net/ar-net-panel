@@ -79,6 +79,17 @@ func (s *Server) handleDataGuardPolicyCreate(w http.ResponseWriter, r *http.Requ
 		writeErr(w, 400, "tenant_required", "Wybierz klienta (tenant).")
 		return
 	}
+	if req.BranchID != "" {
+		var branchTenant string
+		if err := s.Store.DB.QueryRow(r.Context(), `SELECT tenant_id::text FROM branches WHERE id=$1::uuid`, req.BranchID).Scan(&branchTenant); err != nil {
+			writeErr(w, 404, "not_found", "Oddział nie istnieje.")
+			return
+		}
+		if branchTenant != req.TenantID {
+			writeErr(w, 400, "bad_request", "Oddział nie należy do wybranego klienta.")
+			return
+		}
+	}
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" {
 		req.Name = "USB policy"

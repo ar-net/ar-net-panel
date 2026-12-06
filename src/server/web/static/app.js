@@ -674,6 +674,37 @@
         }, "Kopiuj"),
         hostCredentialActions(u))));
   }
+  function usersNeedsTenantPick() {
+    // MSP Atlas "all clients" must not load Users data — force per-client scope.
+    if (isClient() || (state.me && state.me.tenant_id)) return false;
+    return !state.contextTenant;
+  }
+  function requireUsersTenant(tabs) {
+    if (!usersNeedsTenantPick()) return false;
+    const clients = state._clientsCache || [];
+    const sel = h("select", {
+      class: "ctx-tenant",
+      onchange: (ev) => {
+        state.contextTenant = ev.target.value || "";
+        if (state.contextTenant) localStorage.setItem("arnet_ctx_tenant", state.contextTenant);
+        else localStorage.removeItem("arnet_ctx_tenant");
+        render();
+      },
+    }, h("option", { value: "" }, "— wybierz klienta —"),
+      ...clients.map((c) => h("option", { value: c.id }, c.name)));
+    shell(h("div", { class: "stack" },
+      activityBanner(tabs),
+      pageHead("Wybierz klienta", "Moduł Users jest rozdzielony per klient — wybierz kontekst Atlas, żeby zobaczyć konta, Activity, blokady i politykę."),
+      h("section", { class: "card" },
+        h("p", { class: "note" }, "Przy „Wszyscy klienci” dane Activity nie są mieszane. Wybierz jednego klienta poniżej lub w przełączniku Atlas na górze."),
+        h("div", { class: "form-row" }, field("users-tenant-gate", "Klient", sel)))));
+    if (state._clientsCache === undefined && !state._clientsLoading) {
+      state._clientsLoading = true;
+      api("GET", "/clients").then((r) => { state._clientsCache = r.clients || []; state._clientsLoading = false; render(); })
+        .catch(() => { state._clientsCache = []; state._clientsLoading = false; });
+    }
+    return true;
+  }
   function viewHostUsers() {
     const tab = state.route.split("/")[1] || "konta";
     const tabs = subTabs("users", [
@@ -691,6 +722,7 @@
       ["produktywnosc", "Produktywność"],
       ["polityka", "Polityka"],
     ], tab === "aktywnosc" ? "podsumowanie" : tab);
+    if (requireUsersTenant(tabs)) return;
     if (tab === "konta" || tab === "") return viewHostUsersAccounts(tabs);
     if (tab === "polityka") return viewActivityPolicy(tabs);
     if (tab === "czas") return viewActivityWorkTime(tabs);
@@ -773,80 +805,130 @@
 
   function viewActivitySummary(tabs) {
     return loadInto(async () => {
-      const r = await api("GET", "/activity/summary" + activityQS());
-      const w = r.work || {};
-      const rawUsers = r.by_user || [];
-      const users = rawUsers.filter((u) => !lookGarbledAccount(u.account));
-      const garbled = rawUsers.length - users.length;
-      const aid = activityAgentParam();
+      const def = activityDateDefaults();
+      const fromEl = inp({ type: "date", value: def.from });
+      const toEl = inp({ type: "date", value: def.to });
+      const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
+      const collect = can("operator")
+        ? h("button", { class: "btn sm primary", type: "button", onclick: () => queueActivityCollect() }, "Zbierz teraz")
+        : null;
+      const csvBtn = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: () => {
+        downloadReport("app_usage", "csv");
+      } }, "CSV") : null;
       shell(h("div", { class: "stack" },
-        activityBanner(tabs),
-        pageHead("Podsumowanie aktywności", aid ? ("Host " + aid.slice(0, 8) + "… · ostatnie 24 h") : "Per konto Windows · ostatnie 24 h"),
-        h("div", { class: "kpis" },
-          kpi("Użytkownicy", String(users.length), "konta w okresie", "ok"),
-          kpi("Czas aktywny", fmtSec(w.active_seconds), "łącznie", "ok"),
-          kpi("Przerwy", fmtSec(w.idle_seconds), "idle > progu polityki", "ok"),
-          kpi("Wydruki", String((r.prints && r.prints.jobs) || 0),
-            ((r.prints && r.prints.pages) || 0) + " stron" +
-            (r.prints && r.prints.est_cost != null ? " · ~" + Number(r.prints.est_cost).toFixed(2) + " zł" : ""), "ok")),
-        garbled ? h("p", { class: "note" },
-          garbled + " rekord(y) z błędnym kodowaniem nazwy ukryte — agent ≥ 0.10.9 naprawia WTS UTF-16.") : null,
-        h("section", { class: "card" }, h("h2", {}, "Per konto użytkownika"),
-          table(["Konto", "Host", "Aktywny", "Przerwy", "Aplikacje", "Wydruki", "Koszt ~"],
-            users.map((u) => h("tr", {},
-              h("td", { class: "mono" }, fmtAccountLabel(u.account)),
-              h("td", { class: "mono" }, (u.hostnames && u.hostnames.length)
-                ? (u.hostnames.length === 1
-                  ? (u.agent_id
-                    ? h("a", { href: "#/users/czas?agent_id=" + encodeURIComponent(u.agent_id) }, u.hostnames[0])
-                    : u.hostnames[0])
-                  : u.hostnames.slice(0, 3).join(", ") + (u.hostnames.length > 3 ? "…" : ""))
-                : (u.hostname || "—")),
-              h("td", {}, fmtSec(u.active_seconds)),
-              h("td", {}, fmtSec(u.idle_seconds)),
-              h("td", {}, fmtMs(u.app_active_ms)),
-              h("td", {}, String(u.print_jobs || 0) + " / " + String(u.print_pages || 0) + " str."),
-              h("td", {}, u.est_print_cost != null ? Number(u.est_print_cost).toFixed(2) + " zł" : "—"))),
-            "Brak sesji Activity.")),
-        h("div", { class: "cols" },
-          h("section", { class: "card" }, h("h2", {}, "Top aplikacje"),
-            table(["Aplikacja", "Aktywny"], (r.top_apps || []).map((a) => h("tr", {},
-              h("td", {}, a.display_name || a.exe_name), h("td", {}, fmtMs(a.active_ms)))), "Brak danych — agent 0.9.0+.")),
-          h("section", { class: "card" }, h("h2", {}, "Top strony WWW"),
-            table(["Host", "Wizyty", "Czas"], (r.top_websites || []).map((x) => h("tr", {},
-              h("td", { class: "mono" }, x.host), h("td", {}, String(x.visits)), h("td", {}, fmtSec(x.active_seconds)))),
-              "Brak danych DNS Activity.")))));
+        activityBanner(tabs, [csvBtn, collect].filter(Boolean)),
+        pageHead("Podsumowanie aktywności", "Per konto Windows · zakres dat · klient Atlas"),
+        activityRangeBar(fromEl, toEl, () => load()),
+        body));
+      async function load() {
+        body.replaceChildren(h("div", { class: "boot" }, "Ładowanie…"));
+        try {
+          const r = await api("GET", "/activity/summary" + activityQS(fromEl.value, toEl.value));
+          const w = r.work || {};
+          const rawUsers = r.by_user || [];
+          const users = rawUsers.filter((u) => !lookGarbledAccount(u.account));
+          const garbled = rawUsers.length - users.length;
+          const aid = activityAgentParam();
+          body.replaceChildren(
+            h("p", { class: "note" }, aid ? ("Host " + aid.slice(0, 8) + "…") : ("Zakres " + fromEl.value + " → " + toEl.value)),
+            h("div", { class: "kpis" },
+              kpi("Użytkownicy", String(users.length), "konta w okresie", "ok"),
+              kpi("Czas aktywny", fmtSec(w.active_seconds), "łącznie", "ok"),
+              kpi("Przerwy", fmtSec(w.idle_seconds), "idle > progu polityki", "ok"),
+              kpi("Wydruki", String((r.prints && r.prints.jobs) || 0),
+                ((r.prints && r.prints.pages) || 0) + " stron" +
+                (r.prints && r.prints.est_cost != null ? " · ~" + Number(r.prints.est_cost).toFixed(2) + " zł" : ""), "ok")),
+            garbled ? h("p", { class: "note" },
+              garbled + " rekord(y) z błędnym kodowaniem nazwy ukryte — agent ≥ 0.10.9 naprawia WTS UTF-16.") : null,
+            h("section", { class: "card" }, h("h2", {}, "Per konto użytkownika"),
+              table(["Konto", "Host", "Aktywny", "Przerwy", "Aplikacje", "Wydruki", "Koszt ~"],
+                users.map((u) => h("tr", {},
+                  h("td", { class: "mono" }, fmtAccountLabel(u.account)),
+                  h("td", { class: "mono" }, (u.hostnames && u.hostnames.length)
+                    ? (u.hostnames.length === 1
+                      ? (u.agent_id
+                        ? h("a", { href: "#/users/czas?agent_id=" + encodeURIComponent(u.agent_id) }, u.hostnames[0])
+                        : u.hostnames[0])
+                      : u.hostnames.slice(0, 3).join(", ") + (u.hostnames.length > 3 ? "…" : ""))
+                    : (u.hostname || "—")),
+                  h("td", {}, fmtSec(u.active_seconds)),
+                  h("td", {}, fmtSec(u.idle_seconds)),
+                  h("td", {}, fmtMs(u.app_active_ms)),
+                  h("td", {}, String(u.print_jobs || 0) + " / " + String(u.print_pages || 0) + " str."),
+                  h("td", {}, u.est_print_cost != null ? Number(u.est_print_cost).toFixed(2) + " zł" : "—"))),
+                "Brak sesji Activity.")),
+            h("div", { class: "cols" },
+              h("section", { class: "card" }, h("h2", {}, "Top aplikacje"),
+                table(["Aplikacja", "Aktywny"], (r.top_apps || []).map((a) => h("tr", {},
+                  h("td", {}, a.display_name || a.exe_name), h("td", {}, fmtMs(a.active_ms)))), "Brak danych — agent 0.9.0+.")),
+              h("section", { class: "card" }, h("h2", {}, "Top strony WWW"),
+                table(["Host", "Wizyty", "Czas"], (r.top_websites || []).map((x) => h("tr", {},
+                  h("td", { class: "mono" }, x.host), h("td", {}, String(x.visits)), h("td", {}, fmtSec(x.active_seconds)))),
+                  "Brak danych DNS Activity."))));
+        } catch (e) { body.replaceChildren(errorCard(e)); }
+      }
+      await load();
     });
   }
 
   function viewActivityWorkTime(tabs) {
     return loadInto(async () => {
-      const qs = activityQS();
-      const r = await api("GET", "/activity/work-time" + qs);
-      const aid = activityAgentParam();
+      const def = activityDateDefaults();
+      const fromEl = inp({ type: "date", value: def.from });
+      const toEl = inp({ type: "date", value: def.to });
+      const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
       shell(h("div", { class: "stack" },
-        activityBanner(tabs),
-        pageHead("Czas pracy", aid ? ("Sesje hosta " + aid.slice(0, 8) + "…") : "Sesje aktywności / przerw"),
-        h("section", { class: "card" },
-          table(["Start", "Koniec", "Host", "Konto", "Aktywny", "Idle"], (r.sessions || []).map((s) => h("tr", {},
-            h("td", {}, fmtDate(s.started_at)), h("td", {}, fmtDate(s.ended_at)),
-            h("td", { class: "mono" }, s.hostname || "—"), h("td", {}, fmtAccountLabel(s.account)),
-            h("td", {}, fmtSec(s.active_seconds)), h("td", {}, fmtSec(s.idle_seconds)))),
-            "Brak sesji."))));
+        activityBanner(tabs, [can("operator") ? h("button", { class: "btn sm", type: "button", onclick: () => {
+          const rows = (body._csvRows || []);
+          downloadClientCSV("work_time.csv", ["Start", "Koniec", "Host", "Konto", "Aktywny_s", "Idle_s"], rows);
+        } }, "CSV") : null]),
+        pageHead("Czas pracy", "Sesje aktywności / przerw"),
+        activityRangeBar(fromEl, toEl, () => load()),
+        body));
+      async function load() {
+        body.replaceChildren(h("div", { class: "boot" }, "Ładowanie…"));
+        try {
+          const r = await api("GET", "/activity/work-time" + activityQS(fromEl.value, toEl.value));
+          const sessions = r.sessions || [];
+          body._csvRows = sessions.map((s) => [s.started_at, s.ended_at, s.hostname || "", s.account || "", s.active_seconds || 0, s.idle_seconds || 0]);
+          body.replaceChildren(h("section", { class: "card" },
+            table(["Start", "Koniec", "Host", "Konto", "Aktywny", "Idle"], sessions.map((s) => h("tr", {},
+              h("td", {}, fmtDate(s.started_at)), h("td", {}, fmtDate(s.ended_at)),
+              h("td", { class: "mono" }, s.hostname || "—"), h("td", {}, fmtAccountLabel(s.account)),
+              h("td", {}, fmtSec(s.active_seconds)), h("td", {}, fmtSec(s.idle_seconds)))),
+              "Brak sesji.")));
+        } catch (e) { body.replaceChildren(errorCard(e)); }
+      }
+      await load();
     });
   }
 
   function viewActivityApps(tabs) {
     return loadInto(async () => {
-      const r = await api("GET", "/activity/apps" + activityQS());
+      const def = activityDateDefaults();
+      const fromEl = inp({ type: "date", value: def.from });
+      const toEl = inp({ type: "date", value: def.to });
+      const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
+      const collect = can("operator")
+        ? h("button", { class: "btn sm primary", type: "button", onclick: () => queueActivityCollect() }, "Zbierz teraz")
+        : null;
       shell(h("div", { class: "stack" },
         activityBanner(tabs, [can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport("app_usage", "csv") }, "CSV") : null]),
         pageHead("Aplikacje", "Czas aktywny vs running"),
-        h("section", { class: "card" },
-          table(["Dzień", "Host", "Konto", "Exe", "Aktywny", "Running", "Elev"], (r.apps || []).map((a) => h("tr", {},
-            h("td", {}, a.day), h("td", { class: "mono" }, a.hostname || "—"), h("td", {}, fmtAccountLabel(a.account)),
-            h("td", {}, a.display_name || a.exe_name), h("td", {}, fmtMs(a.active_ms)), h("td", {}, fmtMs(a.running_ms)),
-            h("td", {}, a.elevated ? "tak" : "—"))), "Brak danych."))));
+        activityRangeBar(fromEl, toEl, () => load(), collect),
+        body));
+      async function load() {
+        body.replaceChildren(h("div", { class: "boot" }, "Ładowanie…"));
+        try {
+          const r = await api("GET", "/activity/apps" + activityQS(fromEl.value, toEl.value));
+          body.replaceChildren(h("section", { class: "card" },
+            table(["Dzień", "Host", "Konto", "Exe", "Aktywny", "Running", "Elev"], (r.apps || []).map((a) => h("tr", {},
+              h("td", {}, a.day), h("td", { class: "mono" }, a.hostname || "—"), h("td", {}, fmtAccountLabel(a.account)),
+              h("td", {}, a.display_name || a.exe_name), h("td", {}, fmtMs(a.active_ms)), h("td", {}, fmtMs(a.running_ms)),
+              h("td", {}, a.elevated ? "tak" : "—"))), "Brak danych.")));
+        } catch (e) { body.replaceChildren(errorCard(e)); }
+      }
+      await load();
     });
   }
 
@@ -916,75 +998,138 @@
 
   function viewActivityPrints(tabs) {
     return loadInto(async () => {
-      const r = await api("GET", "/activity/prints" + activityQS());
-      const cpp = r.cost_per_page != null ? Number(r.cost_per_page) : 0.05;
-      const total = r.est_cost_total != null ? Number(r.est_cost_total) : 0;
+      const def = activityDateDefaults();
+      const fromEl = inp({ type: "date", value: def.from });
+      const toEl = inp({ type: "date", value: def.to });
+      const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
       shell(h("div", { class: "stack" },
         activityBanner(tabs, [can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport("print_audit", "csv") }, "CSV") : null]),
-        pageHead("Wydruki", activityAgentParam() ? "Audyt PrintService · filtr hosta" : "Audyt PrintService (Event ID 307) · koszt z polityki Activity"),
-        h("p", { class: "note" },
-          "Stawka: " + cpp.toFixed(2) + " / strona · łącznie ~" + total.toFixed(2) + " (" + (r.pages_total || 0) + " stron). Zmiana w zakładce Polityka."),
-        h("section", { class: "card" },
-          table(["Czas", "Host", "Konto", "Drukarka", "Dokument", "Strony", "Koszt"], (r.prints || []).map((p) => h("tr", {},
-            h("td", {}, fmtDate(p.observed_at)), h("td", { class: "mono" }, p.hostname || "—"), h("td", {}, fmtAccountLabel(p.account)),
-            h("td", {}, p.printer), h("td", {}, p.document_name || "—"), h("td", {}, String(p.pages)),
-            h("td", {}, p.est_cost != null ? Number(p.est_cost).toFixed(2) : "—"))),
-            "Brak wydruków."))));
+        pageHead("Wydruki", "Audyt PrintService · koszt z polityki Activity"),
+        activityRangeBar(fromEl, toEl, () => load()),
+        body));
+      async function load() {
+        body.replaceChildren(h("div", { class: "boot" }, "Ładowanie…"));
+        try {
+          const r = await api("GET", "/activity/prints" + activityQS(fromEl.value, toEl.value));
+          const cpp = r.cost_per_page != null ? Number(r.cost_per_page) : 0.05;
+          const total = r.est_cost_total != null ? Number(r.est_cost_total) : 0;
+          body.replaceChildren(
+            h("p", { class: "note" },
+              "Stawka: " + cpp.toFixed(2) + " / strona · łącznie ~" + total.toFixed(2) + " (" + (r.pages_total || 0) + " stron). Zmiana w zakładce Polityka."),
+            h("section", { class: "card" },
+              table(["Czas", "Host", "Konto", "Drukarka", "Dokument", "Strony", "Koszt"], (r.prints || []).map((p) => h("tr", {},
+                h("td", {}, fmtDate(p.observed_at)), h("td", { class: "mono" }, p.hostname || "—"), h("td", {}, fmtAccountLabel(p.account)),
+                h("td", {}, p.printer), h("td", {}, p.document_name || "—"), h("td", {}, String(p.pages)),
+                h("td", {}, p.est_cost != null ? Number(p.est_cost).toFixed(2) : "—"))),
+                "Brak wydruków.")));
+        } catch (e) { body.replaceChildren(errorCard(e)); }
+      }
+      await load();
     });
   }
 
   function viewActivityBandwidth(tabs) {
     return loadInto(async () => {
-      const r = await api("GET", "/activity/bandwidth" + activityQS());
+      const def = activityDateDefaults();
+      const fromEl = inp({ type: "date", value: def.from });
+      const toEl = inp({ type: "date", value: def.to });
+      const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
       shell(h("div", { class: "stack" },
-        activityBanner(tabs),
-        pageHead("Użycie łącza", activityAgentParam() ? "Liczniki NIC · filtr hosta" : "Liczniki NIC (MVP: większość ruchu jako internet)"),
-        h("section", { class: "card" },
-          h("p", { class: "note" }, "LAN vs Internet (agent ≥ 0.10.3): NIC z wyłącznie adresami RFC1918 → LAN; pozostałe → Internet. Bez NetFlow/DPI."),
-          table(["Dzień", "Host", "Konto", "In (inet)", "Out (inet)", "In (LAN)", "Out (LAN)"], (r.bandwidth || []).map((b) => h("tr", {},
-            h("td", {}, b.day), h("td", { class: "mono" }, b.hostname || "—"), h("td", {}, fmtAccountLabel(b.account)),
-            h("td", {}, fmtBytes(b.bytes_in_internet)), h("td", {}, fmtBytes(b.bytes_out_internet)),
-            h("td", {}, fmtBytes(b.bytes_in_local)), h("td", {}, fmtBytes(b.bytes_out_local)))),
-            "Brak danych."))));
+        activityBanner(tabs, [can("operator") ? h("button", { class: "btn sm", type: "button", onclick: () => {
+          downloadClientCSV("bandwidth.csv", ["Dzien", "Host", "Konto", "In_inet", "Out_inet", "In_LAN", "Out_LAN"], body._csvRows || []);
+        } }, "CSV") : null]),
+        pageHead("Użycie łącza", "Liczniki NIC + share TcpTable (LAN vs Internet)"),
+        activityRangeBar(fromEl, toEl, () => load()),
+        body));
+      async function load() {
+        body.replaceChildren(h("div", { class: "boot" }, "Ładowanie…"));
+        try {
+          const r = await api("GET", "/activity/bandwidth" + activityQS(fromEl.value, toEl.value));
+          const rows = r.bandwidth || [];
+          body._csvRows = rows.map((b) => [b.day, b.hostname || "", b.account || "", b.bytes_in_internet || 0, b.bytes_out_internet || 0, b.bytes_in_local || 0, b.bytes_out_local || 0]);
+          const tops = r.top_processes || [];
+          body.replaceChildren(
+            h("section", { class: "card" },
+              h("p", { class: "note" }, "LAN vs Internet (agent ≥ 0.10.3): NIC RFC1918 → LAN; pozostałe → Internet. Top procesy: agent ≥ 0.10.27."),
+              table(["Dzień", "Host", "Konto", "In (inet)", "Out (inet)", "In (LAN)", "Out (LAN)"], rows.map((b) => h("tr", {},
+                h("td", {}, b.day), h("td", { class: "mono" }, b.hostname || "—"), h("td", {}, fmtAccountLabel(b.account)),
+                h("td", {}, fmtBytes(b.bytes_in_internet)), h("td", {}, fmtBytes(b.bytes_out_internet)),
+                h("td", {}, fmtBytes(b.bytes_in_local)), h("td", {}, fmtBytes(b.bytes_out_local)))),
+                "Brak danych.")),
+            tops.length ? h("section", { class: "card" }, h("h2", {}, "Top procesy (TcpTable)"),
+              table(["Proces", "PID", "LAN", "Internet"], tops.map((t) => h("tr", {},
+                h("td", {}, t.name || t.exe || "—"), h("td", { class: "mono" }, String(t.pid || "")),
+                h("td", {}, fmtBytes((t.bytes_in_local || 0) + (t.bytes_out_local || 0))),
+                h("td", {}, fmtBytes((t.bytes_in_internet || 0) + (t.bytes_out_internet || 0)))))) : null);
+        } catch (e) { body.replaceChildren(errorCard(e)); }
+      }
+      await load();
     });
   }
 
   function viewActivityScreenshots(tabs) {
     return loadInto(async () => {
-      const r = await api("GET", "/activity/screenshots" + activityQS());
-      const shots = r.screenshots || [];
+      const def = activityDateDefaults();
+      const fromEl = inp({ type: "date", value: def.from });
+      const toEl = inp({ type: "date", value: def.to });
+      const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
       shell(h("div", { class: "stack" },
         activityBanner(tabs),
-        pageHead("Screenshoty aktywności", activityAgentParam() ? "Filtr hosta · polityka screenshots" : "Agent ≥ 0.10.0 · polityka screenshots"),
-        shots.length
-          ? h("div", { class: "cols" }, ...shots.map((s) => h("section", { class: "card" },
-              h("h2", {}, (s.hostname || "host") + " · " + (s.account || "—")),
-              h("p", { class: "muted" }, fmtDate(s.taken_at) + " · " + s.width + "×" + s.height),
-              h("img", {
-                src: "data:" + (s.content_type || "image/jpeg") + ";base64," + (s.data_base64 || ""),
-                alt: "screenshot", style: "max-width:100%;border-radius:6px",
-              }))))
-          : h("p", { class: "note" }, "Brak screenshotów — włącz w Polityce i poczekaj na interwał agenta.")));
+        pageHead("Screenshoty aktywności", "Agent ≥ 0.10.0 · polityka screenshots"),
+        activityRangeBar(fromEl, toEl, () => load()),
+        body));
+      async function load() {
+        body.replaceChildren(h("div", { class: "boot" }, "Ładowanie…"));
+        try {
+          const r = await api("GET", "/activity/screenshots" + activityQS(fromEl.value, toEl.value));
+          const shots = r.screenshots || [];
+          body.replaceChildren(shots.length
+            ? h("div", { class: "cols" }, ...shots.map((s) => h("section", { class: "card" },
+                h("h2", {}, (s.hostname || "host") + " · " + (s.account || "—")),
+                h("p", { class: "muted" }, fmtDate(s.taken_at) + " · " + s.width + "×" + s.height),
+                h("img", {
+                  src: "data:" + (s.content_type || "image/jpeg") + ";base64," + (s.data_base64 || ""),
+                  alt: "screenshot", style: "max-width:100%;border-radius:6px",
+                }))))
+            : h("p", { class: "note" }, "Brak screenshotów — włącz w Polityce i poczekaj na interwał agenta."));
+        } catch (e) { body.replaceChildren(errorCard(e)); }
+      }
+      await load();
     });
   }
 
   function viewActivityEmails(tabs) {
     return loadInto(async () => {
-      const r = await api("GET", "/activity/emails" + activityQS());
+      const def = activityDateDefaults();
+      const fromEl = inp({ type: "date", value: def.from });
+      const toEl = inp({ type: "date", value: def.to });
+      const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
       shell(h("div", { class: "stack" },
         activityBanner(tabs, [can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport("email_headers", "csv") }, "CSV") : null]),
-        pageHead("Nagłówki e-mail", activityAgentParam() ? "Filtr hosta · From/To/Subject" : "From/To/Subject (Outlook COM / .eml) — bez treści wiadomości"),
-        h("section", { class: "card" },
-          table(["Czas", "Host", "Kierunek", "Od", "Do", "Temat"], (r.emails || []).map((e) => h("tr", {},
-            h("td", {}, fmtDate(e.observed_at)), h("td", { class: "mono" }, e.hostname || "—"),
-            h("td", {}, e.direction || "—"), h("td", {}, e.mail_from || "—"),
-            h("td", {}, e.mail_to || "—"), h("td", {}, e.subject || "—"))),
-            "Brak nagłówków."))));
+        pageHead("Nagłówki e-mail", "From/To/Subject (Outlook COM / .eml) — bez treści wiadomości"),
+        activityRangeBar(fromEl, toEl, () => load()),
+        body));
+      async function load() {
+        body.replaceChildren(h("div", { class: "boot" }, "Ładowanie…"));
+        try {
+          const r = await api("GET", "/activity/emails" + activityQS(fromEl.value, toEl.value));
+          body.replaceChildren(h("section", { class: "card" },
+            table(["Czas", "Host", "Kierunek", "Od", "Do", "Temat"], (r.emails || []).map((e) => h("tr", {},
+              h("td", {}, fmtDate(e.observed_at)), h("td", { class: "mono" }, e.hostname || "—"),
+              h("td", {}, e.direction || "—"), h("td", {}, e.mail_from || "—"),
+              h("td", {}, e.mail_to || "—"), h("td", {}, e.subject || "—"))),
+              "Brak nagłówków.")));
+        } catch (e) { body.replaceChildren(errorCard(e)); }
+      }
+      await load();
     });
   }
 
   function viewActivityBlockViolations(tabs) {
     return loadInto(async () => {
+      const def = activityDateDefaults();
+      const fromEl = inp({ type: "date", value: def.from });
+      const toEl = inp({ type: "date", value: def.to });
       const kindSel = h("select", {},
         h("option", { value: "" }, "Wszystkie typy"),
         h("option", { value: "website" }, "WWW"),
@@ -995,11 +1140,13 @@
       const kindLabel = (k) => ({ website: "WWW", app: "Aplikacja", file_ext: "Plik", usb: "USB" }[k] || k || "—");
       async function load() {
         try {
-          const qs = activityQS() + (kindSel.value ? "&kind=" + encodeURIComponent(kindSel.value) : "");
+          const qs = activityQS(fromEl.value, toEl.value) + (kindSel.value ? "&kind=" + encodeURIComponent(kindSel.value) : "");
           const r = await api("GET", "/activity/block-violations" + qs);
+          const list = r.violations || [];
+          body._csvRows = list.map((v) => [v.observed_at, v.hostname || "", v.account || "", v.kind || "", v.target || "", v.detail || "", v.url || ""]);
           body.replaceChildren(
             h("section", { class: "card" },
-              table(["Czas", "Host", "Konto", "Typ", "Cel", "Szczegóły", "URL"], (r.violations || []).map((v) => h("tr", {},
+              table(["Czas", "Host", "Konto", "Typ", "Cel", "Szczegóły", "URL"], list.map((v) => h("tr", {},
                 h("td", {}, fmtDate(v.observed_at)),
                 h("td", { class: "mono" }, v.hostname || "—"),
                 h("td", {}, fmtAccountLabel(v.account)),
@@ -1014,7 +1161,14 @@
       }
       kindSel.onchange = () => { load(); };
       shell(h("div", { class: "stack" },
-        activityBanner(tabs, [h("a", { class: "btn sm", href: "#/users/blokady" }, "Reguły blokad")]),
+        activityBanner(tabs, [
+          h("a", { class: "btn sm", href: "#/users/blokady" }, "Reguły blokad"),
+          can("operator") ? h("button", { class: "btn sm", type: "button", onclick: () => {
+            downloadClientCSV("block_violations.csv", ["Czas", "Host", "Konto", "Typ", "Cel", "Szczegoly", "URL"], body._csvRows || []);
+          } }, "CSV") : null,
+        ].filter(Boolean)),
+        activityRangeBar(fromEl, toEl, () => load()),
+        h("div", { class: "row-actions mt" }, h("label", {}, "Typ ", kindSel)),
         pageHead("Naruszenia blokad", "Jak Axence Users → Naruszenia: próby WWW, aplikacji (i pliki/USB gdy egzekwowane)."),
         h("div", { class: "form-row" }, field("viol-kind", "Typ", kindSel),
           h("button", { class: "btn sm", type: "button", onclick: () => load() }, "Odśwież")),
@@ -1209,7 +1363,7 @@
       let clients = { clients: [], branches: [] }, rules = { rules: [] }, lists = { lists: [], cert_pl_example: "https://hole.cert.pl/domains/v2/domains.txt" }, pol = { block_page_html: "" };
       try { clients = await api("GET", "/clients"); } catch (_) { /* ignore */ }
       try { rules = await api("GET", "/activity/blocks"); } catch (_) { /* ignore */ }
-      const tid = state.contextTenant || ((clients.clients || [])[0] && clients.clients[0].id) || "";
+      const tid = state.contextTenant || (state.me && state.me.tenant_id) || "";
       const tenantName = (id) => {
         const c = (clients.clients || []).find((x) => x.id === id);
         return c ? c.name : ((id || "").slice(0, 8) || "—");
@@ -1219,17 +1373,17 @@
       if (tid) {
         try { pol = await api("GET", "/activity/policy?tenant_id=" + encodeURIComponent(tid)); } catch (_) { /* ignore */ }
       }
-      const tenantOpts = (clients.clients || []).map((c) => [c.id, c.name]);
+      const tenantOpts = (clients.clients || []).filter((c) => !tid || c.id === tid).map((c) => [c.id, c.name]);
       const branchOpts = [["", "Cały klient (wszystkie komputery)"]].concat(
         (clients.branches || []).filter((b) => !tid || b.tenant_id === tid).map((b) => [b.id, b.name]));
       const tenantSel = h("select", {
         onchange: () => {
           state.contextTenant = tenantSel.value || "";
+          if (state.contextTenant) localStorage.setItem("arnet_ctx_tenant", state.contextTenant);
+          else localStorage.removeItem("arnet_ctx_tenant");
           render();
         },
       },
-        ...(!state.contextTenant && (clients.clients || []).length > 1
-          ? [h("option", { value: "" }, "Wszyscy klienci (Atlas)")] : []),
         ...(clients.clients || []).map((c) => h("option", { value: c.id, selected: c.id === tid ? true : null }, c.name)));
       const htmlArea = h("textarea", {
         rows: "14", class: "mono", style: "width:100%;min-height:14rem;font-size:12px",
@@ -1426,11 +1580,14 @@
       let clients = { clients: [] }, data = { categories: [], rules: [] };
       try { clients = await api("GET", "/clients"); } catch (_) { /* ignore */ }
       try { data = await api("GET", "/activity/productivity"); } catch (_) { /* ignore */ }
+      const tidProd = state.contextTenant || (state.me && state.me.tenant_id) || "";
+      const tenantNameProd = (id) => {
+        const c = (clients.clients || []).find((x) => x.id === id);
+        return c ? c.name : (id || "—");
+      };
       const addCat = can("admin") ? h("button", { class: "btn", onclick: async () => {
-        const tenantOpts = (clients.clients || []).map((c) => [c.id, c.name]);
-        if (!tenantOpts.length) return;
+        if (!tidProd) { info("Wybierz klienta", h("p", {}, "Ustaw kontekst Atlas.")); return; }
         const a = await ask("Kategoria produktywności", [
-          { name: "tenant_id", label: "Klient", options: tenantOpts },
           { name: "name", label: "Nazwa", placeholder: "Social media" },
           { name: "level", label: "Poziom", options: [["productive", "Produktywne"], ["neutral", "Neutralne"], ["unproductive", "Nieproduktywne"]], value: "neutral" },
           totpField,
@@ -1438,17 +1595,17 @@
         if (!a) return;
         try {
           await api("POST", "/activity/productivity/categories", {
-            tenant_id: a.tenant_id, name: a.name, level: a.level, totp_code: a.totp_code,
+            tenant_id: tidProd, name: a.name, level: a.level, totp_code: a.totp_code,
           });
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Dodaj kategorię") : null;
       const addRule = can("admin") ? h("button", { class: "btn primary", onclick: async () => {
-        const tenantOpts = (clients.clients || []).map((c) => [c.id, c.name]);
-        const catOpts = (data.categories || []).map((c) => [c.id, c.name + " (" + c.level + ")"]);
+        if (!tidProd) { info("Wybierz klienta", h("p", {}, "Ustaw kontekst Atlas.")); return; }
+        const catOpts = (data.categories || []).filter((c) => !tidProd || c.tenant_id === tidProd)
+          .map((c) => [c.id, c.name + " (" + c.level + ")"]);
         if (!catOpts.length) { info("Najpierw kategoria", h("p", {}, "Dodaj kategorię.")); return; }
         const a = await ask("Reguła mapowania", [
-          { name: "tenant_id", label: "Klient", options: tenantOpts },
           { name: "category_id", label: "Kategoria", options: catOpts },
           { name: "kind", label: "Typ", options: [["app", "Aplikacja"], ["website", "WWW"]], value: "app" },
           { name: "pattern", label: "Wzorzec", placeholder: "slack.exe / youtube.com" },
@@ -1457,7 +1614,7 @@
         if (!a) return;
         try {
           await api("POST", "/activity/productivity/rules", {
-            tenant_id: a.tenant_id, category_id: a.category_id, kind: a.kind, pattern: a.pattern, totp_code: a.totp_code,
+            tenant_id: tidProd, category_id: a.category_id, kind: a.kind, pattern: a.pattern, totp_code: a.totp_code,
           });
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
@@ -1498,7 +1655,7 @@
             h("td", {}, fmtMs(t.active_ms)))), "Brak usage.")),
         h("section", { class: "card" }, h("h2", {}, `Kategorie (${(data.categories || []).length})`, addCat),
           table(["Nazwa", "Poziom", "Klient"], (data.categories || []).map((c) => h("tr", {},
-            h("td", {}, c.name), h("td", {}, c.level), h("td", { class: "mono muted" }, (c.tenant_id || "").slice(0, 8)))),
+            h("td", {}, c.name), h("td", {}, c.level), h("td", {}, tenantNameProd(c.tenant_id)))),
             "Brak kategorii.")),
         h("section", { class: "card" }, h("h2", {}, `Reguły (${(data.rules || []).length})`, addRule),
           table(["Typ", "Wzorzec", "Kategoria", "Poziom", ""], (data.rules || []).map((r) => h("tr", {},
@@ -1516,7 +1673,7 @@
     return loadInto(async () => {
       let clients = { clients: [], branches: [] };
       try { clients = await api("GET", "/clients"); } catch (_) { /* ignore */ }
-      const tid = state.contextTenant || ((clients.clients || [])[0] && clients.clients[0].id) || "";
+      const tid = state.contextTenant || (state.me && state.me.tenant_id) || "";
       let pol = {
         work_time: true, apps: true, websites: true, prints: true, bandwidth: true,
         screenshots: false, emails: false, block_apps: false, block_websites: false,
@@ -1526,11 +1683,19 @@
       if (tid) {
         try { pol = await api("GET", "/activity/policy?tenant_id=" + encodeURIComponent(tid)); } catch (_) { /* ignore */ }
       }
-      const tenantSel = h("select", {},
+      const tenantSel = h("select", {
+        onchange: () => {
+          state.contextTenant = tenantSel.value || "";
+          if (state.contextTenant) localStorage.setItem("arnet_ctx_tenant", state.contextTenant);
+          else localStorage.removeItem("arnet_ctx_tenant");
+          render();
+        },
+      },
         ...(clients.clients || []).map((c) => h("option", { value: c.id, selected: c.id === tid ? true : null }, c.name)));
       const branchSel = h("select", {},
         h("option", { value: "" }, "— polityka klienta (domyślna) —"),
-        ...(clients.branches || []).map((b) => h("option", { value: b.id }, (b.tenant || "") + " / " + b.name)));
+        ...(clients.branches || []).filter((b) => !tid || b.tenant_id === tid)
+          .map((b) => h("option", { value: b.id }, (b.tenant || b.name || "") + (b.tenant ? " / " + b.name : ""))));
       const idle = inp({ type: "number", value: String(pol.idle_break_minutes || 5), min: "1", max: "120" });
       const shotI = inp({ type: "number", value: String(pol.screenshot_interval_min || 15), min: "1", max: "120" });
       const printCost = inp({ type: "number", value: String(pol.print_cost_per_page ?? 0.05), min: "0", max: "100", step: "0.01" });
@@ -1636,11 +1801,13 @@
       const r = await api("GET", "/host-users");
       let act = { by_user: [] };
       try { act = await api("GET", "/activity/summary"); } catch (_) { /* ignore */ }
+      const tidKey = state.contextTenant || (state.me && state.me.tenant_id) || "";
       const actBySam = {};
       (act.by_user || []).forEach((u) => {
         if (lookGarbledAccount(u.account)) return;
-        const k = accountKey(u.account);
-        if (!k) return;
+        const sam = accountKey(u.account);
+        if (!sam) return;
+        const k = tidKey + "|" + sam;
         const prev = actBySam[k];
         if (!prev || (u.active_seconds || 0) > (prev.active_seconds || 0)) actBySam[k] = u;
       });
@@ -1661,7 +1828,8 @@
       const hostName = (agentId) =>
         ((others.find((x) => x.agent_id === agentId) || primaries.find((x) => x.agent_id === agentId) || {}).hostname) || "hoście";
       const actCells = (u) => {
-        const a = actBySam[accountKey(u.account)] || actBySam[accountKey(u.name)] || {};
+        const sam = accountKey(u.account) || accountKey(u.name);
+        const a = actBySam[tidKey + "|" + sam] || {};
         return [
           h("td", {}, a.active_seconds != null ? fmtSec(a.active_seconds) : "—"),
           h("td", {}, a.app_active_ms != null ? fmtSec(Math.round((a.app_active_ms || 0) / 1000)) : "—"),
@@ -2479,7 +2647,7 @@ Get-Service ArNetAgent
               h("td", {}, p.name || "—"), h("td", { class: "mono" }, String(p.pid || "")),
               h("td", {}, p.ws_mb != null ? p.ws_mb + " MB" : "—"))), "Brak.")),
           h("section", { class: "card" }, h("h2", {}, "SMART / status dysków"),
-            table(["Model", "S/N", "Status", "Predykcja awarii", "Rozmiar"], smart.map((disk) => {
+            table(["Model", "S/N", "Status", "Predykcja", "Temp", "Realloc", "POH", "Rozmiar"], smart.map((disk) => {
               const pred = disk.predict_failure === true ? "TAK" : disk.predict_failure === false ? "nie" : "—";
               const predCls = disk.predict_failure === true ? "critical" : disk.predict_failure === false ? "ok" : "muted";
               return h("tr", {},
@@ -2487,6 +2655,9 @@ Get-Service ArNetAgent
                 h("td", { class: "mono" }, disk.serial || "—"),
                 h("td", {}, h("span", { class: "badge " + (/ok/i.test(disk.status || "") ? "ok" : "warn") }, disk.status || "—")),
                 h("td", {}, h("span", { class: "badge " + predCls }, pred + (disk.predict_reason ? " (" + disk.predict_reason + ")" : ""))),
+                h("td", {}, disk.smart_temperature_c != null ? disk.smart_temperature_c + " °C" : "—"),
+                h("td", {}, disk.smart_reallocated != null ? String(disk.smart_reallocated) : "—"),
+                h("td", {}, disk.smart_power_on_hours != null ? String(disk.smart_power_on_hours) : "—"),
                 h("td", {}, disk.size_gb != null ? disk.size_gb + " GB" : "—"));
             }), "Brak danych SMART.")));
       } else if (tab === "logi") {
@@ -2676,6 +2847,13 @@ Get-Service ArNetAgent
                 h("td", {}, h("span", { class: "badge " + (o.licensed ? "ok" : "warn") },
                   o.licensed ? "licensed" : ("status " + (o.license_status ?? "—"))))
               )), "Brak."))
+            : null,
+          Array.isArray(inv.vendor_keys) && inv.vendor_keys.length
+            ? h("section", { class: "card" }, h("h2", {}, "Klucze Uninstall (Adobe/Autodesk)"),
+              table(["Produkt", "Product ID", "Partial"], inv.vendor_keys.map((o) => h("tr", {},
+                h("td", {}, o.name || "—"),
+                h("td", { class: "mono" }, o.product_id || "—"),
+                h("td", { class: "mono" }, o.partial_key || "—"))), "Brak."))
             : null,
           scalarRows.length ? h("section", { class: "card" },
             h("h2", {}, "Inwentaryzacja" + (d.inventory_at ? " (" + fmtDate(d.inventory_at) + ")" : "")),
@@ -4633,10 +4811,14 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
 
   async function downloadReport(kind, format) {
     try {
+      const headers = { "Content-Type": "application/json", "X-CSRF-Token": state.csrf };
+      if (state.contextTenant && !(state.me && (state.me.role === "client" || state.me.tenant_id))) {
+        headers["X-ArNet-Tenant"] = state.contextTenant;
+      }
       const res = await fetch("/api/v1/reports", {
         method: "POST", credentials: "same-origin",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": state.csrf },
-        body: JSON.stringify({ kind, format }),
+        headers,
+        body: JSON.stringify({ kind, format, tenant_id: state.contextTenant || undefined }),
       });
       if (!res.ok) {
         let msg = "HTTP " + res.status;
@@ -4649,6 +4831,18 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       a.download = kind + "." + format;
       a.click();
     } catch (e) { info("Raport", h("p", { class: "err" }, e.message)); }
+  }
+  function downloadClientCSV(filename, headers, rows) {
+    const esc = (v) => {
+      const s = v == null ? "" : String(v);
+      return /[",\n;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
+    const lines = [headers.map(esc).join(";")].concat(rows.map((r) => r.map(esc).join(";")));
+    const blob = new Blob(["\ufeff" + lines.join("\n")], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
   }
 
   async function tabAllowlist(body) {

@@ -415,6 +415,12 @@ func (s *Server) handleReportCreate(w http.ResponseWriter, r *http.Request) {
 	if scopeTid != "" {
 		req.TenantID = scopeTid
 	}
+	if req.TenantID == "" && len(activityAccounts(r)) > 0 {
+		// Client self-scope always needs a tenant; fall back to user's tenant.
+		if tid := strings.TrimSpace(current(r).User.TenantID); tid != "" {
+			req.TenantID = tid
+		}
+	}
 	// empty tenant_id = MSP all-tenants report (Build filters with '')
 	uid := current(r).User.ID
 	jobTenant := req.TenantID
@@ -428,7 +434,7 @@ func (s *Server) handleReportCreate(w http.ResponseWriter, r *http.Request) {
 		s.internalErr(w, r, err)
 		return
 	}
-	path, err := reports.Build(r.Context(), s.Store.DB, "/tmp/arnet-reports", req.Kind, req.Format, req.TenantID)
+	path, err := reports.Build(r.Context(), s.Store.DB, "/tmp/arnet-reports", req.Kind, req.Format, req.TenantID, activityAccounts(r)...)
 	if err != nil {
 		_, _ = s.Store.DB.Exec(r.Context(), `UPDATE report_jobs SET status='failed', error=$2, finished_at=now() WHERE id=$1::uuid`, jobID, err.Error())
 		writeErr(w, 500, "report_failed", err.Error())

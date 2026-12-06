@@ -106,32 +106,43 @@ public sealed class BlockMatcher
 
     /// <summary>
     /// Hosts to resolve for proactive WFP IP filters.
-    /// Static admin domains stay on hosts/NRPT → local :80/:443 HTML page; WFP is for
-    /// dynamic CERT / literal IPs so it does not RST the public IP and hide the HTTPS page.
+    /// Dynamic CERT first; static exact hosts also included (may RST before HTML page).
+    /// Literal IPs from both sets always included.
     /// </summary>
     public IReadOnlyList<string> HostsForProactiveResolve(int max = 500)
     {
         lock (_gate)
         {
             var list = new List<string>();
-            foreach (var x in _dynamic.ExactBlock)
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void add(string x)
             {
-                if (list.Count >= max) break;
+                if (list.Count >= max || string.IsNullOrWhiteSpace(x)) return;
+                if (!seen.Add(x)) return;
                 list.Add(x);
             }
+            foreach (var x in _dynamic.ExactBlock) add(x);
             foreach (var s in _dynamic.SuffixBlock)
             {
-                if (list.Count >= max) break;
-                list.Add(s);
-                if (list.Count >= max) break;
-                list.Add("www." + s);
+                add(s);
+                add("www." + s);
+            }
+            // Static exact hostnames (capped) — TCP/IP second line for admin lists.
+            var staticBudget = Math.Min(150, Math.Max(20, max / 3));
+            var staticAdded = 0;
+            foreach (var x in _static.ExactBlock)
+            {
+                if (list.Count >= max || staticAdded >= staticBudget) break;
+                if (TryParseIp(x, out _)) { add(x); continue; }
+                add(x);
+                staticAdded++;
             }
             foreach (var set in new[] { _static, _dynamic })
             {
                 foreach (var x in set.ExactBlock)
                 {
                     if (list.Count >= max) break;
-                    if (TryParseIp(x, out _)) list.Add(x);
+                    if (TryParseIp(x, out _)) add(x);
                 }
             }
             return list;

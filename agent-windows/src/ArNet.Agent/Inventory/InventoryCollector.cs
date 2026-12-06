@@ -87,6 +87,7 @@ public static class InventoryCollector
         };
         WindowsKeyCollector.Enrich(d);
         OfficeKeyCollector.Enrich(d);
+        VendorKeyCollector.Enrich(d);
         // Promote CPU name for dashboard metrics.
         if (d["hardware"] is Dictionary<string, object?> hw &&
             hw.TryGetValue("cpu", out var cpuObj) && cpuObj is Dictionary<string, object?> cpu &&

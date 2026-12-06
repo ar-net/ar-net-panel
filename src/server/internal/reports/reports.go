@@ -15,7 +15,8 @@ import (
 )
 
 // Build writes a report file under outDir and returns its path.
-func Build(ctx context.Context, db *pgxpool.Pool, outDir, kind, format, tenantID string) (string, error) {
+// Optional accounts filters Activity-related kinds to Windows SAM accounts (client self-scope).
+func Build(ctx context.Context, db *pgxpool.Pool, outDir, kind, format, tenantID string, accounts ...string) (string, error) {
 	if err := os.MkdirAll(outDir, 0o750); err != nil {
 		return "", err
 	}
@@ -45,17 +46,17 @@ func Build(ctx context.Context, db *pgxpool.Pool, outDir, kind, format, tenantID
 	case "usb_events":
 		rows, err = usbEventRows(ctx, db, tenantID)
 	case "visited_websites":
-		rows, err = visitedWebsiteRows(ctx, db, tenantID)
+		rows, err = visitedWebsiteRows(ctx, db, tenantID, accounts)
 	case "app_usage":
-		rows, err = appUsageRows(ctx, db, tenantID)
+		rows, err = appUsageRows(ctx, db, tenantID, accounts)
 	case "work_time":
-		rows, err = workTimeRows(ctx, db, tenantID)
+		rows, err = workTimeRows(ctx, db, tenantID, accounts)
 	case "print_audit":
-		rows, err = printAuditRows(ctx, db, tenantID)
+		rows, err = printAuditRows(ctx, db, tenantID, accounts)
 	case "email_headers":
-		rows, err = emailHeaderRows(ctx, db, tenantID)
+		rows, err = emailHeaderRows(ctx, db, tenantID, accounts)
 	case "productivity_summary":
-		rows, err = productivitySummaryRows(ctx, db, tenantID)
+		rows, err = productivitySummaryRows(ctx, db, tenantID, accounts)
 	case "usb_file_audit":
 		rows, err = usbFileAuditRows(ctx, db, tenantID)
 	default:
@@ -355,7 +356,27 @@ func usbEventRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]s
 	return rows, q.Err()
 }
 
-func visitedWebsiteRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]string, error) {
+func accountAllowedReport(account string, accounts []string) bool {
+	if len(accounts) == 0 {
+		return true
+	}
+	a := strings.ToLower(strings.TrimSpace(account))
+	if i := strings.LastIndex(a, `\`); i >= 0 {
+		a = a[i+1:]
+	}
+	for _, want := range accounts {
+		w := strings.ToLower(strings.TrimSpace(want))
+		if j := strings.LastIndex(w, `\`); j >= 0 {
+			w = w[j+1:]
+		}
+		if a != "" && a == w {
+			return true
+		}
+	}
+	return false
+}
+
+func visitedWebsiteRows(ctx context.Context, db *pgxpool.Pool, tenantID string, accounts []string) ([][]string, error) {
 	rows := [][]string{{"day", "hostname", "account", "host", "visits", "active_seconds"}}
 	q, err := db.Query(ctx, `
 		SELECT w.day::text, COALESCE(a.hostname,'—'), w.account, w.host, w.visits::text, w.active_seconds::text
@@ -374,12 +395,15 @@ func visitedWebsiteRows(ctx context.Context, db *pgxpool.Pool, tenantID string) 
 		if err := q.Scan(&day, &host, &acct, &site, &visits, &sec); err != nil {
 			return nil, err
 		}
+		if !accountAllowedReport(acct, accounts) {
+			continue
+		}
 		rows = append(rows, []string{day, host, acct, site, visits, sec})
 	}
 	return rows, q.Err()
 }
 
-func appUsageRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]string, error) {
+func appUsageRows(ctx context.Context, db *pgxpool.Pool, tenantID string, accounts []string) ([][]string, error) {
 	rows := [][]string{{"day", "hostname", "account", "exe", "active_ms", "running_ms"}}
 	q, err := db.Query(ctx, `
 		SELECT u.day::text, COALESCE(a.hostname,'—'), u.account, u.exe_name, u.active_ms::text, u.running_ms::text
@@ -398,12 +422,15 @@ func appUsageRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]s
 		if err := q.Scan(&day, &host, &acct, &exe, &act, &run); err != nil {
 			return nil, err
 		}
+		if !accountAllowedReport(acct, accounts) {
+			continue
+		}
 		rows = append(rows, []string{day, host, acct, exe, act, run})
 	}
 	return rows, q.Err()
 }
 
-func workTimeRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]string, error) {
+func workTimeRows(ctx context.Context, db *pgxpool.Pool, tenantID string, accounts []string) ([][]string, error) {
 	rows := [][]string{{"started_at", "ended_at", "hostname", "account", "active_seconds", "idle_seconds"}}
 	q, err := db.Query(ctx, `
 		SELECT s.started_at::text, s.ended_at::text, COALESCE(a.hostname,'—'), s.account,
@@ -423,12 +450,15 @@ func workTimeRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]s
 		if err := q.Scan(&start, &end, &host, &acct, &act, &idle); err != nil {
 			return nil, err
 		}
+		if !accountAllowedReport(acct, accounts) {
+			continue
+		}
 		rows = append(rows, []string{start, end, host, acct, act, idle})
 	}
 	return rows, q.Err()
 }
 
-func printAuditRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]string, error) {
+func printAuditRows(ctx context.Context, db *pgxpool.Pool, tenantID string, accounts []string) ([][]string, error) {
 	rows := [][]string{{"time", "hostname", "account", "printer", "document", "pages", "est_cost"}}
 	q, err := db.Query(ctx, `
 		SELECT p.observed_at::text, COALESCE(a.hostname,'—'), p.account, p.printer, p.document_name, p.pages::text,
@@ -450,12 +480,15 @@ func printAuditRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][
 		if err := q.Scan(&at, &host, &acct, &printer, &doc, &pages, &cost); err != nil {
 			return nil, err
 		}
+		if !accountAllowedReport(acct, accounts) {
+			continue
+		}
 		rows = append(rows, []string{at, host, acct, printer, doc, pages, cost})
 	}
 	return rows, q.Err()
 }
 
-func emailHeaderRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]string, error) {
+func emailHeaderRows(ctx context.Context, db *pgxpool.Pool, tenantID string, accounts []string) ([][]string, error) {
 	rows := [][]string{{"time", "hostname", "account", "direction", "from", "to", "subject"}}
 	q, err := db.Query(ctx, `
 		SELECT e.observed_at::text, COALESCE(a.hostname,'—'), e.account, e.direction,
@@ -475,12 +508,15 @@ func emailHeaderRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([]
 		if err := q.Scan(&at, &host, &acct, &dir, &from, &to, &subj); err != nil {
 			return nil, err
 		}
+		if !accountAllowedReport(acct, accounts) {
+			continue
+		}
 		rows = append(rows, []string{at, host, acct, dir, from, to, subj})
 	}
 	return rows, q.Err()
 }
 
-func productivitySummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]string, error) {
+func productivitySummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID string, accounts []string) ([][]string, error) {
 	rows := [][]string{{"section", "account", "label", "kind", "level", "active_ms", "productive_pct"}}
 	type rule struct{ kind, pattern, level string }
 	var rules []rule
@@ -541,6 +577,9 @@ func productivitySummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID str
 			if aq.Scan(&account, &name, &ms) != nil {
 				continue
 			}
+			if !accountAllowedReport(account, accounts) {
+				continue
+			}
 			lvl := match("app", name)
 			ensure(account).by[lvl] += ms
 			rows = append(rows, []string{"detail", account, name, "app", lvl, fmt.Sprintf("%d", ms), ""})
@@ -556,6 +595,9 @@ func productivitySummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID str
 			var account, host string
 			var ms int64
 			if wq.Scan(&account, &host, &ms) != nil {
+				continue
+			}
+			if !accountAllowedReport(account, accounts) {
 				continue
 			}
 			lvl := match("website", host)

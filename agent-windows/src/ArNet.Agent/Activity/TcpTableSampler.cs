@@ -68,6 +68,67 @@ internal static class TcpTableSampler
         return (double)lan / total;
     }
 
+    public sealed record PidShare(int Pid, string Name, int Lan, int Internet);
+
+    /// <summary>Top processes by established TCP remotes (LAN vs Internet).</summary>
+    public static IReadOnlyList<PidShare> TopByPid(int limit = 12)
+    {
+        if (!OperatingSystem.IsWindows()) return Array.Empty<PidShare>();
+        var bufLen = 0;
+        var ret = GetExtendedTcpTable(IntPtr.Zero, ref bufLen, true, AfInet, TcpTableOwnerPidConnections, 0);
+        if (ret != 122 || bufLen <= 0) return Array.Empty<PidShare>();
+        var buf = Marshal.AllocHGlobal(bufLen);
+        try
+        {
+            ret = GetExtendedTcpTable(buf, ref bufLen, true, AfInet, TcpTableOwnerPidConnections, 0);
+            if (ret != 0) return Array.Empty<PidShare>();
+            var num = Marshal.ReadInt32(buf);
+            var rowSize = Marshal.SizeOf<MibTcpRowOwnerPid>();
+            var ptr = buf + 4;
+            var map = new Dictionary<uint, (int Lan, int Inet)>();
+            for (var i = 0; i < num && i < 4096; i++)
+            {
+                var row = Marshal.PtrToStructure<MibTcpRowOwnerPid>(ptr + i * rowSize);
+                if (row.State != 5) continue;
+                var b = new byte[]
+                {
+                    (byte)(row.RemoteAddr),
+                    (byte)(row.RemoteAddr >> 8),
+                    (byte)(row.RemoteAddr >> 16),
+                    (byte)(row.RemoteAddr >> 24),
+                };
+                var remote = new IPAddress(b);
+                if (IPAddress.IsLoopback(remote) || remote.Equals(IPAddress.Any)) continue;
+                if (!map.TryGetValue(row.OwningPid, out var cur)) cur = (0, 0);
+                if (IsPrivateOrLinkLocal(b)) cur.Lan++;
+                else cur.Inet++;
+                map[row.OwningPid] = cur;
+            }
+            return map
+                .OrderByDescending(kv => kv.Value.Lan + kv.Value.Inet)
+                .Take(limit)
+                .Select(kv => new PidShare((int)kv.Key, ProcessName((int)kv.Key), kv.Value.Lan, kv.Value.Inet))
+                .ToList();
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buf);
+        }
+    }
+
+    private static string ProcessName(int pid)
+    {
+        try
+        {
+            using var p = System.Diagnostics.Process.GetProcessById(pid);
+            return p.ProcessName ?? ("pid:" + pid);
+        }
+        catch
+        {
+            return "pid:" + pid;
+        }
+    }
+
     private static bool IsPrivateOrLinkLocal(byte[] b) =>
         b[0] == 10
         || (b[0] == 172 && b[1] >= 16 && b[1] <= 31)
