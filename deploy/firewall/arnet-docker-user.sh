@@ -40,9 +40,11 @@ apply_rules() {
     $ipt -A ARNET-PANEL -j DROP
     $ipt -A ARNET-AGENT -m limit --limit 10/min -j LOG --log-prefix "arnet-drop-8443 " || true
     $ipt -A ARNET-AGENT -j DROP
-    $ipt -A ARNET-FILTER -p tcp -m conntrack --ctorigdstport 443 --ctdir ORIGINAL -j ARNET-PANEL
-    $ipt -A ARNET-FILTER -p udp -m conntrack --ctorigdstport 443 --ctdir ORIGINAL -j ARNET-PANEL
-    $ipt -A ARNET-FILTER -p tcp -m conntrack --ctorigdstport 8443 --ctdir ORIGINAL -j ARNET-AGENT
+    # Only inbound DNAT to published ports. Matching ctorigdstport alone also hits
+    # container *egress* to HTTPS :443 (e.g. CERT.pl dynamic lists) and drops it.
+    $ipt -A ARNET-FILTER -p tcp -m conntrack --ctstate DNAT --ctorigdstport 443 --ctdir ORIGINAL -j ARNET-PANEL
+    $ipt -A ARNET-FILTER -p udp -m conntrack --ctstate DNAT --ctorigdstport 443 --ctdir ORIGINAL -j ARNET-PANEL
+    $ipt -A ARNET-FILTER -p tcp -m conntrack --ctstate DNAT --ctorigdstport 8443 --ctdir ORIGINAL -j ARNET-AGENT
     $ipt -A ARNET-FILTER -j RETURN
     $ipt -I DOCKER-USER 1 -j ARNET-FILTER
   done

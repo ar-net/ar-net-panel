@@ -7,7 +7,7 @@ namespace ArNet.Agent.Activity;
 
 /// <summary>
 /// Enforces Activity block rules: kill matching apps; sinkhole websites via hosts file
-/// and substitute Axence-style block HTML on the host LAN IP :80.
+/// and substitute Axence-style block HTML on the host LAN IP :80/:443 (local CA for HTTPS).
 /// </summary>
 [SupportedOSPlatform("windows")]
 public static class BlockEnforcer

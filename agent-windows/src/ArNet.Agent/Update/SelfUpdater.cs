@@ -445,13 +445,27 @@ public static class SelfUpdater
         foreach (var dir in PublisherKeySearchDirs(dataDir))
         {
             var path = Path.Combine(dir, PublisherKeyFile);
-            if (File.Exists(path)) return path;
+            try
+            {
+                // File.Exists can be true while OpenRead fails (AgentProtect / tight ACL on Program Files).
+                if (!File.Exists(path)) continue;
+                using var fs = File.OpenRead(path);
+                if (fs.Length == 0) continue;
+                return path;
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                continue;
+            }
         }
         return null;
     }
 
     private static IEnumerable<string> PublisherKeySearchDirs(string dataDir)
     {
+        // Prefer ProgramData (usually readable by SYSTEM) before Program Files (may be AgentProtect-locked).
+        if (!string.IsNullOrEmpty(dataDir))
+            yield return dataDir;
         if (OperatingSystem.IsWindows())
         {
             var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
@@ -461,8 +475,6 @@ public static class SelfUpdater
             if (!string.IsNullOrEmpty(pf86))
                 yield return Path.Combine(pf86, "ArNet", "Agent");
         }
-        if (!string.IsNullOrEmpty(dataDir))
-            yield return dataDir;
         var exeDir = Path.GetDirectoryName(Environment.ProcessPath);
         if (!string.IsNullOrEmpty(exeDir))
             yield return exeDir;

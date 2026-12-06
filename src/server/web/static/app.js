@@ -977,17 +977,19 @@
     });
   }
 
-  function defaultBlockPageHTML() {
-    return `<!DOCTYPE html>
-<html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Dostęp zablokowany</title>
-<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:Segoe UI,system-ui,sans-serif;background:#0f1419;color:#e8eef6}
-.box{max-width:28rem;padding:2rem;text-align:center}h1{font-size:1.35rem;margin:0 0 .75rem}p{opacity:.88;line-height:1.45}
-.host{margin-top:1.25rem;font-size:.85rem;opacity:.55}</style></head>
-<body><div class="box"><h1>Dostęp do strony został zablokowany</h1>
-<p>Administrator zablokował dostęp do tej witryny.</p>
-<p class="host" id="h"></p></div>
-<script>document.getElementById("h").textContent=location.hostname||""</script>
+  async function defaultBlockPageHTML() {
+    try {
+      const r = await fetch("block-page-arnet.html", { cache: "no-store" });
+      if (r.ok) return await r.text();
+    } catch (_) { /* fall through */ }
+    return `<!DOCTYPE html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dostęp zablokowany — Ar-Net</title>
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:Segoe UI,system-ui,sans-serif;background:#05060d;color:#f4f6ff}
+.box{max-width:36rem;padding:2rem;text-align:center}h1{font-size:1.4rem;margin:0 0 .75rem}.badge{display:inline-block;margin-bottom:1rem;padding:.35rem .9rem;border-radius:999px;font-size:.7rem;letter-spacing:.12em;text-transform:uppercase;color:#ffd0e8;background:rgba(226,30,128,.14);border:1px solid rgba(226,30,128,.35)}
+p{color:#d5daf2;line-height:1.55}.host{margin-top:1rem;padding:.6rem .8rem;border-radius:8px;background:rgba(59,199,255,.12);border:1px solid rgba(59,199,255,.28);color:#3bc7ff;font:500 .85rem/1.4 ui-monospace,monospace;word-break:break-all}</style></head>
+<body><div class="box"><div class="badge">Komunikat bezpieczeństwa sieciowego</div>
+<h1>Dostęp do wybranej strony internetowej został zablokowany</h1>
+<p>Próba połączenia została zablokowana zgodnie z Polityką Bezpieczeństwa Informacji obowiązującą w Ar-Net.</p>
+<p class="host" id="h">Ar-Net</p></div>
 </body></html>`;
   }
 
@@ -1113,19 +1115,21 @@
             productivity_digest: cur.productivity_digest === true,
             block_page_html: html,
           });
-          info("Strona blokady", h("p", {}, "Zapisano HTML i włączono block_websites. Agent ≥ 0.10.18 serwuje stronę na LAN :80 (HTTP). HTTPS bez MITM = błąd certyfikatu/połączenia."));
+          info("Strona blokady", h("p", {}, "Zapisano HTML i włączono block_websites. Agent ≥ 0.10.20 serwuje stronę na LAN :80 (HTTP) i :443 (HTTPS z lokalnym CA w magazynie Root)."));
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Zapisz HTML") : null;
-      const useDefault = can("admin") ? h("button", { class: "btn sm", type: "button", onclick: () => { htmlArea.value = defaultBlockPageHTML(); } }, "Wstaw domyślny szablon") : null;
+      const useDefault = can("admin") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+        htmlArea.value = await defaultBlockPageHTML();
+      } }, "Wstaw domyślny szablon") : null;
       const appRules = (rules.rules || []).filter((x) => x.kind === "app");
       const legacyWeb = (rules.rules || []).filter((x) => x.kind === "website");
       shell(h("div", { class: "stack" },
         activityBanner(tabs),
-        pageHead("Blokady WWW / aplikacji", "Listy static/dynamic jak Axence · hosts → LAN :80 · zapis HTML włącza block_websites · agent ≥ 0.10.18"),
+        pageHead("Blokady WWW / aplikacji", "Listy static/dynamic jak Axence · hosts → LAN :80/:443 · zapis HTML włącza block_websites · agent ≥ 0.10.20"),
         h("section", { class: "card" },
           h("h2", {}, "Strona blokady WWW"),
-          h("p", { class: "note" }, "Jak w Axence: HTML zamiast zablokowanej witryny. Agent mapuje domeny na adres LAN hosta i serwuje treść na :80 (HTTP). Placeholdery: ", h("code", {}, "{{host}}"), ", ", h("code", {}, "{{url}}"), ". HTTPS bez MITM pokaże błąd certyfikatu — nie pełny stos TCP/IP Axence."),
+          h("p", { class: "note" }, "Jak w Axence: HTML zamiast zablokowanej witryny. Agent mapuje domeny na adres LAN hosta i serwuje treść na :80 (HTTP) oraz :443 (HTTPS — lokalny CA w LocalMachine\\Root). Placeholdery: ", h("code", {}, "{{host}}"), ", ", h("code", {}, "{{url}}"), ". Firefox używa własnego magazynu — może wymagać zaufania do CA; Chrome/Edge korzystają z magazynu Windows."),
           h("div", { class: "form-row" }, field("blk-tenant", "Klient", tenantSel)),
           htmlArea,
           h("div", { class: "row-actions", style: "margin-top:.75rem" }, useDefault, savePage)),
@@ -4152,7 +4156,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         h("h3", {}, "DataGuard (nośnik)"), dg,
         h("h3", {}, "Zablokowane rozszerzenie pliku"), fe,
         h("div", { class: "row-actions", style: "margin-top:.75rem" },
-          h("button", { class: "btn sm", type: "button", onclick: () => { web.value = defaultBlockPageHTML(); } }, "Szablon HTML WWW"),
+          h("button", { class: "btn sm", type: "button", onclick: async () => { web.value = await defaultBlockPageHTML(); } }, "Szablon HTML WWW"),
           can("admin") ? h("button", { class: "btn primary", onclick: () => savePanelOptions({
             block_messages: {
               website_html: web.value,
