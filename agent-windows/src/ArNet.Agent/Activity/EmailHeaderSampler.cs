@@ -17,6 +17,7 @@ public static class EmailHeaderSampler
         var list = new List<ActivityEmailDto>();
         try { list.AddRange(FromEmlFiles(account)); } catch (Exception ex) { log.LogDebug(ex, "EML scan skipped"); }
         try { list.AddRange(FromOutlookCom(account)); } catch (Exception ex) { log.LogDebug(ex, "Outlook COM skipped"); }
+        try { list.AddRange(FromThunderbird(account)); } catch (Exception ex) { log.LogDebug(ex, "Thunderbird scan skipped"); }
         if (Seen.Count > 4000) Seen.Clear();
         return list.Take(40).ToList();
     }
@@ -108,6 +109,117 @@ public static class EmailHeaderSampler
     private static void MarshalRelease(object o)
     {
         try { System.Runtime.InteropServices.Marshal.FinalReleaseComObject(o); } catch { /* ignore */ }
+    }
+
+    /// <summary>Headers from Thunderbird profile .eml drops and recent Sent mbox tails.</summary>
+    private static IEnumerable<ActivityEmailDto> FromThunderbird(string account)
+    {
+        var profiles = new List<string>();
+        try
+        {
+            var users = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Users");
+            if (Directory.Exists(users))
+            {
+                foreach (var userDir in Directory.EnumerateDirectories(users))
+                {
+                    var name = Path.GetFileName(userDir);
+                    if (name is "Public" or "Default" or "Default User" or "All Users") continue;
+                    var root = Path.Combine(userDir, @"AppData\Roaming\Thunderbird\Profiles");
+                    if (!Directory.Exists(root)) continue;
+                    foreach (var p in Directory.EnumerateDirectories(root))
+                        profiles.Add(p);
+                }
+            }
+        }
+        catch { /* ignore */ }
+
+        foreach (var profile in profiles.Take(6))
+        {
+            foreach (var sub in new[] { "Mail", "ImapMail" })
+            {
+                var mailRoot = Path.Combine(profile, sub);
+                if (!Directory.Exists(mailRoot)) continue;
+                IEnumerable<string> files;
+                try
+                {
+                    files = Directory.EnumerateFiles(mailRoot, "*.eml", SearchOption.AllDirectories).Take(25);
+                }
+                catch { continue; }
+                foreach (var f in files)
+                {
+                    FileInfo fi;
+                    try { fi = new FileInfo(f); } catch { continue; }
+                    if (fi.Length is < 20 or > 2_000_000) continue;
+                    if (fi.LastWriteTimeUtc < DateTime.UtcNow.AddDays(-3)) continue;
+                    var key = "tb|" + fi.FullName + "|" + fi.Length + "|" + fi.LastWriteTimeUtc.Ticks;
+                    if (!Seen.Add(key)) continue;
+                    string text;
+                    try { text = File.ReadAllText(f, Encoding.UTF8); }
+                    catch { continue; }
+                    var dto = ParseHeaders(text, account, fi.LastWriteTimeUtc);
+                    if (dto != null) yield return dto;
+                }
+
+                // Sent / Sent Mail mbox (no extension): read last ~400 KB for recent headers.
+                IEnumerable<string> mboxes;
+                try
+                {
+                    mboxes = Directory.EnumerateFiles(mailRoot, "*", SearchOption.AllDirectories)
+                        .Where(p =>
+                        {
+                            var n = Path.GetFileName(p);
+                            return n.Equals("Sent", StringComparison.OrdinalIgnoreCase)
+                                || n.Equals("Sent Mail", StringComparison.OrdinalIgnoreCase)
+                                || n.StartsWith("Sent-", StringComparison.OrdinalIgnoreCase);
+                        })
+                        .Take(4);
+                }
+                catch { continue; }
+                foreach (var mb in mboxes)
+                {
+                    foreach (var dto in ParseMboxTail(mb, account))
+                        yield return dto;
+                }
+            }
+        }
+    }
+
+    private static IEnumerable<ActivityEmailDto> ParseMboxTail(string path, string account)
+    {
+        FileInfo fi;
+        try { fi = new FileInfo(path); } catch { yield break; }
+        if (!fi.Exists || fi.Length < 40 || fi.Length > 80_000_000) yield break;
+        if (fi.LastWriteTimeUtc < DateTime.UtcNow.AddDays(-3)) yield break;
+        var key = "tbmbox|" + fi.FullName + "|" + fi.Length + "|" + fi.LastWriteTimeUtc.Ticks;
+        if (!Seen.Add(key)) yield break;
+
+        string chunk;
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            var take = (int)Math.Min(fi.Length, 400_000);
+            fs.Seek(-take, SeekOrigin.End);
+            var buf = new byte[take];
+            var n = fs.Read(buf, 0, take);
+            chunk = Encoding.UTF8.GetString(buf, 0, n);
+        }
+        catch { yield break; }
+
+        var parts = Regex.Split(chunk, @"(?m)^From ");
+        var got = 0;
+        for (var i = parts.Length - 1; i >= 0 && got < 8; i--)
+        {
+            var part = parts[i];
+            if (part.Length < 20) continue;
+            var headerEnd = part.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+            if (headerEnd < 0) headerEnd = part.IndexOf("\n\n", StringComparison.Ordinal);
+            var headers = headerEnd > 0 ? part[..headerEnd] : part[..Math.Min(part.Length, 4000)];
+            var dto = ParseHeaders(headers, account, fi.LastWriteTimeUtc);
+            if (dto == null) continue;
+            dto.Direction = "out";
+            got++;
+            yield return dto;
+        }
     }
 
     private static ActivityEmailDto? ParseHeaders(string text, string account, DateTime when)

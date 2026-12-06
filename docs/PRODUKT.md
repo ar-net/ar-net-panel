@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — dokumentacja produktu
 
-**Wersja panelu:** ≥ 0.10.20 · **Agent Windows:** ≥ 0.10.28 · **Data:** 2026-12-07  
+**Wersja panelu:** ≥ 0.10.20 · **Agent Windows:** ≥ 0.10.29 · **Data:** 2026-12-07  
 **Zakres:** Network · Inventory · Users/SmartTime · Blokady WWW · DataGuard · Alarmowanie · Nakivo (extra)  
 **Poza zakresem:** cały moduł HelpDesk (tickety, chat, KB)  
 
@@ -78,17 +78,14 @@ Trasa: `#/users/…` — konta Windows + Activity.
 | Wydruki | + koszt `print_cost_per_page` | ≥ 0.10.1 |
 | Łącze | LAN vs Internet (RFC1918) | ≥ **0.10.3** |
 | Screenshoty | JPEG wg polityki | ≥ 0.10.0 |
-| E-mail | nagłówki Outlook/.eml | ≥ 0.10.0 |
-| Blokady | app kill + WWW (hosts/NRPT/HTML :80/:443 HTTP+HTTPS, static HB + dynamic sync, WFP ALE na CERT) | ≥ 0.10.25 |
+| E-mail | nagłówki Outlook / .eml / Thunderbird | ≥ 0.10.29 |
+| Blokady | app kill + WWW (hosts/NRPT/HTML :80/:443, static+dynamic, WFP ALE exact/suffix) | ≥ 0.10.29 |
 | Naruszenia | rejestr prób WWW/app | ≥ 0.10.22 |
 | Produktywność | kategorie + digest dzienny | ≥ 0.10.1 |
 | Polityka | flagi Activity + branch override; listy **per klient (tenant)** | ≥ 0.10.0 |
 
-**Partial:** WWW = DNS + Chromium History (per-URL ≥ 0.10.10); bez pełnego DPI.  
-**Partial:** blokady WWW — hosts/NRPT + user-mode WFP ALE (bez kernel callout/MITM).  
-**Partial:** rola `client` = tenant/branch + opcjonalny filtr `windows_accounts` (Activity self).  
-**Partial:** live CPU/RAM/disk + sparkline 24h (≥ 0.10.7/00025).  
-**Partial:** łącze LAN/Internet = NIC + TCP table share (≥ 0.10.8).
+**OK (light):** WWW = DNS + Chromium `visit_duration` + Firefox/Opera/Arc/Yandex + per-URL; łącze NIC+TcpTable; live CPU/RAM/disk; `client` + `windows_accounts`.  
+**Out (świadomie):** DPI / active-tab UIA, kernel MITM WWW / `*.*` / PAC, HelpDesk, SNMP v3, NetFlow.
 
 ### 2.5 DataGuard
 

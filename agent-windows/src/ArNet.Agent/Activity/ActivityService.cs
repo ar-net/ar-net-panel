@@ -385,7 +385,10 @@ public sealed class ActivityService : IDisposable
                 var sk = SiteKey(acct, h);
                 if (!_sites.TryGetValue(sk, out var cur)) cur = (acct, 0, 0, hit.LastSeen);
                 cur.visits += Math.Max(1, Math.Min(hit.Visits, 5));
-                cur.activeSec += Math.Max(15, Math.Min(hit.Visits * 20, 300));
+                var dwell = hit.ActiveSeconds > 0
+                    ? Math.Min(hit.ActiveSeconds, 8 * 3600)
+                    : Math.Max(15, Math.Min(hit.Visits * 20, 300));
+                cur.activeSec += dwell;
                 if (hit.LastSeen > cur.last) cur.last = hit.LastSeen;
                 cur.account = acct;
                 _sites[sk] = cur;
@@ -397,7 +400,7 @@ public sealed class ActivityService : IDisposable
                     if (!_pages.TryGetValue(uk, out var pg))
                         pg = (acct, h, hit.Title, 0, 0, hit.LastSeen);
                     pg.visits += Math.Max(1, Math.Min(hit.Visits, 5));
-                    pg.activeSec += Math.Max(15, Math.Min(hit.Visits * 20, 300));
+                    pg.activeSec += dwell;
                     if (hit.LastSeen > pg.last) pg.last = hit.LastSeen;
                     if (!string.IsNullOrWhiteSpace(hit.Title)) pg.title = hit.Title;
                     pg.host = h;

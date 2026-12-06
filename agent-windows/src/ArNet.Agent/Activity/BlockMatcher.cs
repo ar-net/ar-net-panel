@@ -127,14 +127,21 @@ public sealed class BlockMatcher
                 add(s);
                 add("www." + s);
             }
-            // Static exact hostnames (capped) — TCP/IP second line for admin lists.
-            var staticBudget = Math.Min(150, Math.Max(20, max / 3));
+            // Static exact + suffix apex/www (capped) — TCP/IP second line for admin lists.
+            var staticBudget = Math.Min(200, Math.Max(20, max / 2));
             var staticAdded = 0;
             foreach (var x in _static.ExactBlock)
             {
                 if (list.Count >= max || staticAdded >= staticBudget) break;
                 if (TryParseIp(x, out _)) { add(x); continue; }
                 add(x);
+                staticAdded++;
+            }
+            foreach (var s in _static.SuffixBlock)
+            {
+                if (list.Count >= max || staticAdded >= staticBudget) break;
+                add(s);
+                add("www." + s);
                 staticAdded++;
             }
             foreach (var set in new[] { _static, _dynamic })

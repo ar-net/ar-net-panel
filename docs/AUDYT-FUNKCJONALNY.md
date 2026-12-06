@@ -84,8 +84,8 @@ Oba hosty na docelowej wersji po audycie (heartbeat potwierdzony).
 ## 6. Świadome ograniczenia (nie błędy)
 
 1. **HelpDesk** — poza produktem.  
-2. **WWW Activity** — DNS, bez pełnych URL/title.  
-3. **WMI live charts** — snapshot inventory, nie ciągłe wykresy.  
+2. **WWW Activity** — DNS + Chromium/Firefox history (URL/title/`visit_duration` ≥ 0.10.29); bez DPI/UIA.  
+3. **WMI live charts** — heartbeat + sparkline 24h; nie ciągłe wykresy WMI.  
 4. **Nakivo / SMTP / USB** — funkcje gotowe; wymagają konfiguracji / zdarzeń terenowych.  
 5. **AD ACL DataGuard / NetFlow / SNMP v3** — Out.
 

@@ -1,8 +1,8 @@
 # Ar-Net Control Panel — macierz funkcji
 
 **Zakres produktu:** Network · Inventory · Users · DataGuard · SmartTime · Alarmowanie · OTA. **Poza zakresem:** cały moduł HelpDesk.
-**Agent docelowy:** ≥ **0.10.28** · Panel ≥ **0.10.20** · Migracje goose: **00016–00037**.  
-**Ostatnia fala:** Users per-klient gate, Partial: Firefox WWW, SMART attrs, vendor keys, bandwidth per-PID, WFP static, CSV scope.
+**Agent docelowy:** ≥ **0.10.29** · Panel ≥ **0.10.20** · Migracje goose: **00016–00037**.  
+**Ostatnia fala:** WWW `visit_duration` + Arc/Yandex; WFP static suffix; Thunderbird headers; Partial→OK (DPI/MITM/`*.*` = Out).
 
 Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie) · **HD** = HelpDesk (nie wdrażamy)
 
@@ -53,13 +53,13 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Czas pracy / przerwy | OK | `activity_sessions` |
 | Aplikacje (active/running, elevated) | OK | `activity_app_usage` |
 | Blokowanie aplikacji | OK | `BlockEnforcer` (kill) + reguły |
-| WWW (wizyty, czas) | Partial | DNS + Chromium (Chrome/Edge/Brave/Vivaldi/Opera ≥ 0.10.28) + Firefox places (≥ 0.10.27) + per-URL pages + per konto; bez DPI / pełnej osi sekundowej |
+| WWW (wizyty, czas) | OK | DNS + Chromium `visits.visit_duration` (Chrome/Edge/Brave/Vivaldi/Opera/Arc/Yandex ≥ 0.10.29) + Firefox places + per-URL pages + per konto; **Out:** DPI / active-tab UIA |
 | Blokada WWW + strona lokalna | OK | hosts → LAN :80/:443 + lokalny CA; HTTP+HTTPS komunikat (Schannel MachineKeySet, Firefox enterprise roots ≥ 0.10.25); `*.domena` NRPT+hosts; static w HB + dynamic CERT sync (≥ 0.10.24) |
-| Naruszenia blokad (WWW/app) | Yes | Users → Naruszenia; agent ≥ 0.10.22 raportuje próby (strona blokady / kill app); alert `block_violation` |
+| Naruszenia blokad (WWW/app) | OK | Users → Naruszenia; agent ≥ 0.10.22 raportuje próby (strona blokady / kill app); alert `block_violation` |
 | Listy WWW static / dynamic | OK | `activity_web_filter_lists` (00031): textarea multi-domena, URL `.txt` (max 10 MB), worker co 5 min, CERT.pl jako przykład; expand do `block_rules` agenta; opcjonalne okno czasowe |
-| Blokowanie WWW | Partial | Hosts/NRPT + HTML HTTP/HTTPS; WFP ALE na dynamic + static exact (≥ 0.10.27) przy `tcpip_filter_enabled`; DoH off (≥ 0.10.26); bez kernel MITM / `*.*` |
+| Blokowanie WWW | OK | Hosts/NRPT + HTML HTTP/HTTPS; WFP ALE na dynamic + static exact/suffix apex+www (≥ 0.10.29) przy `tcpip_filter_enabled`; DoH off (≥ 0.10.26); **Out:** kernel MITM / `*.*` / PAC |
 | Wydruki + koszty | OK | PrintService + `print_cost_per_page` w polityce, UI Wydruki/summary + CSV |
-| Nagłówki e-mail | OK | Outlook COM / .eml |
+| Nagłówki e-mail | OK | Outlook COM / .eml / Thunderbird profile+Sent mbox (≥ 0.10.29) |
 | Użycie łącza LAN/Internet | OK | NIC + TcpTable share + top procesy per-PID (≥ 0.10.27); bez ConnTrack/DPI |
 | Screenshoty aktywności | OK | JPEG periodyczne (policy) |
 | Kategorie produktywności | OK | CRUD + score 7 dni **per użytkownik Windows** (usage × reguły) w UI/API/CSV |
@@ -120,10 +120,11 @@ Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 | 0.10.13 | Ustawienia = Główne→Opcje (`panel_options`: ogólne, monitoring, konserwacja, komunikaty, aktywność, zasoby) |
 | 0.10.27 | Firefox WWW, SMART attrs, vendor keys, bandwidth per-PID, WFP static exact |
 | 0.10.28 | Opera/Vivaldi/Chrome Beta WWW; schedule w revision dynamic; digest top konta; CSV kont hosta |
+| 0.10.29 | Chromium visit_duration; Arc/Yandex; WFP static suffix; Thunderbird headers; Partial WWW/block → OK |
 
 ## Świadomie poza zakresem (nie-HelpDesk)
 
-Pełny AD/GPO, Cloud Relay, NetFlow/DPI, MIB compiler UI, SNMP traps, syslog collector, assets/barcode/Android, baza wzorców SW, SNMP v3, pełne ACL DataGuard per AD user, ciągłe wykresy WMI live.
+Pełny AD/GPO, Cloud Relay, NetFlow/DPI, active-tab UIA, kernel MITM WWW / `*.*` / PAC, MIB compiler UI, SNMP traps, syslog collector, assets/barcode/Android, baza wzorców SW, SNMP v3, pełne ACL DataGuard per AD user, ciągłe wykresy WMI live, HelpDesk.
 
 ---
 

@@ -947,7 +947,7 @@
         : null;
       shell(h("div", { class: "stack" },
         activityBanner(tabs, [csv]),
-        pageHead("Odwiedzone strony WWW", "DNS + Chrome/Edge History · per domena + drill-down per URL"),
+        pageHead("Odwiedzone strony WWW", "DNS + Chromium visit_duration / Firefox / Opera / Arc · per domena + URL"),
         activityRangeBar(fromEl, toEl, () => load(), collect),
         body, pagesBody));
       async function loadPages(host) {
@@ -1109,7 +1109,7 @@
       const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
       shell(h("div", { class: "stack" },
         activityBanner(tabs, [can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport("email_headers", "csv") }, "CSV") : null]),
-        pageHead("Nagłówki e-mail", "From/To/Subject (Outlook COM / .eml) — bez treści wiadomości"),
+        pageHead("Nagłówki e-mail", "From/To/Subject (Outlook / .eml / Thunderbird) — bez treści wiadomości"),
         activityRangeBar(fromEl, toEl, () => load()),
         body));
       async function load() {
