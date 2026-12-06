@@ -977,20 +977,185 @@
     });
   }
 
-  async function defaultBlockPageHTML() {
-    try {
-      const r = await fetch("block-page-arnet.html", { cache: "no-store" });
-      if (r.ok) return await r.text();
-    } catch (_) { /* fall through */ }
-    return `<!DOCTYPE html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dostęp zablokowany — Ar-Net</title>
-<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:Segoe UI,system-ui,sans-serif;background:#05060d;color:#f4f6ff}
-.box{max-width:36rem;padding:2rem;text-align:center}h1{font-size:1.4rem;margin:0 0 .75rem}.badge{display:inline-block;margin-bottom:1rem;padding:.35rem .9rem;border-radius:999px;font-size:.7rem;letter-spacing:.12em;text-transform:uppercase;color:#ffd0e8;background:rgba(226,30,128,.14);border:1px solid rgba(226,30,128,.35)}
-p{color:#d5daf2;line-height:1.55}.host{margin-top:1rem;padding:.6rem .8rem;border-radius:8px;background:rgba(59,199,255,.12);border:1px solid rgba(59,199,255,.28);color:#3bc7ff;font:500 .85rem/1.4 ui-monospace,monospace;word-break:break-all}</style></head>
-<body><div class="box"><div class="badge">Komunikat bezpieczeństwa sieciowego</div>
-<h1>Dostęp do wybranej strony internetowej został zablokowany</h1>
-<p>Próba połączenia została zablokowana zgodnie z Polityką Bezpieczeństwa Informacji obowiązującą w Ar-Net.</p>
-<p class="host" id="h">Ar-Net</p></div>
-</body></html>`;
+  function defaultBlockPageHTML() {
+    return `<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dostęp zablokowany — Ar-Net</title>
+<style>
+  :root {
+    --bg: #05060d;
+    --panel: #07091a;
+    --card: #10132b;
+    --ink: #f4f6ff;
+    --muted: #d5daf2;
+    --faint: #b7bdd6;
+    --accent: #3bc7ff;
+    --accent-strong: #1e30f3;
+    --accent-hot: #e21e80;
+    --danger: #ff6b6b;
+    --ice: #c0e4f0;
+    --line: rgba(183, 189, 214, 0.14);
+    --accent-line: rgba(59, 199, 255, 0.28);
+    --accent-dim: rgba(59, 199, 255, 0.12);
+    --glow-a: rgba(30, 48, 243, 0.32);
+    --glow-b: rgba(226, 30, 128, 0.16);
+    --font-head: "Segoe UI", system-ui, -apple-system, sans-serif;
+    --font-body: "Segoe UI", system-ui, -apple-system, sans-serif;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    font: 400 16px/1.65 var(--font-body);
+    color: var(--ink);
+    background:
+      radial-gradient(900px 480px at 12% -10%, var(--glow-a), transparent 55%),
+      radial-gradient(700px 420px at 95% 0%, var(--glow-b), transparent 50%),
+      radial-gradient(600px 380px at 50% 110%, rgba(59, 199, 255, 0.08), transparent 45%),
+      var(--bg);
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap {
+    max-width: 42rem;
+    margin: 0 auto;
+    padding: clamp(1.75rem, 5vw, 3.25rem) clamp(1.1rem, 4vw, 1.75rem) 2.5rem;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: .85rem;
+    margin-bottom: 1.15rem;
+  }
+  .mark {
+    width: 2.65rem; height: 2.65rem; border-radius: 12px;
+    background: linear-gradient(135deg, var(--accent-strong), #2a1fb8 55%, var(--accent-hot));
+    box-shadow: 0 0 24px rgba(59, 199, 255, .35);
+    display: grid; place-items: center;
+    font: 700 .95rem/1 var(--font-head);
+    letter-spacing: .04em;
+    color: #fff;
+  }
+  .brand-name {
+    font: 700 1.35rem/1.1 var(--font-head);
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    background: linear-gradient(90deg, var(--ice), var(--accent) 40%, #4f5dff 70%, var(--accent-hot));
+    -webkit-background-clip: text; background-clip: text;
+    color: transparent;
+  }
+  .badge {
+    display: inline-block;
+    margin: 0 auto 1.5rem;
+    padding: .42rem 1rem;
+    border-radius: 999px;
+    font: 600 .72rem/1.2 var(--font-head);
+    letter-spacing: .12em;
+    text-transform: uppercase;
+    color: #ffd0e8;
+    background: rgba(226, 30, 128, .14);
+    border: 1px solid rgba(226, 30, 128, .35);
+  }
+  .center { text-align: center; }
+  h1 {
+    margin: 0 0 1.15rem;
+    font: 700 clamp(1.35rem, 3.6vw, 1.75rem)/1.25 var(--font-head);
+    letter-spacing: -.01em;
+    color: var(--ink);
+  }
+  .lead, .note {
+    margin: 0 0 1rem;
+    color: var(--muted);
+    font-size: .98rem;
+  }
+  .host-line {
+    margin: 1.1rem 0 1.4rem;
+    padding: .65rem .9rem;
+    border-radius: 10px;
+    background: var(--accent-dim);
+    border: 1px solid var(--accent-line);
+    color: var(--accent);
+    font: 500 .88rem/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    word-break: break-all;
+  }
+  .callout {
+    margin: 1.5rem 0 1.75rem;
+    padding: 1rem 1.15rem 1.1rem 1.2rem;
+    border-radius: 12px;
+    background: linear-gradient(180deg, rgba(16, 19, 43, .92), rgba(7, 9, 26, .88));
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--accent);
+    box-shadow: 0 12px 40px rgba(0, 0, 0, .28);
+    text-align: left;
+  }
+  .callout h2 {
+    margin: 0 0 .45rem;
+    font: 650 1.02rem/1.3 var(--font-head);
+    color: var(--ink);
+  }
+  .callout p {
+    margin: 0;
+    color: var(--faint);
+    font-size: .92rem;
+  }
+  hr {
+    border: 0;
+    border-top: 1px solid var(--line);
+    margin: 1.75rem 0 1.1rem;
+  }
+  footer {
+    text-align: center;
+    color: var(--faint);
+    font-size: .86rem;
+    line-height: 1.55;
+  }
+  footer strong {
+    display: block;
+    color: var(--muted);
+    font-weight: 650;
+    margin-bottom: .15rem;
+  }
+</style>
+</head>
+<body>
+  <main class="wrap">
+    <div class="center">
+      <div class="brand" aria-label="Ar-Net">
+        <div class="mark" aria-hidden="true">A</div>
+        <div class="brand-name">Ar-Net</div>
+      </div>
+      <div class="badge">Komunikat bezpieczeństwa sieciowego</div>
+      <h1>Dostęp do wybranej strony internetowej został zablokowany</h1>
+      <p class="lead">
+        Próba połączenia została zablokowana zgodnie z Polityką Bezpieczeństwa Informacji
+        oraz zasadami korzystania z sieci teleinformatycznej obowiązującymi w&nbsp;<strong style="color:var(--ink)">Ar-Net</strong>.
+      </p>
+      <p class="note">
+        Wybrana strona lub usługa znajduje się na liście ograniczeń
+        stosowanych w celu ochrony danych służbowych oraz zapewnienia bezpieczeństwa infrastruktury IT.
+      </p>
+      <div class="host-line" id="blocked-host">Ar-Net</div>
+    </div>
+
+    <aside class="callout">
+      <h2>Potrzebujesz dostępu do celów służbowych?</h2>
+      <p>
+        Jeśli dostęp jest niezbędny do wykonywania obowiązków służbowych, skontaktuj się
+        z&nbsp;Administratorem Systemów Informatycznych Ar-Net w celu weryfikacji zgłoszenia.
+      </p>
+    </aside>
+
+    <hr>
+    <footer>
+      <strong>Ar-Net</strong>
+      Administrator Systemów Informatycznych
+    </footer>
+  </main>
+</body>
+</html>`;
   }
 
   function viewActivityBlocks(tabs) {
@@ -1009,7 +1174,7 @@ p{color:#d5daf2;line-height:1.55}.host{margin-top:1rem;padding:.6rem .8rem;borde
       const htmlArea = h("textarea", {
         rows: "14", class: "mono", style: "width:100%;min-height:14rem;font-size:12px",
         placeholder: "Wklej HTML strony blokady (jak w Axence)…",
-      }, pol.block_page_html || "");
+      }, pol.block_page_html || defaultBlockPageHTML());
       const fmtFetch = (x) => {
         const st = x.last_fetch_status || "—";
         const at = x.last_fetched_at ? fmtDate(x.last_fetched_at) : "nigdy";
@@ -1120,7 +1285,7 @@ p{color:#d5daf2;line-height:1.55}.host{margin-top:1rem;padding:.6rem .8rem;borde
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Zapisz HTML") : null;
       const useDefault = can("admin") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
-        htmlArea.value = await defaultBlockPageHTML();
+        htmlArea.value = defaultBlockPageHTML();
       } }, "Wstaw domyślny szablon") : null;
       const appRules = (rules.rules || []).filter((x) => x.kind === "app");
       const legacyWeb = (rules.rules || []).filter((x) => x.kind === "website");
@@ -4144,7 +4309,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   async function tabOptionsBlockMessages(body) {
     const o = await loadPanelOptions();
     const b = o.block_messages || {};
-    const web = h("textarea", { rows: "10", class: "mono", style: "width:100%;font-size:12px" }, b.website_html || "");
+    const web = h("textarea", { rows: "10", class: "mono", style: "width:100%;font-size:12px" }, b.website_html || defaultBlockPageHTML());
     const app = h("textarea", { rows: "3", style: "width:100%" }, b.app_message || "");
     const dg = h("textarea", { rows: "3", style: "width:100%" }, b.dataguard_message || "");
     const fe = h("textarea", { rows: "3", style: "width:100%" }, b.file_ext_message || "");
@@ -4156,7 +4321,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         h("h3", {}, "DataGuard (nośnik)"), dg,
         h("h3", {}, "Zablokowane rozszerzenie pliku"), fe,
         h("div", { class: "row-actions", style: "margin-top:.75rem" },
-          h("button", { class: "btn sm", type: "button", onclick: async () => { web.value = await defaultBlockPageHTML(); } }, "Szablon HTML WWW"),
+          h("button", { class: "btn sm", type: "button", onclick: () => { web.value = defaultBlockPageHTML(); } }, "Szablon HTML WWW"),
           can("admin") ? h("button", { class: "btn primary", onclick: () => savePanelOptions({
             block_messages: {
               website_html: web.value,
