@@ -1,7 +1,7 @@
 # Ar-Net Control Panel — macierz funkcji
 
 **Zakres produktu:** Network · Inventory · Users · DataGuard · SmartTime · Alarmowanie · OTA. **Poza zakresem:** cały moduł HelpDesk.
-**Agent docelowy:** ≥ **0.10.27** · Panel ≥ **0.10.20** · Migracje goose: **00016–00037**.  
+**Agent docelowy:** ≥ **0.10.28** · Panel ≥ **0.10.20** · Migracje goose: **00016–00037**.  
 **Ostatnia fala:** Users per-klient gate, Partial: Firefox WWW, SMART attrs, vendor keys, bandwidth per-PID, WFP static, CSV scope.
 
 Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie) · **HD** = HelpDesk (nie wdrażamy)
@@ -53,7 +53,7 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Czas pracy / przerwy | OK | `activity_sessions` |
 | Aplikacje (active/running, elevated) | OK | `activity_app_usage` |
 | Blokowanie aplikacji | OK | `BlockEnforcer` (kill) + reguły |
-| WWW (wizyty, czas) | Partial | DNS + Chromium + Firefox places (≥ 0.10.27) + per-URL pages + per konto; bez DPI / pełnej osi sekundowej |
+| WWW (wizyty, czas) | Partial | DNS + Chromium (Chrome/Edge/Brave/Vivaldi/Opera ≥ 0.10.28) + Firefox places (≥ 0.10.27) + per-URL pages + per konto; bez DPI / pełnej osi sekundowej |
 | Blokada WWW + strona lokalna | OK | hosts → LAN :80/:443 + lokalny CA; HTTP+HTTPS komunikat (Schannel MachineKeySet, Firefox enterprise roots ≥ 0.10.25); `*.domena` NRPT+hosts; static w HB + dynamic CERT sync (≥ 0.10.24) |
 | Naruszenia blokad (WWW/app) | Yes | Users → Naruszenia; agent ≥ 0.10.22 raportuje próby (strona blokady / kill app); alert `block_violation` |
 | Listy WWW static / dynamic | OK | `activity_web_filter_lists` (00031): textarea multi-domena, URL `.txt` (max 10 MB), worker co 5 min, CERT.pl jako przykład; expand do `block_rules` agenta; opcjonalne okno czasowe |
@@ -63,7 +63,7 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Użycie łącza LAN/Internet | OK | NIC + TcpTable share + top procesy per-PID (≥ 0.10.27); bez ConnTrack/DPI |
 | Screenshoty aktywności | OK | JPEG periodyczne (policy) |
 | Kategorie produktywności | OK | CRUD + score 7 dni **per użytkownik Windows** (usage × reguły) w UI/API/CSV |
-| Digest dzienny produktywności | OK | `productivity_digest` (≥07:00 PL) |
+| Digest dzienny produktywności | OK | `productivity_digest` (≥07:00 PL); top apps + top konta Windows |
 | Dane w WWW | OK | Zakładki Users Activity |
 | Dostęp przełożonych / własne dane | OK | `client` + tenant/branch; `windows_accounts` filtruje Activity + CSV/raporty; Users wymusza wybór klienta (MSP); bez AD tree |
 
@@ -118,6 +118,8 @@ Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 | 0.10.14 | Blokada WWW: sinkhole na adres LAN hosta (substytucja strony na LAN), nie localhost |
 | 0.10.15 | Listy WWW static/dynamic (CERT.pl), expand do hosts (do 20k), migracja 00031 |
 | 0.10.13 | Ustawienia = Główne→Opcje (`panel_options`: ogólne, monitoring, konserwacja, komunikaty, aktywność, zasoby) |
+| 0.10.27 | Firefox WWW, SMART attrs, vendor keys, bandwidth per-PID, WFP static exact |
+| 0.10.28 | Opera/Vivaldi/Chrome Beta WWW; schedule w revision dynamic; digest top konta; CSV kont hosta |
 
 ## Świadomie poza zakresem (nie-HelpDesk)
 

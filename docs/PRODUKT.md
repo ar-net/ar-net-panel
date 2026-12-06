@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — dokumentacja produktu
 
-**Wersja panelu:** ≥ 0.10.20 · **Agent Windows:** ≥ 0.10.27 · **Data:** 2026-12-07  
+**Wersja panelu:** ≥ 0.10.20 · **Agent Windows:** ≥ 0.10.28 · **Data:** 2026-12-07  
 **Zakres:** Network · Inventory · Users/SmartTime · Blokady WWW · DataGuard · Alarmowanie · Nakivo (extra)  
 **Poza zakresem:** cały moduł HelpDesk (tickety, chat, KB)  
 

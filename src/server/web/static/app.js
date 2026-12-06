@@ -1899,6 +1899,15 @@
             : h("p", { class: "muted" }, "Kliknij wiersz głównego konta, aby zobaczyć pozostałe konta Windows na tym komputerze."));
       };
       q.oninput = draw; filter.onchange = draw; draw();
+      const csvKonta = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: () => {
+        const rows = primaries.map((u) => {
+          const a = actBySam[tidKey + "|" + (accountKey(u.account) || "")] || {};
+          return [u.account, u.hostname, u.client, u.is_admin ? "admin" : "", u.logged_on ? "1" : "0",
+            a.active_seconds || 0, a.app_active_ms || 0, a.print_jobs || 0, a.print_pages || 0];
+        });
+        downloadClientCSV("host_users.csv",
+          ["Konto", "Host", "Klient", "Admin", "Zalogowany", "Aktywny_s", "App_ms", "Wydruki", "Strony"], rows);
+      } }, "CSV") : null;
       shell(h("div", { class: "stack" },
         moduleBanner("Users · konta hosta",
           "Konta lokalne Windows + statystyki Activity per konto (24 h). Encoding nazw: agent ≥ 0.10.9.",
@@ -1911,7 +1920,8 @@
         pageHead("Users · konta",
           `${st.primaries || primaries.length} głównych · ${st.others || others.length} dodatkowych · ${st.hosts || 0} hostów` +
           (st.logged_on ? ` · ${st.logged_on} zalogowanych` : "") +
-          (st.disabled ? ` · ${st.disabled} wyłączonych` : "")),
+          (st.disabled ? ` · ${st.disabled} wyłączonych` : ""),
+          csvKonta),
         h("p", { class: "note" }, "Kolumny Aktywny/Aplikacje/Wydruki = Activity z ostatnich 24 h dopasowane po SAM konta. Chińskie znaki w starych rekordach = błąd UTF-16 (naprawione w 0.10.9)."),
         h("div", { class: "toolbar filters" }, q, filter),
         h("div", { class: "users-split" },

@@ -55,8 +55,12 @@ internal static class ChromiumHistorySampler
                     if (string.IsNullOrWhiteSpace(name)) continue;
                     var winUser = string.IsNullOrWhiteSpace(machine) ? name : machine + "\\" + name;
                     roots.Add((Path.Combine(userDir, @"AppData\Local\Google\Chrome\User Data"), winUser));
+                    roots.Add((Path.Combine(userDir, @"AppData\Local\Google\Chrome Beta\User Data"), winUser));
                     roots.Add((Path.Combine(userDir, @"AppData\Local\Microsoft\Edge\User Data"), winUser));
                     roots.Add((Path.Combine(userDir, @"AppData\Local\BraveSoftware\Brave-Browser\User Data"), winUser));
+                    roots.Add((Path.Combine(userDir, @"AppData\Local\Vivaldi\User Data"), winUser));
+                    roots.Add((Path.Combine(userDir, @"AppData\Roaming\Opera Software\Opera Stable"), winUser));
+                    roots.Add((Path.Combine(userDir, @"AppData\Roaming\Opera Software\Opera GX Stable"), winUser));
                 }
             }
         }
@@ -65,11 +69,18 @@ internal static class ChromiumHistorySampler
         try
         {
             var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            var user = Environment.UserName ?? "";
             if (!string.IsNullOrWhiteSpace(local))
             {
-                var user = Environment.UserName ?? "";
                 roots.Add((Path.Combine(local, @"Google\Chrome\User Data"), user));
                 roots.Add((Path.Combine(local, @"Microsoft\Edge\User Data"), user));
+                roots.Add((Path.Combine(local, @"Vivaldi\User Data"), user));
+            }
+            if (!string.IsNullOrWhiteSpace(roaming))
+            {
+                roots.Add((Path.Combine(roaming, @"Opera Software\Opera Stable"), user));
+                roots.Add((Path.Combine(roaming, @"Opera Software\Opera GX Stable"), user));
             }
         }
         catch { /* ignore */ }
@@ -78,6 +89,10 @@ internal static class ChromiumHistorySampler
         foreach (var (root, user) in roots)
         {
             if (!Directory.Exists(root)) continue;
+            // Opera (and some Chromium forks) keep History at profile root.
+            var rootHist = Path.Combine(root, "History");
+            if (File.Exists(rootHist) && seen.Add(rootHist))
+                yield return (rootHist, user ?? "");
             string[] profiles;
             try { profiles = Directory.GetDirectories(root); }
             catch { continue; }

@@ -168,9 +168,26 @@ func (s *Server) notifyProductivityDigest(ctx context.Context) int {
 			q.Close()
 			top = strings.Join(parts, ", ")
 		}
+		topUsers := ""
+		uq, uerr := s.Store.DB.Query(ctx, `
+			SELECT COALESCE(NULLIF(account,''), '(brak)'), COALESCE(SUM(active_seconds),0)::bigint
+			FROM activity_sessions WHERE tenant_id=$1::uuid AND started_at >= $2 AND started_at < $3
+			GROUP BY 1 ORDER BY 2 DESC LIMIT 5`, tid, from, to)
+		if uerr == nil {
+			parts := []string{}
+			for uq.Next() {
+				var acct string
+				var sec int64
+				if uq.Scan(&acct, &sec) == nil {
+					parts = append(parts, fmt.Sprintf("%s (%dh)", acct, sec/3600))
+				}
+			}
+			uq.Close()
+			topUsers = strings.Join(parts, ", ")
+		}
 		title := fmt.Sprintf("Produktywność dzienna — %s", tname)
 		details := map[string]any{
-			"active_seconds": active, "idle_seconds": idle, "top_apps": top,
+			"active_seconds": active, "idle_seconds": idle, "top_apps": top, "top_accounts": topUsers,
 			"period": from.Format(time.RFC3339) + " … " + to.Format(time.RFC3339),
 		}
 		_, _ = s.Store.DB.Exec(ctx, `

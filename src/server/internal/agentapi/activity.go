@@ -685,7 +685,9 @@ func dynamicWebFilterRevision(ctx context.Context, db interface {
 			sum := sha256.Sum256([]byte(cached))
 			hash = hex.EncodeToString(sum[:])
 		}
-		_, _ = h.Write([]byte(hash + "|" + action + "\n"))
+		// Include schedule identity so admin edits to the window bump revision
+		// even when CERT content_hash is unchanged.
+		_, _ = h.Write([]byte(fmt.Sprintf("%s|%s|%t|%s|%d|%d\n", hash, action, schedEnabled, days, startMin, endMin)))
 	}
 	if !anyActive {
 		return ""
