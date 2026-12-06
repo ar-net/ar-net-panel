@@ -7,7 +7,8 @@ namespace ArNet.Agent.Activity;
 
 /// <summary>
 /// Enforces Activity block rules: kill matching apps; sinkhole websites via hosts file
-/// (exact names) plus DNS/NRPT for <c>*.domain</c> wildcards; serve block HTML on :80/:443.
+/// (exact names) plus DNS/NRPT for <c>*.domain</c> wildcards; serve block HTML on :80/:443;
+/// optional TCP/IP (WFP ALE) second line via <see cref="BlockTcpFilter"/>.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public static class BlockEnforcer
@@ -19,17 +20,18 @@ public static class BlockEnforcer
     private static readonly object PageGate = new();
     private static BlockPageServer? PageServer;
 
-    public static void Enforce(ActivityPolicy policy, ILogger log)
+    public static void Enforce(ActivityPolicy policy, BlockMatcher matcher, ILogger log)
     {
         try
         {
             if (policy.BlockApps)
                 KillBlockedApps(policy.BlockRules, log);
-            // Enforce when the flag is on OR website rules/lists were delivered (server may auto-enable).
+            // Hosts/NRPT UX uses static heartbeat rules (admin wildcards). Dynamic CERT stays in matcher + WFP.
             var hasWebsiteRules = policy.BlockRules.Any(r =>
                 string.Equals(r.Kind, "website", StringComparison.OrdinalIgnoreCase)
                 && !string.IsNullOrWhiteSpace(r.Pattern));
-            if (policy.BlockWebsites || hasWebsiteRules)
+            var hasMatcher = matcher.BlockExactCount > 0 || matcher.BlockSuffixCount > 0;
+            if (policy.BlockWebsites || hasWebsiteRules || hasMatcher)
             {
                 var sink = BlockSinkhole.ResolveIpv4();
                 ApplyWebsiteBlocks(policy.BlockRules, sink, log);
@@ -41,6 +43,9 @@ public static class BlockEnforcer
                 BlockDnsSinkhole.GetOrCreate(log).Clear(log);
                 EnsureBlockPage(false, "", "", log);
             }
+
+            var tcpipOn = policy.TcpipFilterEnabled && (policy.BlockWebsites || hasWebsiteRules || hasMatcher);
+            BlockTcpFilter.Apply(tcpipOn, matcher, log);
         }
         catch (Exception ex)
         {
@@ -167,8 +172,12 @@ public static class BlockEnforcer
         sb.AppendLine("# Managed by Ar-Net Agent — do not edit");
         sb.AppendLine("# Sinkhole IP: " + sinkIpv4);
         sb.AppendLine("# Exact names in hosts; *.suffix wildcards use DNS/NRPT (BlockDnsSinkhole)");
+        sb.AppendLine("# IPv6 ::1 pins stop AAAA from reaching the real site when only IPv4 is sinkholed");
         foreach (var h in hosts)
+        {
             sb.AppendLine(sinkIpv4 + " " + h);
+            sb.AppendLine("::1 " + h);
+        }
         sb.AppendLine(MarkerEnd);
 
         var existing = File.Exists(HostsPath) ? File.ReadAllText(HostsPath, Encoding.ASCII) : "";

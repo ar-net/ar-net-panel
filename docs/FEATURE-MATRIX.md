@@ -1,23 +1,16 @@
-# Ar-Net Control Panel ↔ Axence nVision — macierz zgodności
+# Ar-Net Control Panel — macierz funkcji
 
-Źródła analizy (oficjalna dokumentacja Axence):
+**Zakres produktu:** Network · Inventory · Users · DataGuard · SmartTime · Alarmowanie · OTA. **Poza zakresem:** cały moduł HelpDesk.
+**Agent docelowy:** ≥ **0.10.25** · Migracje goose: **00016–00036**.  
+**Ostatnia fala:** static/dynamic split + WFP ALE, HTTPS strona blokady (0.10.25), publiczna `/dokumentacja`.
 
-- [Functionality of modules](https://manual.axence.net/nvision_modules.html)
-- [Program overview](https://manual.axence.net/program_overview.html)
-- [Funkcjonalność modułów (PL)](https://instrukcja.axence.net/nvision_modules.html)
-- [Przegląd PL](https://axence.net/help/nVision17/pl/program_overview.html)
-
-**Zakres produktu Ar-Net:** pełna kompatybilność operacyjna z modułami Network, Inventory, Users, DataGuard i SmartTime **bez** modułu HelpDesk.
-**Agent docelowy:** ≥ **0.10.15** · Migracje goose: **00016–00031**.  
-**Ostatnia fala:** listy WWW static/dynamic (CERT.pl), hosts sinkhole na LAN + HTML :80.
-
-Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie) · **HD** = wyłącznie HelpDesk (nie wdrażamy)
+Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie) · **HD** = HelpDesk (nie wdrażamy)
 
 ---
 
 ## 1. Network
 
-| Funkcja Axence | Status | Implementacja Ar-Net |
+| Funkcja | Status | Implementacja |
 |---|---|---|
 | Skanowanie / discovery urządzeń i TCP/IP | OK | Discovery CIDR + probe agent / panel |
 | Mapy sieci (interaktywne) | OK | Mapa lokalizacji, drag-drop, status |
@@ -36,7 +29,7 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 
 ## 2. Inventory
 
-| Funkcja Axence | Status | Implementacja Ar-Net |
+| Funkcja | Status | Implementacja |
 |---|---|---|
 | Lista aplikacji + Windows Update | OK | Inventory SW + WUA |
 | Numery seryjne / klucze | Partial | HW S/N + Windows Product ID/OEM key (≥ 0.10.3) + Office/M365 partial (≥ 0.10.5); bez pełnych retail / Uninstall |
@@ -55,16 +48,16 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 
 ## 3. Users + SmartTime
 
-| Funkcja Axence | Status | Implementacja Ar-Net |
+| Funkcja | Status | Implementacja |
 |---|---|---|
 | Czas pracy / przerwy | OK | `activity_sessions` |
 | Aplikacje (active/running, elevated) | OK | `activity_app_usage` |
 | Blokowanie aplikacji | OK | `BlockEnforcer` (kill) + reguły |
 | WWW (wizyty, czas) | Partial | DNS + Chromium History (domena + last title/URL) + **per-URL** `activity_website_pages` + atrybucja **per konto** z profilu `Users\{name}` (≥ 0.10.10); bez DPI / pełnej osi sekundowej |
-| Blokada WWW + strona lokalna | Partial | hosts → LAN :80/:443 + lokalny CA (≥ 0.10.20); `*.domena` via DNS/NRPT (≥ 0.10.21) |
+| Blokada WWW + strona lokalna | OK | hosts → LAN :80/:443 + lokalny CA; HTTP+HTTPS komunikat (Schannel MachineKeySet, Firefox enterprise roots ≥ 0.10.25); `*.domena` NRPT+hosts; static w HB + dynamic CERT sync (≥ 0.10.24) |
 | Naruszenia blokad (WWW/app) | Yes | Users → Naruszenia; agent ≥ 0.10.22 raportuje próby (strona blokady / kill app); alert `block_violation` |
 | Listy WWW static / dynamic | OK | `activity_web_filter_lists` (00031): textarea multi-domena, URL `.txt` (max 10 MB), worker co 5 min, CERT.pl jako przykład; expand do `block_rules` agenta; opcjonalne okno czasowe |
-| Blokowanie WWW | Partial | Hosts sinkhole + lokalna strona HTML (≥ 0.10.12/0.10.15); bez integracji ze stosem TCP/IP Axence (WFP/MITM) — `*.*` default-deny nie działa w hosts |
+| Blokowanie WWW | Partial | Hosts/NRPT + HTML HTTP/HTTPS (static); WFP ALE na dynamic/CERT przy `tcpip_filter_enabled` (≥ 0.10.25); DoH off Chrome/Edge (≥ 0.10.26); bez kernel callout / MITM — `*.*` default-deny poza zakresem |
 | Wydruki + koszty | OK | PrintService + `print_cost_per_page` w polityce, UI Wydruki/summary + CSV |
 | Nagłówki e-mail | OK | Outlook COM / .eml |
 | Użycie łącza LAN/Internet | Partial | NIC + share z `GetExtendedTcpTable` (≥ 0.10.8); bez pełnego ConnTrack/DPI |
@@ -76,7 +69,7 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 
 ## 4. DataGuard
 
-| Funkcja Axence | Status | Implementacja Ar-Net |
+| Funkcja | Status | Implementacja |
 |---|---|---|
 | Lista urządzeń / USB connect | OK | `usb_events` |
 | Audyt operacji na nośnikach | OK | `usb_file_events` (USB + network shares) |
@@ -94,11 +87,11 @@ Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 
 ## 6. Inne
 
-| Funkcja Axence | Status | Implementacja Ar-Net |
+| Funkcja | Status | Implementacja |
 |---|---|---|
 | Agent Windows | OK | .NET 8, mTLS, OTA podpisane |
 | Ochrona agenta przed usunięciem | OK | Auto-start + `sc failure` / failureflag + service SDDL (IU bez stop/delete) + `icacls` RX Users na katalogu instalacji (≥ 0.10.5); admin/SYSTEM nadal może odinstalować |
-| Axence netTools / app Android | Out | — |
+| Narzędzia mobilne / app Android | Out | — |
 | Backup panelu | OK | `arnetctl backup` |
 | Nakivo | Extra | JSON-RPC `/c/router`; auto-sync 10 min; RPO edycja; restore result/task w UI; `JobManagement.run` przy `recovery_job_id` |
 
@@ -122,9 +115,9 @@ Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 | 0.10.9 | WWW per-URL pages; inventory SW version + SMART history; live_* threshold alerts (00026); Activity `agent_id`; WU schedule edit |
 | 0.10.10 | WWW Chromium → Windows account; summary `by_user` + host/`agent_id`; WU compliance KPIs (per klient) |
 | 0.10.12 | Blokada WWW: lokalna strona HTML (`block_page_html`) na 127.0.0.1:80 + UI w Users → Blokady |
-| 0.10.14 | Blokada WWW: sinkhole na adres LAN hosta (substytucja strony jak Axence), nie localhost |
+| 0.10.14 | Blokada WWW: sinkhole na adres LAN hosta (substytucja strony na LAN), nie localhost |
 | 0.10.15 | Listy WWW static/dynamic (CERT.pl), expand do hosts (do 20k), migracja 00031 |
-| 0.10.13 | Ustawienia = Axence Główne→Opcje (`panel_options`: ogólne, monitoring, konserwacja, komunikaty, aktywność, zasoby) |
+| 0.10.13 | Ustawienia = Główne→Opcje (`panel_options`: ogólne, monitoring, konserwacja, komunikaty, aktywność, zasoby) |
 
 ## Świadomie poza zakresem (nie-HelpDesk)
 

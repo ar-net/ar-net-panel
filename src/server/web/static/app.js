@@ -129,6 +129,10 @@
     } },
       brand(), h("h1", {}, "Logowanie"), h("p", { class: "muted" }, "Dostęp wyłącznie z adresów na liście dozwolonych. Wymagane hasło i kod TOTP."),
       h("label", { for: "email" }, "E-mail"), email, h("label", { for: "password" }, "Hasło"), pass, err, btn,
+      h("p", { class: "auth-docs" },
+        h("a", { href: "/dokumentacja" }, "Dokumentacja"),
+        h("span", { class: "auth-docs-sep", "aria-hidden": "true" }, "·"),
+        h("a", { href: "/changelog" }, "Changelog")),
       h("p", { class: "muted mono" }, " · Ar-Net"));
     mount(h("main", { class: "auth" }, form));
     email.focus();
@@ -349,7 +353,7 @@
           h("div", { class: "mono" }, "panel v" + me.version))
       : h("div", { class: "side-foot" },
           h("div", { class: "side-foot-title" }, "MSP · okno 20:00–2:00"),
-          h("div", { class: "muted" }, "Schemat modułów jak Axence nVision"),
+          h("div", { class: "muted" }, "Moduły Ar-Net Control Panel"),
           h("div", { class: "mono" }, "panel v" + me.version));
     const side = h("aside", { class: "side" },
       brand(),
@@ -541,7 +545,7 @@
       table(["Host", "Wizyty"], (actSum.top_websites || []).slice(0, 6).map((x) => h("tr", {},
         h("td", { class: "mono" }, x.host), h("td", {}, String(x.visits)))), "Brak danych Activity — poczekaj na upload agenta.")));
     const moduleHub = h("section", { class: "card" },
-      h("h2", {}, "Moduły (schemat Axence)"),
+      h("h2", {}, "Moduły"),
       h("p", { class: "muted" }, "Wejdź w pełną funkcjonalność — bez HelpDesk (tickety). Activity Users (WWW/app/czas/druk) włączone."),
       h("div", { class: "feature-grid" },
         featureTile("#/siec", "Network", "Lokalizacje, discovery CIDR, mapa, checki, alerty down/latency"),
@@ -554,7 +558,7 @@
         featureTile("#/raporty", "Raporty", "KB, OTA, sieć, USB, licencje, WWW/app — CSV/PDF + cron"),
         featureTile("#/nakivo", "Nakivo", "Director · sync jobów · RPO · restore dual-approve"),
         featureTile("#/agenci", "Agenci", "Tokeny enroll, revoke, self_update"),
-        featureTile("#/produkt", "O produkcie", "Zakres Ar-Net Control vs Axence")));
+        featureTile("#/produkt", "O produkcie", "Zakres Ar-Net Control Panel")));
     const content = h("div", { class: "stack overview-page" },
       moduleBanner("AdminCenter · Przegląd",
         "Stan na " + fmtDate(o.generated_at) + (o.demo ? " · dane przykładowe" : "") + ctxNote + ". Dashboard jak w Axence AdminCenter — KPI, widgety i skróty do modułów.",
@@ -1202,16 +1206,30 @@
 
   function viewActivityBlocks(tabs) {
     return loadInto(async () => {
-      let clients = { clients: [] }, rules = { rules: [] }, lists = { lists: [], cert_pl_example: "https://hole.cert.pl/domains/v2/domains.txt" }, pol = { block_page_html: "" };
+      let clients = { clients: [], branches: [] }, rules = { rules: [] }, lists = { lists: [], cert_pl_example: "https://hole.cert.pl/domains/v2/domains.txt" }, pol = { block_page_html: "" };
       try { clients = await api("GET", "/clients"); } catch (_) { /* ignore */ }
       try { rules = await api("GET", "/activity/blocks"); } catch (_) { /* ignore */ }
-      try { lists = await api("GET", "/activity/web-filter-lists"); } catch (_) { /* ignore */ }
       const tid = state.contextTenant || ((clients.clients || [])[0] && clients.clients[0].id) || "";
+      const tenantName = (id) => {
+        const c = (clients.clients || []).find((x) => x.id === id);
+        return c ? c.name : ((id || "").slice(0, 8) || "—");
+      };
+      const listQS = tid ? ("?tenant_id=" + encodeURIComponent(tid)) : "";
+      try { lists = await api("GET", "/activity/web-filter-lists" + listQS); } catch (_) { /* ignore */ }
       if (tid) {
         try { pol = await api("GET", "/activity/policy?tenant_id=" + encodeURIComponent(tid)); } catch (_) { /* ignore */ }
       }
       const tenantOpts = (clients.clients || []).map((c) => [c.id, c.name]);
-      const tenantSel = h("select", {},
+      const branchOpts = [["", "Cały klient (wszystkie komputery)"]].concat(
+        (clients.branches || []).filter((b) => !tid || b.tenant_id === tid).map((b) => [b.id, b.name]));
+      const tenantSel = h("select", {
+        onchange: () => {
+          state.contextTenant = tenantSel.value || "";
+          render();
+        },
+      },
+        ...(!state.contextTenant && (clients.clients || []).length > 1
+          ? [h("option", { value: "" }, "Wszyscy klienci (Atlas)")] : []),
         ...(clients.clients || []).map((c) => h("option", { value: c.id, selected: c.id === tid ? true : null }, c.name)));
       const htmlArea = h("textarea", {
         rows: "14", class: "mono", style: "width:100%;min-height:14rem;font-size:12px",
@@ -1223,10 +1241,12 @@
         const n = x.pattern_count != null ? String(x.pattern_count) : "0";
         return st + " · " + n + " adr. · " + at;
       };
+      const visibleLists = (lists.lists || []).filter((x) => !tid || x.tenant_id === tid);
       const listFields = (preset) => {
         const p = preset || {};
         return [
           { name: "tenant_id", label: "Klient", options: tenantOpts, value: p.tenant_id || tid },
+          { name: "branch_id", label: "Oddział / komputery", options: branchOpts, value: p.branch_id || "" },
           { name: "name", label: "Nazwa reguły", placeholder: "CERT.pl / Social media", value: p.name || "" },
           { name: "list_type", label: "Typ listy", options: [["static", "Lista statyczna"], ["dynamic", "Lista dynamiczna (URL .txt)"]], value: p.list_type || "static" },
           { name: "action", label: "Akcja", options: [["block", "Blokuj"], ["allow", "Zezwól"]], value: p.action || "block" },
@@ -1241,6 +1261,7 @@
       };
       const payloadFromAsk = (a) => ({
         tenant_id: a.tenant_id,
+        branch_id: a.branch_id || "",
         name: a.name,
         list_type: a.list_type,
         action: a.action,
@@ -1333,19 +1354,20 @@
       const legacyWeb = (rules.rules || []).filter((x) => x.kind === "website");
       shell(h("div", { class: "stack" },
         activityBanner(tabs),
-        pageHead("Blokady WWW / aplikacji", "Listy static/dynamic jak Axence · hosts → LAN :80/:443 · zapis HTML włącza block_websites · agent ≥ 0.10.20"),
+        pageHead("Blokady WWW / aplikacji", "Listy per klient (tenant) · static/dynamic · hosts → LAN :80/:443 · agent ≥ 0.10.23"),
         h("section", { class: "card" },
           h("h2", {}, "Strona blokady WWW"),
-          h("p", { class: "note" }, "Jak w Axence: HTML zamiast zablokowanej witryny. Agent mapuje domeny na adres LAN hosta i serwuje treść na :80 (HTTP) oraz :443 (HTTPS — lokalny CA w LocalMachine\\Root). Placeholdery: ", h("code", {}, "{{host}}"), ", ", h("code", {}, "{{url}}"), ". Firefox używa własnego magazynu — może wymagać zaufania do CA; Chrome/Edge korzystają z magazynu Windows."),
-          h("div", { class: "form-row" }, field("blk-tenant", "Klient", tenantSel)),
+          h("p", { class: "note" }, "Jak w Axence: HTML zamiast zablokowanej witryny. Polityka i listy są powiązane z wybranym ", h("strong", {}, "klientem"), " — komputery tego klienta dostają tylko jego reguły. Placeholdery: ", h("code", {}, "{{host}}"), ", ", h("code", {}, "{{url}}"), "."),
+          h("div", { class: "form-row" }, field("blk-tenant", "Klient (zakres list i polityki)", tenantSel)),
           htmlArea,
           h("div", { class: "row-actions", style: "margin-top:.75rem" }, useDefault, savePage)),
         h("section", { class: "card" },
-          h("h2", {}, `Listy filtrowania WWW (${(lists.lists || []).length})`, addList, addCert),
-          h("p", { class: "note" }, "Statyczna: domeny/IP w wielu liniach. ", h("code", {}, "*.ar-net.info"), " blokuje apex i wszystkie subdomeny (DNS/NRPT, agent ≥ 0.10.21). Dynamiczna: URL .txt (max ~10 MB). CERT.pl: ",
+          h("h2", {}, `Listy filtrowania WWW (${visibleLists.length})` + (tid ? (" · " + tenantName(tid)) : ""), addList, addCert),
+          h("p", { class: "note" }, "Statyczna: domeny/IP (priorytet przed CERT). ", h("code", {}, "*.domena"), " = apex + subdomeny (≥ 0.10.23). Egzekucja ~60 s (heartbeat). Oddział pusty = wszystkie komputery klienta. CERT.pl: ",
             h("code", {}, lists.cert_pl_example || "https://hole.cert.pl/domains/v2/domains.txt"),
             "."),
-          table(["Nazwa", "Typ", "Akcja", "Wzorce", "Status / pobranie", ""], (lists.lists || []).map((x) => h("tr", {},
+          table(["Klient", "Nazwa", "Typ", "Akcja", "Wzorce", "Status", ""], visibleLists.map((x) => h("tr", {},
+            h("td", {}, tenantName(x.tenant_id)),
             h("td", {}, x.name),
             h("td", {}, x.list_type === "dynamic" ? "dynamiczna" : "statyczna"),
             h("td", {}, x.action),
@@ -1375,11 +1397,11 @@
                 try { await api("DELETE", "/activity/web-filter-lists/" + encodeURIComponent(x.id), { totp_code: a.totp_code }); render(); }
                 catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
               } }, "Usuń")) : null))),
-            "Brak list — dodaj statyczną lub CERT.pl.")),
+            tid ? "Brak list dla tego klienta — dodaj statyczną lub CERT.pl." : "Brak list — dodaj statyczną lub CERT.pl.")),
         h("section", { class: "card" }, h("h2", {}, `Reguły aplikacji (${appRules.length})`, addApp),
           table(["Wzorzec", "Akcja", "Klient", ""], appRules.map((x) => h("tr", {},
             h("td", { class: "mono" }, x.pattern), h("td", {}, x.action),
-            h("td", { class: "mono muted" }, (x.tenant_id || "").slice(0, 8)),
+            h("td", {}, tenantName(x.tenant_id)),
             h("td", {}, can("admin") ? h("button", { class: "btn sm", onclick: async () => {
               const a = await ask("Usuń regułę", [totpField], "Usuń");
               if (!a) return;
@@ -1518,10 +1540,12 @@
         ["prints", "Wydruki"], ["bandwidth", "Łącze"],
         ["screenshots", "Screenshoty"], ["emails", "Nagłówki e-mail"],
         ["block_apps", "Blokady aplikacji"], ["block_websites", "Blokady WWW"],
+        ["tcpip_filter_enabled", "Integracja ze stosem TCP/IP (blokada connect)"],
         ["productivity_digest", "Dzienny alarm produktywności"],
       ].map(([k, l]) => {
         const on = k === "screenshots" || k === "emails" || k.startsWith("block_") || k === "productivity_digest"
-          ? pol[k] === true : pol[k] !== false;
+          ? pol[k] === true
+          : (k === "tcpip_filter_enabled" ? pol[k] !== false : pol[k] !== false);
         const box = h("input", { type: "checkbox", checked: on ? true : null });
         flags[k] = box;
         return h("label", { class: "chip" }, box, " " + l);
@@ -1531,6 +1555,7 @@
         prints: flags.prints.checked, bandwidth: flags.bandwidth.checked,
         screenshots: flags.screenshots.checked, emails: flags.emails.checked,
         block_apps: flags.block_apps.checked, block_websites: flags.block_websites.checked,
+        tcpip_filter_enabled: flags.tcpip_filter_enabled.checked,
         idle_break_minutes: Number(idle.value) || 5,
         screenshot_interval_min: Number(shotI.value) || 15,
       });
@@ -3466,17 +3491,18 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     ];
     shell(h("div", { class: "stack" },
       moduleBanner("Platforma · O produkcie",
-        "Ar-Net Control Panel — pełna konsola operacyjna w schemacie Axence nVision (bez HelpDesk).",
+        "Ar-Net Control Panel — konsola MSP utrzymania IT (bez HelpDesk).",
         ["Network", "Inventory", "Users", "DataGuard", "SmartTime", "Nakivo"],
         [h("a", { class: "btn sm", href: "https://ar-net.info/", target: "_blank", rel: "noopener" }, "ar-net.info"),
+         h("a", { class: "btn sm", href: "/dokumentacja", target: "_blank", rel: "noopener" }, "Dokumentacja"),
          h("a", { class: "btn sm", href: "#/przeglad" }, "Przegląd")]),
       h("section", { class: "card" },
         h("h2", {}, "Czym jest Ar-Net Control"),
         h("p", {}, "Panel MSP utrzymania IT: agenci Windows mTLS, sieć, patche, Inventory, Users/SmartTime, DataGuard, Nakivo — bez HelpDesk."),
-        h("p", { class: "muted" }, "Panel v" + ver + " · Agent Windows ≥ 0.10.4 · Okno serwisowe zwykle 20:00–2:00."),
+        h("p", { class: "muted" }, "Panel v" + ver + " · Agent Windows ≥ 0.10.24 · Okno serwisowe zwykle 20:00–2:00."),
         h("p", {}, "Marka: ", h("strong", {}, "Ar-Net"), " · ", h("strong", {}, ""), " (Szczecin).")),
       h("section", { class: "card" },
-        h("h2", {}, "Moduły (mapowanie Axence)"),
+        h("h2", {}, "Moduły"),
         h("div", { class: "cols" }, ...mods.map(([t, d]) => h("div", { class: "card" }, h("h3", {}, t), h("p", { class: "muted" }, d))))),
       h("section", { class: "card" },
         h("h2", {}, "Poza zakresem (świadomie)"),
@@ -3484,7 +3510,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           h("li", {}, "HelpDesk: tickety, SLA, KB, chat, kiosk, dystrybucja plików jako produkt"),
           h("li", {}, "Pełny AD/GPO, Cloud Relay, NetFlow/DPI, MIB compiler, SNMP traps, syslog sink"),
           h("li", {}, "Aplikacja Android / kody kreskowe / offline inventory scanner / baza wzorców SW")),
-        h("p", { class: "note" }, "Pełna macierz: docs/AXENCE-PARITY.md oraz docs/AXENCE-PARITY.rtf.")),
+        h("p", { class: "note" }, "Publiczna dokumentacja: /dokumentacja · /changelog.")),
       h("p", { class: "note" }, "Kontakt: biuro@ar-net.info")));
   }
 

@@ -8,7 +8,7 @@ Metoda: sesja MFA-verified (inject), wywołania wszystkich kluczowych `GET /api/
 
 ## Werdykt
 
-**Produkt funkcjonalny w zakresie Axence bez HelpDesk.**  
+**Produkt funkcjonalny w zadeklarowanym zakresie (bez HelpDesk).**  
 Wszystkie kluczowe endpointy API odpowiedziały **HTTP 200**. UI zawiera komplet tras i markerów funkcji (restore, DataGuard, SNMP OID, system-errors, 0.10.3).
 
 ---
@@ -89,7 +89,7 @@ Oba hosty na docelowej wersji po audycie (heartbeat potwierdzony).
 4. **Nakivo / SMTP / USB** — funkcje gotowe; wymagają konfiguracji / zdarzeń terenowych.  
 5. **AD ACL DataGuard / NetFlow / SNMP v3** — Out.
 
-Szczegóły: [AXENCE-PARITY.md](AXENCE-PARITY.md), [PRODUKT.md](PRODUKT.md).
+Szczegóły: [FEATURE-MATRIX.md](FEATURE-MATRIX.md), [PRODUKT.md](PRODUKT.md).
 
 ---
 

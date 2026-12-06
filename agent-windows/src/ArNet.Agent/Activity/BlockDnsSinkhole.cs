@@ -299,15 +299,21 @@ internal sealed class BlockDnsSinkhole : IDisposable
         sb.AppendLine(ClearNrptScript());
         foreach (var s in suffixes)
         {
-            // Leading dot = suffix match for all subdomains under the apex.
-            var ns = "." + s;
-            var name = NrptDisplayPrefix + s.Replace('.', '-');
-            sb.AppendLine(
-                $"Add-DnsClientNrptRule -Namespace '{EscapePs(ns)}' -NameServers @('127.0.0.1') " +
-                $"-DisplayName '{EscapePs(name)}' -Comment 'Ar-Net WWW wildcard block' -ErrorAction SilentlyContinue");
+            // Leading-dot suffix: subdomains (www.s, a.b.s). Some Windows builds do NOT
+            // match the bare apex with ".s" alone — add an explicit FQDN rule for apex.
+            // www gets its own FQDN rule so AAAA cannot bypass IPv4-only hosts entries.
+            var display = s.Replace('.', '-');
+            AddNrptLine(sb, "." + s, NrptDisplayPrefix + display);
+            AddNrptLine(sb, s, NrptDisplayPrefix + display + "-apex");
+            AddNrptLine(sb, "www." + s, NrptDisplayPrefix + display + "-www");
         }
         RunPsFile(sb.ToString(), log);
     }
+
+    private static void AddNrptLine(StringBuilder sb, string ns, string displayName) =>
+        sb.AppendLine(
+            $"Add-DnsClientNrptRule -Namespace '{EscapePs(ns)}' -NameServers @('127.0.0.1') " +
+            $"-DisplayName '{EscapePs(displayName)}' -Comment 'Ar-Net WWW wildcard block' -ErrorAction SilentlyContinue");
 
     private static void ClearNrptRules(ILogger log) => RunPsFile(ClearNrptScript(), log);
 

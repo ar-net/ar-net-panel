@@ -1,6 +1,6 @@
 # Changelog — Ar-Net Control Panel
 
-## 0.10.1 — Axence parity wave (no HelpDesk) (2026-12-05)
+## 0.10.1 — Feature wave (no HelpDesk) (2026-12-05)
 
 ### Users / SmartTime
 - Activity collectors: work time, apps, WWW (DNS), prints, bandwidth (`00016`).
@@ -16,12 +16,12 @@
 
 ### Agent
 - Windows agent **0.10.1**: Activity + DataGuard file auditor + AgentProtect (service recovery).
-- Docs: `docs/AXENCE-PARITY.md` + `docs/AXENCE-PARITY.rtf`.
+- Docs: `docs/FEATURE-MATRIX.md` (macierz funkcji).
 
 ### Still out of scope
 - HelpDesk module; full AD/GPO; MIB compiler; SNMP traps/syslog; NetFlow; assets/barcode/Android.
 
-## 0.5.0 — nVision-like roadmap foundation (2026-12-04)
+## 0.5.0 — Roadmap foundation (2026-12-04)
 
 ### Security / agent commands
 - ECDSA P-256 **command signing** (`cmdsign`): private key Docker secret `command_sign.key`; public key in enroll/heartbeat as `server_sign_pubkey`.
@@ -31,7 +31,7 @@
 ### OTA rollouts
 - `agent_rollouts` / `agent_rollout_results`: canary → staged → full, fail-threshold pause, rollback to previous published package (n-1).
 - SelfUpdater keeps `ArNetAgent.exe.prev` and rolls back when the Windows service fails to stay running after upgrade.
-- Publisher ZIP.sig verification retained from 0.4.3 (`axence`).
+- Publisher ZIP.sig verification retained from 0.4.3.
 
 ### Network monitoring
 - Sites, devices, checks, alerts, map layout; panel UI „Sieć”.
@@ -50,7 +50,7 @@
 - Admin UI **Ustawienia → Klienci i oddziały**: create client, branch, client login; assign agent to branch.
 - Client logins: MFA + password change like MSP staff; read-only views scoped to own tenant (optional single branch).
 
-### Remote desktop (Axence-like)
+### Remote desktop
 - Browser view/control: `POST /agents/{id}/remote/start` + live JPEG frames + input events.
 - Agent command `remote_desktop` (0.5.1+): screen capture over mTLS, mouse/keyboard injection.
 - UI: Agenci → **Pulpit** / **Podgląd**.

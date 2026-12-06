@@ -1,12 +1,12 @@
 # Ar-Net Control Panel
 
-Panel MSP w schemacie modułów **Axence nVision** (Network, Inventory, Users/SmartTime, DataGuard, Alarmy/Raporty) — **bez HelpDesk**.
+Panel MSP (Network, Inventory, Users/SmartTime, DataGuard, Alarmy/Raporty) — **bez HelpDesk**.
  / Ar-Net: bezpieczeństwo (Event Log), sieć (PING/TCP/HTTP/SNMP OID), Inventory HW/SW, Activity użytkowników, DataGuard USB/file-audit, WU/OTA, Nakivo, portal klienta.
 
 Paczka instaluje **kompletny panel (frontend + backend + PostgreSQL + Caddy TLS) w Docker Compose** na **Ubuntu Server 22.04+ LTS (amd64)**.
 Agent Windows (.NET 8, ≥ **0.10.1**) łączy się wyłącznie wychodząco po mTLS (:8443); komendy ECDSA P-256.
 
-**Macierz zgodności z Axence:** [docs/AXENCE-PARITY.md](docs/AXENCE-PARITY.md) · [docs/AXENCE-PARITY.rtf](docs/AXENCE-PARITY.rtf)
+**Macierz funkcji:** [docs/FEATURE-MATRIX.md](docs/FEATURE-MATRIX.md) · dokumentacja produktu: [docs/PRODUKT.md](docs/PRODUKT.md)
 
 ## Instalacja w 5 krokach
 
@@ -61,7 +61,7 @@ Szczegóły: **docs/AGENT-F2.md**, **agent-windows/README.md**.
 | `bin/arnet-server` | zweryfikowana statyczna binarka linux/amd64 (fallback, gdy kompilacja w Dockerze się nie uda) |
 | `src/server/` | pełne źródła Go + `vendor/` (kompilacja offline w multi-stage Dockerfile) |
 | `deploy/` | Caddyfile, skrypty (`arnetctl`, backup, restore), systemd timer, filtr DOCKER-USER, wariant natywny |
-| `docs/` | architektura, AGENT-F2, **AXENCE-PARITY** (MD+RTF), zgodność NIS2 |
+| `docs/` | architektura, AGENT-F2, FEATURE-MATRIX, PRODUKT, zgodność NIS2 |
 | `agent-windows/` | agent Windows (.NET 8): ZIP + MSI (WiX v5 → Program Files\ArNet\Agent); Activity/DataGuard/Network; `scripts/build.ps1` / `build.sh` |
 | `tools/test-agent-enroll.sh` | symulator agenta (openssl + curl): enroll → heartbeat → inventory → komendy → telemetria |
 | `CHANGELOG.md` | zmiany wersji |
@@ -83,18 +83,18 @@ sudo arnetctl server-pin                     # pin TLS serwera dla agentów (try
 
 Szczegóły: **INSTALL.md**. Bezpieczeństwo i ograniczenia: **SECURITY.md**.
 
-## Axence → Ar-Net (skrót)
+## Moduły (skrót)
 
-| Moduł Axence | Ar-Net |
+| Moduł | Zakres Ar-Net |
 |---|---|
 | Network | Discovery, mapa, checki ICMP/TCP/HTTP/SNMP/OID, alerty |
 | Inventory | HW/SW, historia, licencje, MSI, WU, remote desktop |
 | Users / SmartTime | Czas, app, WWW DNS, druk+koszt, łącze, screenshoty, e-mail, blokady, produktywność, digest |
 | DataGuard | USB audit/block, file-audit USB+shares, BitLocker/Firewall |
 | HelpDesk | **Poza zakresem** |
-| — | Nakivo (własny dodatek), MSP multi-tenant |
+| Extra | Nakivo (własny dodatek), MSP multi-tenant |
 
-Szczegóły statusów OK / Partial / Out: **docs/AXENCE-PARITY.md** (także RTF).
+Szczegóły statusów OK / Partial / Out: **docs/FEATURE-MATRIX.md**.
 
 ## Zmiany
 

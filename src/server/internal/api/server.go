@@ -118,6 +118,17 @@ func (s *Server) PanelHandler() http.Handler {
 	r.Use(middleware.Recoverer)
 	r.Use(s.securityHeaders)
 	r.Get("/healthz", s.handleHealth)
+	// Public product docs (no login, no IP allowlist) — read-only embedded HTML/CSS/fonts.
+	pub := s.spa()
+	r.Handle("/dokumentacja", pub)
+	r.Handle("/dokumentacja/", pub)
+	r.Handle("/dokumentacja.html", pub)
+	r.Handle("/changelog", pub)
+	r.Handle("/changelog/", pub)
+	r.Handle("/changelog.html", pub)
+	r.Handle("/docs-public.css", pub)
+	r.Handle("/favicon.svg", pub)
+	r.Handle("/fonts/*", pub)
 	r.Group(func(r chi.Router) {
 		r.Use(s.PanelGuard.Middleware)
 		r.Use(s.rateLimitAPI)

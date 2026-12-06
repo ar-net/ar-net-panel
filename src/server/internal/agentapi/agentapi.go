@@ -108,6 +108,7 @@ func (h *Handler) Mount(r chi.Router) {
 			r.Post("/heartbeat", h.handleHeartbeat)
 			r.Post("/inventory", h.handleInventory)
 			r.Post("/activity", h.handleActivity)
+			r.Get("/webfilter/dynamic", h.handleWebFilterDynamic)
 			r.Get("/commands", h.handleCommands)
 			r.Post("/commands/{id}/ack", h.handleCommandAck)
 			r.Post("/commands/{id}/result", h.handleCommandResult)

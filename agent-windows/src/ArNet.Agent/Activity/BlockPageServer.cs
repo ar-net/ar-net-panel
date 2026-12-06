@@ -105,26 +105,31 @@ footer{text-align:center;color:var(--faint);font-size:.86rem}footer strong{displ
 
     private bool TryStartPort(string bindIpv4, int port, bool tls, CancellationToken ct)
     {
+        // Bind every candidate (LAN + IPv4/IPv6 loopback). Returning on the first
+        // success left ::1 hosts pins without a listener, so AAAA still reached the web.
+        var any = false;
         foreach (var ep in BindEndpoints(bindIpv4, port))
         {
             try
             {
                 var listener = new TcpListener(ep);
                 listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                if (ep.AddressFamily == AddressFamily.InterNetworkV6)
+                    listener.Server.DualMode = false;
                 listener.Start();
                 var loop = Task.Run(() => AcceptLoop(listener, tls, ct), ct);
                 _listeners.Add((listener, loop));
                 _log.LogInformation(
                     "BlockPageServer listening on {Endpoint} ({Mode}, sink {Sink})",
                     ep, tls ? "HTTPS" : "HTTP", bindIpv4);
-                return true;
+                any = true;
             }
             catch (Exception ex)
             {
                 _log.LogWarning(ex, "BlockPageServer: cannot bind {Endpoint} ({Mode})", ep, tls ? "HTTPS" : "HTTP");
             }
         }
-        return false;
+        return any;
     }
 
     private static IEnumerable<IPEndPoint> BindEndpoints(string bindIpv4, int port)
@@ -133,6 +138,7 @@ footer{text-align:center;color:var(--faint);font-size:.86rem}footer strong{displ
             yield return new IPEndPoint(ip, port);
         yield return new IPEndPoint(IPAddress.Any, port);
         yield return new IPEndPoint(IPAddress.Loopback, port);
+        yield return new IPEndPoint(IPAddress.IPv6Loopback, port);
     }
 
     private void StopLocked()
@@ -182,7 +188,7 @@ footer{text-align:center;color:var(--faint);font-size:.86rem}footer strong{displ
                     ssl = new SslStream(net, leaveInnerStreamOpen: false);
                     var auth = new SslServerAuthenticationOptions
                     {
-                        // Force HTTP/1.1 so our simple response parser works (no h2).
+                        // Prefer HTTP/1.1 (our response writer is h1-only) but do not hard-fail ALPN.
                         ApplicationProtocols = new List<SslApplicationProtocol> { SslApplicationProtocol.Http11 },
                         EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
                         CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
@@ -190,7 +196,18 @@ footer{text-align:center;color:var(--faint);font-size:.86rem}footer strong{displ
                         ServerCertificateSelectionCallback = (_, hostName) =>
                             (_tls ?? BlockTlsAuthority.GetOrCreate(_log)).GetLeaf(hostName),
                     };
-                    ssl.AuthenticateAsServerAsync(auth).GetAwaiter().GetResult();
+                    try
+                    {
+                        ssl.AuthenticateAsServerAsync(auth).GetAwaiter().GetResult();
+                    }
+                    catch (AuthenticationException)
+                    {
+                        // Retry without ALPN restriction (some clients abort when only h1 is offered).
+                        ssl.Dispose();
+                        ssl = new SslStream(net, leaveInnerStreamOpen: false);
+                        auth.ApplicationProtocols = null;
+                        ssl.AuthenticateAsServerAsync(auth).GetAwaiter().GetResult();
+                    }
                     stream = ssl;
                 }
 

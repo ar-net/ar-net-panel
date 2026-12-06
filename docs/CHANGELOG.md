@@ -1,0 +1,31 @@
+# Ar-Net Control Panel — Changelog
+
+Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
+
+## 2026-12-06
+
+### Feature
+- Publiczna dokumentacja produktu i changelog bez logowania (`/dokumentacja`, `/changelog`), theme PDC/Ar-Net, eksport PDF (druk).
+- Blokady WWW: osobne kanały static (heartbeat) i dynamic (`GET /agent/v1/webfilter/dynamic`), matcher + cache CERT, integracja TCP/IP (WFP ALE / Firewall outbound IP) z przełącznikiem `tcpip_filter_enabled`, agent ≥ 0.10.24.
+- HTTPS strona blokady: poprawka Schannel (MachineKeySet liści CA), Firefox ImportEnterpriseRoots; static bez WFP RST na publicznym IP — agent ≥ 0.10.25.
+- Chrome/Edge: wyłączenie Secure DNS (DoH) przez policy przy egzekucji blokad — agent ≥ 0.10.26.
+- Blokady WWW: listy static/dynamic (CERT.pl), strona blokady HTTP/HTTPS + lokalny CA, wildcards `*.domena` (NRPT + hosts IPv4/::1), agent ≥ 0.10.23.
+- Users → Naruszenia blokad (WWW/app) + event `block_violation`, agent ≥ 0.10.22.
+- Priorytet list static przed CERT przy limicie wzorców do agenta (naprawa znikania `*.ar-net.info`).
+- OTA agentów do 0.10.24 (MAPY, STRAŻ).
+
+### Fix
+- MAPY: OTA Access denied na `update-publisher.pem` (ACL Program Files) — naprawione w ścieżce klucza ≥ 0.10.20 + ręczna naprawa hosta.
+- Apex domeny przy `*.suffix` omijany przez AAAA/IPv6 — NRPT FQDN + `::1` w hosts (0.10.23).
+- CERT 100k nie ścina już reguł admina w heartbeat (static-only + dynamic sync).
+
+## 2026-12-05
+
+### Feature
+- Listy WWW static/dynamic, LAN block page, OTA status wariant B, agent 0.10.17+.
+- Activity per konto Windows, Chromium history, compliance KPIs.
+- DataGuard UI per oddział/mapa, live metrics.
+
+### Fix
+- Hang panelu (błąd składni app.js).
+- Mojibake kont Windows (UTF-16 / SanitizeAccountToken).

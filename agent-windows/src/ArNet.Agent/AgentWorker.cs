@@ -65,6 +65,9 @@ public sealed class AgentWorker : BackgroundService
                 {
                     UsbPolicyEnforcer.Apply(hb.UsbPolicy, _log);
                     _activity.ApplyPolicy(hb.ActivityPolicy);
+                    try { await _activity.SyncDynamicAsync(_client, ct); }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    { _log.LogWarning(ex, "WebFilter dynamic sync failed"); }
                 }
                 backoff = TimeSpan.FromSeconds(5);
 

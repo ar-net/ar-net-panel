@@ -19,7 +19,9 @@ public sealed class ActivityService : IDisposable
 {
     private readonly ILogger _log;
     private readonly UsbFileAuditor _usbFiles;
+    private readonly BlockMatcher _matcher = new();
     private ActivityPolicy _policy = new();
+    private bool _dynamicLoaded;
     private DateTimeOffset _nextUpload = DateTimeOffset.UtcNow.AddMinutes(2);
     private DateTimeOffset _lastUpload = DateTimeOffset.MinValue;
     private DateTimeOffset _lastSample = DateTimeOffset.MinValue;
@@ -53,7 +55,12 @@ public sealed class ActivityService : IDisposable
     {
         _log = log;
         _usbFiles = new UsbFileAuditor(log);
+        WebFilterDynamicSync.LoadFromDisk(log);
+        _matcher.LoadDynamic(WebFilterDynamicSync.CachedRules);
+        _dynamicLoaded = WebFilterDynamicSync.CachedRules.Count > 0;
     }
+
+    public BlockMatcher Matcher => _matcher;
 
     public void ApplyPolicy(JsonElement? el)
     {
@@ -69,10 +76,16 @@ public sealed class ActivityService : IDisposable
         if (o.TryGetProperty("emails", out var em)) p.Emails = em.ValueKind == JsonValueKind.True;
         if (o.TryGetProperty("block_apps", out var ba)) p.BlockApps = ba.ValueKind == JsonValueKind.True;
         if (o.TryGetProperty("block_websites", out var bw)) p.BlockWebsites = bw.ValueKind == JsonValueKind.True;
+        if (o.TryGetProperty("tcpip_filter_enabled", out var tcp))
+            p.TcpipFilterEnabled = tcp.ValueKind != JsonValueKind.False;
         if (o.TryGetProperty("block_page_html", out var bph) && bph.ValueKind == JsonValueKind.String)
             p.BlockPageHtml = bph.GetString() ?? "";
         if (o.TryGetProperty("block_app_message", out var bam) && bam.ValueKind == JsonValueKind.String)
             p.BlockAppMessage = bam.GetString() ?? "";
+        if (o.TryGetProperty("dynamic_revision", out var drev) && drev.ValueKind == JsonValueKind.String)
+            p.DynamicRevision = drev.GetString() ?? "";
+        if (o.TryGetProperty("dynamic_enabled", out var den))
+            p.DynamicEnabled = den.ValueKind == JsonValueKind.True;
         if (o.TryGetProperty("local_networks", out var ln) && ln.ValueKind == JsonValueKind.Array)
         {
             foreach (var x in ln.EnumerateArray())
@@ -98,14 +111,39 @@ public sealed class ActivityService : IDisposable
         }
         var prev = _policy;
         _policy = p;
+        _matcher.LoadStatic(p.BlockRules);
+        if (!_dynamicLoaded && WebFilterDynamicSync.CachedRules.Count > 0)
+        {
+            _matcher.LoadDynamic(WebFilterDynamicSync.CachedRules);
+            _dynamicLoaded = true;
+        }
         // Always re-enforce so turning blocks off clears hosts + stops the local page server.
         var hadWeb = prev.BlockRules.Any(r => string.Equals(r.Kind, "website", StringComparison.OrdinalIgnoreCase));
-        var hasWeb = p.BlockRules.Any(r => string.Equals(r.Kind, "website", StringComparison.OrdinalIgnoreCase));
-        if (p.BlockApps || p.BlockWebsites || prev.BlockApps || prev.BlockWebsites || hadWeb || hasWeb)
-            BlockEnforcer.Enforce(p, _log);
+        var hasWeb = p.BlockRules.Any(r => string.Equals(r.Kind, "website", StringComparison.OrdinalIgnoreCase))
+            || p.DynamicEnabled || _matcher.BlockExactCount > 0 || _matcher.BlockSuffixCount > 0;
+        if (p.BlockApps || p.BlockWebsites || prev.BlockApps || prev.BlockWebsites || hadWeb || hasWeb
+            || prev.TcpipFilterEnabled != p.TcpipFilterEnabled)
+            BlockEnforcer.Enforce(p, _matcher, _log);
     }
 
-    public void Dispose() => _usbFiles.Dispose();
+    /// <summary>Sync dynamic CERT lists when heartbeat revision changes; re-enforce on update.</summary>
+    public async Task SyncDynamicAsync(AgentApiClient client, CancellationToken ct)
+    {
+        var rev = _policy.DynamicRevision;
+        if (!_policy.DynamicEnabled && string.IsNullOrEmpty(rev) && string.IsNullOrEmpty(WebFilterDynamicSync.LocalRevision))
+            return;
+        var changed = await WebFilterDynamicSync.SyncIfNeededAsync(client, rev, _log, ct).ConfigureAwait(false);
+        if (!changed) return;
+        _matcher.LoadDynamic(WebFilterDynamicSync.CachedRules);
+        _dynamicLoaded = true;
+        BlockEnforcer.Enforce(_policy, _matcher, _log);
+    }
+
+    public void Dispose()
+    {
+        try { BlockTcpFilter.Clear(_log); } catch { /* ignore */ }
+        _usbFiles.Dispose();
+    }
 
     public bool Due => DateTimeOffset.UtcNow >= _nextUpload;
 
@@ -162,6 +200,11 @@ public sealed class ActivityService : IDisposable
                 _lastBrowserHistory = now;
             }
         }
+        else if (_policy.BlockWebsites || _policy.TcpipFilterEnabled)
+        {
+            // Still watch DNS for TCP/IP reactive blocks even when WWW accounting is off.
+            SampleDnsForBlocks(now);
+        }
         if (_policy.Prints && (now - _lastPrintScan).TotalMinutes >= 5)
         {
             SamplePrints(now);
@@ -189,11 +232,24 @@ public sealed class ActivityService : IDisposable
         }
         var hasWebsiteRules = _policy.BlockRules.Any(r =>
             string.Equals(r.Kind, "website", StringComparison.OrdinalIgnoreCase)
-            && !string.IsNullOrWhiteSpace(r.Pattern));
+            && !string.IsNullOrWhiteSpace(r.Pattern))
+            || _matcher.BlockExactCount > 0 || _matcher.BlockSuffixCount > 0;
         if ((_policy.BlockApps || _policy.BlockWebsites || hasWebsiteRules) && (now - _lastBlockEnforce).TotalMinutes >= 2)
         {
-            BlockEnforcer.Enforce(_policy, _log);
+            BlockEnforcer.Enforce(_policy, _matcher, _log);
             _lastBlockEnforce = now;
+        }
+    }
+
+    private void SampleDnsForBlocks(DateTimeOffset now)
+    {
+        foreach (var host in DnsHostsFromEventLog())
+        {
+            if (string.IsNullOrWhiteSpace(host)) continue;
+            var h = host.Trim('.').ToLowerInvariant();
+            if (h.Length < 3 || h.Length > 253) continue;
+            if (_matcher.IsBlocked(h))
+                BlockTcpFilter.ObserveBlockedHost(h, _matcher, _log);
         }
     }
 
@@ -289,6 +345,8 @@ public sealed class ActivityService : IDisposable
             if (host.EndsWith(".arpa", StringComparison.OrdinalIgnoreCase)) continue;
             var h = host.Trim('.').ToLowerInvariant();
             if (h.Length < 3 || h.Length > 253) continue;
+            if (_matcher.IsBlocked(h))
+                BlockTcpFilter.ObserveBlockedHost(h, _matcher, _log);
             var key = now.ToString("yyyy-MM-dd") + "|" + h;
             if (!_seenDnsKeys.Add(key + "|" + now.Minute)) { /* allow multiple visits */ }
             var acct = string.IsNullOrWhiteSpace(_account) ? "" : _account;

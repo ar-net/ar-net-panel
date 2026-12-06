@@ -63,6 +63,12 @@ input:focus, select:focus { border-color: var(--accent); outline: none; }
 .auth-card { width: min(420px, 100%); background: rgba(11, 15, 31, .88); border: 1px solid var(--border); border-radius: 18px; padding: 28px;
   box-shadow: 0 30px 80px rgba(0, 0, 0, .5), 0 0 0 1px rgba(59, 199, 255, .05) inset; }
 .auth-card .btn.primary { width: 100%; justify-content: center; margin-top: 18px; padding: 12px; }
+.auth-docs {
+  margin: 16px 0 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  gap: 8px 12px; font-size: 13px;
+}
+.auth-docs a { font-weight: 600; }
+.auth-docs-sep { color: var(--muted); user-select: none; }
 .brand { display: flex; align-items: center; gap: 10px; font: 700 18px var(--font-head); color: var(--text); }
 .brand img { width: 28px; height: 28px; }
 .brand small { font: 600 10px var(--font-body); color: var(--muted); letter-spacing: .14em; text-transform: uppercase; margin-left: 2px; }

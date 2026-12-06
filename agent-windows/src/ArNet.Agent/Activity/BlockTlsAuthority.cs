@@ -70,11 +70,13 @@ internal sealed class BlockTlsAuthority : IDisposable
         serial[0] &= 0x7F;
         using var issued = req.Create(_ca, notBefore, notAfter, serial);
         using var withKey = issued.CopyWithPrivateKey(rsa);
-        // Ephemeral PFX re-import so SslStream can use the private key on Windows.
+        // MachineKeySet (not EphemeralKeySet): Schannel server-side SslStream needs a
+        // persisted machine key — ephemeral keys abort the HTTPS handshake (Firefox
+        // PR_END_OF_FILE_ERROR / Chrome ERR_CONNECTION_CLOSED) so the block HTML never shows.
         var leaf = new X509Certificate2(
             withKey.Export(X509ContentType.Pfx),
             (string?)null,
-            X509KeyStorageFlags.Exportable | X509KeyStorageFlags.EphemeralKeySet);
+            X509KeyStorageFlags.Exportable | X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.PersistKeySet);
 
         if (_leafs.Count > 512)
         {
@@ -160,20 +162,89 @@ internal sealed class BlockTlsAuthority : IDisposable
 
     private static void EnsureTrustedRoot(X509Certificate2 ca, ILogger log)
     {
+        using var pub = new X509Certificate2(ca.Export(X509ContentType.Cert));
+        InstallRoot(StoreLocation.LocalMachine, pub, log);
+        // Interactive browsers (and some Edge modes) also read CurrentUser\Root.
+        try { InstallRoot(StoreLocation.CurrentUser, pub, log); } catch { /* service session may lack CU profile */ }
+        TryEnableFirefoxEnterpriseRoots(log);
+        TryDisableBrowserDoh(log);
+    }
+
+    private static void InstallRoot(StoreLocation loc, X509Certificate2 pub, ILogger log)
+    {
         try
         {
-            using var store = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
+            using var store = new X509Store(StoreName.Root, loc);
             store.Open(OpenFlags.ReadWrite);
-            var found = store.Certificates.Find(X509FindType.FindByThumbprint, ca.Thumbprint, validOnly: false);
+            var found = store.Certificates.Find(X509FindType.FindByThumbprint, pub.Thumbprint, validOnly: false);
             if (found.Count > 0) return;
-            // Public-only blob into Root — private key stays in PFX / MachineKeySet.
-            using var pub = new X509Certificate2(ca.Export(X509ContentType.Cert));
             store.Add(pub);
-            log.LogInformation("BlockTlsAuthority: installed CA into LocalMachine\\Root ({Thumb})", ca.Thumbprint);
+            log.LogInformation("BlockTlsAuthority: installed CA into {Loc}\\Root ({Thumb})", loc, pub.Thumbprint);
         }
         catch (Exception ex)
         {
-            log.LogWarning(ex, "BlockTlsAuthority: failed to install CA into Root store (HTTPS block page may show cert warnings)");
+            log.LogWarning(ex, "BlockTlsAuthority: failed to install CA into {Loc}\\Root", loc);
+        }
+    }
+
+    /// <summary>Firefox ignores Windows Root unless enterprise roots are enabled.</summary>
+    private static void TryEnableFirefoxEnterpriseRoots(ILogger log)
+    {
+        try
+        {
+            var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+            foreach (var root in new[]
+                     {
+                         Path.Combine(pf, "Mozilla Firefox"),
+                         Path.Combine(pf86, "Mozilla Firefox"),
+                         Path.Combine(pf, "Firefox"),
+                     })
+            {
+                if (!Directory.Exists(root)) continue;
+                var dist = Path.Combine(root, "distribution");
+                Directory.CreateDirectory(dist);
+                var path = Path.Combine(dist, "policies.json");
+                const string json =
+                    "{\n  \"policies\": {\n    \"Certificates\": {\n      \"ImportEnterpriseRoots\": true\n    }\n  }\n}\n";
+                if (File.Exists(path))
+                {
+                    var cur = File.ReadAllText(path);
+                    if (cur.Contains("ImportEnterpriseRoots", StringComparison.Ordinal)) continue;
+                }
+                File.WriteAllText(path, json);
+                log.LogInformation("BlockTlsAuthority: enabled Firefox ImportEnterpriseRoots at {Path}", path);
+            }
+        }
+        catch (Exception ex)
+        {
+            log.LogDebug(ex, "BlockTlsAuthority: Firefox enterprise roots policy skipped");
+        }
+    }
+
+    /// <summary>
+    /// Turn off Chrome/Edge Secure DNS so hosts/NRPT sinkhole reaches the local HTTPS block page.
+    /// </summary>
+    private static void TryDisableBrowserDoh(ILogger log)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        try
+        {
+            foreach (var path in new[]
+                     {
+                         @"SOFTWARE\Policies\Google\Chrome",
+                         @"SOFTWARE\Policies\Microsoft\Edge",
+                     })
+            {
+                using var key = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(path);
+                if (key is null) continue;
+                key.SetValue("DnsOverHttpsMode", "off", Microsoft.Win32.RegistryValueKind.String);
+            }
+            log.LogInformation("BlockTlsAuthority: disabled Chrome/Edge DnsOverHttpsMode via policy");
+        }
+        catch (Exception ex)
+        {
+            log.LogDebug(ex, "BlockTlsAuthority: browser DoH policy skipped");
         }
     }
 

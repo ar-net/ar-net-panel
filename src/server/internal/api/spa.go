@@ -19,6 +19,13 @@ func (s *Server) spa() http.Handler {
 		if p == "" {
 			p = "index.html"
 		}
+		// Pretty public docs URLs (no login) — map to static HTML.
+		switch p {
+		case "dokumentacja", "dokumentacja/":
+			p = "dokumentacja.html"
+		case "changelog", "changelog/":
+			p = "changelog.html"
+		}
 		if st, err := fs.Stat(s.Static, p); err != nil || st.IsDir() {
 			r2 := r.Clone(r.Context())
 			r2.URL.Path = "/"
@@ -31,6 +38,15 @@ func (s *Server) spa() http.Handler {
 		} else {
 			w.Header().Set("Cache-Control", "no-cache")
 		}
-		fileServer.ServeHTTP(w, r)
+		// Rewrite path so FileServer opens the resolved file (e.g. /dokumentacja → dokumentacja.html).
+		// Do NOT serve the SPA shell as "/index.html" — net/http.FileServer redirects that to "./"
+		// and browsers loop forever on GET /.
+		servePath := "/" + p
+		if p == "index.html" {
+			servePath = "/"
+		}
+		rServe := r.Clone(r.Context())
+		rServe.URL.Path = servePath
+		fileServer.ServeHTTP(w, rServe)
 	})
 }

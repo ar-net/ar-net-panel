@@ -11,13 +11,18 @@ public sealed class ActivityPolicy
     public bool Emails { get; set; }
     public bool BlockApps { get; set; }
     public bool BlockWebsites { get; set; }
+    /// <summary>Axence-like TCP/IP stack integration (WFP ALE outbound IP blocks).</summary>
+    public bool TcpipFilterEnabled { get; set; } = true;
     /// <summary>HTML landing page for hosts-file WWW blocks (Axence-style).</summary>
     public string BlockPageHtml { get; set; } = "";
     public string BlockAppMessage { get; set; } = "";
     public List<string> LocalNetworks { get; set; } = new(); // CIDRs from panel Options
     public int IdleBreakMinutes { get; set; } = 5;
     public int ScreenshotIntervalMin { get; set; } = 15;
+    /// <summary>Static (+ allow) rules from heartbeat. Dynamic CERT syncs separately.</summary>
     public List<BlockRule> BlockRules { get; set; } = new();
+    public string DynamicRevision { get; set; } = "";
+    public bool DynamicEnabled { get; set; }
 }
 
 public sealed class BlockRule

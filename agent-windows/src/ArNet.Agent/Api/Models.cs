@@ -38,6 +38,20 @@ public sealed record TelemetryResponse(bool Ok, bool Duplicate, Dictionary<strin
 public sealed record ApiErrorBody(ApiErrorDetail? Error);
 public sealed record ApiErrorDetail(string Code, string Message);
 
+public sealed class WebFilterDynamicSnapshot
+{
+    public string Revision { get; set; } = "";
+    public int Count { get; set; }
+    public List<WebFilterDynamicPattern> Patterns { get; set; } = new();
+}
+
+public sealed class WebFilterDynamicPattern
+{
+    public string Kind { get; set; } = "website";
+    public string Pattern { get; set; } = "";
+    public string Action { get; set; } = "block";
+}
+
 public static class ApiJson
 {
     public static readonly JsonSerializerOptions Options = new()

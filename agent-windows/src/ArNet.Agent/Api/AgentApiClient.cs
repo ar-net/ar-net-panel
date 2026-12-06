@@ -175,6 +175,21 @@ public sealed class AgentApiClient : IDisposable
         return (await resp.Content.ReadFromJsonAsync<CommandsResponse>(ApiJson.Options, ct).ConfigureAwait(false))!;
     }
 
+    /// <summary>
+    /// Dynamic WWW filter snapshot (CERT-scale). Pass local revision as If-None-Match for 304.
+    /// Returns null when not modified.
+    /// </summary>
+    public async Task<WebFilterDynamicSnapshot?> GetWebFilterDynamicAsync(string? ifNoneMatch, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, "agent/v1/webfilter/dynamic");
+        if (!string.IsNullOrWhiteSpace(ifNoneMatch))
+            req.Headers.TryAddWithoutValidation("If-None-Match", ifNoneMatch.Trim());
+        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        if (resp.StatusCode == HttpStatusCode.NotModified) return null;
+        await EnsureOk(resp, ct).ConfigureAwait(false);
+        return await resp.Content.ReadFromJsonAsync<WebFilterDynamicSnapshot>(ApiJson.Options, ct).ConfigureAwait(false);
+    }
+
     /// <summary>Returns true when the server advertises a newer package than <see cref="AgentInfo.Version"/>.</summary>
     public async Task<bool> UpdateCheckAsync(CancellationToken ct)
     {

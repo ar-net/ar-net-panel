@@ -610,6 +610,7 @@ func (s *Server) handleActivityBranchPolicyPut(w http.ResponseWriter, r *http.Re
 		Emails                *bool    `json:"emails"`
 		BlockApps             *bool    `json:"block_apps"`
 		BlockWebsites         *bool    `json:"block_websites"`
+		TcpipFilterEnabled    *bool    `json:"tcpip_filter_enabled"`
 		BlockPageHTML         *string  `json:"block_page_html"`
 		IdleBreakMinutes      int      `json:"idle_break_minutes"`
 		ScreenshotIntervalMin int      `json:"screenshot_interval_min"`
@@ -647,6 +648,7 @@ func (s *Server) handleActivityBranchPolicyPut(w http.ResponseWriter, r *http.Re
 			cost = *req.PrintCostPerPage
 		}
 		digest := b(req.ProductivityDigest, false)
+		tcpip := b(req.TcpipFilterEnabled, true)
 		blockHTML := ""
 		if req.BlockPageHTML != nil {
 			blockHTML = cleanBlockPageHTML(*req.BlockPageHTML)
@@ -660,21 +662,22 @@ func (s *Server) handleActivityBranchPolicyPut(w http.ResponseWriter, r *http.Re
 			INSERT INTO activity_branch_policies (
 				branch_id, tenant_id, work_time, apps, websites, prints, bandwidth,
 				screenshots, emails, block_apps, block_websites, idle_break_minutes, screenshot_interval_min,
-				print_cost_per_page, productivity_digest, block_page_html, updated_at)
-			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now())
+				print_cost_per_page, productivity_digest, block_page_html, tcpip_filter_enabled, updated_at)
+			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, now())
 			ON CONFLICT (branch_id) DO UPDATE SET
 				work_time=EXCLUDED.work_time, apps=EXCLUDED.apps, websites=EXCLUDED.websites,
 				prints=EXCLUDED.prints, bandwidth=EXCLUDED.bandwidth, screenshots=EXCLUDED.screenshots,
 				emails=EXCLUDED.emails, block_apps=EXCLUDED.block_apps, block_websites=EXCLUDED.block_websites,
 				idle_break_minutes=EXCLUDED.idle_break_minutes, screenshot_interval_min=EXCLUDED.screenshot_interval_min,
 				print_cost_per_page=EXCLUDED.print_cost_per_page, productivity_digest=EXCLUDED.productivity_digest,
-				block_page_html=EXCLUDED.block_page_html,
+				block_page_html=EXCLUDED.block_page_html, tcpip_filter_enabled=EXCLUDED.tcpip_filter_enabled,
 				updated_at=now()`,
 			req.BranchID, req.TenantID,
 			b(req.WorkTime, true), b(req.Apps, true), b(req.Websites, true), b(req.Prints, true), b(req.Bandwidth, true),
 			b(req.Screenshots, false), b(req.Emails, false), b(req.BlockApps, false), b(req.BlockWebsites, false),
-			idle, shotI, cost, digest, blockHTML)
-		return audit.Entry{Action: "activity.branch_policy_put", ObjectType: "activity_branch_policy", ObjectID: req.BranchID}, err
+			idle, shotI, cost, digest, blockHTML, tcpip)
+		return audit.Entry{Action: "activity.branch_policy_put", ObjectType: "activity_branch_policy", ObjectID: req.BranchID,
+			Details: map[string]any{"tcpip_filter": tcpip}}, err
 	})
 	if err != nil {
 		s.txErr(w, r, err)

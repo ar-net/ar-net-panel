@@ -2,7 +2,9 @@ package agentapi
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -400,16 +402,18 @@ func loadActivityPolicyForAgent(ctx context.Context, db interface {
 	var branchID string
 	_ = db.QueryRow(ctx, `SELECT COALESCE(branch_id::text,'') FROM agents WHERE id=$1::uuid`, agentID).Scan(&branchID)
 
-	var work, apps, sites, prints, bw, shots, emails, blockApps, blockSites bool
+	var work, apps, sites, prints, bw, shots, emails, blockApps, blockSites, tcpipFilter bool
 	var idle, shotInterval int
 	var blockHTML string
+	tcpipFilter = true
 	loaded := false
 	if branchID != "" {
 		err := db.QueryRow(ctx, `
 			SELECT work_time, apps, websites, prints, bandwidth, screenshots, emails, block_apps, block_websites,
-				idle_break_minutes, screenshot_interval_min, COALESCE(block_page_html,'')
+				idle_break_minutes, screenshot_interval_min, COALESCE(block_page_html,''),
+				COALESCE(tcpip_filter_enabled, true)
 			FROM activity_branch_policies WHERE branch_id=$1::uuid`, branchID).
-			Scan(&work, &apps, &sites, &prints, &bw, &shots, &emails, &blockApps, &blockSites, &idle, &shotInterval, &blockHTML)
+			Scan(&work, &apps, &sites, &prints, &bw, &shots, &emails, &blockApps, &blockSites, &idle, &shotInterval, &blockHTML, &tcpipFilter)
 		loaded = err == nil
 	}
 	if !loaded {
@@ -418,13 +422,14 @@ func loadActivityPolicyForAgent(ctx context.Context, db interface {
 				COALESCE(screenshots,false), COALESCE(emails,false),
 				COALESCE(block_apps,false), COALESCE(block_websites,false),
 				idle_break_minutes, COALESCE(screenshot_interval_min,15),
-				COALESCE(block_page_html,'')
+				COALESCE(block_page_html,''), COALESCE(tcpip_filter_enabled, true)
 			FROM activity_policies WHERE tenant_id=$1::uuid`, tenantID).
-			Scan(&work, &apps, &sites, &prints, &bw, &shots, &emails, &blockApps, &blockSites, &idle, &shotInterval, &blockHTML)
+			Scan(&work, &apps, &sites, &prints, &bw, &shots, &emails, &blockApps, &blockSites, &idle, &shotInterval, &blockHTML, &tcpipFilter)
 		if err != nil {
 			work, apps, sites, prints, bw = true, true, true, true, true
 			idle, shotInterval = 5, 15
 			blockHTML = ""
+			tcpipFilter = true
 		}
 	}
 	out = map[string]any{
@@ -432,6 +437,7 @@ func loadActivityPolicyForAgent(ctx context.Context, db interface {
 		"screenshots": shots, "emails": emails, "block_apps": blockApps, "block_websites": blockSites,
 		"idle_break_minutes": idle, "screenshot_interval_min": shotInterval,
 		"block_page_html": blockHTML,
+		"tcpip_filter_enabled": tcpipFilter,
 	}
 
 	rules := []any{}
@@ -450,13 +456,15 @@ func loadActivityPolicyForAgent(ctx context.Context, db interface {
 			}
 		}
 	}
-	// Expand Axence-style static/dynamic WWW lists into website block_rules.
-	// Allow patterns are emitted first so agent-side allow precedence stays clear.
-	rules = append(rules, expandWebFilterLists(ctx, db, tenantID, branchID)...)
+	// Heartbeat carries static (+ allow) WWW rules only. Huge dynamic feeds (CERT)
+	// sync via GET /agent/v1/webfilter/dynamic so admin wildcards are never truncated.
+	rules = append(rules, expandWebFilterLists(ctx, db, tenantID, branchID, "static")...)
 	if len(rules) > webfilter.MaxPatternsToAgent+500 {
 		rules = rules[:webfilter.MaxPatternsToAgent+500]
 	}
 	out["block_rules"] = rules
+	out["dynamic_revision"] = dynamicWebFilterRevision(ctx, db, tenantID, branchID)
+	out["dynamic_enabled"] = out["dynamic_revision"] != ""
 
 	// Auto-enable enforcement when website/app rules (or expanded filter lists) exist.
 	// Admins often add block lists without flipping the Activity toggle — without this
@@ -473,6 +481,12 @@ func loadActivityPolicyForAgent(ctx context.Context, db interface {
 				out["block_websites"] = true
 				break
 			}
+		}
+	}
+	if !blockSites {
+		if rev, _ := out["dynamic_revision"].(string); rev != "" {
+			blockSites = true
+			out["block_websites"] = true
 		}
 	}
 	if !blockApps {
@@ -527,11 +541,13 @@ func loadActivityPolicyForAgent(ctx context.Context, db interface {
 	return out
 }
 
-// expandWebFilterLists flattens enabled static/dynamic WWW lists into agent block_rules.
+// expandWebFilterLists flattens enabled WWW lists into agent block_rules.
+// mode: "static" (heartbeat), "dynamic" (dedicated sync), or "" (both — tests/legacy).
 // Outside an optional schedule window, block lists are skipped (allow lists stay active).
 func expandWebFilterLists(ctx context.Context, db interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
-}, tenantID, branchID string) []any {
+}, tenantID, branchID, mode string) []any {
+	mode = strings.ToLower(strings.TrimSpace(mode))
 	rows, err := db.Query(ctx, `
 		SELECT list_type, action, patterns_text, cached_patterns,
 			schedule_enabled, schedule_days, schedule_start_min, schedule_end_min
@@ -539,6 +555,7 @@ func expandWebFilterLists(ctx context.Context, db interface {
 		WHERE tenant_id=$1::uuid AND enabled
 		  AND (branch_id IS NULL OR branch_id=NULLIF($2,'')::uuid)
 		ORDER BY CASE WHEN action='allow' THEN 0 ELSE 1 END,
+			CASE WHEN lower(list_type)='static' THEN 0 ELSE 1 END,
 			CASE WHEN branch_id IS NOT NULL THEN 0 ELSE 1 END,
 			name
 		LIMIT 200`, tenantID, branchID)
@@ -554,12 +571,23 @@ func expandWebFilterLists(ctx context.Context, db interface {
 	now := time.Now()
 	out := make([]any, 0, 256)
 	seen := make(map[string]struct{}, 256)
+	maxN := webfilter.MaxPatternsToAgent
+	if mode == "dynamic" {
+		maxN = webfilter.MaxPatternsPerList
+	}
 	for rows.Next() {
 		var listType, action, patternsText, cached string
 		var schedEnabled bool
 		var days string
 		var startMin, endMin int
 		if rows.Scan(&listType, &action, &patternsText, &cached, &schedEnabled, &days, &startMin, &endMin) != nil {
+			continue
+		}
+		lt := strings.ToLower(strings.TrimSpace(listType))
+		if mode == "static" && lt == "dynamic" && action != "allow" {
+			continue
+		}
+		if mode == "dynamic" && lt != "dynamic" {
 			continue
 		}
 		if action != "allow" {
@@ -577,10 +605,90 @@ func expandWebFilterLists(ctx context.Context, db interface {
 			}
 			seen[key] = struct{}{}
 			out = append(out, map[string]any{"kind": "website", "pattern": p, "action": action})
-			if len(out) >= webfilter.MaxPatternsToAgent {
+			if len(out) >= maxN {
 				return out
 			}
 		}
 	}
 	return out
+}
+
+func dynamicWebFilterRevision(ctx context.Context, db interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, tenantID, branchID string) string {
+	rows, err := db.Query(ctx, `
+		SELECT COALESCE(content_hash,''), COALESCE(cached_patterns,''),
+			schedule_enabled, schedule_days, schedule_start_min, schedule_end_min, action
+		FROM activity_web_filter_lists
+		WHERE tenant_id=$1::uuid AND enabled AND lower(list_type)='dynamic'
+		  AND (branch_id IS NULL OR branch_id=NULLIF($2,'')::uuid)`, tenantID, branchID)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	loc, err := time.LoadLocation("Europe/Warsaw")
+	if err != nil {
+		loc = time.Local
+	}
+	now := time.Now()
+	h := sha256.New()
+	anyActive := false
+	for rows.Next() {
+		var hash, cached, days, action string
+		var schedEnabled bool
+		var startMin, endMin int
+		if rows.Scan(&hash, &cached, &schedEnabled, &days, &startMin, &endMin, &action) != nil {
+			continue
+		}
+		if action != "allow" {
+			action = "block"
+		}
+		if action == "block" && !webfilter.InSchedule(schedEnabled, days, startMin, endMin, now, loc) {
+			continue
+		}
+		anyActive = true
+		if hash == "" {
+			sum := sha256.Sum256([]byte(cached))
+			hash = hex.EncodeToString(sum[:])
+		}
+		_, _ = h.Write([]byte(hash + "|" + action + "\n"))
+	}
+	if !anyActive {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// handleWebFilterDynamic returns the full enabled dynamic WWW pattern set for this agent’s tenant.
+// Used so CERT-scale lists do not compete with static admin rules in the heartbeat payload.
+func (h *Handler) handleWebFilterDynamic(w http.ResponseWriter, r *http.Request) {
+	a := current(r)
+	if a == nil || a.TenantID == "" {
+		writeErr(w, 401, "unauthorized", "Wymagany agent z tenantem.")
+		return
+	}
+	var branchID string
+	_ = h.DB.QueryRow(r.Context(), `SELECT COALESCE(branch_id::text,'') FROM agents WHERE id=$1::uuid`, a.ID).Scan(&branchID)
+	rev := dynamicWebFilterRevision(r.Context(), h.DB, a.TenantID, branchID)
+	if ifNone := strings.TrimSpace(r.Header.Get("If-None-Match")); ifNone != "" && rev != "" && ifNone == rev {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	rules := expandWebFilterLists(r.Context(), h.DB, a.TenantID, branchID, "dynamic")
+	patterns := make([]map[string]any, 0, len(rules))
+	for _, r0 := range rules {
+		m, ok := r0.(map[string]any)
+		if !ok {
+			continue
+		}
+		patterns = append(patterns, m)
+	}
+	if rev != "" {
+		w.Header().Set("ETag", rev)
+	}
+	writeJSON(w, 200, map[string]any{
+		"revision": rev,
+		"patterns": patterns,
+		"count":    len(patterns),
+	})
 }

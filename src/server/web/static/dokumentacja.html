@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="theme-color" content="#05060d">
+  <title>Dokumentacja — Ar-Net Control Panel</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/docs-public.css">
+</head>
+<body>
+  <header class="top no-print">
+    <div class="top-inner">
+      <div class="brand"><div class="mark">A</div><div class="brand-name">Ar-Net</div></div>
+      <nav class="nav" aria-label="Dokumentacja">
+        <a class="active" href="/dokumentacja">Dokumentacja</a>
+        <a href="/changelog">Changelog</a>
+        <button type="button" onclick="window.print()">Pobierz PDF</button>
+        <a class="btn primary" href="/">Zaloguj</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="hero">
+      <div class="badge">Dokumentacja produktu</div>
+      <h1>Ar-Net Control Panel</h1>
+      <p class="lead">Konsola MSP utrzymania IT: sieć, inventory, Users / SmartTime, DataGuard, alarmowanie i OTA — bez modułu HelpDesk. Poniżej opis funkcji dostępnych w bieżącym wdrożeniu.</p>
+      <p class="meta">
+        <strong>Panel</strong> · Go API + SPA &nbsp;·&nbsp;
+        <strong>Agent Windows</strong> · ≥ 0.10.26 &nbsp;·&nbsp;
+        <strong>Aktualizacja</strong> · 2026-12-07
+      </p>
+    </div>
+
+    <section class="card">
+      <h3>Zakres produktu</h3>
+      <p>Network · Inventory · Users / SmartTime · Blokady WWW · DataGuard · Alarmowanie · OTA · Nakivo (extra) · Administracja MSP (klienci / oddziały).</p>
+      <p><span class="out">Poza zakresem:</span> cały HelpDesk (tickety, chat, KB).</p>
+    </section>
+
+    <h2>1. Architektura</h2>
+    <table>
+      <thead><tr><th>Warstwa</th><th>Technologia</th></tr></thead>
+      <tbody>
+        <tr><td>Panel WWW</td><td>SPA (JS), API <code>/api/v1</code>, TLS (Caddy)</td></tr>
+        <tr><td>Agenci</td><td>.NET 8 Windows, mTLS <code>:8443</code>, OTA ECDSA</td></tr>
+        <tr><td>Dane</td><td>PostgreSQL 16, migracje goose</td></tr>
+        <tr><td>Extra</td><td>Nakivo Director — joby, RPO, restore dual-approve</td></tr>
+      </tbody>
+    </table>
+    <p>Dostęp: allowlist IP, e-mail + hasło + <strong>TOTP</strong>, role <code>admin</code> / <code>operator</code> / <code>readonly</code> / <code>client</code>. Izolacja danych per klient (<code>tenant</code>) i oddział (<code>branch</code>).</p>
+
+    <h2>2. Przegląd (AdminCenter)</h2>
+    <p>KPI agentów, sieć, logowania 4625, Backup RPO, widgety KB / USB / licencje / OTA / Activity oraz skróty do modułów.</p>
+
+    <h2>3. Network</h2>
+    <table>
+      <thead><tr><th>Funkcja</th><th>Opis</th></tr></thead>
+      <tbody>
+        <tr><td>Lokalizacje / CIDR</td><td>Mapy sieci, oddziały</td></tr>
+        <tr><td>Discovery</td><td>Probe hostów w lokalizacji</td></tr>
+        <tr><td>Mapa</td><td>Status urządzeń, drag-drop</td></tr>
+        <tr><td>Checki</td><td>ICMP, TCP, HTTP, SNMP, SNMP OID</td></tr>
+        <tr><td>Alerty</td><td>Down / latency + ACK</td></tr>
+      </tbody>
+    </table>
+    <p><span class="out">Poza zakresem:</span> SNMP v3, traps, NetFlow, MIB compiler.</p>
+
+    <h2>4. Inventory · Computers</h2>
+    <p>Trasy <code>#/computers/…</code> (alias <code>#/agenci/…</code>). Zakładki: Podstawowe, Sprzęt, Oprogramowanie, Usługi/SMART, Logi Error, Historia, Aktualizacje, Users, Administratorzy, Certyfikaty, Komendy, Remote.</p>
+    <table>
+      <thead><tr><th>Funkcja</th><th>Uwagi</th></tr></thead>
+      <tbody>
+        <tr><td>Inventory HW/SW</td><td>Agent ≥ 0.10.x</td></tr>
+        <tr><td>Windows Product ID / klucz</td><td>≥ 0.10.3</td></tr>
+        <tr><td>BitLocker / Firewall / USB</td><td>Zakładka Sprzęt</td></tr>
+        <tr><td>Windows Update</td><td>Skan / instalacja per host i bulk</td></tr>
+        <tr><td>MSI deploy</td><td>Katalog paczek, komendy</td></tr>
+        <tr><td>Remote HTML5</td><td>Soft-KVM (nie HelpDesk)</td></tr>
+        <tr><td>Live CPU/RAM/disk</td><td>Heartbeat + historia 24h</td></tr>
+        <tr><td>OTA status</td><td>Aktualna / Nieaktualna / Błąd</td></tr>
+      </tbody>
+    </table>
+
+    <h2>5. Users / SmartTime</h2>
+    <p>Trasa <code>#/users/…</code> — konta Windows + Activity. Polityki i listy blokad są <strong>per klient (tenant)</strong>; komputer dostaje reguły swojego konta klienta.</p>
+    <table>
+      <thead><tr><th>Zakładka</th><th>Funkcja</th><th>Agent</th></tr></thead>
+      <tbody>
+        <tr><td>Czas pracy</td><td>Sesje active / idle</td><td>≥ 0.9.0</td></tr>
+        <tr><td>Aplikacje</td><td>Active / running / elevated</td><td>≥ 0.9.0</td></tr>
+        <tr><td>WWW</td><td>DNS + historia Chromium, per URL / konto</td><td>≥ 0.10.10</td></tr>
+        <tr><td>Wydruki</td><td>Audyt + koszt strony</td><td>≥ 0.10.1</td></tr>
+        <tr><td>Łącze</td><td>LAN vs Internet</td><td>≥ 0.10.3 / 0.10.8</td></tr>
+        <tr><td>Screenshoty</td><td>JPEG wg polityki</td><td>≥ 0.10.0</td></tr>
+        <tr><td>E-mail</td><td>Nagłówki Outlook / .eml</td><td>≥ 0.10.0</td></tr>
+        <tr><td>Blokady</td><td>App kill + WWW HTTP/HTTPS (hosts/NRPT/HTML) + WFP ALE na CERT</td><td>≥ 0.10.25</td></tr>
+        <tr><td>Naruszenia</td><td>Rejestr prób WWW / app</td><td>≥ 0.10.22</td></tr>
+        <tr><td>Produktywność</td><td>Kategorie + digest dzienny</td><td>≥ 0.10.1</td></tr>
+        <tr><td>Polityka</td><td>Flagi Activity, branch override</td><td>≥ 0.10.0</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Blokady WWW</h3>
+    <ul>
+      <li>Listy <strong>statyczne</strong> (domeny / IP, wildcards <code>*.domena</code>) i <strong>dynamiczne</strong> (URL <code>.txt</code>, np. CERT.pl, max ~10 MB).</li>
+      <li>Strona blokady na LAN <code>:80</code> / <code>:443</code> z lokalnym CA (HTTPS).</li>
+      <li><code>*.domena</code> blokuje apex i subdomeny (NRPT + hosts IPv4/<code>::1</code>), agent ≥ <strong>0.10.23</strong>.</li>
+      <li>Static w heartbeat, CERT przez sync dynamiczny; opcjonalna integracja TCP/IP (WFP ALE na listy dynamiczne), agent ≥ <strong>0.10.25</strong>.</li>
+      <li>HTTPS pokazuje ten sam komunikat HTML co HTTP (lokalny CA + Firefox enterprise roots).</li>
+      <li>Egzekucja po dodaniu domeny: najbliższy heartbeat agenta (~60 s).</li>
+      <li>Listy przypisane do <strong>klienta</strong> — osobne reguły dla kolejnych tenantów.</li>
+    </ul>
+
+    <h2>6. DataGuard</h2>
+    <table>
+      <thead><tr><th>Funkcja</th><th>Opis</th></tr></thead>
+      <tbody>
+        <tr><td>USB connect</td><td>Zdarzenia podłączeń</td></tr>
+        <tr><td>File-audit</td><td>USB + udziały sieciowe</td></tr>
+        <tr><td>Polityka audit / block</td><td>Deny_Write lub AllowDeviceIDs (≥ 0.10.4)</td></tr>
+        <tr><td>Udziały SMB</td><td>Widok w inventory</td></tr>
+      </tbody>
+    </table>
+    <p><span class="out">Out:</span> ACL R/W/X per user/AD.</p>
+
+    <h2>7. Alarmowanie i raporty</h2>
+    <ul>
+      <li>Security Event Log (4624/4625/4740/…), błędy System/Application</li>
+      <li>Alerty panelu (ACK / Close), SMTP / webhook, reguły event→akcja</li>
+      <li>Raporty CSV/PDF + harmonogramy</li>
+      <li>Event <code>block_violation</code> dla naruszeń blokad</li>
+    </ul>
+
+    <h2>8. Aktualizacje / OTA / Licencje</h2>
+    <ul>
+      <li>Brakujące KB, skan/instalacja, plany w oknie serwisowym</li>
+      <li>OTA agentów: podpisane ZIP/MSI, rollouty</li>
+      <li>Licencje seats vs installed</li>
+    </ul>
+
+    <h2>9. Nakivo (extra)</h2>
+    <p>Konfiguracja Directora, sync jobów, monitoring RPO, przywracanie z dual-approve adminów.</p>
+
+    <h2>10. Administracja MSP</h2>
+    <p>Klienci i oddziały · użytkownicy panelu · audyt (łańcuch hashy) · IP allowlist · opcje globalne (szablon strony blokady) · system info.</p>
+
+    <h2>11. Bezpieczeństwo</h2>
+    <ol>
+      <li>Allowlist IP fail-closed</li>
+      <li>TOTP przy logowaniu</li>
+      <li>Audyt append-only</li>
+      <li>Agent: mTLS, podpisane komendy, podpisane OTA</li>
+      <li>Sekrety (SMTP, Nakivo) — AES-GCM</li>
+    </ol>
+
+    <h2>12. Szybki start</h2>
+    <ol>
+      <li>Zaloguj się (hasło + TOTP).</li>
+      <li><code>#/klienci</code> — klient i oddział; <code>#/agenci</code> — token enroll / MSI.</li>
+      <li><code>#/siec</code> — lokalizacja + checki.</li>
+      <li><code>#/users/blokady</code> — listy WWW dla wybranego klienta; polityka Activity.</li>
+      <li><code>#/powiadomienia</code> — SMTP + reguły.</li>
+      <li>Utrzymuj agentów ≥ 0.10.26.</li>
+    </ol>
+
+    <footer>
+      <strong>Ar-Net / </strong>
+      biuro@ar-net.info · Historia zmian: <a href="/changelog">Changelog</a>
+    </footer>
+  </main>
+</body>
+</html>

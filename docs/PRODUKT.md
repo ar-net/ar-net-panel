@@ -1,12 +1,15 @@
 # Ar-Net Control Panel — dokumentacja produktu
 
-**Wersja panelu:** 0.5.0 · **Agent Windows:** ≥ 0.10.4 · **Data:** 2026-12-05  
-**Zakres:** Network · Inventory · Users/SmartTime · DataGuard · Alarmowanie · Nakivo (extra)  
-**Poza zakresem:** cały moduł HelpDesk Axence
+**Wersja panelu:** 0.10.18+ · **Agent Windows:** ≥ 0.10.26 · **Data:** 2026-12-07  
+**Zakres:** Network · Inventory · Users/SmartTime · Blokady WWW · DataGuard · Alarmowanie · Nakivo (extra)  
+**Poza zakresem:** cały moduł HelpDesk (tickety, chat, KB)  
+
+**Publicznie (bez logowania):** `/dokumentacja` · `/changelog` (theme Ar-Net / PDC) · PDF przez druk z przeglądarki.
 
 Powiązane dokumenty:
 
-- [AXENCE-PARITY.md](AXENCE-PARITY.md) — macierz zgodności z Axence nVision  
+- [CHANGELOG.md](CHANGELOG.md) — historia zmian (aktualizuj przy każdym wdrożeniu)  
+- [FEATURE-MATRIX.md](FEATURE-MATRIX.md) — macierz funkcji i statusów wdrożenia 
 - [AUDYT-FUNKCJONALNY.md](AUDYT-FUNKCJONALNY.md) — wynik audytu API/UI/agentów  
 - [PRODUKT.rtf](PRODUKT.rtf) — skrót RTF  
 - [ARCHITEKTURA.md](ARCHITEKTURA.md) — ADR i komponenty  
@@ -17,7 +20,7 @@ Powiązane dokumenty:
 
 ## 1. Czym jest produkt
 
-Ar-Net Control Panel to konsola MSP utrzymania IT w schemacie Axence nVision (bez HelpDesk):
+Ar-Net Control Panel to konsola MSP utrzymania IT (bez HelpDesk):
 
 | Warstwa | Technologia |
 |---|---|
@@ -76,11 +79,13 @@ Trasa: `#/users/…` — konta Windows + Activity.
 | Łącze | LAN vs Internet (RFC1918) | ≥ **0.10.3** |
 | Screenshoty | JPEG wg polityki | ≥ 0.10.0 |
 | E-mail | nagłówki Outlook/.eml | ≥ 0.10.0 |
-| Blokady | app kill + hosts sinkhole | ≥ 0.10.0 |
+| Blokady | app kill + WWW (hosts/NRPT/HTML :80/:443 HTTP+HTTPS, static HB + dynamic sync, WFP ALE na CERT) | ≥ 0.10.25 |
+| Naruszenia | rejestr prób WWW/app | ≥ 0.10.22 |
 | Produktywność | kategorie + digest dzienny | ≥ 0.10.1 |
-| Polityka | flagi Activity + branch override | ≥ 0.10.0 |
+| Polityka | flagi Activity + branch override; listy **per klient (tenant)** | ≥ 0.10.0 |
 
-**Partial:** WWW = DNS + Chromium History (last title/URL, ≥ 0.10.6); bez pełnej osi per-URL.  
+**Partial:** WWW = DNS + Chromium History (per-URL ≥ 0.10.10); bez pełnego DPI.  
+**Partial:** blokady WWW — hosts/NRPT + user-mode WFP ALE (bez kernel callout/MITM).  
 **Partial:** rola `client` = tenant/branch + opcjonalny filtr `windows_accounts` (Activity self).  
 **Partial:** live CPU/RAM/disk + sparkline 24h (≥ 0.10.7/00025).  
 **Partial:** łącze LAN/Internet = NIC + TCP table share (≥ 0.10.8).

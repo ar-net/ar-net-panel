@@ -581,7 +581,7 @@ func (s *Server) handleActivityPolicyGet(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 400, "tenant_required", "Wybierz klienta.")
 		return
 	}
-	var work, apps, sites, prints, bw, shots, emails, blockApps, blockSites, digest bool
+	var work, apps, sites, prints, bw, shots, emails, blockApps, blockSites, digest, tcpip bool
 	var idle, shotI int
 	var cost float64
 	var blockHTML string
@@ -591,15 +591,16 @@ func (s *Server) handleActivityPolicyGet(w http.ResponseWriter, r *http.Request)
 			COALESCE(block_apps,false), COALESCE(block_websites,false),
 			idle_break_minutes, COALESCE(screenshot_interval_min,15),
 			COALESCE(print_cost_per_page,0.05), COALESCE(productivity_digest,false),
-			COALESCE(block_page_html,'')
+			COALESCE(block_page_html,''), COALESCE(tcpip_filter_enabled, true)
 		FROM activity_policies WHERE tenant_id=$1::uuid`, tid).
-		Scan(&work, &apps, &sites, &prints, &bw, &shots, &emails, &blockApps, &blockSites, &idle, &shotI, &cost, &digest, &blockHTML)
+		Scan(&work, &apps, &sites, &prints, &bw, &shots, &emails, &blockApps, &blockSites, &idle, &shotI, &cost, &digest, &blockHTML, &tcpip)
 	if err != nil {
 		writeJSON(w, 200, map[string]any{
 			"tenant_id": tid, "work_time": true, "apps": true, "websites": true, "prints": true, "bandwidth": true,
 			"screenshots": false, "emails": false, "block_apps": false, "block_websites": false,
 			"idle_break_minutes": 5, "screenshot_interval_min": 15,
-			"print_cost_per_page": 0.05, "productivity_digest": false, "block_page_html": "", "defaults": true,
+			"print_cost_per_page": 0.05, "productivity_digest": false, "block_page_html": "",
+			"tcpip_filter_enabled": true, "defaults": true,
 		})
 		return
 	}
@@ -607,7 +608,8 @@ func (s *Server) handleActivityPolicyGet(w http.ResponseWriter, r *http.Request)
 		"tenant_id": tid, "work_time": work, "apps": apps, "websites": sites, "prints": prints, "bandwidth": bw,
 		"screenshots": shots, "emails": emails, "block_apps": blockApps, "block_websites": blockSites,
 		"idle_break_minutes": idle, "screenshot_interval_min": shotI,
-		"print_cost_per_page": cost, "productivity_digest": digest, "block_page_html": blockHTML, "defaults": false,
+		"print_cost_per_page": cost, "productivity_digest": digest, "block_page_html": blockHTML,
+		"tcpip_filter_enabled": tcpip, "defaults": false,
 	})
 }
 
@@ -623,6 +625,7 @@ func (s *Server) handleActivityPolicyPut(w http.ResponseWriter, r *http.Request)
 		Emails                *bool    `json:"emails"`
 		BlockApps             *bool    `json:"block_apps"`
 		BlockWebsites         *bool    `json:"block_websites"`
+		TcpipFilterEnabled    *bool    `json:"tcpip_filter_enabled"`
 		BlockPageHTML         *string  `json:"block_page_html"`
 		IdleBreakMinutes      int      `json:"idle_break_minutes"`
 		ScreenshotIntervalMin int      `json:"screenshot_interval_min"`
@@ -659,6 +662,7 @@ func (s *Server) handleActivityPolicyPut(w http.ResponseWriter, r *http.Request)
 	emails := pick(req.Emails, false)
 	blockApps := pick(req.BlockApps, false)
 	blockSites := pick(req.BlockWebsites, false)
+	tcpip := pick(req.TcpipFilterEnabled, true)
 	idle := req.IdleBreakMinutes
 	if idle < 1 || idle > 120 {
 		idle = 5
@@ -684,8 +688,8 @@ func (s *Server) handleActivityPolicyPut(w http.ResponseWriter, r *http.Request)
 				tenant_id, work_time, apps, websites, prints, bandwidth,
 				screenshots, emails, block_apps, block_websites,
 				idle_break_minutes, screenshot_interval_min,
-				print_cost_per_page, productivity_digest, block_page_html, updated_at)
-			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now())
+				print_cost_per_page, productivity_digest, block_page_html, tcpip_filter_enabled, updated_at)
+			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now())
 			ON CONFLICT (tenant_id) DO UPDATE SET
 				work_time=EXCLUDED.work_time, apps=EXCLUDED.apps, websites=EXCLUDED.websites,
 				prints=EXCLUDED.prints, bandwidth=EXCLUDED.bandwidth,
@@ -696,10 +700,11 @@ func (s *Server) handleActivityPolicyPut(w http.ResponseWriter, r *http.Request)
 				print_cost_per_page=EXCLUDED.print_cost_per_page,
 				productivity_digest=EXCLUDED.productivity_digest,
 				block_page_html=EXCLUDED.block_page_html,
+				tcpip_filter_enabled=EXCLUDED.tcpip_filter_enabled,
 				updated_at=now()`,
-			req.TenantID, work, apps, sites, prints, bw, shots, emails, blockApps, blockSites, idle, shotI, cost, digest, blockHTML)
+			req.TenantID, work, apps, sites, prints, bw, shots, emails, blockApps, blockSites, idle, shotI, cost, digest, blockHTML, tcpip)
 		return audit.Entry{Action: "activity.policy_put", ObjectType: "activity_policy", ObjectID: req.TenantID,
-			Details: map[string]any{"work_time": work, "apps": apps, "websites": sites, "screenshots": shots, "block_page_html_len": len(blockHTML)}}, err
+			Details: map[string]any{"work_time": work, "apps": apps, "websites": sites, "screenshots": shots, "tcpip_filter": tcpip, "block_page_html_len": len(blockHTML)}}, err
 	})
 	if err != nil {
 		s.txErr(w, r, err)
