@@ -1048,19 +1048,22 @@
           const rows = r.bandwidth || [];
           body._csvRows = rows.map((b) => [b.day, b.hostname || "", b.account || "", b.bytes_in_internet || 0, b.bytes_out_internet || 0, b.bytes_in_local || 0, b.bytes_out_local || 0]);
           const tops = r.top_processes || [];
-          body.replaceChildren(
-            h("section", { class: "card" },
-              h("p", { class: "note" }, "LAN vs Internet (agent ≥ 0.10.3): NIC RFC1918 → LAN; pozostałe → Internet. Top procesy: agent ≥ 0.10.27."),
-              table(["Dzień", "Host", "Konto", "In (inet)", "Out (inet)", "In (LAN)", "Out (LAN)"], rows.map((b) => h("tr", {},
-                h("td", {}, b.day), h("td", { class: "mono" }, b.hostname || "—"), h("td", {}, fmtAccountLabel(b.account)),
-                h("td", {}, fmtBytes(b.bytes_in_internet)), h("td", {}, fmtBytes(b.bytes_out_internet)),
-                h("td", {}, fmtBytes(b.bytes_in_local)), h("td", {}, fmtBytes(b.bytes_out_local)))),
-                "Brak danych.")),
-            tops.length ? h("section", { class: "card" }, h("h2", {}, "Top procesy (TcpTable)"),
-              table(["Proces", "PID", "LAN", "Internet"], tops.map((t) => h("tr", {},
-                h("td", {}, t.name || t.exe || "—"), h("td", { class: "mono" }, String(t.pid || "")),
-                h("td", {}, fmtBytes((t.bytes_in_local || 0) + (t.bytes_out_local || 0))),
-                h("td", {}, fmtBytes((t.bytes_in_internet || 0) + (t.bytes_out_internet || 0)))))) : null);
+          const bwTable = h("section", { class: "card" },
+            h("p", { class: "note" }, "LAN vs Internet (agent ≥ 0.10.3): NIC RFC1918 → LAN; pozostałe → Internet. Top procesy: agent ≥ 0.10.27."),
+            table(["Dzień", "Host", "Konto", "In (inet)", "Out (inet)", "In (LAN)", "Out (LAN)"], rows.map((b) => h("tr", {},
+              h("td", {}, b.day), h("td", { class: "mono" }, b.hostname || "—"), h("td", {}, fmtAccountLabel(b.account)),
+              h("td", {}, fmtBytes(b.bytes_in_internet)), h("td", {}, fmtBytes(b.bytes_out_internet)),
+              h("td", {}, fmtBytes(b.bytes_in_local)), h("td", {}, fmtBytes(b.bytes_out_local)))),
+              "Brak danych."));
+          const topTable = tops.length ? h("section", { class: "card" },
+            h("h2", {}, "Top procesy (TcpTable)"),
+            table(["Proces", "PID", "LAN", "Internet"], tops.map((t) => h("tr", {},
+              h("td", {}, t.name || t.exe || "—"),
+              h("td", { class: "mono" }, String(t.pid || "")),
+              h("td", {}, fmtBytes((t.bytes_in_local || 0) + (t.bytes_out_local || 0))),
+              h("td", {}, fmtBytes((t.bytes_in_internet || 0) + (t.bytes_out_internet || 0))))),
+              "Brak procesów.")) : null;
+          body.replaceChildren(bwTable, topTable);
         } catch (e) { body.replaceChildren(errorCard(e)); }
       }
       await load();
