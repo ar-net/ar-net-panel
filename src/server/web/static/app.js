@@ -1098,19 +1098,22 @@
         try {
           let cur = {};
           try { cur = await api("GET", "/activity/policy?tenant_id=" + encodeURIComponent(tenantSel.value)); } catch (_) { /* ignore */ }
+          const html = htmlArea.value || "";
           await api("PUT", "/activity/policy", {
             tenant_id: tenantSel.value, totp_code: a.totp_code || "",
             work_time: cur.work_time !== false, apps: cur.apps !== false, websites: cur.websites !== false,
             prints: cur.prints !== false, bandwidth: cur.bandwidth !== false,
             screenshots: cur.screenshots === true, emails: cur.emails === true,
-            block_apps: cur.block_apps === true, block_websites: cur.block_websites === true,
+            block_apps: cur.block_apps === true,
+            // Saving a block page implies WWW blocking should be on.
+            block_websites: true,
             idle_break_minutes: cur.idle_break_minutes || 5,
             screenshot_interval_min: cur.screenshot_interval_min || 15,
             print_cost_per_page: cur.print_cost_per_page ?? 0.05,
             productivity_digest: cur.productivity_digest === true,
-            block_page_html: htmlArea.value,
+            block_page_html: html,
           });
-          info("Strona blokady", h("p", {}, "Zapisano HTML. Agent ≥ 0.10.15 serwuje ją na adresie LAN hosta (:80) przy włączonej blokadzie WWW (HTTP)."));
+          info("Strona blokady", h("p", {}, "Zapisano HTML i włączono block_websites. Agent ≥ 0.10.18 serwuje stronę na LAN :80 (HTTP). HTTPS bez MITM = błąd certyfikatu/połączenia."));
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Zapisz HTML") : null;
@@ -1119,7 +1122,7 @@
       const legacyWeb = (rules.rules || []).filter((x) => x.kind === "website");
       shell(h("div", { class: "stack" },
         activityBanner(tabs),
-        pageHead("Blokady WWW / aplikacji", "Listy static/dynamic jak Axence · hosts → LAN :80 · wymaga block_websites · agent ≥ 0.10.15"),
+        pageHead("Blokady WWW / aplikacji", "Listy static/dynamic jak Axence · hosts → LAN :80 · zapis HTML włącza block_websites · agent ≥ 0.10.18"),
         h("section", { class: "card" },
           h("h2", {}, "Strona blokady WWW"),
           h("p", { class: "note" }, "Jak w Axence: HTML zamiast zablokowanej witryny. Agent mapuje domeny na adres LAN hosta i serwuje treść na :80 (HTTP). Placeholdery: ", h("code", {}, "{{host}}"), ", ", h("code", {}, "{{url}}"), ". HTTPS bez MITM pokaże błąd certyfikatu — nie pełny stos TCP/IP Axence."),

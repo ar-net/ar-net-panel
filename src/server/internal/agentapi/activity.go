@@ -415,6 +415,38 @@ func loadActivityPolicyForAgent(ctx context.Context, db interface {
 	}
 	out["block_rules"] = rules
 
+	// Auto-enable enforcement when website/app rules (or expanded filter lists) exist.
+	// Admins often add block lists without flipping the Activity toggle — without this
+	// the agent clears hosts and never starts the block page server.
+	if !blockSites {
+		for _, r := range rules {
+			m, ok := r.(map[string]any)
+			if !ok {
+				continue
+			}
+			kind, _ := m["kind"].(string)
+			if strings.EqualFold(kind, "website") {
+				blockSites = true
+				out["block_websites"] = true
+				break
+			}
+		}
+	}
+	if !blockApps {
+		for _, r := range rules {
+			m, ok := r.(map[string]any)
+			if !ok {
+				continue
+			}
+			kind, _ := m["kind"].(string)
+			if strings.EqualFold(kind, "app") {
+				blockApps = true
+				out["block_apps"] = true
+				break
+			}
+		}
+	}
+
 	// Merge Axence-style global Options (panel_options) into agent policy.
 	var optRaw []byte
 	if err := db.QueryRow(ctx, `SELECT data FROM panel_options WHERE id=1`).Scan(&optRaw); err == nil && len(optRaw) > 0 {

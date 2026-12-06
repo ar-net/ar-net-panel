@@ -25,7 +25,11 @@ public static class BlockEnforcer
         {
             if (policy.BlockApps)
                 KillBlockedApps(policy.BlockRules, log);
-            if (policy.BlockWebsites)
+            // Enforce when the flag is on OR website rules/lists were delivered (server may auto-enable).
+            var hasWebsiteRules = policy.BlockRules.Any(r =>
+                string.Equals(r.Kind, "website", StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(r.Pattern));
+            if (policy.BlockWebsites || hasWebsiteRules)
             {
                 var sink = BlockSinkhole.ResolveIpv4();
                 ApplyHostsBlocks(policy.BlockRules, sink, log);

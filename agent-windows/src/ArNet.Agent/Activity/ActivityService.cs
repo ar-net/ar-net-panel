@@ -98,7 +98,9 @@ public sealed class ActivityService : IDisposable
         var prev = _policy;
         _policy = p;
         // Always re-enforce so turning blocks off clears hosts + stops the local page server.
-        if (p.BlockApps || p.BlockWebsites || prev.BlockApps || prev.BlockWebsites)
+        var hadWeb = prev.BlockRules.Any(r => string.Equals(r.Kind, "website", StringComparison.OrdinalIgnoreCase));
+        var hasWeb = p.BlockRules.Any(r => string.Equals(r.Kind, "website", StringComparison.OrdinalIgnoreCase));
+        if (p.BlockApps || p.BlockWebsites || prev.BlockApps || prev.BlockWebsites || hadWeb || hasWeb)
             BlockEnforcer.Enforce(p, _log);
     }
 
@@ -180,7 +182,10 @@ public sealed class ActivityService : IDisposable
             _lastEmailScan = now;
             if (_emails.Count > 200) _emails.RemoveRange(0, _emails.Count - 150);
         }
-        if ((_policy.BlockApps || _policy.BlockWebsites) && (now - _lastBlockEnforce).TotalMinutes >= 2)
+        var hasWebsiteRules = _policy.BlockRules.Any(r =>
+            string.Equals(r.Kind, "website", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(r.Pattern));
+        if ((_policy.BlockApps || _policy.BlockWebsites || hasWebsiteRules) && (now - _lastBlockEnforce).TotalMinutes >= 2)
         {
             BlockEnforcer.Enforce(_policy, _log);
             _lastBlockEnforce = now;

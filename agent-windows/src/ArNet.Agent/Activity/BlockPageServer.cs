@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using System.Runtime.Versioning;
 using System.Text;
 
@@ -6,7 +8,8 @@ namespace ArNet.Agent.Activity;
 
 /// <summary>
 /// Serves Axence-style block HTML on the host LAN IP :80.
-/// Blocked domains in hosts point to that IP so the browser shows substituted content (HTTP).
+/// Uses a raw TcpListener (not HttpListener/http.sys) so requests whose Host header
+/// is the blocked domain still receive the page after hosts-file sinkholing.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class BlockPageServer : IDisposable
@@ -42,7 +45,7 @@ public sealed class BlockPageServer : IDisposable
 """;
 
     private readonly object _gate = new();
-    private HttpListener? _listener;
+    private TcpListener? _listener;
     private CancellationTokenSource? _cts;
     private Task? _loop;
     private string _html = DefaultHtml;
@@ -68,96 +71,162 @@ public sealed class BlockPageServer : IDisposable
                 _bindIp = "";
                 return;
             }
-            if (_enabled && _listener is { IsListening: true } && bindIpv4 == _bindIp)
+            if (_enabled && _listener is not null && bindIpv4 == _bindIp)
                 return;
             _bindIp = bindIpv4;
             StartLocked(bindIpv4);
-            _enabled = _listener is { IsListening: true };
+            _enabled = _listener is not null;
         }
     }
 
     private void StartLocked(string bindIpv4)
     {
         StopLocked();
-        var listener = new HttpListener();
-        var prefix = $"http://{bindIpv4}:80/";
-        try { listener.Prefixes.Add(prefix); }
-        catch (Exception ex)
+
+        // Prefer the sinkhole LAN IP; fall back to any/loopback so HTTP still works if the NIC IP is odd.
+        foreach (var ep in BindEndpoints(bindIpv4))
         {
-            _log.LogWarning(ex, "BlockPageServer: invalid prefix {Prefix}", prefix);
-            try { listener.Close(); } catch { /* ignore */ }
-            return;
+            try
+            {
+                var listener = new TcpListener(ep);
+                listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                listener.Start();
+                _listener = listener;
+                EnsureFirewallRule();
+                _cts = new CancellationTokenSource();
+                var ct = _cts.Token;
+                _loop = Task.Run(() => AcceptLoop(listener, ct), ct);
+                _log.LogInformation("BlockPageServer listening on {Endpoint} (sink {Sink})", ep, bindIpv4);
+                return;
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning(ex, "BlockPageServer: cannot bind {Endpoint} (port 80 busy or brak uprawnień?)", ep);
+            }
         }
-        try
-        {
-            listener.Start();
-        }
-        catch (Exception ex)
-        {
-            _log.LogWarning(ex, "BlockPageServer: cannot bind {Prefix} (port 80 busy or brak uprawnień?)", prefix);
-            try { listener.Close(); } catch { /* ignore */ }
-            return;
-        }
-        _listener = listener;
-        _cts = new CancellationTokenSource();
-        var ct = _cts.Token;
-        _loop = Task.Run(() => AcceptLoop(listener, ct), ct);
-        _log.LogInformation("BlockPageServer listening on {BindIp}:80", bindIpv4);
+    }
+
+    private static IEnumerable<IPEndPoint> BindEndpoints(string bindIpv4)
+    {
+        if (IPAddress.TryParse(bindIpv4, out var ip) && !IPAddress.IsLoopback(ip))
+            yield return new IPEndPoint(ip, 80);
+        yield return new IPEndPoint(IPAddress.Any, 80);
+        yield return new IPEndPoint(IPAddress.Loopback, 80);
     }
 
     private void StopLocked()
     {
         try { _cts?.Cancel(); } catch { /* ignore */ }
         try { _listener?.Stop(); } catch { /* ignore */ }
-        try { _listener?.Close(); } catch { /* ignore */ }
         _listener = null;
         _cts = null;
         _loop = null;
     }
 
-    private async Task AcceptLoop(HttpListener listener, CancellationToken ct)
+    private async Task AcceptLoop(TcpListener listener, CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested && listener.IsListening)
+        while (!ct.IsCancellationRequested)
         {
-            HttpListenerContext ctx;
-            try { ctx = await listener.GetContextAsync().WaitAsync(ct).ConfigureAwait(false); }
+            TcpClient client;
+            try { client = await listener.AcceptTcpClientAsync(ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { break; }
-            catch (HttpListenerException) { break; }
             catch (ObjectDisposedException) { break; }
+            catch (SocketException) { break; }
             catch (Exception ex)
             {
                 _log.LogDebug(ex, "BlockPageServer accept");
                 continue;
             }
-            _ = Task.Run(() => Serve(ctx), CancellationToken.None);
+            _ = Task.Run(() => Serve(client), CancellationToken.None);
         }
     }
 
-    private void Serve(HttpListenerContext ctx)
+    private void Serve(TcpClient client)
+    {
+        using (client)
+        {
+            try
+            {
+                client.ReceiveTimeout = 5000;
+                client.SendTimeout = 5000;
+                using var stream = client.GetStream();
+                var req = ReadHttpRequest(stream);
+                if (req is null) return;
+
+                string html;
+                lock (_gate) html = _html;
+                var host = req.Host;
+                if (host.Contains(':')) host = host.Split(':')[0];
+                html = html.Replace("{{host}}", WebUtility.HtmlEncode(host), StringComparison.OrdinalIgnoreCase)
+                           .Replace("{{url}}", WebUtility.HtmlEncode(req.Url), StringComparison.OrdinalIgnoreCase);
+
+                var bytes = Encoding.UTF8.GetBytes(html);
+                var header =
+                    "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: text/html; charset=utf-8\r\n" +
+                    "Content-Length: " + bytes.Length + "\r\n" +
+                    "Cache-Control: no-store\r\n" +
+                    "Connection: close\r\n" +
+                    "X-ArNet-Block: 1\r\n" +
+                    "\r\n";
+                var hdr = Encoding.ASCII.GetBytes(header);
+                stream.Write(hdr, 0, hdr.Length);
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush();
+            }
+            catch (Exception ex)
+            {
+                _log.LogDebug(ex, "BlockPageServer serve");
+            }
+        }
+    }
+
+    private sealed record HttpReq(string Host, string Url);
+
+    private static HttpReq? ReadHttpRequest(NetworkStream stream)
+    {
+        var buf = new byte[8192];
+        var n = stream.Read(buf, 0, buf.Length);
+        if (n <= 0) return null;
+        var text = Encoding.ASCII.GetString(buf, 0, n);
+        var lines = text.Split('\n');
+        if (lines.Length == 0) return null;
+
+        var requestLine = lines[0].TrimEnd('\r');
+        var parts = requestLine.Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
+        var path = parts.Length >= 2 ? parts[1] : "/";
+        var host = "";
+        foreach (var raw in lines.Skip(1))
+        {
+            var line = raw.TrimEnd('\r');
+            if (line.Length == 0) break;
+            if (line.StartsWith("Host:", StringComparison.OrdinalIgnoreCase))
+                host = line[5..].Trim();
+        }
+        var url = string.IsNullOrEmpty(host) ? path : "http://" + host + path;
+        return new HttpReq(host, url);
+    }
+
+    /// <summary>Allow inbound TCP/80 so browsers hitting the host LAN IP reach the block page.</summary>
+    private void EnsureFirewallRule()
     {
         try
         {
-            string html;
-            lock (_gate) html = _html;
-            var host = ctx.Request.UserHostName ?? ctx.Request.Headers["Host"] ?? "";
-            if (host.Contains(':')) host = host.Split(':')[0];
-            html = html.Replace("{{host}}", WebUtility.HtmlEncode(host), StringComparison.OrdinalIgnoreCase)
-                       .Replace("{{url}}", WebUtility.HtmlEncode(ctx.Request.Url?.ToString() ?? ""), StringComparison.OrdinalIgnoreCase);
-
-            var bytes = Encoding.UTF8.GetBytes(html);
-            var res = ctx.Response;
-            res.StatusCode = 200;
-            res.ContentType = "text/html; charset=utf-8";
-            res.ContentLength64 = bytes.Length;
-            res.Headers["Cache-Control"] = "no-store";
-            res.Headers["X-ArNet-Block"] = "1";
-            res.OutputStream.Write(bytes, 0, bytes.Length);
-            res.OutputStream.Close();
+            var psi = new ProcessStartInfo
+            {
+                FileName = "netsh",
+                Arguments = "advfirewall firewall add rule name=\"ArNet Block Page\" dir=in action=allow protocol=TCP localport=80 profile=any",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            using var p = Process.Start(psi);
+            p?.WaitForExit(8000);
         }
         catch (Exception ex)
         {
-            _log.LogDebug(ex, "BlockPageServer serve");
-            try { ctx.Response.Abort(); } catch { /* ignore */ }
+            _log.LogDebug(ex, "BlockPageServer: firewall rule");
         }
     }
 
