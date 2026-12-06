@@ -199,6 +199,10 @@ footer{text-align:center;color:var(--faint);font-size:.86rem}footer strong{displ
                     var req = ReadHttpRequest(stream, tls);
                     if (req is null) return;
                     WriteBlockPage(stream, req, tls);
+                    var host = req.Host;
+                    if (host.Contains(':')) host = host.Split(':')[0];
+                    if (string.IsNullOrWhiteSpace(host)) host = "blocked";
+                    BlockViolationLog.Record("website", host, tls ? "https block page" : "http block page", req.Url);
                 }
             }
             catch (Exception ex)

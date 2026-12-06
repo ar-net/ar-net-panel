@@ -82,6 +82,7 @@ func (s *Server) handleAlertRuleCreate(w http.ResponseWriter, r *http.Request) {
 		"usb_connect": true, "wu_failed": true, "network_down": true, "patch_critical": true,
 		"backup_rpo": true, "productivity_daily": true, "report_ready": true,
 		"live_cpu_high": true, "live_mem_high": true, "live_disk_high": true,
+		"block_violation": true,
 	}
 	if !allowed[req.EventType] {
 		writeErr(w, 400, "bad_event_type", "Nieobsługiwany typ zdarzenia.")

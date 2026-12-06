@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -472,6 +473,55 @@ func (s *Server) handleActivityScreenshots(w http.ResponseWriter, r *http.Reques
 		list = []map[string]any{}
 	}
 	writeJSON(w, 200, map[string]any{"screenshots": list, "from": from, "to": to})
+}
+
+func (s *Server) handleActivityBlockViolations(w http.ResponseWriter, r *http.Request) {
+	tid, bid := requestScope(r)
+	from, to := activityRange(r)
+	kind := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("kind")))
+	args := []any{tid, bid, from, to}
+	kindClause := ""
+	if kind == "website" || kind == "app" || kind == "file_ext" || kind == "usb" {
+		args = append(args, kind)
+		kindClause = fmt.Sprintf(" AND v.kind=$%d", len(args))
+	}
+	accClause, args := withAccount(r, "v.account", args)
+	agClause, args := withAgent(r, "v.agent_id", args)
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT v.id, v.observed_at, v.account, v.kind, v.target, v.detail, v.url, v.count,
+			COALESCE(a.hostname,''), COALESCE(a.id::text,'')
+		FROM activity_block_violations v
+		LEFT JOIN agents a ON a.id=v.agent_id
+		WHERE ($1='' OR v.tenant_id=$1::uuid)
+		  AND ($2='' OR a.branch_id=$2::uuid)
+		  AND v.observed_at >= $3 AND v.observed_at <= $4`+kindClause+accClause+agClause+`
+		ORDER BY v.observed_at DESC
+		LIMIT 1000`, args...)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var id int64
+		var at time.Time
+		var account, k, target, detail, url, host, agentID string
+		var count int
+		if err := rows.Scan(&id, &at, &account, &k, &target, &detail, &url, &count, &host, &agentID); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		list = append(list, map[string]any{
+			"id": id, "observed_at": at, "account": account, "kind": k,
+			"target": target, "detail": detail, "url": url, "count": count,
+			"hostname": host, "agent_id": agentID,
+		})
+	}
+	if list == nil {
+		list = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"violations": list, "from": from, "to": to, "kind": kind})
 }
 
 func (s *Server) handleActivityEmails(w http.ResponseWriter, r *http.Request) {

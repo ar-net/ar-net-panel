@@ -21,6 +21,7 @@ public sealed class ActivityService : IDisposable
     private readonly UsbFileAuditor _usbFiles;
     private ActivityPolicy _policy = new();
     private DateTimeOffset _nextUpload = DateTimeOffset.UtcNow.AddMinutes(2);
+    private DateTimeOffset _lastUpload = DateTimeOffset.MinValue;
     private DateTimeOffset _lastSample = DateTimeOffset.MinValue;
     private DateTimeOffset _lastPrintScan = DateTimeOffset.UtcNow.AddMinutes(-30);
     private DateTimeOffset _lastScreenshot = DateTimeOffset.MinValue;
@@ -114,10 +115,14 @@ public sealed class ActivityService : IDisposable
     {
         if (!OperatingSystem.IsWindows()) return;
         SampleOnce();
-        if (!Due) return;
+        var now = DateTimeOffset.UtcNow;
+        // Axence registry feel: flush pending block violations within ~2 minutes.
+        var dueViolations = BlockViolationLog.Pending > 0 && (now - _lastUpload).TotalMinutes >= 2;
+        if (!Due && !dueViolations) return;
         try
         {
             await UploadAsync(client, ct);
+            _lastUpload = DateTimeOffset.UtcNow;
             _nextUpload = DateTimeOffset.UtcNow.AddHours(1);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -637,20 +642,22 @@ public sealed class ActivityService : IDisposable
         if (_policy.Screenshots) batch.Screenshots.AddRange(_screenshots);
         if (_policy.Emails) batch.Emails.AddRange(_emails);
         batch.UsbFiles.AddRange(_usbFiles.Drain());
+        batch.BlockViolations.AddRange(BlockViolationLog.Drain());
 
         if (batch.Sessions.Count == 0 && batch.Apps.Count == 0 && batch.Websites.Count == 0
             && batch.WebsitePages.Count == 0
             && batch.Prints.Count == 0 && batch.Bandwidth is null
-            && batch.Screenshots.Count == 0 && batch.Emails.Count == 0 && batch.UsbFiles.Count == 0)
+            && batch.Screenshots.Count == 0 && batch.Emails.Count == 0 && batch.UsbFiles.Count == 0
+            && batch.BlockViolations.Count == 0)
         {
             _log.LogDebug("Activity batch empty — skip upload");
             return;
         }
 
         await client.ActivityAsync(batch, ct);
-        _log.LogInformation("Activity uploaded: sessions={S} apps={A} sites={W} pages={Pg} prints={P} shots={Sc} mail={E} usb={U}",
+        _log.LogInformation("Activity uploaded: sessions={S} apps={A} sites={W} pages={Pg} prints={P} shots={Sc} mail={E} usb={U} violations={V}",
             batch.Sessions.Count, batch.Apps.Count, batch.Websites.Count, batch.WebsitePages.Count, batch.Prints.Count,
-            batch.Screenshots.Count, batch.Emails.Count, batch.UsbFiles.Count);
+            batch.Screenshots.Count, batch.Emails.Count, batch.UsbFiles.Count, batch.BlockViolations.Count);
 
         _slotActiveSec = 0; _slotIdleSec = 0; _sessionSlotStart = now;
         _apps.Clear(); _sites.Clear(); _siteMeta.Clear(); _pages.Clear(); _prints.Clear();

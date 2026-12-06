@@ -40,6 +40,7 @@ public sealed class ActivityBatch
     public List<ActivityScreenshotDto> Screenshots { get; set; } = new();
     public List<ActivityEmailDto> Emails { get; set; } = new();
     public List<UsbFileEventDto> UsbFiles { get; set; } = new();
+    public List<BlockViolationDto> BlockViolations { get; set; } = new();
 }
 
 public sealed class ActivitySessionDto

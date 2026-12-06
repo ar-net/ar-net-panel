@@ -7,7 +7,7 @@ namespace ArNet.Agent.Activity;
 
 /// <summary>
 /// Enforces Activity block rules: kill matching apps; sinkhole websites via hosts file
-/// and substitute Axence-style block HTML on the host LAN IP :80/:443 (local CA for HTTPS).
+/// (exact names) plus DNS/NRPT for <c>*.domain</c> wildcards; serve block HTML on :80/:443.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public static class BlockEnforcer
@@ -32,12 +32,13 @@ public static class BlockEnforcer
             if (policy.BlockWebsites || hasWebsiteRules)
             {
                 var sink = BlockSinkhole.ResolveIpv4();
-                ApplyHostsBlocks(policy.BlockRules, sink, log);
+                ApplyWebsiteBlocks(policy.BlockRules, sink, log);
                 EnsureBlockPage(true, policy.BlockPageHtml, sink, log);
             }
             else
             {
                 ClearHostsBlocks(log);
+                BlockDnsSinkhole.GetOrCreate(log).Clear(log);
                 EnsureBlockPage(false, "", "", log);
             }
         }
@@ -78,6 +79,7 @@ public static class BlockEnforcer
                 if (!blocks.Any(b => Match(name, b.Pattern))) { p.Dispose(); continue; }
                 if (IsProtected(name)) { p.Dispose(); continue; }
                 log.LogInformation("BlockEnforcer: killing blocked app {Exe} (pid {Pid})", name, p.Id);
+                BlockViolationLog.Record("app", name, "process terminated (pid " + p.Id + ")");
                 try { p.Kill(entireProcessTree: true); } catch { try { p.Kill(); } catch { /* ignore */ } }
                 p.Dispose();
             }
@@ -94,32 +96,79 @@ public static class BlockEnforcer
         || name.Equals("services.exe", StringComparison.OrdinalIgnoreCase)
         || name.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase);
 
-    private static void ApplyHostsBlocks(List<BlockRule> rules, string sinkIpv4, ILogger log)
+    private static void ApplyWebsiteBlocks(List<BlockRule> rules, string sinkIpv4, ILogger log)
     {
         if (string.IsNullOrWhiteSpace(sinkIpv4))
             sinkIpv4 = BlockSinkhole.ResolveIpv4();
 
-        var blocks = rules.Where(r =>
+        var blockRaw = rules.Where(r =>
             string.Equals(r.Kind, "website", StringComparison.OrdinalIgnoreCase)
             && string.Equals(r.Action, "block", StringComparison.OrdinalIgnoreCase)
-            && !string.IsNullOrWhiteSpace(r.Pattern)).Select(r => NormalizeHost(r.Pattern)).Where(h => h.Length > 0).Distinct().ToList();
-        var allows = new HashSet<string>(rules.Where(r =>
+            && !string.IsNullOrWhiteSpace(r.Pattern)).Select(r => r.Pattern.Trim()).ToList();
+        var allowRaw = rules.Where(r =>
             string.Equals(r.Kind, "website", StringComparison.OrdinalIgnoreCase)
             && string.Equals(r.Action, "allow", StringComparison.OrdinalIgnoreCase)
-            && !string.IsNullOrWhiteSpace(r.Pattern)).Select(r => NormalizeHost(r.Pattern)), StringComparer.OrdinalIgnoreCase);
-        blocks = blocks.Where(h => !allows.Contains(h)).ToList();
+            && !string.IsNullOrWhiteSpace(r.Pattern)).Select(r => r.Pattern.Trim()).ToList();
 
+        var exactHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var wildSuffixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in blockRaw)
+        {
+            if (IsWildcardSuffix(p, out var suffix))
+            {
+                wildSuffixes.Add(suffix);
+                // Also pin apex + www in hosts so the bare domain is blocked without DNS round-trip.
+                exactHosts.Add(suffix);
+                exactHosts.Add("www." + suffix);
+            }
+            else
+            {
+                var h = NormalizeExactHost(p);
+                if (h.Length == 0) continue;
+                exactHosts.Add(h);
+                if (!h.StartsWith("www.", StringComparison.OrdinalIgnoreCase))
+                    exactHosts.Add("www." + h);
+            }
+        }
+
+        var allowExact = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var allowPatterns = new List<string>();
+        foreach (var p in allowRaw)
+        {
+            if (IsWildcardSuffix(p, out var suffix))
+            {
+                allowPatterns.Add("*." + suffix);
+                exactHosts.Remove(suffix);
+                exactHosts.Remove("www." + suffix);
+                wildSuffixes.Remove(suffix);
+            }
+            else
+            {
+                var h = NormalizeExactHost(p);
+                if (h.Length == 0) continue;
+                allowExact.Add(h);
+                exactHosts.Remove(h);
+                exactHosts.Remove("www." + h);
+            }
+        }
+
+        // Exact allow also punches through wildcard suffix (e.g. allow api.ar-net.info under *.ar-net.info).
+        foreach (var a in allowExact.ToList())
+            allowPatterns.Add(a);
+
+        WriteHosts(exactHosts.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).Take(20_000).ToList(), sinkIpv4, log);
+        BlockDnsSinkhole.GetOrCreate(log).Apply(wildSuffixes, allowPatterns, sinkIpv4, log);
+    }
+
+    private static void WriteHosts(List<string> hosts, string sinkIpv4, ILogger log)
+    {
         var sb = new StringBuilder();
         sb.AppendLine(MarkerBegin);
         sb.AppendLine("# Managed by Ar-Net Agent — do not edit");
         sb.AppendLine("# Sinkhole IP: " + sinkIpv4);
-        // Dynamic lists (e.g. CERT.pl) can be large; hosts still caps for file size.
-        foreach (var h in blocks.Take(20_000))
-        {
+        sb.AppendLine("# Exact names in hosts; *.suffix wildcards use DNS/NRPT (BlockDnsSinkhole)");
+        foreach (var h in hosts)
             sb.AppendLine(sinkIpv4 + " " + h);
-            if (!h.StartsWith("www.", StringComparison.OrdinalIgnoreCase))
-                sb.AppendLine(sinkIpv4 + " www." + h);
-        }
         sb.AppendLine(MarkerEnd);
 
         var existing = File.Exists(HostsPath) ? File.ReadAllText(HostsPath, Encoding.ASCII) : "";
@@ -128,7 +177,21 @@ public static class BlockEnforcer
         if (string.Equals(existing.Replace("\r\n", "\n"), next.Replace("\r\n", "\n"), StringComparison.Ordinal))
             return;
         File.WriteAllText(HostsPath, next, Encoding.ASCII);
-        log.LogInformation("BlockEnforcer: hosts updated ({Count} domains, sink {Ip})", blocks.Count, sinkIpv4);
+        log.LogInformation("BlockEnforcer: hosts updated ({Count} domains, sink {Ip})", hosts.Count, sinkIpv4);
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo
+            {
+                FileName = "ipconfig",
+                Arguments = "/flushdns",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            });
+            p?.WaitForExit(5000);
+        }
+        catch { /* ignore */ }
     }
 
     private static void ClearHostsBlocks(ILogger log)
@@ -152,14 +215,35 @@ public static class BlockEnforcer
         return (text[..start] + text[end..]).TrimEnd() + Environment.NewLine;
     }
 
-    private static string NormalizeHost(string pattern)
+    /// <summary>True for <c>*.example.com</c> (and bare <c>*</c> prefix forms).</summary>
+    internal static bool IsWildcardSuffix(string pattern, out string suffix)
+    {
+        suffix = "";
+        var h = (pattern ?? "").Trim().ToLowerInvariant();
+        h = h.Replace("https://", "").Replace("http://", "");
+        var slash = h.IndexOf('/');
+        if (slash >= 0) h = h[..slash];
+        h = h.Trim('.');
+        if (!h.StartsWith("*.", StringComparison.Ordinal) && !h.StartsWith('*'))
+            return false;
+        if (h.StartsWith("*.")) h = h[2..];
+        else h = h.TrimStart('*').TrimStart('.');
+        if (h.Length == 0) return false;
+        if (!Regex.IsMatch(h, @"^[a-z0-9]([a-z0-9\-\.]{0,251}[a-z0-9])?$")) return false;
+        suffix = h;
+        return true;
+    }
+
+    private static string NormalizeExactHost(string pattern)
     {
         var h = pattern.Trim().ToLowerInvariant();
         h = h.Replace("https://", "").Replace("http://", "");
         var slash = h.IndexOf('/');
         if (slash >= 0) h = h[..slash];
         h = h.Trim('.');
-        if (h.StartsWith("*.")) h = h[2..];
+        // Exact-host path must not keep a leading wildcard.
+        if (h.StartsWith("*.")) return "";
+        if (h.StartsWith('*')) return "";
         if (!Regex.IsMatch(h, @"^[a-z0-9]([a-z0-9\-\.]{0,251}[a-z0-9])?$")) return "";
         return h;
     }

@@ -120,6 +120,16 @@ public sealed class AgentApiClient : IDisposable
                 bytes = u.Bytes,
                 account = u.Account,
             }),
+            block_violations = batch.BlockViolations.Select(v => new
+            {
+                observed_at = v.ObservedAt,
+                kind = v.Kind,
+                target = v.Target,
+                detail = v.Detail,
+                url = v.Url,
+                account = v.Account,
+                count = v.Count,
+            }),
         }, ct);
     public Task<RenewResponse> RenewAsync(RenewRequest r, CancellationToken ct) => PostAsync<RenewResponse>("agent/v1/renew", r, ct);
     public Task AckAsync(string id, CancellationToken ct) => PostAsync<Dictionary<string, object>>($"agent/v1/commands/{Uri.EscapeDataString(id)}/ack", new { }, ct);

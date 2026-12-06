@@ -188,6 +188,7 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/activity/screenshots", s.handleActivityScreenshots)
 					r.Get("/activity/emails", s.handleActivityEmails)
 					r.Get("/activity/blocks", s.handleActivityBlocks)
+					r.Get("/activity/block-violations", s.handleActivityBlockViolations)
 					r.Get("/activity/web-filter-lists", s.handleWebFilterLists)
 					r.Get("/activity/productivity", s.handleProductivityCategories)
 					r.Get("/activity/policy", s.handleActivityPolicyGet)

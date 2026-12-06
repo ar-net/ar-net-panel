@@ -61,7 +61,8 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Aplikacje (active/running, elevated) | OK | `activity_app_usage` |
 | Blokowanie aplikacji | OK | `BlockEnforcer` (kill) + reguły |
 | WWW (wizyty, czas) | Partial | DNS + Chromium History (domena + last title/URL) + **per-URL** `activity_website_pages` + atrybucja **per konto** z profilu `Users\{name}` (≥ 0.10.10); bez DPI / pełnej osi sekundowej |
-| Blokada WWW + strona lokalna | Partial | hosts → adres LAN hosta + HTTP :80 z konfigurowalnym HTML (`block_page_html`, ≥ 0.10.14); HTTPS bez MITM / WFP |
+| Blokada WWW + strona lokalna | Partial | hosts → LAN :80/:443 + lokalny CA (≥ 0.10.20); `*.domena` via DNS/NRPT (≥ 0.10.21) |
+| Naruszenia blokad (WWW/app) | Yes | Users → Naruszenia; agent ≥ 0.10.22 raportuje próby (strona blokady / kill app); alert `block_violation` |
 | Listy WWW static / dynamic | OK | `activity_web_filter_lists` (00031): textarea multi-domena, URL `.txt` (max 10 MB), worker co 5 min, CERT.pl jako przykład; expand do `block_rules` agenta; opcjonalne okno czasowe |
 | Blokowanie WWW | Partial | Hosts sinkhole + lokalna strona HTML (≥ 0.10.12/0.10.15); bez integracji ze stosem TCP/IP Axence (WFP/MITM) — `*.*` default-deny nie działa w hosts |
 | Wydruki + koszty | OK | PrintService + `print_cost_per_page` w polityce, UI Wydruki/summary + CSV |

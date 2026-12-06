@@ -92,6 +92,15 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 			Bytes      int64  `json:"bytes"`
 			Account    string `json:"account"`
 		} `json:"usb_files"`
+		BlockViolations []struct {
+			ObservedAt string `json:"observed_at"`
+			Kind       string `json:"kind"`
+			Target     string `json:"target"`
+			Detail     string `json:"detail"`
+			URL        string `json:"url"`
+			Account    string `json:"account"`
+			Count      int    `json:"count"`
+		} `json:"block_violations"`
 	}
 	if !decode(w, r, &req, 12<<20) {
 		return
@@ -295,6 +304,40 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 				VALUES ($1, $2::uuid, NULLIF($3,'')::uuid, $4, $5, $6, $7, $8)`,
 				at, a.ID, tid, cleanText(uf.DeviceID, 40), cleanText(uf.Path, 400),
 				op, max0(uf.Bytes), acc); err != nil {
+				return err
+			}
+		}
+		for _, bv := range req.BlockViolations {
+			at, err := parseTime(bv.ObservedAt)
+			if err != nil {
+				at = time.Now().UTC()
+			}
+			kind := strings.ToLower(cleanText(bv.Kind, 16))
+			switch kind {
+			case "website", "app", "file_ext", "usb":
+			default:
+				continue
+			}
+			acc := cleanWindowsAccount(bv.Account, 120)
+			if acc == "" {
+				acc = account
+			}
+			cnt := bv.Count
+			if cnt < 1 {
+				cnt = 1
+			}
+			if cnt > 10_000 {
+				cnt = 10_000
+			}
+			if _, err := tx.Exec(r.Context(), `
+				INSERT INTO activity_block_violations (observed_at, agent_id, tenant_id, account, kind, target, detail, url, count)
+				VALUES ($1, $2::uuid, NULLIF($3,'')::uuid, $4, $5, $6, $7, $8, $9)`,
+				at, a.ID, tid, acc, kind,
+				cleanText(bv.Target, 253), cleanText(bv.Detail, 400), cleanText(bv.URL, 500), cnt); err != nil {
+				// Older servers without migration 00035 — skip quietly.
+				if strings.Contains(err.Error(), "activity_block_violations") {
+					continue
+				}
 				return err
 			}
 		}

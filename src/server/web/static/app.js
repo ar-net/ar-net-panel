@@ -683,6 +683,7 @@
       ["ekrany", "Screenshoty"],
       ["email", "E-mail"],
       ["blokady", "Blokady"],
+      ["naruszenia", "Naruszenia"],
       ["produktywnosc", "Produktywność"],
       ["polityka", "Polityka"],
     ], tab === "aktywnosc" ? "podsumowanie" : tab);
@@ -696,6 +697,7 @@
     if (tab === "ekrany") return viewActivityScreenshots(tabs);
     if (tab === "email") return viewActivityEmails(tabs);
     if (tab === "blokady") return viewActivityBlocks(tabs);
+    if (tab === "naruszenia") return viewActivityBlockViolations(tabs);
     if (tab === "produktywnosc") return viewActivityProductivity(tabs);
     return viewActivitySummary(tabs);
   }
@@ -974,6 +976,46 @@
             h("td", {}, e.direction || "—"), h("td", {}, e.mail_from || "—"),
             h("td", {}, e.mail_to || "—"), h("td", {}, e.subject || "—"))),
             "Brak nagłówków."))));
+    });
+  }
+
+  function viewActivityBlockViolations(tabs) {
+    return loadInto(async () => {
+      const kindSel = h("select", {},
+        h("option", { value: "" }, "Wszystkie typy"),
+        h("option", { value: "website" }, "WWW"),
+        h("option", { value: "app" }, "Aplikacje"),
+        h("option", { value: "file_ext" }, "Rozszerzenia plików"),
+        h("option", { value: "usb" }, "USB / DataGuard"));
+      const body = h("div", { class: "stack" });
+      const kindLabel = (k) => ({ website: "WWW", app: "Aplikacja", file_ext: "Plik", usb: "USB" }[k] || k || "—");
+      async function load() {
+        try {
+          const qs = activityQS() + (kindSel.value ? "&kind=" + encodeURIComponent(kindSel.value) : "");
+          const r = await api("GET", "/activity/block-violations" + qs);
+          body.replaceChildren(
+            h("section", { class: "card" },
+              table(["Czas", "Host", "Konto", "Typ", "Cel", "Szczegóły", "URL"], (r.violations || []).map((v) => h("tr", {},
+                h("td", {}, fmtDate(v.observed_at)),
+                h("td", { class: "mono" }, v.hostname || "—"),
+                h("td", {}, fmtAccountLabel(v.account)),
+                h("td", {}, kindLabel(v.kind)),
+                h("td", { class: "mono" }, v.target || "—"),
+                h("td", { class: "small" }, v.detail || (v.count > 1 ? ("×" + v.count) : "—")),
+                h("td", { class: "mono small" }, (v.url || "").length > 48 ? (v.url || "").slice(0, 48) + "…" : (v.url || "—")))),
+              "Brak naruszeń w zakresie — agent ≥ 0.10.22 rejestruje próby wejścia na zablokowane WWW i zabite aplikacje.")));
+        } catch (e) {
+          body.replaceChildren(errorCard(e));
+        }
+      }
+      kindSel.onchange = () => { load(); };
+      shell(h("div", { class: "stack" },
+        activityBanner(tabs, [h("a", { class: "btn sm", href: "#/users/blokady" }, "Reguły blokad")]),
+        pageHead("Naruszenia blokad", "Jak Axence Users → Naruszenia: próby WWW, aplikacji (i pliki/USB gdy egzekwowane)."),
+        h("div", { class: "form-row" }, field("viol-kind", "Typ", kindSel),
+          h("button", { class: "btn sm", type: "button", onclick: () => load() }, "Odśwież")),
+        body));
+      await load();
     });
   }
 
@@ -1300,9 +1342,9 @@
           h("div", { class: "row-actions", style: "margin-top:.75rem" }, useDefault, savePage)),
         h("section", { class: "card" },
           h("h2", {}, `Listy filtrowania WWW (${(lists.lists || []).length})`, addList, addCert),
-          h("p", { class: "note" }, "Statyczna: domeny/IP w wielu liniach (*). Dynamiczna: zewnętrzny URL do pliku .txt (max ~10 MB), auto-odświeżanie. Przykład CERT.pl: ",
+          h("p", { class: "note" }, "Statyczna: domeny/IP w wielu liniach. ", h("code", {}, "*.ar-net.info"), " blokuje apex i wszystkie subdomeny (DNS/NRPT, agent ≥ 0.10.21). Dynamiczna: URL .txt (max ~10 MB). CERT.pl: ",
             h("code", {}, lists.cert_pl_example || "https://hole.cert.pl/domains/v2/domains.txt"),
-            ". Globalny *.* + Allow whitelist wymaga stosu TCP/IP Axence — u nas hosts obsługuje konkretne domeny."),
+            "."),
           table(["Nazwa", "Typ", "Akcja", "Wzorce", "Status / pobranie", ""], (lists.lists || []).map((x) => h("tr", {},
             h("td", {}, x.name),
             h("td", {}, x.list_type === "dynamic" ? "dynamiczna" : "statyczna"),
