@@ -558,6 +558,9 @@ func loadActivityPolicyForAgent(ctx context.Context, db interface {
 				if msg, ok := bm["dataguard_message"].(string); ok && msg != "" {
 					out["block_dataguard_message"] = msg
 				}
+				if msg, ok := bm["file_ext_message"].(string); ok && msg != "" {
+					out["block_file_ext_message"] = msg
+				}
 				// Tenant block_page_html wins; else global website_html.
 				if cur, _ := out["block_page_html"].(string); strings.TrimSpace(cur) == "" {
 					if html, ok := bm["website_html"].(string); ok && strings.TrimSpace(html) != "" {
@@ -568,6 +571,19 @@ func loadActivityPolicyForAgent(ctx context.Context, db interface {
 			if inv, ok := opts["inventory"].(map[string]any); ok {
 				if ep, ok := inv["exclude_paths"]; ok {
 					out["inventory_exclude_paths"] = ep
+				}
+			}
+			if ui, ok := opts["agent_ui"].(map[string]any); ok {
+				out["agent_ui"] = ui
+			} else {
+				// Defaults: tray + monitoring notice on (Axence-like).
+				out["agent_ui"] = map[string]any{
+					"show_tray":               true,
+					"show_monitoring_notice":  true,
+					"notice_text_pl":          "Ta stacja jest monitorowana przez Ar-Net Control Panel. Aktywność, WWW, aplikacje, USB i zdalny dostęp mogą być rejestrowane.",
+					"allow_mute_notice":       false,
+					"show_remote_balloon":     true,
+					"show_block_toasts":       true,
 				}
 			}
 		}

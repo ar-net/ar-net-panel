@@ -16,6 +16,8 @@ public sealed class ActivityPolicy
     /// <summary>HTML landing page for hosts-file WWW blocks (Axence-style).</summary>
     public string BlockPageHtml { get; set; } = "";
     public string BlockAppMessage { get; set; } = "";
+    public string BlockDataGuardMessage { get; set; } = "";
+    public string BlockFileExtMessage { get; set; } = "";
     public List<string> LocalNetworks { get; set; } = new(); // CIDRs from panel Options
     public int IdleBreakMinutes { get; set; } = 5;
     public int ScreenshotIntervalMin { get; set; } = 15;

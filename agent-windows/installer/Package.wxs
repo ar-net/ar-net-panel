@@ -75,6 +75,13 @@
         <File Id="ArNetRemoteHelperExe" Source="$(var.PublishDir)ArNetRemoteHelper.exe" KeyPath="yes" />
       </Component>
 
+      <Component Id="AgentTrayExe" Directory="INSTALLFOLDER" Bitness="always64">
+        <File Id="ArNetAgentTrayExe" Source="$(var.PublishDir)ArNetAgentTray.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="AgentTrayIcon" Directory="INSTALLFOLDER" Bitness="always64">
+        <File Id="ArNetAgentIco" Source="$(var.PublishDir)arnet-agent.ico" KeyPath="yes" />
+      </Component>
+
       <Component Id="AgentCaInstallDir" Directory="INSTALLFOLDER" Bitness="always64">
         <File Id="CaddyLocalRootCrt" Source="$(var.PublishDir)caddy-local-root.crt" KeyPath="yes" />
       </Component>

@@ -359,6 +359,41 @@ func (s *Server) handleAgentLiveMetrics(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, 200, map[string]any{"points": points, "hours": 24})
 }
 
+// handleAgentLiveStreamHint returns the latest live_* metrics plus a UI note
+// for the "podstawowe" tab auto-refresh feature (Wave 7).
+// The endpoint is lightweight: it only fetches the agent row, not the full
+// history time-series, so it is safe to poll every 15 s.
+func (s *Server) handleAgentLiveStreamHint(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	d, err := s.Store.GetAgentDetail(r.Context(), id)
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	tid, bid := requestScope(r)
+	if tid != "" && (d.TenantID != tid || (bid != "" && d.BranchID != bid)) {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	// Derive online from status + last heartbeat (agent active within 3 min).
+	online := d.Status == "active" && d.LastHeartbeat != nil && time.Since(*d.LastHeartbeat) < 3*time.Minute
+	writeJSON(w, 200, map[string]any{
+		"agent_id":        d.ID,
+		"hostname":        d.Hostname,
+		"status":          d.Status,
+		"online":          online,
+		"live_cpu_pct":    d.LiveCpuPct,
+		"live_mem_pct":    d.LiveMemPct,
+		"live_disk_pct":   d.LiveDiskPct,
+		"live_metrics_at": d.LiveMetricsAt,
+		"note": "Odświeżaj co 15 s z zakładki Podstawowe; nie pobiera historii — lekkie żądanie.",
+	})
+}
+
 func (s *Server) handleAgentInventoryChanges(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if !reUUID.MatchString(id) {

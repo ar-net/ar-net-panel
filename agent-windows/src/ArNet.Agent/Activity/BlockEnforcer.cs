@@ -25,7 +25,7 @@ public static class BlockEnforcer
         try
         {
             if (policy.BlockApps)
-                KillBlockedApps(policy.BlockRules, log);
+                KillBlockedApps(policy.BlockRules, policy.BlockAppMessage, log);
             // Hosts/NRPT UX uses static heartbeat rules (admin wildcards). Dynamic CERT stays in matcher + WFP.
             var hasWebsiteRules = policy.BlockRules.Any(r =>
                 string.Equals(r.Kind, "website", StringComparison.OrdinalIgnoreCase)
@@ -62,7 +62,7 @@ public static class BlockEnforcer
         }
     }
 
-    private static void KillBlockedApps(List<BlockRule> rules, ILogger log)
+    private static void KillBlockedApps(List<BlockRule> rules, string message, ILogger log)
     {
         var blocks = rules.Where(r =>
             string.Equals(r.Kind, "app", StringComparison.OrdinalIgnoreCase)
@@ -86,6 +86,10 @@ public static class BlockEnforcer
                 log.LogInformation("BlockEnforcer: killing blocked app {Exe} (pid {Pid})", name, p.Id);
                 BlockViolationLog.Record("app", name, "process terminated (pid " + p.Id + ")");
                 try { p.Kill(entireProcessTree: true); } catch { try { p.Kill(); } catch { /* ignore */ } }
+                var tip = string.IsNullOrWhiteSpace(message)
+                    ? $"Zablokowano uruchomienie aplikacji: {name}"
+                    : message.Replace("{app}", name, StringComparison.OrdinalIgnoreCase);
+                Tray.TrayHub.Publish("block_app", tip);
                 p.Dispose();
             }
             catch { try { p.Dispose(); } catch { /* ignore */ } }
@@ -94,6 +98,7 @@ public static class BlockEnforcer
 
     private static bool IsProtected(string name) =>
         name.Equals("ArNetAgent.exe", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("ArNetAgentTray.exe", StringComparison.OrdinalIgnoreCase)
         || name.Equals("ArNetRemoteHelper.exe", StringComparison.OrdinalIgnoreCase)
         || name.Equals("csrss.exe", StringComparison.OrdinalIgnoreCase)
         || name.Equals("winlogon.exe", StringComparison.OrdinalIgnoreCase)

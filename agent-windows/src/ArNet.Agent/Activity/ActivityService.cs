@@ -83,6 +83,12 @@ public sealed class ActivityService : IDisposable
             p.BlockPageHtml = bph.GetString() ?? "";
         if (o.TryGetProperty("block_app_message", out var bam) && bam.ValueKind == JsonValueKind.String)
             p.BlockAppMessage = bam.GetString() ?? "";
+        if (o.TryGetProperty("block_dataguard_message", out var bdg) && bdg.ValueKind == JsonValueKind.String)
+            p.BlockDataGuardMessage = bdg.GetString() ?? "";
+        if (o.TryGetProperty("block_file_ext_message", out var bfe) && bfe.ValueKind == JsonValueKind.String)
+            p.BlockFileExtMessage = bfe.GetString() ?? "";
+        if (o.TryGetProperty("agent_ui", out var ui) && ui.ValueKind == JsonValueKind.Object)
+            Tray.TrayHub.ApplyPolicy(ui);
         if (o.TryGetProperty("dynamic_revision", out var drev) && drev.ValueKind == JsonValueKind.String)
             p.DynamicRevision = drev.GetString() ?? "";
         if (o.TryGetProperty("dynamic_enabled", out var den))

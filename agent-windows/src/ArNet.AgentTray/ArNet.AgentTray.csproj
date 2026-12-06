@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>ArNetAgentTray</AssemblyName>
+    <RootNamespace>ArNet.AgentTray</RootNamespace>
+    <Version>0.11.0</Version>
+    <InformationalVersion>0.11.0</InformationalVersion>
+    <Company> / Ar-Net</Company>
+    <Product>Ar-Net Agent Tray</Product>
+    <Description>System tray icon and monitoring notice for Ar-Net Agent</Description>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationIcon>..\..\assets\arnet-agent.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="..\..\assets\arnet-agent.ico" Link="arnet-agent.ico" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\assets\arnet-agent.ico')" />
+  </ItemGroup>
+</Project>

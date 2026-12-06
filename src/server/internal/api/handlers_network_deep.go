@@ -1,0 +1,346 @@
+package api
+
+// handlers_network_deep.go — extended network modules: SNMP Traps, NetFlow aggregates,
+// MIB store, Port Maps. All endpoints live under /api/v1/network/*.
+// Tables: network_trap_events, network_netflow_agg, network_mibs, network_port_maps
+// (migration 00038).
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// ─── SNMP Traps ──────────────────────────────────────────────────────────────
+
+// handleNetworkTraps returns the most recent 200 trap events scoped to the
+// current tenant. POST is provided so integration tests (or a future trap
+// receiver sidecar) can ingest a synthetic event without real SNMP infra.
+func (s *Server) handleNetworkTraps(w http.ResponseWriter, r *http.Request) {
+	tid, _ := requestScope(r)
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT id, COALESCE(tenant_id::text,''), COALESCE(site_id::text,''),
+		       host(source_ip), protocol, oid, payload, created_at
+		FROM network_trap_events
+		WHERE ($1='' OR tenant_id=$1::uuid)
+		ORDER BY created_at DESC LIMIT 200`, tid)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var id int64
+		var tenantID, siteID, srcIP, proto, oid string
+		var payload []byte
+		var createdAt time.Time
+		if err := rows.Scan(&id, &tenantID, &siteID, &srcIP, &proto, &oid, &payload, &createdAt); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		var pl any = map[string]any{}
+		_ = json.Unmarshal(payload, &pl)
+		list = append(list, map[string]any{
+			"id": id, "tenant_id": tenantID, "site_id": siteID,
+			"source_ip": srcIP, "protocol": proto, "oid": oid,
+			"payload": pl, "created_at": createdAt,
+		})
+	}
+	if list == nil {
+		list = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"traps": list})
+}
+
+// handleNetworkTrapIngest allows a test client (or future UDP receiver) to push
+// a trap event into the panel store via JSON POST.
+func (s *Server) handleNetworkTrapIngest(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TenantID string         `json:"tenant_id"`
+		SiteID   string         `json:"site_id"`
+		SourceIP string         `json:"source_ip"`
+		Protocol string         `json:"protocol"`
+		OID      string         `json:"oid"`
+		Payload  map[string]any `json:"payload"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	// Validate source_ip when provided.
+	if req.SourceIP != "" && net.ParseIP(req.SourceIP) == nil {
+		writeErr(w, 400, "bad_ip", "source_ip musi być prawidłowym adresem IPv4/IPv6.")
+		return
+	}
+	proto := req.Protocol
+	if proto == "" {
+		proto = "snmp_trap"
+	}
+	pl, _ := json.Marshal(req.Payload)
+	if pl == nil {
+		pl = []byte("{}")
+	}
+
+	var id int64
+	err := s.Store.DB.QueryRow(r.Context(), `
+		INSERT INTO network_trap_events (tenant_id, site_id, source_ip, protocol, oid, payload)
+		VALUES (
+		  NULLIF($1,'')::uuid,
+		  NULLIF($2,'')::uuid,
+		  NULLIF($3,'')::inet,
+		  $4, $5, $6::jsonb
+		) RETURNING id`,
+		req.TenantID, req.SiteID, req.SourceIP, proto,
+		cleanText(req.OID, 256), pl,
+	).Scan(&id)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"id": id})
+}
+
+// ─── NetFlow ─────────────────────────────────────────────────────────────────
+
+// handleNetworkNetflow returns aggregated NetFlow records (day-level) for the
+// tenant. Query params: site_id, days (default 7, max 90).
+func (s *Server) handleNetworkNetflow(w http.ResponseWriter, r *http.Request) {
+	tid, _ := requestScope(r)
+	q := r.URL.Query()
+	siteID := strings.TrimSpace(q.Get("site_id"))
+
+	days := 7
+	if d, err2 := parseInt(q.Get("days")); err2 == nil && d >= 1 && d <= 90 {
+		days = d
+	}
+
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT id, COALESCE(tenant_id::text,''), COALESCE(site_id::text,''),
+		       day, host(src_ip), host(dst_ip), proto, bytes_in, bytes_out, flows
+		FROM network_netflow_agg
+		WHERE ($1='' OR tenant_id=$1::uuid)
+		  AND ($2='' OR site_id=$2::uuid)
+		  AND day >= CURRENT_DATE - ($3::int - 1)
+		ORDER BY day DESC, bytes_in + bytes_out DESC
+		LIMIT 500`, tid, siteID, days)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var id int64
+		var tenantID, siteIDOut, srcIP, dstIP string
+		var day time.Time
+		var proto int
+		var bytesIn, bytesOut, flows int64
+		if err := rows.Scan(&id, &tenantID, &siteIDOut, &day, &srcIP, &dstIP, &proto, &bytesIn, &bytesOut, &flows); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		list = append(list, map[string]any{
+			"id": id, "tenant_id": tenantID, "site_id": siteIDOut,
+			"day": day.Format("2006-01-02"), "src_ip": srcIP, "dst_ip": dstIP,
+			"proto": proto, "bytes_in": bytesIn, "bytes_out": bytesOut, "flows": flows,
+		})
+	}
+	if list == nil {
+		list = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"records": list, "days": days,
+		"note": "Dane NetFlow zbierane przez kolektor zewnętrzny (nv-flow) lub integrację IPFIX/sFlow."})
+}
+
+// ─── MIB store ───────────────────────────────────────────────────────────────
+
+// handleNetworkMIBs returns all uploaded MIB descriptors for the tenant.
+func (s *Server) handleNetworkMIBs(w http.ResponseWriter, r *http.Request) {
+	tid, _ := requestScope(r)
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT id::text, COALESCE(tenant_id::text,''), name, source_filename, oid_tree, created_at
+		FROM network_mibs
+		WHERE ($1='' OR tenant_id=$1::uuid)
+		ORDER BY created_at DESC`, tid)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var id, tenantID, name, srcFile string
+		var oidTree []byte
+		var createdAt time.Time
+		if err := rows.Scan(&id, &tenantID, &name, &srcFile, &oidTree, &createdAt); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		var tree any = []any{}
+		_ = json.Unmarshal(oidTree, &tree)
+		list = append(list, map[string]any{
+			"id": id, "tenant_id": tenantID, "name": name,
+			"source_filename": srcFile, "oid_tree": tree, "created_at": createdAt,
+		})
+	}
+	if list == nil {
+		list = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"mibs": list})
+}
+
+// handleNetworkMIBCreate stores an uploaded MIB OID tree (JSON format).
+// Body: { name, source_filename, oid_tree: [...] }
+func (s *Server) handleNetworkMIBCreate(w http.ResponseWriter, r *http.Request) {
+	tid, _ := requestScope(r)
+	var req struct {
+		TenantID       string `json:"tenant_id"`
+		Name           string `json:"name"`
+		SourceFilename string `json:"source_filename"`
+		OIDTree        any    `json:"oid_tree"` // arbitrary JSON array/object
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	name := cleanText(req.Name, 120)
+	if name == "" {
+		writeErr(w, 400, "name_required", "name jest wymagane.")
+		return
+	}
+	tenantID := req.TenantID
+	if tid != "" {
+		tenantID = tid
+	}
+	tree, _ := json.Marshal(req.OIDTree)
+	if tree == nil {
+		tree = []byte("[]")
+	}
+
+	var id string
+	err := s.Store.DB.QueryRow(r.Context(), `
+		INSERT INTO network_mibs (tenant_id, name, source_filename, oid_tree)
+		VALUES (NULLIF($1,'')::uuid, $2, $3, $4::jsonb)
+		RETURNING id::text`,
+		tenantID, name, cleanText(req.SourceFilename, 200), tree,
+	).Scan(&id)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"id": id})
+}
+
+// ─── Port Maps ───────────────────────────────────────────────────────────────
+
+// handleNetworkPortMaps returns switch port mappings, optionally filtered by
+// device_id query param.
+func (s *Server) handleNetworkPortMaps(w http.ResponseWriter, r *http.Request) {
+	deviceID := strings.TrimSpace(r.URL.Query().Get("device_id"))
+
+	var rows pgx.Rows
+	var err error
+	if deviceID != "" {
+		rows, err = s.Store.DB.Query(r.Context(), `
+			SELECT p.id::text, COALESCE(p.device_id::text,''), p.if_index, p.if_name,
+			       COALESCE(p.peer_device_id::text,''), p.peer_if_name, p.notes, p.updated_at,
+			       COALESCE(d.hostname,'') AS dev_name, COALESCE(pd.hostname,'') AS peer_name
+			FROM network_port_maps p
+			LEFT JOIN network_devices d ON d.id=p.device_id
+			LEFT JOIN network_devices pd ON pd.id=p.peer_device_id
+			WHERE p.device_id=$1::uuid
+			ORDER BY p.if_index`, deviceID)
+	} else {
+		rows, err = s.Store.DB.Query(r.Context(), `
+			SELECT p.id::text, COALESCE(p.device_id::text,''), p.if_index, p.if_name,
+			       COALESCE(p.peer_device_id::text,''), p.peer_if_name, p.notes, p.updated_at,
+			       COALESCE(d.hostname,'') AS dev_name, COALESCE(pd.hostname,'') AS peer_name
+			FROM network_port_maps p
+			LEFT JOIN network_devices d ON d.id=p.device_id
+			LEFT JOIN network_devices pd ON pd.id=p.peer_device_id
+			ORDER BY p.device_id, p.if_index
+			LIMIT 1000`)
+	}
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var id, devID, peerDevID, ifName, peerIfName, notes, devName, peerName string
+		var ifIndex int
+		var updatedAt time.Time
+		if err := rows.Scan(&id, &devID, &ifIndex, &ifName, &peerDevID, &peerIfName, &notes, &updatedAt, &devName, &peerName); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		list = append(list, map[string]any{
+			"id": id, "device_id": devID, "if_index": ifIndex, "if_name": ifName,
+			"peer_device_id": peerDevID, "peer_if_name": peerIfName, "notes": notes,
+			"updated_at": updatedAt, "device_name": devName, "peer_device_name": peerName,
+		})
+	}
+	if list == nil {
+		list = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"port_maps": list})
+}
+
+// handleNetworkPortMapUpsert creates or replaces a port map entry.
+// Body: { device_id, if_index, if_name, peer_device_id, peer_if_name, notes }
+func (s *Server) handleNetworkPortMapUpsert(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		DeviceID    string `json:"device_id"`
+		IfIndex     int    `json:"if_index"`
+		IfName      string `json:"if_name"`
+		PeerDevID   string `json:"peer_device_id"`
+		PeerIfName  string `json:"peer_if_name"`
+		Notes       string `json:"notes"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.DeviceID == "" {
+		writeErr(w, 400, "device_id_required", "device_id jest wymagane.")
+		return
+	}
+
+	var id string
+	err := s.Store.DB.QueryRow(r.Context(), `
+		INSERT INTO network_port_maps (device_id, if_index, if_name, peer_device_id, peer_if_name, notes, updated_at)
+		VALUES ($1::uuid, $2, $3, NULLIF($4,'')::uuid, $5, $6, now())
+		ON CONFLICT (device_id, if_index) DO UPDATE
+		  SET if_name=EXCLUDED.if_name, peer_device_id=EXCLUDED.peer_device_id,
+		      peer_if_name=EXCLUDED.peer_if_name, notes=EXCLUDED.notes, updated_at=now()
+		RETURNING id::text`,
+		req.DeviceID, req.IfIndex, cleanText(req.IfName, 80), req.PeerDevID,
+		cleanText(req.PeerIfName, 80), cleanText(req.Notes, 500),
+	).Scan(&id)
+	if err != nil {
+		// No unique constraint exists yet — fall through to plain INSERT.
+		err2 := s.Store.DB.QueryRow(r.Context(), `
+			INSERT INTO network_port_maps (device_id, if_index, if_name, peer_device_id, peer_if_name, notes, updated_at)
+			VALUES ($1::uuid, $2, $3, NULLIF($4,'')::uuid, $5, $6, now())
+			RETURNING id::text`,
+			req.DeviceID, req.IfIndex, cleanText(req.IfName, 80), req.PeerDevID,
+			cleanText(req.PeerIfName, 80), cleanText(req.Notes, 500),
+		).Scan(&id)
+		if err2 != nil {
+			s.internalErr(w, r, err2)
+			return
+		}
+	}
+	writeJSON(w, 200, map[string]any{"id": id})
+}
+
+// parseInt parses a decimal string; returns error on empty or non-integer.
+func parseInt(s string) (int, error) {
+	var n int
+	_, err := fmt.Sscanf(strings.TrimSpace(s), "%d", &n)
+	return n, err
+}

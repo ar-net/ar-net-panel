@@ -5,6 +5,7 @@ using ArNet.Agent.DataGuard;
 using ArNet.Agent.Inventory;
 using ArNet.Agent.Security;
 using ArNet.Agent.Telemetry;
+using ArNet.Agent.Tray;
 using ArNet.Agent.Update;
 
 namespace ArNet.Agent;
@@ -36,7 +37,13 @@ public sealed class AgentWorker : BackgroundService
     {
         _log.LogInformation("Ar-Net Agent {Version} start. {Config}", AgentInfo.Version, _o.Describe());
         if (OperatingSystem.IsWindows())
+        {
             AgentProtect.ApplyServiceRecovery(_log);
+            TrayHub.Version = AgentInfo.Version;
+            TrayHub.Start(_log);
+            TrayLauncher.EnsureLogonTask(_log);
+            TrayLauncher.TryStartInActiveSession(_log);
+        }
         var errs = _o.Validate(requireToken: false);
         if (errs.Count > 0)
         {

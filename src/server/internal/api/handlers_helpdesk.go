@@ -1,0 +1,828 @@
+package api
+
+// handlers_helpdesk.go — HelpDesk module: tickets, SLA policies, KB articles,
+// broadcasts and chat threads / messages.
+// All handlers follow the same tenant-scope + requireAuth pattern used by
+// handlers_ops.go, handlers_clients.go etc.
+
+import (
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/ar-net/ar-net-panel/server/internal/audit"
+)
+
+// ---------- Tickets ----------
+
+// handleHDTicketList returns a paginated, filtered list of tickets scoped to the
+// current tenant context (all tenants for unscoped MSP staff).
+func (s *Server) handleHDTicketList(w http.ResponseWriter, r *http.Request) {
+	tid, bid := requestScope(r)
+	q := r.URL.Query()
+	status := strings.TrimSpace(q.Get("status"))   // open|pending|on_hold|resolved|closed|""
+	priority := strings.TrimSpace(q.Get("priority")) // low|normal|high|critical|""
+
+	args := []any{}
+	where := []string{"1=1"}
+	n := 1
+
+	if tid != "" {
+		where = append(where, "t.tenant_id=$"+itoa(n)+"::uuid")
+		args = append(args, tid)
+		n++
+	}
+	if bid != "" {
+		where = append(where, "t.branch_id=$"+itoa(n)+"::uuid")
+		args = append(args, bid)
+		n++
+	}
+	if status != "" {
+		where = append(where, "t.status=$"+itoa(n))
+		args = append(args, status)
+		n++
+	}
+	if priority != "" {
+		where = append(where, "t.priority=$"+itoa(n))
+		args = append(args, priority)
+		n++
+	}
+	_ = n
+
+	sql := `
+		SELECT t.id::text, t.number, t.subject, t.status, t.priority, t.source,
+		       t.requester_email, t.created_at, t.updated_at,
+		       COALESCE(ten.name,'') AS tenant_name,
+		       COALESCE(au.email,'') AS assignee_email,
+		       t.respond_due_at, t.resolve_due_at,
+		       COALESCE(sla.name,'') AS sla_name
+		FROM hd_tickets t
+		LEFT JOIN tenants ten ON ten.id = t.tenant_id
+		LEFT JOIN users au    ON au.id  = t.assignee_user_id
+		LEFT JOIN hd_sla_policies sla ON sla.id = t.sla_policy_id
+		WHERE ` + strings.Join(where, " AND ") + `
+		ORDER BY t.created_at DESC LIMIT 200`
+
+	rows, err := s.Store.DB.Query(r.Context(), sql, args...)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+
+	var list []map[string]any
+	for rows.Next() {
+		var id, num, subject, status2, prio, source, reqEmail, tenName, assEmail, slaName string
+		var createdAt, updatedAt time.Time
+		var respondDue, resolveDue *time.Time
+		if err := rows.Scan(&id, &num, &subject, &status2, &prio, &source, &reqEmail,
+			&createdAt, &updatedAt, &tenName, &assEmail, &respondDue, &resolveDue, &slaName); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		list = append(list, map[string]any{
+			"id": id, "number": num, "subject": subject, "status": status2, "priority": prio,
+			"source": source, "requester_email": reqEmail,
+			"created_at": createdAt, "updated_at": updatedAt,
+			"tenant_name": tenName, "assignee_email": assEmail,
+			"respond_due_at": respondDue, "resolve_due_at": resolveDue,
+			"sla_name": slaName,
+		})
+	}
+	writeJSON(w, 200, map[string]any{"tickets": nz(list)})
+}
+
+// handleHDTicketCreate opens a new HelpDesk ticket for the current tenant scope.
+func (s *Server) handleHDTicketCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TenantID       string `json:"tenant_id"`
+		Subject        string `json:"subject"`
+		Body           string `json:"body"`
+		Priority       string `json:"priority"`
+		RequesterEmail string `json:"requester_email"`
+		SLAPolicyID    string `json:"sla_policy_id"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+
+	tid, _ := requestScope(r)
+	if tid == "" {
+		tid = strings.TrimSpace(req.TenantID)
+	}
+
+	subject := cleanText(req.Subject, 255)
+	if subject == "" {
+		writeErr(w, 400, "bad_subject", "Temat zgłoszenia jest wymagany.")
+		return
+	}
+	body := trunc(strings.TrimSpace(req.Body), 10000)
+
+	prio := strings.TrimSpace(req.Priority)
+	validPriorities := map[string]bool{"low": true, "normal": true, "high": true, "critical": true}
+	if prio == "" {
+		prio = "normal"
+	} else if !validPriorities[prio] {
+		writeErr(w, 400, "bad_priority", "Priorytet: low, normal, high lub critical.")
+		return
+	}
+
+	email := strings.ToLower(strings.TrimSpace(req.RequesterEmail))
+	slaID := strings.TrimSpace(req.SLAPolicyID)
+	if slaID != "" && !reUUID.MatchString(slaID) {
+		writeErr(w, 400, "bad_sla", "Nieprawidłowy identyfikator polityki SLA.")
+		return
+	}
+
+	var id string
+	uid := current(r).User.ID
+
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var slaIDPtr *string
+		if slaID != "" {
+			slaIDPtr = &slaID
+		}
+		var tenIDPtr *string
+		if tid != "" {
+			tenIDPtr = &tid
+		}
+		e := tx.QueryRow(r.Context(), `
+			INSERT INTO hd_tickets (tenant_id, subject, body, priority, requester_email, sla_policy_id, source, requester_user_id)
+			VALUES ($1, $2, $3, $4, $5, $6, 'portal', $7)
+			RETURNING id::text`,
+			tenIDPtr, subject, body, prio, email, slaIDPtr, uid,
+		).Scan(&id)
+		return audit.Entry{
+			Action: "helpdesk.ticket.create", ObjectType: "hd_ticket", ObjectID: id,
+			Details: map[string]any{"subject": subject, "priority": prio, "tenant_id": tid},
+		}, e
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"id": id})
+}
+
+// handleHDTicketGet returns full ticket detail including comment history.
+func (s *Server) handleHDTicketGet(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono zgłoszenia.")
+		return
+	}
+
+	tid, _ := requestScope(r)
+
+	var ticketID, num, subject, body, status, prio, source, reqEmail, tenName, assEmail, slaName string
+	var createdAt, updatedAt time.Time
+	var respondDue, resolveDue *time.Time
+
+	err := s.Store.DB.QueryRow(r.Context(), `
+		SELECT t.id::text, t.number, t.subject, t.body, t.status, t.priority, t.source,
+		       t.requester_email, t.created_at, t.updated_at,
+		       COALESCE(ten.name,''), COALESCE(au.email,''),
+		       t.respond_due_at, t.resolve_due_at,
+		       COALESCE(sla.name,'')
+		FROM hd_tickets t
+		LEFT JOIN tenants ten ON ten.id = t.tenant_id
+		LEFT JOIN users au    ON au.id  = t.assignee_user_id
+		LEFT JOIN hd_sla_policies sla ON sla.id = t.sla_policy_id
+		WHERE t.id=$1::uuid AND ($2='' OR t.tenant_id=$2::uuid)`,
+		id, tid,
+	).Scan(&ticketID, &num, &subject, &body, &status, &prio, &source, &reqEmail,
+		&createdAt, &updatedAt, &tenName, &assEmail, &respondDue, &resolveDue, &slaName)
+
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+
+	// Fetch comment/event history.
+	erows, err := s.Store.DB.Query(r.Context(), `
+		SELECT e.id, e.kind, e.body, e.time_spent_min, e.created_at, COALESCE(u.email,'')
+		FROM hd_ticket_events e
+		LEFT JOIN users u ON u.id = e.author_user_id
+		WHERE e.ticket_id = $1::uuid
+		ORDER BY e.created_at ASC LIMIT 500`, id)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer erows.Close()
+
+	var events []map[string]any
+	for erows.Next() {
+		var eid int64
+		var kind, ebdy, authorEmail string
+		var timeSpent int
+		var ets time.Time
+		if err := erows.Scan(&eid, &kind, &ebdy, &timeSpent, &ets, &authorEmail); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		events = append(events, map[string]any{
+			"id": eid, "kind": kind, "body": ebdy,
+			"time_spent_min": timeSpent, "created_at": ets, "author_email": authorEmail,
+		})
+	}
+
+	writeJSON(w, 200, map[string]any{
+		"id": ticketID, "number": num, "subject": subject, "body": body,
+		"status": status, "priority": prio, "source": source, "requester_email": reqEmail,
+		"created_at": createdAt, "updated_at": updatedAt,
+		"tenant_name": tenName, "assignee_email": assEmail,
+		"respond_due_at": respondDue, "resolve_due_at": resolveDue,
+		"sla_name": slaName,
+		"events": nz(events),
+	})
+}
+
+// handleHDTicketPatch updates a ticket's status, priority or assignee.
+func (s *Server) handleHDTicketPatch(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono zgłoszenia.")
+		return
+	}
+	var req struct {
+		Status   *string `json:"status"`
+		Priority *string `json:"priority"`
+		Comment  string  `json:"comment"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+
+	tid, _ := requestScope(r)
+	uid := current(r).User.ID
+
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		// Verify ticket belongs to scope.
+		var exists bool
+		if err := tx.QueryRow(r.Context(),
+			`SELECT EXISTS(SELECT 1 FROM hd_tickets WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid))`,
+			id, tid).Scan(&exists); err != nil {
+			return audit.Entry{}, err
+		}
+		if !exists {
+			return audit.Entry{}, store_ErrNotFound()
+		}
+
+		if req.Status != nil {
+			valid := map[string]bool{"open": true, "pending": true, "on_hold": true, "resolved": true, "closed": true}
+			if !valid[*req.Status] {
+				return audit.Entry{}, userErr{400, "bad_status", "Status: open, pending, on_hold, resolved lub closed."}
+			}
+			if _, err := tx.Exec(r.Context(),
+				`UPDATE hd_tickets SET status=$2, updated_at=now(),
+				  resolved_at = CASE WHEN $2 IN ('resolved','closed') AND resolved_at IS NULL THEN now() ELSE resolved_at END
+				  WHERE id=$1::uuid`, id, *req.Status); err != nil {
+				return audit.Entry{}, err
+			}
+		}
+		if req.Priority != nil {
+			valid := map[string]bool{"low": true, "normal": true, "high": true, "critical": true}
+			if !valid[*req.Priority] {
+				return audit.Entry{}, userErr{400, "bad_priority", "Priorytet: low, normal, high lub critical."}
+			}
+			if _, err := tx.Exec(r.Context(),
+				`UPDATE hd_tickets SET priority=$2, updated_at=now() WHERE id=$1::uuid`, id, *req.Priority); err != nil {
+				return audit.Entry{}, err
+			}
+		}
+		// Add optional comment/event entry.
+		comment := trunc(strings.TrimSpace(req.Comment), 10000)
+		if comment != "" {
+			if _, err := tx.Exec(r.Context(),
+				`INSERT INTO hd_ticket_events (ticket_id, author_user_id, kind, body) VALUES ($1::uuid, $2::uuid, 'comment', $3)`,
+				id, uid, comment); err != nil {
+				return audit.Entry{}, err
+			}
+		}
+		return audit.Entry{
+			Action: "helpdesk.ticket.patch", ObjectType: "hd_ticket", ObjectID: id,
+			Details: map[string]any{"status": req.Status, "priority": req.Priority, "has_comment": comment != ""},
+		}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// ---------- SLA policies ----------
+
+// handleHDSLAList returns all SLA policies in tenant scope.
+func (s *Server) handleHDSLAList(w http.ResponseWriter, r *http.Request) {
+	tid, _ := requestScope(r)
+
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT id::text, COALESCE(tenant_id::text,''), name, priority,
+		       respond_minutes, resolve_minutes, business_hours, created_at
+		FROM hd_sla_policies
+		WHERE ($1='' OR tenant_id=$1::uuid)
+		ORDER BY name`, tid)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+
+	var list []map[string]any
+	for rows.Next() {
+		var id, tenID, name, prio string
+		var respondMin, resolveMin int
+		var bizHours []byte
+		var createdAt time.Time
+		if err := rows.Scan(&id, &tenID, &name, &prio, &respondMin, &resolveMin, &bizHours, &createdAt); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		list = append(list, map[string]any{
+			"id": id, "tenant_id": tenID, "name": name, "priority": prio,
+			"respond_minutes": respondMin, "resolve_minutes": resolveMin,
+			"business_hours": string(bizHours), "created_at": createdAt,
+		})
+	}
+	writeJSON(w, 200, map[string]any{"sla_policies": nz(list)})
+}
+
+// handleHDSLACreate creates a new SLA policy.
+func (s *Server) handleHDSLACreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TenantID       string `json:"tenant_id"`
+		Name           string `json:"name"`
+		Priority       string `json:"priority"`
+		RespondMinutes int    `json:"respond_minutes"`
+		ResolveMinutes int    `json:"resolve_minutes"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+
+	tid, _ := requestScope(r)
+	if tid == "" {
+		tid = strings.TrimSpace(req.TenantID)
+	}
+
+	name := cleanText(req.Name, 120)
+	if name == "" {
+		writeErr(w, 400, "bad_name", "Nazwa polityki SLA jest wymagana.")
+		return
+	}
+	prio := strings.TrimSpace(req.Priority)
+	if prio == "" {
+		prio = "normal"
+	}
+	resp := req.RespondMinutes
+	if resp <= 0 {
+		resp = 60
+	}
+	res := req.ResolveMinutes
+	if res <= 0 {
+		res = 480
+	}
+
+	var id string
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var tenIDPtr *string
+		if tid != "" {
+			tenIDPtr = &tid
+		}
+		e := tx.QueryRow(r.Context(), `
+			INSERT INTO hd_sla_policies (tenant_id, name, priority, respond_minutes, resolve_minutes)
+			VALUES ($1, $2, $3, $4, $5) RETURNING id::text`,
+			tenIDPtr, name, prio, resp, res,
+		).Scan(&id)
+		return audit.Entry{
+			Action: "helpdesk.sla.create", ObjectType: "hd_sla_policy", ObjectID: id,
+			Details: map[string]any{"name": name, "respond_minutes": resp, "resolve_minutes": res},
+		}, e
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"id": id})
+}
+
+// ---------- Knowledge Base articles ----------
+
+// handleHDKBList returns KB articles scoped to the tenant.
+func (s *Server) handleHDKBList(w http.ResponseWriter, r *http.Request) {
+	tid, _ := requestScope(r)
+	onlyPublished := r.URL.Query().Get("published") != "0" // default: published only
+
+	args := []any{tid}
+	where := "($1='' OR tenant_id=$1::uuid)"
+	if onlyPublished {
+		where += " AND published = true"
+	}
+
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT id::text, COALESCE(tenant_id::text,''), title, tags, published, created_at, updated_at
+		FROM hd_kb_articles WHERE `+where+`
+		ORDER BY updated_at DESC LIMIT 500`, args...)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+
+	var list []map[string]any
+	for rows.Next() {
+		var id, tenID, title string
+		var tags []string
+		var published bool
+		var createdAt, updatedAt time.Time
+		if err := rows.Scan(&id, &tenID, &title, &tags, &published, &createdAt, &updatedAt); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		list = append(list, map[string]any{
+			"id": id, "tenant_id": tenID, "title": title, "tags": tags,
+			"published": published, "created_at": createdAt, "updated_at": updatedAt,
+		})
+	}
+	writeJSON(w, 200, map[string]any{"articles": nz(list)})
+}
+
+// handleHDKBGet returns a single KB article including its Markdown body.
+func (s *Server) handleHDKBGet(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono artykułu.")
+		return
+	}
+	tid, _ := requestScope(r)
+
+	var artID, tenID, title, bodyMD string
+	var tags []string
+	var published bool
+	var createdAt, updatedAt time.Time
+	err := s.Store.DB.QueryRow(r.Context(), `
+		SELECT id::text, COALESCE(tenant_id::text,''), title, body_md, tags, published, created_at, updated_at
+		FROM hd_kb_articles WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)`,
+		id, tid,
+	).Scan(&artID, &tenID, &title, &bodyMD, &tags, &published, &createdAt, &updatedAt)
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"id": artID, "tenant_id": tenID, "title": title, "body_md": bodyMD,
+		"tags": tags, "published": published, "created_at": createdAt, "updated_at": updatedAt,
+	})
+}
+
+// handleHDKBCreate creates a new KB article (draft by default).
+func (s *Server) handleHDKBCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TenantID  string   `json:"tenant_id"`
+		Title     string   `json:"title"`
+		BodyMD    string   `json:"body_md"`
+		Tags      []string `json:"tags"`
+		Published bool     `json:"published"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+
+	tid, _ := requestScope(r)
+	if tid == "" {
+		tid = strings.TrimSpace(req.TenantID)
+	}
+
+	title := cleanText(req.Title, 255)
+	if title == "" {
+		writeErr(w, 400, "bad_title", "Tytuł artykułu jest wymagany.")
+		return
+	}
+	body := trunc(strings.TrimSpace(req.BodyMD), 100000)
+	tags := req.Tags
+	if tags == nil {
+		tags = []string{}
+	}
+
+	var id string
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var tenIDPtr *string
+		if tid != "" {
+			tenIDPtr = &tid
+		}
+		e := tx.QueryRow(r.Context(), `
+			INSERT INTO hd_kb_articles (tenant_id, title, body_md, tags, published)
+			VALUES ($1, $2, $3, $4, $5) RETURNING id::text`,
+			tenIDPtr, title, body, tags, req.Published,
+		).Scan(&id)
+		return audit.Entry{
+			Action: "helpdesk.kb.create", ObjectType: "hd_kb_article", ObjectID: id,
+			Details: map[string]any{"title": title, "published": req.Published},
+		}, e
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"id": id})
+}
+
+// handleHDKBPatch updates a KB article's title, body or published flag.
+func (s *Server) handleHDKBPatch(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono artykułu.")
+		return
+	}
+	var req struct {
+		Title     *string  `json:"title"`
+		BodyMD    *string  `json:"body_md"`
+		Tags      []string `json:"tags"`
+		Published *bool    `json:"published"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	tid, _ := requestScope(r)
+
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var exists bool
+		if err := tx.QueryRow(r.Context(),
+			`SELECT EXISTS(SELECT 1 FROM hd_kb_articles WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid))`,
+			id, tid).Scan(&exists); err != nil {
+			return audit.Entry{}, err
+		}
+		if !exists {
+			return audit.Entry{}, store_ErrNotFound()
+		}
+		if req.Title != nil {
+			t := cleanText(*req.Title, 255)
+			if t == "" {
+				return audit.Entry{}, userErr{400, "bad_title", "Tytuł nie może być pusty."}
+			}
+			if _, err := tx.Exec(r.Context(), `UPDATE hd_kb_articles SET title=$2, updated_at=now() WHERE id=$1::uuid`, id, t); err != nil {
+				return audit.Entry{}, err
+			}
+		}
+		if req.BodyMD != nil {
+			b := trunc(strings.TrimSpace(*req.BodyMD), 100000)
+			if _, err := tx.Exec(r.Context(), `UPDATE hd_kb_articles SET body_md=$2, updated_at=now() WHERE id=$1::uuid`, id, b); err != nil {
+				return audit.Entry{}, err
+			}
+		}
+		if req.Tags != nil {
+			if _, err := tx.Exec(r.Context(), `UPDATE hd_kb_articles SET tags=$2, updated_at=now() WHERE id=$1::uuid`, id, req.Tags); err != nil {
+				return audit.Entry{}, err
+			}
+		}
+		if req.Published != nil {
+			if _, err := tx.Exec(r.Context(), `UPDATE hd_kb_articles SET published=$2, updated_at=now() WHERE id=$1::uuid`, id, *req.Published); err != nil {
+				return audit.Entry{}, err
+			}
+		}
+		return audit.Entry{
+			Action: "helpdesk.kb.patch", ObjectType: "hd_kb_article", ObjectID: id,
+		}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// handleHDKBDelete removes a KB article permanently.
+func (s *Server) handleHDKBDelete(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono artykułu.")
+		return
+	}
+	tid, _ := requestScope(r)
+
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		tag, err := tx.Exec(r.Context(),
+			`DELETE FROM hd_kb_articles WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)`,
+			id, tid)
+		if err == nil && tag.RowsAffected() == 0 {
+			err = store_ErrNotFound()
+		}
+		return audit.Entry{
+			Action: "helpdesk.kb.delete", ObjectType: "hd_kb_article", ObjectID: id,
+		}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// ---------- Broadcasts ----------
+
+// handleHDBroadcastCreate sends a new broadcast to agents in tenant scope.
+func (s *Server) handleHDBroadcastCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TenantID   string `json:"tenant_id"`
+		Message    string `json:"message"`
+		RequireAck bool   `json:"require_ack"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+
+	tid, _ := requestScope(r)
+	if tid == "" {
+		tid = strings.TrimSpace(req.TenantID)
+	}
+
+	msg := trunc(strings.TrimSpace(req.Message), 2000)
+	if msg == "" {
+		writeErr(w, 400, "bad_message", "Treść komunikatu jest wymagana.")
+		return
+	}
+
+	uid := current(r).User.ID
+	var id string
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var tenIDPtr *string
+		if tid != "" {
+			tenIDPtr = &tid
+		}
+		e := tx.QueryRow(r.Context(), `
+			INSERT INTO hd_broadcasts (tenant_id, message, require_ack, created_by)
+			VALUES ($1, $2, $3, $4) RETURNING id::text`,
+			tenIDPtr, msg, req.RequireAck, uid,
+		).Scan(&id)
+		return audit.Entry{
+			Action: "helpdesk.broadcast.create", ObjectType: "hd_broadcast", ObjectID: id,
+			Details: map[string]any{"tenant_id": tid, "require_ack": req.RequireAck},
+		}, e
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"id": id})
+}
+
+// handleHDBroadcastList returns broadcasts scoped to the current tenant.
+func (s *Server) handleHDBroadcastList(w http.ResponseWriter, r *http.Request) {
+	tid, _ := requestScope(r)
+
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT b.id::text, COALESCE(b.tenant_id::text,''), b.message, b.require_ack,
+		       b.created_at, COALESCE(u.email,''),
+		       COUNT(ack.agent_id)::int AS ack_count
+		FROM hd_broadcasts b
+		LEFT JOIN users u ON u.id = b.created_by
+		LEFT JOIN hd_broadcast_acks ack ON ack.broadcast_id = b.id
+		WHERE ($1='' OR b.tenant_id=$1::uuid)
+		GROUP BY b.id, b.tenant_id, b.message, b.require_ack, b.created_at, u.email
+		ORDER BY b.created_at DESC LIMIT 200`, tid)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+
+	var list []map[string]any
+	for rows.Next() {
+		var id, tenID, msg, creatorEmail string
+		var requireAck bool
+		var createdAt time.Time
+		var ackCount int
+		if err := rows.Scan(&id, &tenID, &msg, &requireAck, &createdAt, &creatorEmail, &ackCount); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		list = append(list, map[string]any{
+			"id": id, "tenant_id": tenID, "message": msg, "require_ack": requireAck,
+			"created_at": createdAt, "creator_email": creatorEmail, "ack_count": ackCount,
+		})
+	}
+	writeJSON(w, 200, map[string]any{"broadcasts": nz(list)})
+}
+
+// ---------- Chat threads ----------
+
+// handleHDChatList returns chat threads scoped to the current tenant.
+func (s *Server) handleHDChatList(w http.ResponseWriter, r *http.Request) {
+	tid, _ := requestScope(r)
+
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT t.id::text, COALESCE(t.tenant_id::text,''), t.subject, t.status,
+		       t.created_at,
+		       (SELECT count(*) FROM hd_chat_messages m WHERE m.thread_id = t.id)::int AS msg_count
+		FROM hd_chat_threads t
+		WHERE ($1='' OR t.tenant_id=$1::uuid)
+		ORDER BY t.created_at DESC LIMIT 200`, tid)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+
+	var list []map[string]any
+	for rows.Next() {
+		var id, tenID, subject, status string
+		var createdAt time.Time
+		var msgCount int
+		if err := rows.Scan(&id, &tenID, &subject, &status, &createdAt, &msgCount); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		list = append(list, map[string]any{
+			"id": id, "tenant_id": tenID, "subject": subject, "status": status,
+			"created_at": createdAt, "message_count": msgCount,
+		})
+	}
+	writeJSON(w, 200, map[string]any{"threads": nz(list)})
+}
+
+// handleHDChatPost adds a new message to a chat thread.
+func (s *Server) handleHDChatPost(w http.ResponseWriter, r *http.Request) {
+	threadID := chi.URLParam(r, "id")
+	if !reUUID.MatchString(threadID) {
+		writeErr(w, 404, "not_found", "Nie znaleziono wątku.")
+		return
+	}
+	var req struct {
+		Body       string `json:"body"`
+		AuthorRole string `json:"author_role"` // "user" or "agent"
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+
+	body := trunc(strings.TrimSpace(req.Body), 10000)
+	if body == "" {
+		writeErr(w, 400, "bad_body", "Treść wiadomości jest wymagana.")
+		return
+	}
+
+	role := strings.TrimSpace(req.AuthorRole)
+	if role != "agent" {
+		role = "user"
+	}
+
+	tid, _ := requestScope(r)
+	uid := current(r).User.ID
+
+	var msgID int64
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		// Verify thread is in scope.
+		var exists bool
+		if err := tx.QueryRow(r.Context(),
+			`SELECT EXISTS(SELECT 1 FROM hd_chat_threads WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid))`,
+			threadID, tid).Scan(&exists); err != nil {
+			return audit.Entry{}, err
+		}
+		if !exists {
+			return audit.Entry{}, store_ErrNotFound()
+		}
+		e := tx.QueryRow(r.Context(), `
+			INSERT INTO hd_chat_messages (thread_id, author_role, author_user_id, body)
+			VALUES ($1::uuid, $2, $3::uuid, $4) RETURNING id`,
+			threadID, role, uid, body,
+		).Scan(&msgID)
+		return audit.Entry{
+			Action: "helpdesk.chat.post", ObjectType: "hd_chat_thread", ObjectID: threadID,
+			Details: map[string]any{"role": role},
+		}, e
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"id": msgID})
+}
+
+// ---------- helper: redirect store.ErrNotFound without import cycle ----------
+
+// store_ErrNotFound wraps store.ErrNotFound reference via the existing txErr path.
+// We use userErr{404,...} directly to avoid importing store twice — the actual
+// ErrNotFound sentinel is handled by txErr.
+func store_ErrNotFound() error {
+	// Return a sentinel value that txErr already knows how to handle.
+	// Using userErr with 404 is equivalent and avoids a cross-package sentinel import loop.
+	return userErr{404, "not_found", "Nie znaleziono."}
+}
+
+// itoa is a local int-to-string helper for SQL placeholder numbering.
+func itoa(n int) string {
+	if n < 10 {
+		return string(rune('0' + n))
+	}
+	s := ""
+	for n > 0 {
+		s = string(rune('0'+n%10)) + s
+		n /= 10
+	}
+	return s
+}

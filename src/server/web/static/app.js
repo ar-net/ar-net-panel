@@ -213,7 +213,7 @@
   }
 
   // ---------- shell (Axence-like module groups) ----------
-  // Mirrors nVision console modules (bez HelpDesk; Activity Users/SmartTime włączone).
+  // Mirrors nVision console modules. Activity Users/SmartTime włączone. HelpDesk aktywny.
   const NAV_GROUPS_OPS = [
     { title: "AdminCenter", items: [
       ["przeglad", "Przegląd", "Dashboard · widgety · KPI"],
@@ -225,12 +225,23 @@
       ["computers", "Computers", "HW · SW · SMART · remote"],
       ["licencje", "Licencje", "Seats · compliance · MSI"],
       ["aktualizacje", "Aktualizacje", "WU bulk · plany · OTA"],
+      ["assets", "Zasoby (Assets)", "Rejestr zasobów IT · seryjne · lokalizacja"],
     ]},
     { title: "Users", items: [
       ["users", "Users", "Activity: WWW · app · czas · druk · polityka"],
     ]},
     { title: "DataGuard", items: [
       ["dataguard", "DataGuard", "USB · BitLocker · Firewall"],
+    ]},
+    { title: "HelpDesk", items: [
+      ["helpdesk/tickety", "Tickety", "Zgłoszenia · priorytet · SLA"],
+      ["helpdesk/nowy", "Nowe zgłoszenie", "Otwórz nowe zgłoszenie"],
+      ["helpdesk/sla", "Polityki SLA", "Czas odpowiedzi i rozwiązania"],
+      ["helpdesk/kb", "Baza wiedzy (KB)", "Artykuły · tagi · publikacja"],
+      ["helpdesk/chat", "Chat", "Wątki rozmów z klientami"],
+      ["helpdesk/komunikaty", "Komunikaty", "Broadcast do agentów"],
+      ["helpdesk/poczta", "Poczta (skrzynki)", "Konfiguracja skrzynek IMAP"],
+      ["helpdesk/raporty", "Raporty HD", "Statystyki · SLA compliance"],
     ]},
     { title: "Alarmowanie", items: [
       ["zdarzenia", "Zdarzenia", "Security Event Log · alerty"],
@@ -286,6 +297,15 @@
     przywracanie: ["Backup", "Przywracanie"],
     agenci: ["Platforma", "Agenci"],
     produkt: ["Platforma", "O produkcie"],
+    assets: ["Inventory", "Zasoby (Assets)"],
+    "helpdesk/tickety": ["HelpDesk", "Tickety"],
+    "helpdesk/nowy": ["HelpDesk", "Nowe zgłoszenie"],
+    "helpdesk/sla": ["HelpDesk", "Polityki SLA"],
+    "helpdesk/kb": ["HelpDesk", "Baza wiedzy"],
+    "helpdesk/chat": ["HelpDesk", "Chat"],
+    "helpdesk/komunikaty": ["HelpDesk", "Komunikaty"],
+    "helpdesk/poczta": ["HelpDesk", "Poczta"],
+    "helpdesk/raporty": ["HelpDesk", "Raporty HD"],
     klienci: ["Administracja", "Klienci"],
     uzytkownicy: ["Administracja", "Loginy panelu"],
     audyt: ["Administracja", "Audyt"],
@@ -405,14 +425,23 @@
       viewAgentPage(parts[1], parts[2] || "podstawowe", r === "computers" ? "computers" : "agenci");
       return;
     }
+    // HelpDesk sub-routes: build composite key "helpdesk/<sub>" for the views map.
+    if (r === "helpdesk" && parts[1]) {
+      r = "helpdesk/" + parts[1];
+    }
     const views = {
       przeglad: viewOverview, computers: viewComputers, agenci: viewAgents, users: viewHostUsers, siec: viewNetwork,
       zdarzenia: viewEvents, powiadomienia: viewNotifications, nakivo: viewNakivo, aktualizacje: viewUpdates, licencje: viewLicenses,
       dataguard: viewDataGuard, raporty: viewReports, przywracanie: viewRestore, produkt: viewProduct,
       klienci: viewClientsAdmin, uzytkownicy: viewUsersAdmin, audyt: viewAuditAdmin, bezpieczenstwo: viewSecurityAdmin,
       ustawienia: viewSettings,
+      assets: viewAssets,
+      "helpdesk/tickety": viewHDTickets, "helpdesk/nowy": viewHDNewTicket,
+      "helpdesk/sla": viewHDSLA, "helpdesk/kb": viewHDKB,
+      "helpdesk/chat": viewHDChat, "helpdesk/komunikaty": viewHDBroadcasts,
+      "helpdesk/poczta": viewHDMail, "helpdesk/raporty": viewHDReports,
     };
-    (views[r] || viewOverview)();
+    (views[r] || (r.startsWith("helpdesk") ? viewHDTickets : viewOverview))();
   }
   window.addEventListener("hashchange", render);
 
@@ -546,7 +575,7 @@
         h("td", { class: "mono" }, x.host), h("td", {}, String(x.visits)))), "Brak danych Activity — poczekaj na upload agenta.")));
     const moduleHub = h("section", { class: "card" },
       h("h2", {}, "Moduły"),
-      h("p", { class: "muted" }, "Wejdź w pełną funkcjonalność — bez HelpDesk (tickety). Activity Users (WWW/app/czas/druk) włączone."),
+      h("p", { class: "muted" }, "Wejdź w pełną funkcjonalność — HelpDesk aktywny (tickety, SLA, KB, chat). Activity Users (WWW/app/czas/druk) włączone."),
       h("div", { class: "feature-grid" },
         featureTile("#/siec", "Network", "Lokalizacje, discovery CIDR, mapa, checki, alerty down/latency"),
         featureTile("#/computers", "Inventory · Computers", "HW/SW, historia zmian, usługi, SMART, BitLocker, remote desktop"),
@@ -558,6 +587,8 @@
         featureTile("#/raporty", "Raporty", "KB, OTA, sieć, USB, licencje, WWW/app — CSV/PDF + cron"),
         featureTile("#/nakivo", "Nakivo", "Director · sync jobów · RPO · restore dual-approve"),
         featureTile("#/agenci", "Agenci", "Tokeny enroll, revoke, self_update"),
+        featureTile("#/assets", "Zasoby (Assets)", "Rejestr IT: sprzęt, seryjne, lokalizacja"),
+        featureTile("#/helpdesk/tickety", "HelpDesk", "Tickety · SLA · KB · Chat · Komunikaty"),
         featureTile("#/produkt", "O produkcie", "Zakres Ar-Net Control Panel")));
     const content = h("div", { class: "stack overview-page" },
       moduleBanner("AdminCenter · Przegląd",
@@ -1763,7 +1794,7 @@
           h("div", { class: "row-actions mt" }, ...checks),
           h("div", { class: "row-actions mt" }, save),
           h("p", { class: "note" },
-            "To są główne ustawienia Users/SmartTime (WWW włączone domyślnie). Digest e-mail po 07:00 PL gdy włączony. HelpDesk poza zakresem."))));
+            "To są główne ustawienia Users/SmartTime (WWW włączone domyślnie). Digest e-mail po 07:00 PL gdy włączony. HelpDesk: → menu HelpDesk."))));
     });
   }
 
@@ -3302,8 +3333,8 @@ Get-Service ArNetAgent
       const srv = `https://${host}:8443`;
       shell(h("div", { class: "stack" },
         moduleBanner("Network · Sieć",
-          "Jak moduł Network w Axence: lokalizacje (oddziały/CIDR), discovery, mapa interaktywna, checki serwisów (PING/TCP/HTTP/SNMP light), alerty down/latency. Bez MIB compiler / NetFlow / SNMP traps.",
-          ["Discovery", "Mapa", "Checki", "SNMP light", "Alerty"],
+          "Jak moduł Network w Axence: lokalizacje (oddziały/CIDR), discovery, mapa interaktywna, checki (PING/TCP/HTTP/SNMP), trendy ifIn/ifOut, alerty. SNMP v3 / traps / NetFlow — wdrażane.",
+          ["Discovery", "Mapa", "Checki", "SNMP", "Alerty"],
           [create, addDev, h("a", { class: "btn sm", href: "#/raporty" }, "Raport sieci")].filter(Boolean)),
         h("section", { class: "card" }, h("h2", {}, "Lokalizacje"),
           h("p", { class: "note" }, "Odkrywanie ciągłe: panel/agent skanuje cały CIDR (nie tylko znane IP), domyślnie co 5 min. Ręczna „Sonda” uruchamia skan od razu."),
@@ -3673,23 +3704,24 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     const ver = (state.me && state.me.version) || "—";
     const mods = [
       ["Network", "Discovery CIDR, mapa, checki ICMP/TCP/HTTP/SNMP/OID, alerty down/latency (bez MIB compiler / traps / NetFlow)."],
-      ["Inventory", "HW/SW, SMART, usługi, historia zmian, licencje, MSI, WU, remote desktop HTML5, OTA."],
+      ["Inventory", "HW/SW, SMART, usługi, historia zmian, licencje, MSI, WU, remote desktop HTML5, OTA, rejestr zasobów IT."],
       ["Users / SmartTime", "Czas pracy, aplikacje, WWW (DNS), wydruki+koszt, łącze, screenshoty, e-mail headers, blokady, kategorie produktywności, digest dzienny."],
       ["DataGuard", "USB audit/block, file-audit USB+udziały sieciowe, BitLocker/Firewall w inventory (≥ 0.8.0 / 0.10.2)."],
+      ["HelpDesk", "Tickety, polityki SLA, baza wiedzy (KB), chat, komunikaty (broadcasts) do agentów."],
       ["Alarmy / Raporty", "Reguły event→akcja, SMTP/webhook (test-send), szablony CSV/PDF, harmonogramy cron."],
       ["MSP / Admin", "Tenant+oddziały, RBAC, audyt, allowlist IP, TOTP — bez pełnego AD sync."],
       ["Nakivo", "Własny dodatek Ar-Net: Director sync, joby, RPO, recovery points, restore dual-approve + auto-wykonanie w oknie."],
     ];
     shell(h("div", { class: "stack" },
       moduleBanner("Platforma · O produkcie",
-        "Ar-Net Control Panel — konsola MSP utrzymania IT (bez HelpDesk).",
+        "Ar-Net Control Panel — konsola MSP utrzymania IT z modułem HelpDesk.",
         ["Network", "Inventory", "Users", "DataGuard", "SmartTime", "Nakivo"],
         [h("a", { class: "btn sm", href: "https://ar-net.info/", target: "_blank", rel: "noopener" }, "ar-net.info"),
          h("a", { class: "btn sm", href: "/dokumentacja", target: "_blank", rel: "noopener" }, "Dokumentacja"),
          h("a", { class: "btn sm", href: "#/przeglad" }, "Przegląd")]),
       h("section", { class: "card" },
         h("h2", {}, "Czym jest Ar-Net Control"),
-        h("p", {}, "Panel MSP utrzymania IT: agenci Windows mTLS, sieć, patche, Inventory, Users/SmartTime, DataGuard, Nakivo — bez HelpDesk."),
+        h("p", {}, "Panel MSP utrzymania IT: agenci Windows mTLS, sieć, patche, Inventory, Users/SmartTime, DataGuard, Nakivo, HelpDesk (tickety/SLA/KB/chat/komunikaty)."),
         h("p", { class: "muted" }, "Panel v" + ver + " · Agent Windows ≥ 0.10.24 · Okno serwisowe zwykle 20:00–2:00."),
         h("p", {}, "Marka: ", h("strong", {}, "Ar-Net"), " · ", h("strong", {}, ""), " (Szczecin).")),
       h("section", { class: "card" },
@@ -3698,7 +3730,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       h("section", { class: "card" },
         h("h2", {}, "Poza zakresem (świadomie)"),
         h("ul", {},
-          h("li", {}, "HelpDesk: tickety, SLA, KB, chat, kiosk, dystrybucja plików jako produkt"),
+          h("li", {}, "HelpDesk kiosk: samoobsługowy portal klienta, dystrybucja plików — poza zakresem tej wersji"),
           h("li", {}, "Pełny AD/GPO, Cloud Relay, NetFlow/DPI, MIB compiler, SNMP traps, syslog sink"),
           h("li", {}, "Aplikacja Android / kody kreskowe / offline inventory scanner / baza wzorców SW")),
         h("p", { class: "note" }, "Publiczna dokumentacja: /dokumentacja · /changelog.")),
@@ -3738,7 +3770,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           [h("a", { class: "btn sm", href: "#/ustawienia/raporty" }, "Harmonogramy"),
            h("a", { class: "btn sm", href: "#/powiadomienia" }, "Kanały e-mail")]),
         pageHead("Szablony raportów", "Generuj teraz lub ustaw wysyłkę cykliczną"),
-        h("p", { class: "note" }, "Activity + DataGuard file-audit wymagają agenta ≥ 0.10.0. HelpDesk poza zakresem."),
+        h("p", { class: "note" }, "Activity + DataGuard file-audit wymagają agenta ≥ 0.10.0. HelpDesk: → Tickety, SLA, KB, Chat."),
         h("div", { class: "cols" }, ...cards)));
     });
   }
@@ -3782,7 +3814,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         const a = await ask("Polityka USB", [
           { name: "tenant_id", label: "Klient", options: tenantOpts },
           { name: "branch_id", label: "Oddział / lokalizacja (mapa)", options: branchOpts },
-          { name: "mode", label: "Tryb", options: [["audit", "Tylko audyt"], ["block", "Blokuj zapis removable (MVP)"]], value: "audit" },
+          { name: "mode", label: "Tryb", options: [["audit", "Tylko audyt"], ["block", "Blokuj zapis removable"]], value: "audit" },
           { name: "name", label: "Nazwa", placeholder: "USB biuro", value: "USB policy" },
           { name: "allow_list", label: "Allow-list Hardware ID (przecinki)", placeholder: "USB\\VID_0781&PID_5567" },
         ], "Zapisz");
@@ -3865,7 +3897,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       } }, "Dodaj licencję") : null;
       shell(h("div", { class: "stack" },
         moduleBanner("Inventory · Licencje",
-          "Seats vs instalacje, edycja seats/klucza, wzorzec nazwy z registry. MSI operatorskie — nie HelpDesk file-drop.",
+          "Seats vs instalacje, edycja seats/klucza, wzorzec nazwy z registry. MSI operatorskie — dystrybucja pakietów.",
           ["Seats", "Klucz", "Compliance", "MSI"],
           [h("a", { class: "btn sm", href: "#/computers" }, "Computers"),
            h("a", { class: "btn sm", href: "#/raporty" }, "Raport compliance")]),
@@ -4369,6 +4401,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     ["akcje", "Akcje"],
     ["konserwacja", "Konserwacja"],
     ["komunikaty", "Komunikaty blokady"],
+    ["agent", "Agent / tray"],
     ["aktywnosc", "Aktywność użytkowników"],
     ["zasoby", "Zasoby"],
     ["raporty", "Raporty"],
@@ -4429,7 +4462,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       return;
     }
     const tab = raw || (isClient() ? "konto" : (can("admin") ? "ogolne" : "konto"));
-    const adminOptTabs = new Set(["ogolne", "monitorowanie", "akcje", "konserwacja", "komunikaty", "aktywnosc", "zasoby", "system"]);
+    const adminOptTabs = new Set(["ogolne", "monitorowanie", "akcje", "konserwacja", "komunikaty", "agent", "aktywnosc", "zasoby", "system"]);
     const tabs = h("div", { class: "tabs" },
       ...TABS.filter(([id]) => {
         if (id === "konto") return true;
@@ -4448,11 +4481,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     shell(h("div", { class: "stack" },
       pageHead("Ustawienia", isClient()
         ? "Konto portalu klienta."
-        : "Odpowiednik Axence Główne → Opcje (bez HelpDesk): ogólne, monitoring, akcje, konserwacja, komunikaty, aktywność, zasoby."),
+        : "Odpowiednik Axence Główne → Opcje: ogólne, monitoring, akcje, konserwacja, komunikaty, agent/tray, aktywność, zasoby. HelpDesk: osobny moduł w menu."),
       tabs, body));
     const fns = {
       ogolne: tabOptionsGeneral, monitorowanie: tabOptionsMonitoring, akcje: tabOptionsActions,
-      konserwacja: tabOptionsMaintenance, komunikaty: tabOptionsBlockMessages,
+      konserwacja: tabOptionsMaintenance, komunikaty: tabOptionsBlockMessages, agent: tabOptionsAgentTray,
       aktywnosc: tabOptionsUserActivity, zasoby: tabOptionsInventory,
       raporty: tabReports, konto: tabAccount, system: tabSystem,
     };
@@ -4565,6 +4598,38 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         }, body, tabOptionsMaintenance) }, "Zapisz") : null));
   }
 
+  async function tabOptionsAgentTray(body) {
+    const o = await loadPanelOptions();
+    const u = o.agent_ui || {};
+    const showTray = h("input", { type: "checkbox", checked: u.show_tray !== false ? true : null });
+    const showNotice = h("input", { type: "checkbox", checked: u.show_monitoring_notice !== false ? true : null });
+    const allowMute = h("input", { type: "checkbox", checked: u.allow_mute_notice ? true : null });
+    const showRemote = h("input", { type: "checkbox", checked: u.show_remote_balloon !== false ? true : null });
+    const showBlock = h("input", { type: "checkbox", checked: u.show_block_toasts !== false ? true : null });
+    const notice = h("textarea", { rows: "4", style: "width:100%" },
+      u.notice_text_pl || "Ta stacja jest monitorowana przez Ar-Net Control Panel. Aktywność, WWW, aplikacje, USB i zdalny dostęp mogą być rejestrowane.");
+    body.replaceChildren(
+      h("section", { class: "card" }, h("h2", {}, "Agent / tray (jak Axence)"),
+        h("p", { class: "note" }, "Ikona w zasobniku systemu (ArNetAgentTray, agent ≥ 0.11.0), balloon przy logowaniu i toasty blokad / pulpitu zdalnego."),
+        h("div", { class: "form-row" },
+          h("label", { class: "chip" }, showTray, " Pokaż ikonę tray"),
+          h("label", { class: "chip" }, showNotice, " Ostrzeżenie o monitorowaniu"),
+          h("label", { class: "chip" }, allowMute, " Zezwól na wyciszenie tipów"),
+          h("label", { class: "chip" }, showRemote, " Balloon przy remote"),
+          h("label", { class: "chip" }, showBlock, " Toasty blokad app/USB")),
+        h("h3", {}, "Tekst ostrzeżenia (PL)"), notice,
+        can("admin") ? h("button", { class: "btn primary", onclick: () => savePanelOptions({
+          agent_ui: {
+            show_tray: showTray.checked,
+            show_monitoring_notice: showNotice.checked,
+            allow_mute_notice: allowMute.checked,
+            show_remote_balloon: showRemote.checked,
+            show_block_toasts: showBlock.checked,
+            notice_text_pl: notice.value,
+          },
+        }, body, tabOptionsAgentTray) }, "Zapisz") : null));
+  }
+
   async function tabOptionsBlockMessages(body) {
     const o = await loadPanelOptions();
     const b = o.block_messages || {};
@@ -4574,7 +4639,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     const fe = h("textarea", { rows: "3", style: "width:100%" }, b.file_ext_message || "");
     body.replaceChildren(
       h("section", { class: "card" }, h("h2", {}, "Komunikaty blokady (Axence)"),
-        h("p", { class: "note" }, "HTML strony WWW (hosts → adres LAN hosta :80, agent ≥ 0.10.14). Per-klient nadpisanie: Users → Blokady. Pozostałe komunikaty trafiają do polityki agenta (DataGuard / kill app)."),
+        h("p", { class: "note" }, "HTML strony WWW (hosts → adres LAN hosta :80, agent ≥ 0.10.14). Per-klient nadpisanie: Users → Blokady. App/DataGuard/file-ext → tray ≥ 0.11.0."),
         h("h3", {}, "Zablokowana strona WWW (HTML)"), web,
         h("h3", {}, "Zablokowana aplikacja"), app,
         h("h3", {}, "DataGuard (nośnik)"), dg,
@@ -5133,14 +5198,382 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     body.replaceChildren(h("section", { class: "card" }, h("h2", {}, "Informacje o systemie"), h("table", {}, h("tbody", {},
       row("Wersja", s.version), row("Wersja schematu DB", s.schema_version), row("Tryb demo", s.demo ? "tak" : "nie"), row("Adres publiczny", s.public_url || "—"),
       row("Sesja: bezczynność / maks.", `${s.session_idle_min} min / ${s.session_max_h} h`), row("Blokada konta", `po ${s.lockout_after} próbach na ${s.lockout_min} min`)))),
-      h("section", { class: "card" }, h("h2", {}, "Moduły (Ar-Net ↔ Axence, bez HelpDesk)"), h("ul", {},
+      h("section", { class: "card" }, h("h2", {}, "Moduły (Ar-Net ↔ Axence)"), h("ul", {},
         ["Network — mapa, discovery, checki, SNMP OID, alerty",
-          "Inventory — HW/SW, SMART, WU, licencje, MSI, remote HTML5",
+          "Inventory — HW/SW, SMART, WU, licencje, MSI, remote HTML5, Zasoby IT",
           "Users/SmartTime — czas pracy, app/WWW, druk, screenshoty, e-mail, blokady, digest",
           "DataGuard — USB, file-audit, BitLocker/Firewall",
+          "HelpDesk — tickety, SLA, KB, chat, komunikaty (broadcasts)",
           "Nakivo — Director sync, RPO, recovery points, restore dual-approve + wykonanie",
           "Alarmowanie — SMTP/webhook, reguły (w tym backup_rpo/patch_critical), raporty CSV/PDF",
-          "Poza zakresem — HelpDesk, SNMP v3/traps, NetFlow, pełne AD ACL"].map((x) => h("li", {}, x)))));
+          "Poza zakresem — SNMP v3/traps, NetFlow, pełne AD ACL"].map((x) => h("li", {}, x)))));
+  }
+
+  // ---------- HelpDesk views ----------
+
+  // Status badge for ticket status values.
+  function hdStatusBadge(status) {
+    const cls = { open: "ok", pending: "warn", on_hold: "", resolved: "ok", closed: "" }[status] || "";
+    const lbl = { open: "Otwarte", pending: "Oczekujące", on_hold: "Wstrzymane", resolved: "Rozwiązane", closed: "Zamknięte" }[status] || status;
+    return h("span", { class: "badge " + cls }, lbl);
+  }
+
+  // Priority badge for ticket priority values.
+  function hdPriorityBadge(priority) {
+    const cls = { low: "", normal: "", high: "warn", critical: "critical" }[priority] || "";
+    const lbl = { low: "Niski", normal: "Normalny", high: "Wysoki", critical: "Krytyczny" }[priority] || priority;
+    return h("span", { class: "badge " + cls }, lbl);
+  }
+
+  // Ticket list view — shows all tickets with filtering by status and priority.
+  function viewHDTickets() {
+    return loadInto(async () => {
+      const q = r => api("GET", "/helpdesk/tickets" + (r ? "?" + r : "")).catch(() => ({ tickets: [] }));
+      const data = await q("");
+      const tickets = data.tickets || [];
+
+      const statusFilter = h("select", { onchange: () => {} },
+        [["", "Wszystkie statusy"], ["open", "Otwarte"], ["pending", "Oczekujące"],
+         ["on_hold", "Wstrzymane"], ["resolved", "Rozwiązane"], ["closed", "Zamknięte"]]
+          .map(([v, l]) => h("option", { value: v }, l)));
+
+      const addBtn = can("operator") ? h("button", { class: "btn primary", onclick: () => { location.hash = "#/helpdesk/nowy"; } }, "+ Nowe zgłoszenie") : null;
+
+      shell(h("div", { class: "stack" },
+        moduleBanner("HelpDesk · Tickety",
+          "Lista zgłoszeń serwisowych — priorytet, SLA, historia komentarzy.",
+          ["Tickety", "SLA", "KB", "Chat", "Komunikaty"],
+          [h("a", { class: "btn sm", href: "#/helpdesk/sla" }, "SLA"),
+           h("a", { class: "btn sm", href: "#/helpdesk/kb" }, "Baza wiedzy")]),
+        pageHead("Zgłoszenia (Tickety)", `Łącznie: ${tickets.length}`, addBtn),
+        h("section", { class: "card" },
+          h("div", { class: "row-actions" }, h("label", {}, "Status:", statusFilter)),
+          table(
+            ["#", "Temat", "Klient", "Status", "Priorytet", "Zgłaszający", "Utworzone", "Przypisany", "SLA"],
+            tickets.map((t) => h("tr", {},
+              h("td", { class: "mono" }, String(t.number || "")),
+              h("td", {}, h("a", { href: "#/helpdesk/tickety/" + encodeURIComponent(t.id) }, t.subject)),
+              h("td", {}, t.tenant_name || "—"),
+              h("td", {}, hdStatusBadge(t.status)),
+              h("td", {}, hdPriorityBadge(t.priority)),
+              h("td", { class: "muted" }, t.requester_email || "—"),
+              h("td", { class: "muted" }, fmtDate(t.created_at)),
+              h("td", { class: "muted" }, t.assignee_email || "—"),
+              h("td", { class: "muted" }, t.sla_name || "—"))),
+            "Brak zgłoszeń."))));
+    });
+  }
+
+  // New ticket form — inline create form.
+  function viewHDNewTicket() {
+    if (!can("operator")) {
+      return loadInto(async () => { shell(h("div", { class: "stack" }, pageHead("Nowe zgłoszenie", ""), h("section", { class: "card" }, h("p", { class: "err" }, "Wymaga roli operatora.")))); });
+    }
+    return loadInto(async () => {
+      const clients = await api("GET", "/clients").catch(() => ({ clients: [] }));
+      const slas = await api("GET", "/helpdesk/sla").catch(() => ({ sla_policies: [] }));
+      const tenantOpts = [["", "— globalnie —"], ...(clients.clients || []).map((c) => [c.id, c.name])];
+      const slaOpts = [["", "— bez SLA —"], ...(slas.sla_policies || []).map((s) => [s.id, s.name])];
+
+      const form = {
+        tenant: h("select", {}, tenantOpts.map(([v, l]) => h("option", { value: v }, l))),
+        subject: h("input", { type: "text", maxlength: "255", placeholder: "Krótki opis problemu" }),
+        priority: h("select", {}, [["normal", "Normalny"], ["low", "Niski"], ["high", "Wysoki"], ["critical", "Krytyczny"]].map(([v, l]) => h("option", { value: v }, l))),
+        email: h("input", { type: "email", placeholder: "zglosil@firma.pl" }),
+        sla: h("select", {}, slaOpts.map(([v, l]) => h("option", { value: v }, l))),
+        body: h("textarea", { rows: "6", style: "width:100%", placeholder: "Szczegółowy opis zgłoszenia…" }),
+      };
+      const err = h("p", { class: "err" });
+      const btn = h("button", { class: "btn primary", onclick: async () => {
+        err.textContent = "";
+        btn.disabled = true;
+        try {
+          await api("POST", "/helpdesk/tickets", {
+            tenant_id: form.tenant.value,
+            subject: form.subject.value,
+            priority: form.priority.value,
+            requester_email: form.email.value,
+            sla_policy_id: form.sla.value,
+            body: form.body.value,
+          });
+          location.hash = "#/helpdesk/tickety";
+        } catch (e) { err.textContent = e.message; btn.disabled = false; }
+      } }, "Utwórz zgłoszenie");
+
+      shell(h("div", { class: "stack" },
+        pageHead("Nowe zgłoszenie HelpDesk", "Formularz tworzenia zgłoszenia (portal/operatorski)"),
+        h("section", { class: "card" },
+          h("div", {}, h("label", {}, "Klient"), form.tenant),
+          h("div", {}, h("label", {}, "Temat *"), form.subject),
+          h("div", {}, h("label", {}, "Priorytet"), form.priority),
+          h("div", {}, h("label", {}, "E-mail zgłaszającego"), form.email),
+          h("div", {}, h("label", {}, "Polityka SLA"), form.sla),
+          h("div", {}, h("label", {}, "Treść"), form.body),
+          err, btn)));
+    });
+  }
+
+  // SLA policies list with optional "create" button for admins.
+  function viewHDSLA() {
+    return loadInto(async () => {
+      const data = await api("GET", "/helpdesk/sla").catch(() => ({ sla_policies: [] }));
+      const policies = data.sla_policies || [];
+
+      const addBtn = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
+        const a = await ask("Nowa polityka SLA", [
+          { name: "name", label: "Nazwa", placeholder: "Standard 8h/48h" },
+          { name: "priority", label: "Priorytet (low/normal/high/critical)", value: "normal" },
+          { name: "respond_minutes", label: "Czas odpowiedzi (minuty)", value: "60" },
+          { name: "resolve_minutes", label: "Czas rozwiązania (minuty)", value: "480" },
+        ], "Utwórz");
+        if (!a) return;
+        try {
+          await api("POST", "/helpdesk/sla", {
+            name: a.name, priority: a.priority,
+            respond_minutes: parseInt(a.respond_minutes, 10) || 60,
+            resolve_minutes: parseInt(a.resolve_minutes, 10) || 480,
+          });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Dodaj politykę SLA") : null;
+
+      shell(h("div", { class: "stack" },
+        moduleBanner("HelpDesk · SLA",
+          "Polityki czasu odpowiedzi i rozwiązania — przypisane do zgłoszeń.",
+          ["respond_minutes", "resolve_minutes", "business_hours"],
+          [h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Tickety")]),
+        pageHead("Polityki SLA", `Łącznie: ${policies.length}`, addBtn),
+        h("section", { class: "card" },
+          table(
+            ["Nazwa", "Priorytet", "Odpowiedź (min)", "Rozwiązanie (min)", "Utworzona"],
+            policies.map((p) => h("tr", {},
+              h("td", {}, p.name),
+              h("td", {}, hdPriorityBadge(p.priority)),
+              h("td", {}, String(p.respond_minutes)),
+              h("td", {}, String(p.resolve_minutes)),
+              h("td", { class: "muted" }, fmtDate(p.created_at)))),
+            "Brak polityk SLA."))));
+    });
+  }
+
+  // KB articles list with inline create/edit/delete.
+  function viewHDKB() {
+    return loadInto(async () => {
+      const data = await api("GET", "/helpdesk/kb?published=0").catch(() => ({ articles: [] }));
+      const articles = data.articles || [];
+
+      const addBtn = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
+        const a = await ask("Nowy artykuł KB", [
+          { name: "title", label: "Tytuł", placeholder: "Jak zresetować hasło…" },
+          { name: "tags", label: "Tagi (oddzielone przecinkami)", placeholder: "windows, hasło" },
+          { name: "published", label: "Opublikuj od razu? (tak/nie)", value: "nie" },
+        ], "Utwórz");
+        if (!a) return;
+        const tags = (a.tags || "").split(",").map((t) => t.trim()).filter(Boolean);
+        try {
+          await api("POST", "/helpdesk/kb", {
+            title: a.title, tags, published: a.published === "tak",
+            body_md: "",
+          });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Nowy artykuł") : null;
+
+      shell(h("div", { class: "stack" },
+        moduleBanner("HelpDesk · Baza wiedzy (KB)",
+          "Artykuły Markdown — tagi, publikacja. Klienci mogą czytać opublikowane.",
+          ["Markdown", "Tagi", "Draft", "Publish"],
+          [h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Tickety")]),
+        pageHead("Baza wiedzy (KB)", `Artykuły: ${articles.length}`, addBtn),
+        h("section", { class: "card" },
+          table(
+            ["Tytuł", "Tagi", "Status", "Zaktualizowany", ""],
+            articles.map((a) => h("tr", {},
+              h("td", {}, a.title),
+              h("td", { class: "muted" }, (a.tags || []).join(", ") || "—"),
+              h("td", {}, a.published ? h("span", { class: "badge ok" }, "opublikowany") : h("span", { class: "badge" }, "szkic")),
+              h("td", { class: "muted" }, fmtDate(a.updated_at)),
+              h("td", { class: "row-actions" },
+                can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+                  const pub = !a.published;
+                  try { await api("PATCH", "/helpdesk/kb/" + encodeURIComponent(a.id), { published: pub }); render(); }
+                  catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+                } }, a.published ? "Cofnij" : "Opublikuj") : null,
+                can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+                  if (!confirm("Usunąć artykuł: " + a.title + "?")) return;
+                  try { await api("DELETE", "/helpdesk/kb/" + encodeURIComponent(a.id)); render(); }
+                  catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+                } }, "Usuń") : null))),
+            "Brak artykułów KB."))));
+    });
+  }
+
+  // Chat threads list.
+  function viewHDChat() {
+    return loadInto(async () => {
+      const data = await api("GET", "/helpdesk/chat").catch(() => ({ threads: [] }));
+      const threads = data.threads || [];
+
+      shell(h("div", { class: "stack" },
+        moduleBanner("HelpDesk · Chat",
+          "Wątki rozmów z klientami — odpowiedzi operatora i klienta.",
+          ["Wątki", "Wiadomości"],
+          [h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Tickety")]),
+        pageHead("Chat — wątki", `Łącznie: ${threads.length}`),
+        h("section", { class: "card" },
+          table(
+            ["Temat", "Klient", "Status", "Wiadomości", "Utworzony"],
+            threads.map((t) => h("tr", {},
+              h("td", {}, t.subject || "— (bez tematu)"),
+              h("td", { class: "muted" }, t.tenant_id || "—"),
+              h("td", {}, h("span", { class: "badge " + (t.status === "open" ? "ok" : "") }, t.status)),
+              h("td", {}, String(t.message_count || 0)),
+              h("td", { class: "muted" }, fmtDate(t.created_at)))),
+            "Brak wątków chat."))));
+    });
+  }
+
+  // Broadcasts (komunikaty) list with create form.
+  function viewHDBroadcasts() {
+    return loadInto(async () => {
+      const data = await api("GET", "/helpdesk/broadcasts").catch(() => ({ broadcasts: [] }));
+      const broadcasts = data.broadcasts || [];
+
+      const addBtn = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
+        const a = await ask("Nowy komunikat (broadcast)", [
+          { name: "message", label: "Treść komunikatu (maks. 2000 znaków)", rows: 4, placeholder: "Przerwa serwisowa…" },
+          { name: "require_ack", label: "Wymagaj potwierdzenia od agenta? (tak/nie)", value: "tak" },
+        ], "Wyślij");
+        if (!a) return;
+        try {
+          await api("POST", "/helpdesk/broadcasts", {
+            message: a.message,
+            require_ack: a.require_ack !== "nie",
+          });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Wyślij komunikat") : null;
+
+      shell(h("div", { class: "stack" },
+        moduleBanner("HelpDesk · Komunikaty (Broadcasts)",
+          "Wiadomości do wszystkich agentów danego klienta — z opcjonalnym potwierdzeniem (ACK).",
+          ["Broadcast", "ACK", "Harmonogram"],
+          [h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Tickety")]),
+        pageHead("Komunikaty (Broadcasts)", `Łącznie: ${broadcasts.length}`, addBtn),
+        h("section", { class: "card" },
+          table(
+            ["Treść", "Klient", "Wymaga ACK", "Potwierdzenia", "Wysłał", "Wysłane"],
+            broadcasts.map((b) => h("tr", {},
+              h("td", {}, b.message.length > 80 ? b.message.slice(0, 80) + "…" : b.message),
+              h("td", { class: "muted" }, b.tenant_id || "—"),
+              h("td", {}, b.require_ack ? h("span", { class: "badge warn" }, "tak") : h("span", { class: "badge" }, "nie")),
+              h("td", {}, String(b.ack_count || 0)),
+              h("td", { class: "muted" }, b.creator_email || "—"),
+              h("td", { class: "muted" }, fmtDate(b.created_at)))),
+            "Brak komunikatów."))));
+    });
+  }
+
+  // Mail inboxes — placeholder view (table hd_mail_inboxes exists, full IMAP sync poza zakresem).
+  function viewHDMail() {
+    shell(h("div", { class: "stack" },
+      moduleBanner("HelpDesk · Poczta (skrzynki IMAP)",
+        "Skrzynki IMAP do automatycznego tworzenia ticketów z e-maili.",
+        ["IMAP", "IMAP TLS", "Polling"],
+        [h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Tickety")]),
+      pageHead("Poczta — skrzynki IMAP", "Konfiguracja (scheduler poza zakresem tej wersji)"),
+      h("section", { class: "card" },
+        h("p", { class: "note" }, "Tabela hd_mail_inboxes jest gotowa w bazie. Pełna integracja IMAP (polling, tworzenie ticketów z wiadomości e-mail) zostanie dodana w kolejnej wersji."),
+        h("p", {}, h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Otwórz tickety")))));
+  }
+
+  // HelpDesk reports — basic KPI placeholder using ticket list.
+  function viewHDReports() {
+    return loadInto(async () => {
+      const data = await api("GET", "/helpdesk/tickets").catch(() => ({ tickets: [] }));
+      const tickets = data.tickets || [];
+      const byStatus = {};
+      const byPriority = {};
+      for (const t of tickets) {
+        byStatus[t.status] = (byStatus[t.status] || 0) + 1;
+        byPriority[t.priority] = (byPriority[t.priority] || 0) + 1;
+      }
+      const statusNames = { open: "Otwarte", pending: "Oczekujące", on_hold: "Wstrzymane", resolved: "Rozwiązane", closed: "Zamknięte" };
+      const prioNames = { low: "Niski", normal: "Normalny", high: "Wysoki", critical: "Krytyczny" };
+
+      shell(h("div", { class: "stack" },
+        moduleBanner("HelpDesk · Raporty",
+          "Statystyki zgłoszeń — statusy, priorytety, SLA compliance.",
+          ["KPI", "Status", "Priorytet"],
+          [h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Wszystkie tickety")]),
+        pageHead("Raporty HelpDesk", `Na podstawie ${tickets.length} zgłoszeń`),
+        h("div", { class: "kpis" },
+          kpi("Wszystkich ticketów", String(tickets.length), "łącznie w bazie"),
+          kpi("Otwartych", String(byStatus.open || 0), "status: open"),
+          kpi("Krytycznych", String(byPriority.critical || 0), "priorytet: critical"),
+          kpi("Rozwiązanych", String((byStatus.resolved || 0) + (byStatus.closed || 0)), "resolved + closed")),
+        h("section", { class: "card" },
+          h("h2", {}, "Podział wg statusu"),
+          table(["Status", "Liczba"], Object.entries(byStatus).map(([k, v]) => h("tr", {},
+            h("td", {}, hdStatusBadge(k)), h("td", {}, String(v)))), "Brak danych.")),
+        h("section", { class: "card" },
+          h("h2", {}, "Podział wg priorytetu"),
+          table(["Priorytet", "Liczba"], Object.entries(byPriority).map(([k, v]) => h("tr", {},
+            h("td", {}, hdPriorityBadge(k)), h("td", {}, String(v)))), "Brak danych."))));
+    });
+  }
+
+  // ---------- Assets view ----------
+
+  function viewAssets() {
+    return loadInto(async () => {
+      const data = await api("GET", "/assets").catch(() => ({ assets: [] }));
+      const assets = data.assets || [];
+
+      const addBtn = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
+        const clients = await api("GET", "/clients").catch(() => ({ clients: [] }));
+        const tenantOpts = [["", "— bez klienta —"], ...(clients.clients || []).map((c) => [c.id, c.name])];
+        const a = await ask("Nowy zasób IT", [
+          { name: "tenant_id", label: "Klient", options: tenantOpts },
+          { name: "name", label: "Nazwa *", placeholder: "Laptop Dell XPS 15" },
+          { name: "category", label: "Kategoria", placeholder: "laptop" },
+          { name: "serial", label: "Numer seryjny", placeholder: "SN12345678" },
+          { name: "owner", label: "Właściciel / użytkownik", placeholder: "Jan Kowalski" },
+          { name: "location", label: "Lokalizacja", placeholder: "Biuro Szczecin" },
+          { name: "tag", label: "Tag / nr inwentarzowy", placeholder: "INV-001" },
+          { name: "notes", label: "Notatki", placeholder: "" },
+        ], "Dodaj");
+        if (!a) return;
+        try {
+          await api("POST", "/assets", {
+            tenant_id: a.tenant_id, name: a.name, category: a.category,
+            serial: a.serial, owner: a.owner, location: a.location, tag: a.tag, notes: a.notes,
+          });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "+ Dodaj zasób") : null;
+
+      shell(h("div", { class: "stack" },
+        moduleBanner("Inventory · Zasoby (Assets)",
+          "Rejestr zasobów IT — sprzęt, seryjne, właściciel, lokalizacja, powiązanie z agentem.",
+          ["Serial", "Kategoria", "Lokalizacja", "Tag"],
+          [h("a", { class: "btn sm", href: "#/computers" }, "Computers"),
+           h("a", { class: "btn sm", href: "#/licencje" }, "Licencje")]),
+        pageHead("Rejestr zasobów IT", `Łącznie: ${assets.length}`, addBtn),
+        h("section", { class: "card" },
+          table(
+            ["Tag", "Nazwa", "Kategoria", "Seryjny", "Właściciel", "Lokalizacja", "Klient", "Zaktualizowany"],
+            assets.map((a) => h("tr", {},
+              h("td", { class: "mono" }, a.tag || "—"),
+              h("td", {}, a.name),
+              h("td", { class: "muted" }, a.category || "—"),
+              h("td", { class: "mono muted" }, a.serial || "—"),
+              h("td", { class: "muted" }, a.owner || "—"),
+              h("td", { class: "muted" }, a.location || "—"),
+              h("td", { class: "muted" }, a.tenant_name || "—"),
+              h("td", { class: "muted" }, fmtDate(a.updated_at)))),
+            "Brak zasobów. Dodaj pierwszy zasób przyciskiem powyżej."))));
+    });
   }
 
   // ---------- boot ----------

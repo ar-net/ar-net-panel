@@ -39,6 +39,16 @@ cp -f "$helper_stage/ArNetRemoteHelper.exe" "$embed_dir/ArNetRemoteHelper.exe"
 rm -rf "$helper_stage"
 echo "Prepared Embedded/ArNetRemoteHelper.exe"
 
+echo "==> Publish AgentTray (win-x64)"
+tray_stage="$(mktemp -d /tmp/arnet-tray-XXXXXX)"
+dotnet publish src/ArNet.AgentTray/ArNet.AgentTray.csproj -c Release -r win-x64 --self-contained true \
+  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
+  -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:EnableWindowsTargeting=true \
+  -o "$tray_stage"
+cp -f "$tray_stage/ArNetAgentTray.exe" "$embed_dir/ArNetAgentTray.exe"
+rm -rf "$tray_stage"
+echo "Prepared Embedded/ArNetAgentTray.exe"
+
 if [[ "$SKIP_TESTS" != "1" ]]; then
   echo "==> Tests"
   dotnet test tests/ArNet.Agent.Tests/ArNet.Agent.Tests.csproj -c Release
@@ -52,6 +62,10 @@ dotnet publish src/ArNet.Agent/ArNet.Agent.csproj -c Release -r win-x64 --self-c
   -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:EnableWindowsTargeting=true \
   -o "$out"
 cp -f "$embed_dir/ArNetRemoteHelper.exe" "$out/ArNetRemoteHelper.exe"
+cp -f "$embed_dir/ArNetAgentTray.exe" "$out/ArNetAgentTray.exe"
+if [[ -f assets/arnet-agent.ico ]]; then
+  cp -f assets/arnet-agent.ico "$out/arnet-agent.ico"
+fi
 
 for name in Install-ArNetAgent.ps1 Uninstall-ArNetAgent.ps1 Set-UpdatePublisherKey.ps1; do
   # UTF-8 BOM for Windows PowerShell 5.1

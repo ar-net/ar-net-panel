@@ -2,6 +2,7 @@ using Microsoft.Win32;
 using Microsoft.Extensions.Logging;
 using System.Runtime.Versioning;
 using System.Text.Json;
+using ArNet.Agent.Tray;
 
 namespace ArNet.Agent.DataGuard;
 
@@ -50,18 +51,29 @@ public static class UsbPolicyEnforcer
                 return;
             }
 
+            string? dgMsg = null;
+            if (el.TryGetProperty("dataguard_message", out var dm) && dm.ValueKind == JsonValueKind.String)
+                dgMsg = dm.GetString();
             if (allow.Count > 0)
             {
                 // Allow-list: only listed Hardware IDs may install; clear class-wide Deny_Write so allowed devices can write.
                 ClearDenyWrite();
                 ApplyDeviceInstallAllow(allow);
                 log.LogInformation("DataGuard USB: block + allow_list ({Count} ID) — DeviceInstall DenyUnspecified + AllowDeviceIDs.", allow.Count);
+                TrayHub.Publish("dataguard",
+                    string.IsNullOrWhiteSpace(dgMsg)
+                        ? "DataGuard: zapis na nośnikach ograniczony do listy dozwolonych urządzeń."
+                        : dgMsg!);
             }
             else
             {
                 ClearDeviceInstallAllow();
                 SetDenyWrite(true);
                 log.LogInformation("DataGuard USB: block (bez allow_list) — Deny_Write Removable/WPD/CDDVD.");
+                TrayHub.Publish("dataguard",
+                    string.IsNullOrWhiteSpace(dgMsg)
+                        ? "DataGuard: zapis na nośnikach wymiennych zablokowany."
+                        : dgMsg!);
             }
         }
         catch (Exception ex)

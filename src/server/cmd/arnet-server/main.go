@@ -241,6 +241,7 @@ func serve() error {
 // startBackground runs integration loops. serve embeds them unless ARNET_WORKERS=external;
 // `arnet-server worker` runs the same loops in a separate process.
 func startBackground(ctx context.Context, srv *api.Server, st *store.Store) {
+	srv.StartRetentionLoop(ctx)
 	go func() {
 		t := time.NewTicker(30 * time.Second)
 		defer t.Stop()
