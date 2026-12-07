@@ -9,7 +9,8 @@ Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (
 - HelpDesk: KB detail/edit, chat threads+messages, broadcast enqueue `hd_message` + deliveries/acks (00047) + agent ACK endpoint; SPA counters Dostarczone/Odczytane/Cel.
 - AD: real LDAP/LDAPS sync (`internal/adldap` + go-ldap) upsert users/groups/memberships.
 - DataGuard: `00049` — `ad_group_id` na `dataguard_acls` i `usb_policies`; `Store.AgentIDsForADGroup` + enqueue `apply_dataguard_acls` zawężony do hostów z sesją członka grupy (best-effort); PATCH `/dataguard/acls/{id}`; SPA wybór grupy AD.
-- Mobile MDM light: enrollment tokens + lock/wipe/unlock command queue (00050); native Android app remains Out.
+- Mobile MDM light: enrollment tokens + public enroll/heartbeat/ack + lock/wipe/unlock queue (`00050`); SPA Platforma → Mobile; native Android app remains Out.
+- AD LDAP: SPA Users → Konektory AD (przycisk Synchronizuj + last_sync/last_error).
 - Software patterns seed expand (00048).
 - IPFIX/sFlow remain Out (POST ingest / external sidecar).
 

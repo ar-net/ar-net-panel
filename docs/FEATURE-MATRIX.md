@@ -103,7 +103,7 @@ Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 |---|---|---|
 | Agent Windows | OK | .NET 8, mTLS, OTA podpisane |
 | Ochrona agenta przed usunięciem | OK | Auto-start + `sc failure` / failureflag + service SDDL (IU bez stop/delete) + `icacls` RX Users na katalogu instalacji (≥ 0.10.5); admin/SYSTEM nadal może odinstalować |
-| Mobile MDM (light) | Partial | Rejestracja urządzeń + komendy wipe/lock (API/UI); natywna app Android = Out |
+| Mobile MDM (light) | Partial | `mobile_devices` + tokeny `arnet-mob-…` (`00050`) + kolejka lock/wipe/unlock; public enroll/heartbeat; UI Platforma → Mobile; natywna app Android = Out |
 | Backup panelu | OK | `arnetctl backup` |
 | Nakivo | Extra | JSON-RPC `/c/router`; auto-sync 10 min; RPO edycja; restore result/task w UI; `JobManagement.run` przy `recovery_job_id` |
 

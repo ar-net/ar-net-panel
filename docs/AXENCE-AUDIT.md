@@ -59,7 +59,7 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 | 37 | Asset attachments | Załączniki | OK | asset_attachments + upload/download |
 | 38 | Offline inventory scanner | Skaner offline | OK | PowerShell export + import API |
 | 39 | Barcode / QR for asset tags | Kody QR | OK | QR SVG generation + scan field |
-| 40 | Mobile device inventory / MDM light | Mobile | Partial | Registry + enrollment tokens + lock/wipe queue (`00049`); native Android app Out |
+| 40 | Mobile device inventory / MDM light | Mobile | Partial | Registry + enrollment tokens + lock/wipe queue (`00050`); native Android app Out |
 | 41 | Software pattern base | Baza wzorców | Partial | CRUD + seed ~30; Axence-size catalog Out |
 | 42 | Inventory alerts (sw_added / hw_changed) | Alerty inv. | OK | inventory_sw_added / inventory_hw_changed events |
 
