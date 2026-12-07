@@ -1,5 +1,10 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.15 — HelpDesk KB sample articles (2026-12-08)
+
+- Add 16 published global KB articles (ticket FAQ, printers, network, USB, remote, SLA, whistleblower vs HD).
+- Aimed at reducing end-user tickets; visible on `/baza-wiedzy`.
+
 ## 0.15.14 — Fix public portal CSP (inline scripts) (2026-12-08)
 
 - Move `/sygnalista` and `/baza-wiedzy` logic to external JS (`sygnalista.js`, `baza-wiedzy.js`).
