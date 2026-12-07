@@ -33,8 +33,31 @@ func (s *Server) spa() http.Handler {
 			fileServer.ServeHTTP(w, r2)
 			return
 		}
+		// index.html: bust app.js/css cache with panel version query.
+		if p == "index.html" {
+			raw, err := fs.ReadFile(s.Static, "index.html")
+			if err != nil {
+				writeErr(w, 500, "spa_read", "Nie można wczytać panelu.")
+				return
+			}
+			ver := strings.TrimSpace(s.Version)
+			if ver == "" {
+				ver = "dev"
+			}
+			html := string(raw)
+			html = strings.ReplaceAll(html, `href="/app.css"`, `href="/app.css?v=`+ver+`"`)
+			html = strings.ReplaceAll(html, `src="/app.js"`, `src="/app.js?v=`+ver+`"`)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache")
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte(html))
+			return
+		}
 		if strings.HasPrefix(p, "fonts/") {
 			w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
+		} else if (p == "app.js" || p == "app.css") && r.URL.Query().Get("v") != "" {
+			// Versioned URL from index — safe to cache until next deploy.
+			w.Header().Set("Cache-Control", "public, max-age=86400, immutable")
 		} else {
 			w.Header().Set("Cache-Control", "no-cache")
 		}
@@ -42,9 +65,6 @@ func (s *Server) spa() http.Handler {
 		// Do NOT serve the SPA shell as "/index.html" — net/http.FileServer redirects that to "./"
 		// and browsers loop forever on GET /.
 		servePath := "/" + p
-		if p == "index.html" {
-			servePath = "/"
-		}
 		rServe := r.Clone(r.Context())
 		rServe.URL.Path = servePath
 		fileServer.ServeHTTP(w, rServe)

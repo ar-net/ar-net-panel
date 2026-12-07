@@ -2,6 +2,14 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.12.3 — 2026-12-07 (web console layout)
+
+### UX / web
+- Nawigacja MSP: pozycje drugorzędne Network/HelpDesk/Users/DataGuard pod „Więcej…”; poprawne `active` dla podtras.
+- Gęstszy layout (sidebar, karty, tabele, banery); ukrywanie zdublowanych tytułów `moduleBanner`+`pageHead`.
+- Mobile: drawer Menu zamiast zawijanego paska nawigacji.
+- Cache-busting: `index.html` dokleja `?v=<panel>` do `app.js`/`app.css` (immutable 24h).
+
 ## 0.12.2 — 2026-12-07 (NetFlow/MIB/port-maps SPA + patterns + alert sound)
 
 ### Feature

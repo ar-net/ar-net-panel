@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — dokumentacja produktu
 
-**Wersja panelu:** ≥ 0.12.2 · **Agent Windows:** ≥ 0.12.1 · **Data:** 2026-12-07  
+**Wersja panelu:** ≥ 0.12.3 · **Agent Windows:** ≥ 0.12.1 · **Data:** 2026-12-07  
 **Zakres:** Network · Inventory · Users/SmartTime · Blokady WWW · DataGuard · Alarmowanie · HelpDesk · Nakivo (extra)  
 **Poza zakresem:** pełny MIB compiler, KB/chat HelpDesk, komunikaty z potwierdzeniem, Cloud Relay, NetFlow/DPI  
 

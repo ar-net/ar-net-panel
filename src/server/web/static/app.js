@@ -215,51 +215,54 @@
   // ---------- shell (Axence-like module groups) ----------
   // Mirrors Axence nVision 6 modules (+ Alarmowanie / Backup / Platforma SaaS).
   // HelpDesk = one nav entry; sub-tabs inside the module (like Users).
+  // Primary items stay visible; `more` collapses under „Więcej…” until opened or route-active.
   const NAV_GROUPS_OPS = [
     { title: "AdminCenter", items: [
       ["przeglad", "Przegląd", "Dashboard · widgety · KPI"],
     ]},
     { title: "Network", items: [
       ["siec", "Sieć", "Mapa · discovery · checki · SNMP · alerty"],
+    ], more: [
       ["siec/syslog", "Syslog", "Komunikaty syslog UDP/TCP"],
       ["siec/traps", "SNMP traps", "Pułapki SNMP (UDP)"],
       ["siec/port-maps", "Port mapping", "Mapowanie portów switchy"],
-      ["siec/netflow", "NetFlow", "Agregaty ruchu (read-only)"],
-      ["siec/mib-browser", "MIB browser", "Upload MIB · drzewo OID"],
-      ["siec/snmpv3", "SNMP v3", "Dane uwierzytelniające SNMP v3"],
-      ["siec/uptime-report", "Raport dostępności", "Uptime urządzeń sieciowych"],
+      ["siec/netflow", "NetFlow", "Agregaty ruchu"],
+      ["siec/mib-browser", "MIB browser", "JSON OID tree"],
+      ["siec/snmpv3", "SNMP v3", "Dane USM"],
+      ["siec/uptime-report", "Raport dostępności", "Uptime urządzeń"],
     ]},
     { title: "Inventory", items: [
       ["computers", "Computers", "HW · SW · SMART · remote"],
       ["licencje", "Licencje", "Seats · compliance · MSI"],
       ["aktualizacje", "Aktualizacje", "WU bulk · plany · OTA"],
-      ["assets", "Zasoby (Assets)", "Rejestr zasobów IT · seryjne · lokalizacja"],
-      ["inventory/offline", "Skaner offline", "Inwentaryzacja bez sieci · import JSON"],
+      ["assets", "Zasoby (Assets)", "Rejestr zasobów IT"],
+    ], more: [
+      ["inventory/offline", "Skaner offline", "Import JSON bez sieci"],
     ]},
     { title: "Users", items: [
       ["users", "Users", "Activity: WWW · app · czas · druk · polityka"],
-      ["users/ad-tree", "Drzewo AD", "Grupy i użytkownicy Active Directory"],
-      ["users/productywnosc-trend", "Trend produktywności", "SmartTime — wykres czasowy"],
+    ], more: [
+      ["users/ad-tree", "Drzewo AD", "Grupy i użytkownicy AD"],
+      ["users/productywnosc-trend", "Trend produktywności", "SmartTime — wykres"],
     ]},
     { title: "DataGuard", items: [
       ["dataguard", "DataGuard", "USB · BitLocker · Firewall"],
+    ], more: [
       ["dataguard/acls", "ACL R/W/X", "Uprawnienia per principal"],
-      ["dataguard/device-policy", "Klasy urządzeń", "Bluetooth · COM · IrDA · 1394 · Imaging"],
-    ]},
-    { title: "Mobile", items: [
-      ["mobile", "Urządzenia mobilne", "Rejestr Android / MDM light"],
+      ["dataguard/device-policy", "Klasy urządzeń", "BT · COM · Imaging"],
     ]},
     { title: "HelpDesk", items: [
       ["helpdesk/tickety", "Tickety", "Zgłoszenia · priorytet · SLA"],
-      ["helpdesk/nowy", "Nowe zgłoszenie", "Otwórz nowe zgłoszenie"],
-      ["helpdesk/sla", "Polityki SLA", "Czas odpowiedzi i rozwiązania"],
-      ["helpdesk/kb", "Baza wiedzy (KB)", "Artykuły · tagi · publikacja"],
-      ["helpdesk/chat", "Chat", "Wątki rozmów z klientami"],
+      ["helpdesk/nowy", "Nowe zgłoszenie", "Otwórz zgłoszenie"],
+    ], more: [
+      ["helpdesk/kpi", "KPI HD", "SLA breach · starzenie"],
+      ["helpdesk/sla", "Polityki SLA", "Czas odpowiedzi"],
+      ["helpdesk/kategorie", "Kategorie", "Personel kategorii"],
+      ["helpdesk/kb", "Baza wiedzy", "Artykuły · tagi"],
+      ["helpdesk/chat", "Chat", "Wątki z klientami"],
       ["helpdesk/komunikaty", "Komunikaty", "Broadcast do agentów"],
-      ["helpdesk/poczta", "Poczta (skrzynki)", "Konfiguracja skrzynek IMAP"],
-      ["helpdesk/raporty", "Raporty HD", "Statystyki · SLA compliance"],
-      ["helpdesk/kategorie", "Kategorie HD", "Kategorie zgłoszeń · przypisanie personelu"],
-      ["helpdesk/kpi", "KPI HD", "SLA breach · starzenie · rozwiązane"],
+      ["helpdesk/poczta", "Poczta", "Skrzynki IMAP"],
+      ["helpdesk/raporty", "Raporty HD", "SLA compliance"],
     ]},
     { title: "Alarmowanie", items: [
       ["zdarzenia", "Zdarzenia", "Security Event Log · alerty"],
@@ -272,7 +275,8 @@
     ]},
     { title: "Platforma", items: [
       ["agenci", "Agenci", "Tokeny · OTA · revoke"],
-      ["produkt", "O produkcie", "Moduły ↔ Axence"],
+      ["mobile", "Mobile", "Android / MDM light"],
+      ["produkt", "O produkcie", "Zakres produktu"],
     ]},
   ];
   // Admin klienta (rola client): pełna praca w swoim tenancie — bez Administracji MSP / przywracania 2×admin.
@@ -312,13 +316,25 @@
   const ROUTE_META = {
     przeglad: ["AdminCenter", "Przegląd"],
     siec: ["Network", "Sieć"],
+    "siec/syslog": ["Network", "Syslog"],
+    "siec/traps": ["Network", "SNMP traps"],
+    "siec/port-maps": ["Network", "Port mapping"],
+    "siec/netflow": ["Network", "NetFlow"],
+    "siec/mib-browser": ["Network", "MIB browser"],
+    "siec/snmpv3": ["Network", "SNMP v3"],
+    "siec/uptime-report": ["Network", "Raport dostępności"],
     computers: ["Inventory", "Computers"],
     licencje: ["Inventory", "Licencje"],
     aktualizacje: ["Inventory", "Aktualizacje"],
     assets: ["Inventory", "Zasoby"],
+    "inventory/offline": ["Inventory", "Skaner offline"],
     users: ["Users / SmartTime", "Users"],
+    "users/ad-tree": ["Users / SmartTime", "Drzewo AD"],
+    "users/productywnosc-trend": ["Users / SmartTime", "Trend produktywności"],
     dataguard: ["DataGuard", "DataGuard"],
-    helpdesk: ["HelpDesk", "HelpDesk"],
+    "dataguard/acls": ["DataGuard", "ACL"],
+    "dataguard/device-policy": ["DataGuard", "Klasy urządzeń"],
+    helpdesk: ["HelpDesk", "Tickety"],
     "helpdesk/tickety": ["HelpDesk", "Tickety"],
     "helpdesk/nowy": ["HelpDesk", "Nowe zgłoszenie"],
     "helpdesk/sla": ["HelpDesk", "Polityki SLA"],
@@ -327,6 +343,9 @@
     "helpdesk/komunikaty": ["HelpDesk", "Komunikaty"],
     "helpdesk/poczta": ["HelpDesk", "Poczta"],
     "helpdesk/raporty": ["HelpDesk", "Raporty HD"],
+    "helpdesk/kategorie": ["HelpDesk", "Kategorie"],
+    "helpdesk/kpi": ["HelpDesk", "KPI"],
+    mobile: ["Platforma", "Mobile"],
     zdarzenia: ["Alarmowanie", "Zdarzenia"],
     powiadomienia: ["Alarmowanie", "Powiadomienia"],
     raporty: ["Alarmowanie", "Raporty"],
@@ -350,36 +369,71 @@
     return (state.me && state.me.role) || "";
   };
 
-  function navLink(id, label, route, hint, badge) {
+  function navMatch(routeFull, id) {
+    if (!id) return false;
+    if (routeFull === id) return "exact";
+    if (routeFull.startsWith(id + "/")) return "child";
+    return false;
+  }
+
+  function navLink(id, label, routeFull, hint, badge, nested) {
+    const m = navMatch(routeFull, id);
     const kids = [h("span", { class: "nav-label" }, label)];
     if (badge === "later") kids.push(h("span", { class: "soon", title: hint || "" }, "później"));
     return h("a", {
       href: "#/" + id,
-      class: route === id ? "active" : "",
-      "aria-current": route === id ? "page" : null,
+      class: (m === "exact" ? "active" : (m === "child" ? "active-parent" : "")) + (nested ? " nav-nested" : ""),
+      "aria-current": m === "exact" ? "page" : null,
       title: hint || label,
+      onclick: () => { document.body.classList.remove("nav-open"); },
     }, ...kids);
   }
 
-  function buildNav(route) {
+  function navMoreOpen(title, routeFull, more) {
+    const key = "arnet_nav_more_" + title;
+    if ((more || []).some(([id]) => navMatch(routeFull, id))) return true;
+    return localStorage.getItem(key) === "1";
+  }
+
+  function buildNav(routeFull) {
     const groups = isClient() ? NAV_GROUPS_CLIENT : NAV_GROUPS_OPS;
     const nodes = [];
     for (const g of groups) {
       nodes.push(h("div", { class: "nav-sep", role: "presentation" }, g.title));
       for (const [id, label, hint, badge] of g.items) {
-        nodes.push(navLink(id, label, route, hint, badge));
+        nodes.push(navLink(id, label, routeFull, hint, badge, false));
+      }
+      if (g.more && g.more.length) {
+        const open = navMoreOpen(g.title, routeFull, g.more);
+        nodes.push(h("button", {
+          type: "button",
+          class: "nav-more-toggle" + (open ? " open" : ""),
+          "aria-expanded": open ? "true" : "false",
+          onclick: (ev) => {
+            ev.preventDefault();
+            const key = "arnet_nav_more_" + g.title;
+            localStorage.setItem(key, open ? "0" : "1");
+            render();
+          },
+        }, open ? "▾ Mniej" : "▸ Więcej (" + g.more.length + ")"));
+        if (open) {
+          for (const [id, label, hint, badge] of g.more) {
+            nodes.push(navLink(id, label, routeFull, hint, badge, true));
+          }
+        }
       }
     }
     if (!isClient() && isAdmin()) {
       nodes.push(h("div", { class: "nav-sep", role: "presentation" }, "Administracja"));
-      for (const [id, label, hint] of NAV_ADMIN) nodes.push(navLink(id, label, route, hint));
+      for (const [id, label, hint] of NAV_ADMIN) nodes.push(navLink(id, label, routeFull, hint));
     }
-    if (!isClient()) nodes.push(navLink("ustawienia", "Ustawienia", route, "Opcje jak Axence · raporty · konto"));
+    if (!isClient()) nodes.push(navLink("ustawienia", "Ustawienia", routeFull, "Opcje · raporty · konto"));
     return h("nav", { class: "nav axence-nav", "aria-label": "Moduły" }, ...nodes);
   }
 
-  function crumbs(route) {
-    const meta = ROUTE_META[route] || ["Panel", route];
+  function crumbs(routeFull) {
+    const base = routeFull.split("/").slice(0, 2).join("/");
+    const meta = ROUTE_META[routeFull] || ROUTE_META[base] || ROUTE_META[routeFull.split("/")[0]] || ["Panel", routeFull];
     return h("nav", { class: "crumbs", "aria-label": "Ścieżka" },
       h("a", { href: "#/przeglad" }, "Ar-Net"),
       h("span", { class: "crumbs-sep" }, "/"),
@@ -392,15 +446,15 @@
     return h("section", { class: "module-banner" },
       h("div", { class: "module-banner-copy" },
         h("h1", {}, title),
-        h("p", { class: "lead" }, lead),
+        lead ? h("p", { class: "lead" }, lead) : null,
         caps && caps.length ? h("div", { class: "cap-row" }, caps.map((c) => h("span", { class: "cap" }, c))) : null),
       actions && actions.length ? h("div", { class: "module-banner-actions" }, ...actions) : null);
   }
 
   function shell(content) {
     const me = state.me;
-    const route = state.route.split("/")[0];
-    const nav = buildNav(route);
+    const routeFull = (state.route || "przeglad").split("?")[0];
+    const nav = buildNav(routeFull);
     const clientLabel = me.tenant_name
       ? h("div", { class: "side-foot" },
           h("div", { class: "side-foot-title" }, me.tenant_name),
@@ -435,25 +489,34 @@
     const saasHint = (!isClient() && !me.tenant_id && !state.contextTenant)
       ? h("span", { class: "badge", title: "Wybierz klienta w przełączniku Atlas, aby pracować w izolowanym kontekście SaaS" }, "wybierz klienta")
       : null;
+    const navToggle = h("button", {
+      type: "button", class: "nav-toggle btn sm", "aria-label": "Menu modułów",
+      onclick: () => document.body.classList.toggle("nav-open"),
+    }, "Menu");
     const top = h("div", { class: "top topbar" },
       h("div", { class: "topbar-left" },
-        crumbs(route),
+        h("div", { class: "topbar-title-row" }, navToggle, crumbs(routeFull)),
         h("div", { class: "topbar-meta" },
           state.demo ? h("span", { class: "badge demo", title: "ARNET_DEMO_DATA=true" }, "TRYB DEMO") : null,
           ctxBadge, saasHint, mspSwitch)),
-      h("div", { class: "who" }, roleBadge, h("span", {}, me.display_name || me.email), logout));
+      h("div", { class: "who" }, roleBadge, h("span", { class: "who-name" }, me.display_name || me.email), logout));
     const tenantStrip = (!isClient() && !me.tenant_id)
       ? h("div", { class: "tenant-strip" + (state.contextTenant ? " on" : "") },
           state.contextTenant
-            ? h("span", {}, "Pracujesz w kontekście klienta ", h("b", {}, ctxName), " — HelpDesk, Users, Sieć i Inventory są izolowane.")
-            : h("span", {}, "SaaS: wybierz klienta (Atlas), aby zarządzać osobną siecią, agentami i zgłoszeniami HelpDesk."))
+            ? h("span", {}, "Kontekst: ", h("b", {}, ctxName), " — dane izolowane per klient.")
+            : h("span", {}, "SaaS: wybierz klienta (Atlas), aby izolować Sieć / Users / HelpDesk."))
       : (isClient() && me.tenant_name
         ? h("div", { class: "tenant-strip on" },
             h("span", {}, "Admin klienta ", h("b", {}, me.tenant_name),
-              me.branch_name ? " · oddział " + me.branch_name : "",
-              " — widzisz wyłącznie dane swojej organizacji."))
+              me.branch_name ? " · " + me.branch_name : "",
+              " — tylko Twoja organizacja."))
         : null);
-    mount(h("div", { class: "shell" }, side, h("main", { class: "main", id: "main" }, top, tenantStrip, content)));
+    const backdrop = h("div", {
+      class: "nav-backdrop",
+      onclick: () => document.body.classList.remove("nav-open"),
+      "aria-hidden": "true",
+    });
+    mount(h("div", { class: "shell" }, backdrop, side, h("main", { class: "main", id: "main" }, top, tenantStrip, content)));
     if (!isClient() && !me.tenant_id && state._clientsCache === undefined && !state._clientsLoading) {
       state._clientsLoading = true;
       api("GET", "/clients").then((r) => { state._clientsCache = r.clients || []; state._clientsLoading = false; render(); })

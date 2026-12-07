@@ -1,8 +1,8 @@
 # Ar-Net Control Panel — macierz funkcji
 
 **Zakres produktu:** Network · Inventory · Users · DataGuard · SmartTime · Alarmowanie · HelpDesk · OTA.
-**Agent docelowy:** ≥ **0.12.1** · Panel ≥ **0.12.2** · Migracje goose: **00016–00046**.  
-**Ostatnia fala:** NetFlow/MIB/port-maps SPA + patterns CRUD/seed + dźwięk alertów; wcześniej `live_net_bps` / SNMPv3 / DataGuard ACL.
+**Agent docelowy:** ≥ **0.12.1** · Panel ≥ **0.12.3** · Migracje goose: **00016–00046**.  
+**Ostatnia fala:** optymalizacja układu konsoli web (nawigacja, gęstość, mobile drawer, cache-bust).
 
 Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie) · **HD** = HelpDesk (nie wdrażamy)
 
