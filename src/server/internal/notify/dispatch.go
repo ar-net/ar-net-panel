@@ -123,7 +123,7 @@ var KnownEventTypes = []string{
 	"usb_connect", "usb", "backup_rpo", "patch_critical",
 	"live_cpu_high", "live_mem_high", "live_disk_high",
 	"productivity_daily", "report_ready",
-	"block_violation",
+	"block_violation", "snmp_trap",
 }
 
 // DefaultSubscribeEvents are attached when a channel is created without an explicit list.

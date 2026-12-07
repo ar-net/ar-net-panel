@@ -304,11 +304,13 @@ func (s *Server) handleDataGuardACLList(w http.ResponseWriter, r *http.Request) 
 		       a.can_read, a.can_write, a.can_execute, a.scope,
 		       COALESCE(a.ad_group_id::text,''), COALESCE(g.name,''),
 		       COALESCE(a.apply_on_logon,false),
+		       COALESCE(a.agent_id::text,''), COALESCE(ag.hostname,''),
 		       a.created_at
 		FROM dataguard_acls a
 		JOIN tenants t ON t.id=a.tenant_id
 		LEFT JOIN branches b ON b.id=a.branch_id
 		LEFT JOIN ad_groups g ON g.id=a.ad_group_id
+		LEFT JOIN agents ag ON ag.id=a.agent_id
 		WHERE ($1='' OR a.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
 		ORDER BY t.name, a.principal`, tid, bid)
 	if err != nil {
@@ -319,11 +321,12 @@ func (s *Server) handleDataGuardACLList(w http.ResponseWriter, r *http.Request) 
 	var list []map[string]any
 	for rows.Next() {
 		var id, tenantID, tenant, branchID, branch, principalType, principal, scope, adGroupID, adGroupName string
+		var agentID, agentHost string
 		var canRead, canWrite, canExec, applyOnLogon bool
 		var createdAt time.Time
 		if err := rows.Scan(&id, &tenantID, &tenant, &branchID, &branch,
 			&principalType, &principal, &canRead, &canWrite, &canExec, &scope,
-			&adGroupID, &adGroupName, &applyOnLogon, &createdAt); err != nil {
+			&adGroupID, &adGroupName, &applyOnLogon, &agentID, &agentHost, &createdAt); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
@@ -334,6 +337,7 @@ func (s *Server) handleDataGuardACLList(w http.ResponseWriter, r *http.Request) 
 			"can_read": canRead, "can_write": canWrite, "can_execute": canExec,
 			"scope": scope, "apply_on_logon": applyOnLogon,
 			"ad_group_id": nzEmpty(adGroupID), "ad_group_name": adGroupName,
+			"agent_id": nzEmpty(agentID), "agent_hostname": agentHost,
 			"created_at": createdAt,
 		})
 	}
@@ -352,6 +356,7 @@ func (s *Server) handleDataGuardACLCreate(w http.ResponseWriter, r *http.Request
 		PrincipalType string `json:"principal_type"` // sid|user|group|ad_group
 		Principal     string `json:"principal"`
 		ADGroupID     string `json:"ad_group_id"`
+		AgentID       string `json:"agent_id"`
 		CanRead       bool   `json:"can_read"`
 		CanWrite      bool   `json:"can_write"`
 		CanExecute    bool   `json:"can_execute"`
@@ -404,14 +409,19 @@ func (s *Server) handleDataGuardACLCreate(w http.ResponseWriter, r *http.Request
 		principalType = "sid"
 	}
 
+	agentID := strings.TrimSpace(req.AgentID)
+	if agentID != "" && !reUUID.MatchString(agentID) {
+		writeErr(w, 400, "bad_agent", "agent_id nieprawidłowe.")
+		return
+	}
 	var id string
 	err := s.Store.DB.QueryRow(r.Context(), `
 		INSERT INTO dataguard_acls (tenant_id, branch_id, principal_type, principal,
-		                            can_read, can_write, can_execute, scope, ad_group_id, apply_on_logon)
-		VALUES ($1::uuid, NULLIF($2,'')::uuid, $3, $4, $5, $6, $7, $8, NULLIF($9,'')::uuid, $10)
+		                            can_read, can_write, can_execute, scope, ad_group_id, apply_on_logon, agent_id)
+		VALUES ($1::uuid, NULLIF($2,'')::uuid, $3, $4, $5, $6, $7, $8, NULLIF($9,'')::uuid, $10, NULLIF($11,'')::uuid)
 		RETURNING id::text`,
 		tenantID, branchID, principalType, principal,
-		req.CanRead, req.CanWrite, req.CanExecute, scope, adGroupID, req.ApplyOnLogon,
+		req.CanRead, req.CanWrite, req.CanExecute, scope, adGroupID, req.ApplyOnLogon, agentID,
 	).Scan(&id)
 	if err != nil {
 		s.internalErr(w, r, err)
@@ -422,8 +432,8 @@ func (s *Server) handleDataGuardACLCreate(w http.ResponseWriter, r *http.Request
 		uid = sc.User.ID
 	}
 	s.audit(r, uid, "dataguard_acl.create", "dataguard_acl", id, "ok",
-		map[string]any{"principal": principal, "scope": scope})
-	queued := s.enqueueDataGuardApply(r, tenantID, branchID, adGroupID, map[string]any{})
+		map[string]any{"principal": principal, "scope": scope, "agent_id": agentID})
+	queued := s.enqueueDataGuardApply(r, tenantID, branchID, adGroupID, map[string]any{"agent_id": agentID})
 	writeJSON(w, 201, map[string]any{"id": id, "commands_queued": queued})
 }
 

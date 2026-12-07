@@ -2,6 +2,22 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.14.7 — 2026-12-07 (Wave 10 depth)
+
+### Network
+- Port maps enriched with SNMP if counter rates (`traffic.in_mbps` / `out_mbps`); `GET /network/port-maps/traffic`.
+- Unique `(device_id, if_index)` for port-map UPSERT.
+
+### DataGuard
+- ACL host bind: `dataguard_acls.agent_id` — push only to that agent; logon ACL respects host scope.
+
+### Alarmowanie
+- Event type `snmp_trap` + `match_oid_prefix` on alert rules; trap ingest/UDP receiver fires matching rules.
+
+### Reports
+- New kinds: `port_traffic`, `deploy_msi_status`, `usb_temp_history`, `deferred_deploys`, `agent_online_summary`.
+- Migration `00077_wave10_depth`.
+
 ## 0.14.6 — 2026-12-07 (Wave 9 depth)
 
 ### DataGuard / Agent 0.13.1

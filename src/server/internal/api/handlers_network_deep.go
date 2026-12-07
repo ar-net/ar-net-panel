@@ -109,6 +109,9 @@ func (s *Server) handleNetworkTrapIngest(w http.ResponseWriter, r *http.Request)
 		s.internalErr(w, r, err)
 		return
 	}
+	var payload map[string]any
+	_ = json.Unmarshal(pl, &payload)
+	s.matchSNMPTrapAlerts(r.Context(), req.TenantID, req.SourceIP, req.OID, payload)
 	writeJSON(w, 201, map[string]any{"id": id})
 }
 
@@ -532,6 +535,7 @@ func (s *Server) handleNetworkPortMaps(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []map[string]any{}
 	}
+	s.attachPortTrafficRates(r.Context(), list)
 	writeJSON(w, 200, map[string]any{"port_maps": list})
 }
 

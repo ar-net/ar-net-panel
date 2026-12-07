@@ -466,12 +466,13 @@ func (h *Handler) enqueueLogonDataGuardACLs(ctx context.Context, agentID, tenant
 		SELECT principal_type, principal, can_read, can_write, can_execute, scope
 		FROM dataguard_acls
 		WHERE tenant_id=$1::uuid AND apply_on_logon
+		  AND (agent_id IS NULL OR agent_id=$3::uuid)
 		  AND (
 		    lower(principal) = lower($2)
 		    OR lower(principal) LIKE '%\\' || lower($2)
 		    OR lower($2) LIKE '%\\' || lower(principal)
 		  )
-		ORDER BY created_at DESC LIMIT 50`, tenantID, account)
+		ORDER BY created_at DESC LIMIT 50`, tenantID, account, agentID)
 	if err != nil {
 		return
 	}

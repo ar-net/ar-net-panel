@@ -14,6 +14,7 @@ var AllowedKinds = []string{
 	"asset_relations", "asset_ops", "login_audit", "network_map_uptime",
 	"exe_inventory", "snmp_oid_status", "mobile_inventory_audit", "port_map_summary",
 	"helpdesk_aging", "software_seats", "traps_summary", "dataguard_acl_summary", "smarttime_top_users",
+	"port_traffic", "deploy_msi_status", "usb_temp_history", "deferred_deploys", "agent_online_summary",
 }
 
 var allowedKindSet map[string]struct{}
@@ -100,6 +101,16 @@ func KindTitle(kind string) string {
 		return "DataGuard ACL summary"
 	case "smarttime_top_users":
 		return "SmartTime — top users"
+	case "port_traffic":
+		return "Port traffic (SNMP if counters)"
+	case "deploy_msi_status":
+		return "Dystrybucja MSI — status komend"
+	case "usb_temp_history":
+		return "DataGuard — tymczasowe odblokowania USB"
+	case "deferred_deploys":
+		return "Defer deploy — kolejka offline"
+	case "agent_online_summary":
+		return "Agenci — online / offline summary"
 	default:
 		return kind
 	}
