@@ -1,8 +1,8 @@
 # Ar-Net Control Panel — dokumentacja produktu
 
-**Wersja panelu:** ≥ 0.10.20 · **Agent Windows:** ≥ 0.10.29 · **Data:** 2026-12-07  
-**Zakres:** Network · Inventory · Users/SmartTime · Blokady WWW · DataGuard · Alarmowanie · Nakivo (extra)  
-**Poza zakresem:** cały moduł HelpDesk (tickety, chat, KB)  
+**Wersja panelu:** ≥ 0.10.20 · **Agent Windows:** ≥ 0.11.0 · **Data:** 2026-12-07  
+**Moduły:** Network · Inventory · Users/SmartTime · DataGuard · HelpDesk · Skrypty (Axence) · Alarmowanie · OTA · Nakivo (extra).  
+**Dokumentacja:** [SCRIPTS.md](SCRIPTS.md) · [FEATURE-MATRIX.md](FEATURE-MATRIX.md) · **audyt Axence:** [AXENCE-AUDIT.md](AXENCE-AUDIT.md).
 
 **Publicznie (bez logowania):** `/dokumentacja` · `/changelog` (theme Ar-Net / PDC) · PDF przez druk z przeglądarki.
 
@@ -20,7 +20,7 @@ Powiązane dokumenty:
 
 ## 1. Czym jest produkt
 
-Ar-Net Control Panel to konsola MSP utrzymania IT (bez HelpDesk):
+Ar-Net Control Panel to konsola MSP / SaaS utrzymania IT (6 modułów jak Axence nVision + skrypty):
 
 | Warstwa | Technologia |
 |---|---|

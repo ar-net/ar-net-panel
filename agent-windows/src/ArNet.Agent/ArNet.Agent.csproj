@@ -7,8 +7,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>ArNetAgent</AssemblyName>
     <RootNamespace>ArNet.Agent</RootNamespace>
-    <Version>0.11.0</Version>
-    <InformationalVersion>0.11.0</InformationalVersion>
+    <Version>0.11.2</Version>
+    <InformationalVersion>0.11.2</InformationalVersion>
     <Company> / Ar-Net</Company>
     <Product>Ar-Net Agent</Product>
     <Copyright></Copyright>

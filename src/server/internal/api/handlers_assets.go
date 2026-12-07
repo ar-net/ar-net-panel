@@ -189,7 +189,7 @@ func (s *Server) handleSoftwarePatternList(w http.ResponseWriter, r *http.Reques
 		SELECT id::text, COALESCE(tenant_id::text,''), name, publisher_regex,
 		       product_regex, category, COALESCE(license_id::text,''), created_at
 		FROM software_patterns
-		WHERE ($1='' OR tenant_id=$1::uuid)
+		WHERE tenant_id IS NULL OR ($1<>'' AND tenant_id=$1::uuid)
 		ORDER BY name`, tid)
 	if err != nil {
 		s.internalErr(w, r, err)
@@ -212,4 +212,130 @@ func (s *Server) handleSoftwarePatternList(w http.ResponseWriter, r *http.Reques
 		})
 	}
 	writeJSON(w, 200, map[string]any{"patterns": nz(list)})
+}
+
+// handleAssetsCSVExport downloads tenant-scoped assets as CSV (Axence inventory export style).
+func (s *Server) handleAssetsCSVExport(w http.ResponseWriter, r *http.Request) {
+	tid, bid := requestScope(r)
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT a.tag, a.name, a.category, a.serial, a.owner, a.location, COALESCE(t.name,''), a.notes
+		FROM assets a LEFT JOIN tenants t ON t.id=a.tenant_id
+		WHERE ($1='' OR a.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
+		ORDER BY a.name LIMIT 5000`, tid, bid)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="assets.csv"`)
+	_, _ = w.Write([]byte("\xEF\xBB\xBFtag,name,category,serial,owner,location,tenant,notes\n"))
+	for rows.Next() {
+		var tag, name, cat, serial, owner, loc, ten, notes string
+		if rows.Scan(&tag, &name, &cat, &serial, &owner, &loc, &ten, &notes) != nil {
+			continue
+		}
+		line := csvEscape(tag) + "," + csvEscape(name) + "," + csvEscape(cat) + "," + csvEscape(serial) + "," +
+			csvEscape(owner) + "," + csvEscape(loc) + "," + csvEscape(ten) + "," + csvEscape(notes) + "\n"
+		_, _ = w.Write([]byte(line))
+	}
+}
+
+// handleAssetsCSVImport upserts assets from CSV body (tag,name,category,serial,owner,location,notes).
+func (s *Server) handleAssetsCSVImport(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TenantID string `json:"tenant_id"`
+		CSV      string `json:"csv"`
+		TOTPCode string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	tid, _ := requestScope(r)
+	if tid == "" {
+		tid = strings.TrimSpace(req.TenantID)
+	}
+	if tid == "" {
+		writeErr(w, 400, "tenant_required", "Wybierz klienta.")
+		return
+	}
+	lines := strings.Split(strings.ReplaceAll(req.CSV, "\r\n", "\n"), "\n")
+	imported := 0
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		for i, line := range lines {
+			line = strings.TrimSpace(line)
+			if line == "" || i == 0 && strings.HasPrefix(strings.ToLower(line), "tag,") {
+				continue
+			}
+			parts := splitCSVLine(line)
+			if len(parts) < 2 {
+				continue
+			}
+			for len(parts) < 7 {
+				parts = append(parts, "")
+			}
+			tag, name, cat, serial, owner, loc, notes := parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], parts[6]
+			if name == "" {
+				continue
+			}
+			_, e := tx.Exec(r.Context(), `
+				INSERT INTO assets (tenant_id, tag, name, category, serial, owner, location, notes)
+				VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8)`,
+				tid, cleanText(tag, 64), cleanText(name, 255), cleanText(cat, 80),
+				cleanText(serial, 128), cleanText(owner, 128), cleanText(loc, 200), trunc(notes, 2000))
+			if e != nil {
+				return audit.Entry{}, e
+			}
+			imported++
+		}
+		return audit.Entry{
+			Action: "assets.csv_import", ObjectType: "tenant", ObjectID: tid,
+			Details: map[string]any{"imported": imported},
+		}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"imported": imported})
+}
+
+func csvEscape(s string) string {
+	if strings.ContainsAny(s, ",\"\n") {
+		return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+	}
+	return s
+}
+
+func splitCSVLine(line string) []string {
+	var out []string
+	var cur strings.Builder
+	inQ := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if inQ {
+			if c == '"' {
+				if i+1 < len(line) && line[i+1] == '"' {
+					cur.WriteByte('"')
+					i++
+				} else {
+					inQ = false
+				}
+			} else {
+				cur.WriteByte(c)
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inQ = true
+		case ',':
+			out = append(out, cur.String())
+			cur.Reset()
+		default:
+			cur.WriteByte(c)
+		}
+	}
+	out = append(out, cur.String())
+	return out
 }
