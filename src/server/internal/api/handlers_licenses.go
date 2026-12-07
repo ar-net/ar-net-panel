@@ -509,9 +509,11 @@ func (s *Server) handleAgentDeployMSI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Package  string `json:"package"`
-		Args     string `json:"args"`
-		TOTPCode string `json:"totp_code"`
+		Package          string `json:"package"`
+		Args             string `json:"args"`
+		TOTPCode         string `json:"totp_code"`
+		DeferUntilOnline bool   `json:"defer_until_online"`
+		DeferHours       int    `json:"defer_hours"`
 	}
 	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
 		return
@@ -534,6 +536,43 @@ func (s *Server) handleAgentDeployMSI(w http.ResponseWriter, r *http.Request) {
 	}
 	if !vis {
 		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	var agentStatus, tenantID string
+	_ = s.Store.DB.QueryRow(r.Context(), `
+		SELECT status::text, COALESCE(tenant_id::text,'') FROM agents WHERE id=$1::uuid`, id).
+		Scan(&agentStatus, &tenantID)
+	deferDeploy := req.DeferUntilOnline || agentStatus == "offline"
+	if deferDeploy {
+		hours := req.DeferHours
+		if hours <= 0 {
+			hours = 72
+		}
+		if hours > 30*24 {
+			hours = 30 * 24
+		}
+		uid := current(r).User.ID
+		batchID := newDeployBatchID()
+		expires := time.Now().Add(time.Duration(hours) * time.Hour)
+		var defID string
+		err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+			e := tx.QueryRow(r.Context(), `
+				INSERT INTO deploy_deferred (tenant_id, agent_id, package, args, batch_id, created_by, expires_at)
+				VALUES (NULLIF($1,'')::uuid,$2::uuid,$3,$4,$5,$6::uuid,$7) RETURNING id::text`,
+				tenantID, id, pkg, cleanText(req.Args, 400), batchID, uid, expires).Scan(&defID)
+			return audit.Entry{
+				Action: "agent.deploy_msi_deferred", ObjectType: "deploy_deferred", ObjectID: defID,
+				Details: map[string]any{"package": pkg, "agent_id": id, "batch_id": batchID},
+			}, e
+		})
+		if err != nil {
+			s.txErr(w, r, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"ok": true, "deferred_id": defID, "deferred": true,
+			"expires_at": expires, "note": "Deploy odłożony do online: " + pkg,
+		})
 		return
 	}
 	cmdID, err := s.enqueueDeployMSI(r, id, pkg, req.Args, st.Size())

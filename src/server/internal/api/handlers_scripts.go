@@ -101,19 +101,21 @@ func (s *Server) handleScriptLibraryCreate(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, 201, map[string]any{"id": id, "slug": slug})
 }
 
-// handleScriptRun enqueues a signed run_script command on an agent (Ar-Net remote console).
+// handleScriptRun enqueues a signed run_script command on one or more agents.
 func (s *Server) handleScriptRun(w http.ResponseWriter, r *http.Request) {
 	if s.CmdSigner == nil {
 		writeErr(w, 503, "no_signer", "Brak klucza podpisu komend.")
 		return
 	}
 	var req struct {
-		AgentID    string `json:"agent_id"`
-		Slug       string `json:"slug"`
-		Engine     string `json:"engine"`
-		Body       string `json:"body"`
-		TimeoutSec int    `json:"timeout_sec"`
-		TotpCode   string `json:"totp_code"`
+		AgentID    string   `json:"agent_id"`
+		AgentIDs   []string `json:"agent_ids"`
+		Slug       string   `json:"slug"`
+		Engine     string   `json:"engine"`
+		Body       string   `json:"body"`
+		TimeoutSec int      `json:"timeout_sec"`
+		TicketID   string   `json:"ticket_id"`
+		TotpCode   string   `json:"totp_code"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -125,25 +127,44 @@ func (s *Server) handleScriptRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	agentID := strings.TrimSpace(req.AgentID)
-	if agentID == "" || !reUUID.MatchString(agentID) {
-		writeErr(w, 400, "bad_request", "agent_id wymagane.")
+	agentIDs := make([]string, 0, len(req.AgentIDs)+1)
+	seen := map[string]bool{}
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" || !reUUID.MatchString(id) || seen[id] {
+			return
+		}
+		seen[id] = true
+		agentIDs = append(agentIDs, id)
+	}
+	add(req.AgentID)
+	for _, id := range req.AgentIDs {
+		add(id)
+	}
+	if len(agentIDs) == 0 {
+		writeErr(w, 400, "bad_request", "agent_id lub agent_ids wymagane.")
+		return
+	}
+	if len(agentIDs) > 50 {
+		writeErr(w, 400, "too_many", "Maks. 50 hostów na jedno uruchomienie.")
 		return
 	}
 	u := current(r)
-	var agentTenant string
-	_ = s.Store.DB.QueryRow(r.Context(), `SELECT COALESCE(tenant_id::text,'') FROM agents WHERE id=$1::uuid AND status<>'revoked'`, agentID).Scan(&agentTenant)
-	if agentTenant == "" {
-		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
-		return
-	}
-	if tid != "" && tid != agentTenant {
-		writeErr(w, 403, "tenant_mismatch", "Agent nie należy do wybranego klienta.")
-		return
-	}
-	if u.User.Role == "client" && u.User.TenantID != "" && agentTenant != u.User.TenantID {
-		writeErr(w, 403, "forbidden", "Agent poza Twoim klientem.")
-		return
+	for _, agentID := range agentIDs {
+		var agentTenant string
+		_ = s.Store.DB.QueryRow(r.Context(), `SELECT COALESCE(tenant_id::text,'') FROM agents WHERE id=$1::uuid AND status<>'revoked'`, agentID).Scan(&agentTenant)
+		if agentTenant == "" {
+			writeErr(w, 404, "not_found", "Nie znaleziono agenta: "+agentID)
+			return
+		}
+		if tid != "" && tid != agentTenant {
+			writeErr(w, 403, "tenant_mismatch", "Agent nie należy do wybranego klienta.")
+			return
+		}
+		if u.User.Role == "client" && u.User.TenantID != "" && agentTenant != u.User.TenantID {
+			writeErr(w, 403, "forbidden", "Agent poza Twoim klientem.")
+			return
+		}
 	}
 
 	eng := strings.ToLower(strings.TrimSpace(req.Engine))
@@ -179,22 +200,52 @@ func (s *Server) handleScriptRun(w http.ResponseWriter, r *http.Request) {
 	if timeout <= 0 {
 		timeout = 120
 	}
-	payload := map[string]any{
-		"engine": eng, "script": body, "slug": slug, "timeout_sec": timeout, "allow_shell": true,
-	}
 	uid := u.User.ID
-	var cmdID string
+	batchID := ""
+	var ticketID any
+	if reUUID.MatchString(strings.TrimSpace(req.TicketID)) {
+		ticketID = req.TicketID
+	}
+	results := make([]map[string]any, 0, len(agentIDs))
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
-		id, e := store.EnqueueCommand(r.Context(), tx, s.CmdSigner, agentID, "run_script", payload, 2*time.Hour, &uid, &uid)
-		cmdID = id
+		if len(agentIDs) > 1 || ticketID != nil {
+			e := tx.QueryRow(r.Context(), `
+				INSERT INTO script_run_batches (tenant_id, slug, engine, body_hash, ticket_id, created_by)
+				VALUES (NULLIF($1,'')::uuid,$2,$3,$4,$5::uuid,$6::uuid) RETURNING id::text`,
+				tid, slug, eng, scriptBodyHash(body), ticketID, uid).Scan(&batchID)
+			if e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		for _, agentID := range agentIDs {
+			payload := map[string]any{
+				"engine": eng, "script": body, "slug": slug, "timeout_sec": timeout, "allow_shell": true,
+			}
+			if batchID != "" {
+				payload["batch_id"] = batchID
+			}
+			cmdID, e := store.EnqueueCommand(r.Context(), tx, s.CmdSigner, agentID, "run_script", payload, 2*time.Hour, &uid, &uid)
+			if e != nil {
+				return audit.Entry{}, e
+			}
+			results = append(results, map[string]any{"agent_id": agentID, "command_id": cmdID})
+		}
 		return audit.Entry{
-			Action: "script.run", ObjectType: "agent", ObjectID: agentID,
-			Details: map[string]any{"slug": slug, "engine": eng, "command_id": id},
-		}, e
+			Action: "script.run", ObjectType: "script_run_batch", ObjectID: batchID,
+			Details: map[string]any{"slug": slug, "engine": eng, "agents": len(agentIDs), "batch_id": batchID},
+		}, nil
 	})
 	if err != nil {
 		s.txErr(w, r, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"command_id": cmdID, "engine": eng, "slug": slug})
+	out := map[string]any{"engine": eng, "slug": slug, "runs": results, "count": len(results)}
+	if batchID != "" {
+		out["batch_id"] = batchID
+	}
+	if len(results) == 1 {
+		out["command_id"] = results[0]["command_id"]
+		out["agent_id"] = results[0]["agent_id"]
+	}
+	writeJSON(w, 200, out)
 }

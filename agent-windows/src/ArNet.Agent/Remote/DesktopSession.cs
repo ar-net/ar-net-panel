@@ -21,6 +21,9 @@ public static class DesktopSession
         var sessionId = payload.TryGetProperty("session_id", out var sid) ? sid.GetString() ?? "" : "";
         var token = payload.TryGetProperty("token", out var tok) ? tok.GetString() ?? "" : "";
         var viewOnly = payload.TryGetProperty("view_only", out var vo) && vo.ValueKind == JsonValueKind.True;
+        var blockInput = !viewOnly && payload.TryGetProperty("block_input", out var bi)
+            && (bi.ValueKind == JsonValueKind.True
+                || (bi.ValueKind == JsonValueKind.String && bi.GetString() is "1" or "true" or "yes"));
         var requireConsent = payload.TryGetProperty("require_consent", out var rc)
             && (rc.ValueKind == JsonValueKind.True
                 || (rc.ValueKind == JsonValueKind.String && rc.GetString() is "1" or "true" or "yes"));
@@ -40,6 +43,8 @@ public static class DesktopSession
             if (!UserConsent.RequestRemoteDesktop(operatorHint, log))
                 return (false, "user declined remote desktop (or consent timed out)");
         }
+
+        using var inputBlock = RemoteControl.BeginSessionBlock(blockInput, log);
 
         // Prefer interactive-session helper when service is in Session 0 (or GDI capture is empty).
         var needHelper = ProcessSessionId() == 0 || ScreenLooksEmpty();

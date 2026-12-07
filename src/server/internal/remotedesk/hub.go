@@ -51,6 +51,7 @@ type Live struct {
 	SessionID     string
 	AgentID       string
 	ViewOnly      bool
+	BlockInput    bool // local user mouse/keyboard blocked (Windows BlockInput)
 	TokenHash     string
 	FrameJPEG     []byte
 	Width         int
@@ -283,7 +284,17 @@ func (l *Live) StatusSnapshot() map[string]any {
 		"stall_count":        l.StallCount,
 		"width":              l.Width,
 		"height":             l.Height,
+		"block_input":        l.BlockInput,
+		"view_only":          l.ViewOnly,
 	}
+}
+
+// SetBlockInput records whether the agent should BlockInput the local user.
+func (l *Live) SetBlockInput(block bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.BlockInput = block
+	l.signalWaitersLocked()
 }
 
 func (l *Live) MarkStall() {

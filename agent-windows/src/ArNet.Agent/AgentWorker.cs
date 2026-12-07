@@ -383,12 +383,15 @@ public sealed class AgentWorker : BackgroundService
                     break;
                 }
                 case "hd_message":
+                case "hd_im":
                 {
                     await _client.AckAsync(c.Id, ct);
                     var text = c.Payload.TryGetProperty("text", out var tx) ? tx.GetString() ?? "" : "";
-                    var bcastId = c.Payload.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
+                    var bcastId = c.Payload.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? ""
+                        : c.Payload.TryGetProperty("message_id", out var mid) ? mid.ToString() : "";
                     var requireAck = c.Payload.TryGetProperty("require_ack", out var ra) &&
                                      (ra.ValueKind == System.Text.Json.JsonValueKind.True);
+                    var kind = c.Type == "hd_im" ? "hd_im" : "hd_message";
                     if (text.Length == 0 || !OperatingSystem.IsWindows())
                     {
                         var failMsg = text.Length == 0 ? "empty text" : "tray not available";
@@ -399,14 +402,33 @@ public sealed class AgentWorker : BackgroundService
                     if (!TrayHub.ShowTray)
                     {
                         // Tray hidden by activity policy — accept without publishing to the pipe.
-                        hdMsg = "hd_message accepted (tray hidden by policy)";
+                        hdMsg = kind + " accepted (tray hidden by policy)";
                     }
                     else
                     {
-                        TrayHub.Publish("hd_message", text, bcastId, requireAck);
-                        hdMsg = "hd_message delivered";
+                        TrayHub.Publish(kind, text, bcastId, requireAck);
+                        hdMsg = kind + " delivered";
                     }
                     await _client.ResultAsync(c.Id, new CommandResult("succeeded", 0, hdMsg, null), ct);
+                    break;
+                }
+                case "usb_temp_unblock":
+                {
+                    await _client.AckAsync(c.Id, ct);
+                    // Heartbeat merges temp_unblocks into usb_policy; this command is an audit/notify kick.
+                    var reason = c.Payload.TryGetProperty("reason", out var ur) ? ur.GetString() ?? "" : "";
+                    TrayHub.Publish("dataguard",
+                        string.IsNullOrWhiteSpace(reason)
+                            ? "DataGuard: tymczasowe odblokowanie USB aktywne."
+                            : "DataGuard: " + reason);
+                    await _client.ResultAsync(c.Id, new CommandResult("succeeded", 0, "usb_temp_unblock noted", null), ct);
+                    break;
+                }
+                case "remote_control":
+                {
+                    await _client.AckAsync(c.Id, ct);
+                    var (rcOk, rcMsg) = await Remote.RemoteControl.RunAsync(_client, c.Payload, _log, ct);
+                    await _client.ResultAsync(c.Id, new CommandResult(rcOk ? "succeeded" : "failed", rcOk ? 0 : 1, rcMsg, null), ct);
                     break;
                 }
                 case "wake_on_lan":

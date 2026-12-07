@@ -34,6 +34,7 @@ public static class UsbPolicyEnforcer
             var mode = el.TryGetProperty("mode", out var m) ? m.GetString() ?? "audit" : "audit";
             var enabled = !el.TryGetProperty("enabled", out var en) || en.ValueKind != JsonValueKind.False;
             var allow = ParseAllowList(el);
+            var tempWide = MergeTempUnblocks(el, allow);
 
             if (!enabled)
             {
@@ -48,6 +49,16 @@ public static class UsbPolicyEnforcer
                 ClearDenyWrite();
                 ClearDeviceInstallAllow();
                 log.LogDebug("DataGuard USB: tryb audit — bez egzekucji Deny_Write.");
+                return;
+            }
+
+            // Temporary full unblock (empty device_id): lift Deny_Write until TTL expires on panel.
+            if (tempWide)
+            {
+                ClearDenyWrite();
+                ClearDeviceInstallAllow();
+                log.LogInformation("DataGuard USB: tymczasowe odblokowanie (temp_unblocks wide).");
+                TrayHub.Publish("dataguard", "DataGuard: tymczasowe odblokowanie USB (TTL).");
                 return;
             }
 
@@ -80,6 +91,30 @@ public static class UsbPolicyEnforcer
         {
             log.LogWarning(ex, "DataGuard USB: nie udało się zastosować polityki.");
         }
+    }
+
+    /// <summary>
+    /// Merge temporary USB unblocks (Wave 3 / nVision 17.5) into the allow list.
+    /// Returns true when any unblock has an empty device_id (temporary full allow).
+    /// </summary>
+    private static bool MergeTempUnblocks(JsonElement el, List<string> allow)
+    {
+        var wide = false;
+        if (!el.TryGetProperty("temp_unblocks", out var tu) || tu.ValueKind != JsonValueKind.Array)
+            return false;
+        foreach (var item in tu.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            var device = item.TryGetProperty("device_id", out var d) ? d.GetString()?.Trim() : null;
+            if (string.IsNullOrEmpty(device))
+            {
+                wide = true;
+                continue;
+            }
+            if (!allow.Contains(device, StringComparer.OrdinalIgnoreCase))
+                allow.Add(device);
+        }
+        return wide;
     }
 
     private static List<string> ParseAllowList(JsonElement el)

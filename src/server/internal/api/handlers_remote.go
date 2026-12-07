@@ -20,6 +20,7 @@ func (s *Server) handleRemoteStart(w http.ResponseWriter, r *http.Request) {
 		TOTPCode       string `json:"totp_code"`
 		ViewOnly       bool   `json:"view_only"`
 		RequireConsent bool   `json:"require_consent"`
+		BlockInput     bool   `json:"block_input"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -69,16 +70,18 @@ func (s *Server) handleRemoteStart(w http.ResponseWriter, r *http.Request) {
 		// End previous active sessions for this agent.
 		_, _ = tx.Exec(r.Context(), `UPDATE remote_sessions SET status='ended', ended_at=now()
 			WHERE agent_id=$1::uuid AND status IN ('pending','active')`, agentID)
+		blockInput := req.BlockInput && !req.ViewOnly
 		if err := tx.QueryRow(r.Context(), `
-			INSERT INTO remote_sessions (agent_id, started_by, view_only, status, token_hash, expires_at)
-			VALUES ($1::uuid,$2::uuid,$3,'pending',$4,$5) RETURNING id::text`,
-			agentID, uid, req.ViewOnly, hash, expires).Scan(&sessionID); err != nil {
+			INSERT INTO remote_sessions (agent_id, started_by, view_only, block_input, status, token_hash, expires_at)
+			VALUES ($1::uuid,$2::uuid,$3,$4,'pending',$5,$6) RETURNING id::text`,
+			agentID, uid, req.ViewOnly, blockInput, hash, expires).Scan(&sessionID); err != nil {
 			return audit.Entry{}, err
 		}
 		payload := map[string]any{
 			"session_id":      sessionID,
 			"token":           plain,
 			"view_only":       req.ViewOnly,
+			"block_input":     blockInput,
 			"require_consent": req.RequireConsent, // agent ≥ 0.10.16: show consent dialog to logged-on user
 			"fps":             12,
 			"quality":         72,
@@ -95,14 +98,16 @@ func (s *Server) handleRemoteStart(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = tx.Exec(r.Context(), `UPDATE remote_sessions SET command_id=$2::uuid WHERE id=$1::uuid`, sessionID, cmdID)
 		return audit.Entry{Action: "remote.start", ObjectType: "remote_session", ObjectID: sessionID,
-			Details: map[string]any{"agent_id": agentID, "hostname": host, "view_only": req.ViewOnly, "command_id": cmdID}}, nil
+			Details: map[string]any{"agent_id": agentID, "hostname": host, "view_only": req.ViewOnly,
+				"block_input": blockInput, "command_id": cmdID}}, nil
 	})
 	if err != nil {
 		s.txErr(w, r, err)
 		return
 	}
+	blockInput := req.BlockInput && !req.ViewOnly
 	live := &remotedesk.Live{
-		SessionID: sessionID, AgentID: agentID, ViewOnly: req.ViewOnly, TokenHash: hash,
+		SessionID: sessionID, AgentID: agentID, ViewOnly: req.ViewOnly, BlockInput: blockInput, TokenHash: hash,
 		StreamPhase: remotedesk.PhaseConnecting, ViaRelay: useRelay,
 	}
 	s.Remote.Put(live)
@@ -111,7 +116,7 @@ func (s *Server) handleRemoteStart(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"ok": true, "session_id": sessionID, "hostname": host, "view_only": req.ViewOnly,
-		"expires_at": expires, "command_id": cmdID,
+		"block_input": blockInput, "expires_at": expires, "command_id": cmdID,
 		"ws_path":    "/api/v1/remote/" + sessionID + "/ws",
 		"use_relay":  useRelay,
 		"via_relay":  useRelay,
@@ -169,14 +174,14 @@ func (s *Server) handleRemoteStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var agentID, status, errMsg string
-	var viewOnly bool
+	var viewOnly, blockInput bool
 	var w0, h0 int
 	var expires, created time.Time
 	var lastFrame *time.Time
 	err := s.Store.DB.QueryRow(r.Context(), `
-		SELECT agent_id::text, view_only, status, width, height, error, created_at, expires_at, last_frame_at
+		SELECT agent_id::text, view_only, COALESCE(block_input,false), status, width, height, error, created_at, expires_at, last_frame_at
 		FROM remote_sessions WHERE id=$1::uuid`, id).
-		Scan(&agentID, &viewOnly, &status, &w0, &h0, &errMsg, &created, &expires, &lastFrame)
+		Scan(&agentID, &viewOnly, &blockInput, &status, &w0, &h0, &errMsg, &created, &expires, &lastFrame)
 	if err == pgx.ErrNoRows {
 		writeErr(w, 404, "not_found", "Nie znaleziono sesji.")
 		return
@@ -187,6 +192,7 @@ func (s *Server) handleRemoteStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{
 		"session_id": id, "agent_id": agentID, "status": status, "view_only": viewOnly,
+		"block_input": blockInput,
 		"width": w0, "height": h0, "error": errMsg, "created_at": created, "expires_at": expires,
 		"last_frame_at": lastFrame, "frame_seq": int64(0), "agent_connected": false,
 		"stream_phase": remotedesk.PhaseConnecting, "helper_state": "", "desktop": "",
