@@ -198,11 +198,13 @@ func (s *Server) handleHDTicketApprovalsList(w http.ResponseWriter, r *http.Requ
 	tid, _ := requestScope(r)
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT a.id::text, a.status, COALESCE(a.note,''), a.created_at, a.decided_at,
-		       COALESCE(ru.email,''), COALESCE(du.email,'')
+		       COALESCE(ru.email,''), COALESCE(du.email,''),
+		       COALESCE(a.approver_user_id::text,''), COALESCE(au.email,'')
 		FROM hd_ticket_approvals a
 		JOIN hd_tickets t ON t.id=a.ticket_id
 		LEFT JOIN users ru ON ru.id=a.requested_by
 		LEFT JOIN users du ON du.id=a.decided_by
+		LEFT JOIN users au ON au.id=a.approver_user_id
 		WHERE a.ticket_id=$1::uuid AND ($2='' OR t.tenant_id=$2::uuid)
 		ORDER BY a.created_at DESC`, ticketID, tid)
 	if err != nil {
@@ -212,16 +214,17 @@ func (s *Server) handleHDTicketApprovalsList(w http.ResponseWriter, r *http.Requ
 	defer rows.Close()
 	var list []map[string]any
 	for rows.Next() {
-		var id, status, note, reqEmail, decEmail string
+		var id, status, note, reqEmail, decEmail, approverID, approverEmail string
 		var created time.Time
 		var decided *time.Time
-		if err := rows.Scan(&id, &status, &note, &created, &decided, &reqEmail, &decEmail); err != nil {
+		if err := rows.Scan(&id, &status, &note, &created, &decided, &reqEmail, &decEmail, &approverID, &approverEmail); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
 		list = append(list, map[string]any{
 			"id": id, "status": status, "note": note, "created_at": created, "decided_at": decided,
 			"requested_by_email": reqEmail, "decided_by_email": decEmail,
+			"approver_user_id": approverID, "approver_email": approverEmail,
 		})
 	}
 	writeJSON(w, 200, map[string]any{"approvals": nz(list)})
@@ -234,12 +237,18 @@ func (s *Server) handleHDTicketApprovalRequest(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var req struct {
-		Note     string `json:"note"`
-		TOTPCode string `json:"totp_code"`
+		Note           string `json:"note"`
+		ApproverUserID string `json:"approver_user_id"`
+		TOTPCode       string `json:"totp_code"`
 	}
 	_ = decode(w, r, &req)
 	tid, _ := requestScope(r)
 	uid := current(r).User.ID
+	approver := strings.TrimSpace(req.ApproverUserID)
+	if approver != "" && !reUUID.MatchString(approver) {
+		writeErr(w, 400, "bad_approver", "Nieprawidłowy identyfikator zatwierdzającego.")
+		return
+	}
 	var id string
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		var ok bool
@@ -249,13 +258,14 @@ func (s *Server) handleHDTicketApprovalRequest(w http.ResponseWriter, r *http.Re
 		}
 		_, _ = tx.Exec(r.Context(), `UPDATE hd_tickets SET requires_approval=true, updated_at=now() WHERE id=$1::uuid`, ticketID)
 		e := tx.QueryRow(r.Context(), `
-			INSERT INTO hd_ticket_approvals (ticket_id, status, requested_by, note)
-			VALUES ($1::uuid, 'pending', $2::uuid, $3) RETURNING id::text`,
-			ticketID, uid, trunc(req.Note, 2000)).Scan(&id)
+			INSERT INTO hd_ticket_approvals (ticket_id, status, requested_by, note, approver_user_id)
+			VALUES ($1::uuid, 'pending', $2::uuid, $3, NULLIF($4,'')::uuid) RETURNING id::text`,
+			ticketID, uid, trunc(req.Note, 2000), approver).Scan(&id)
 		_, _ = tx.Exec(r.Context(), `
 			INSERT INTO hd_ticket_events (ticket_id, author_user_id, kind, body)
 			VALUES ($1::uuid, $2::uuid, 'approval_requested', $3)`, ticketID, uid, trunc(req.Note, 2000))
-		return audit.Entry{Action: "helpdesk.approval_request", ObjectType: "hd_ticket_approval", ObjectID: id}, e
+		return audit.Entry{Action: "helpdesk.approval_request", ObjectType: "hd_ticket_approval", ObjectID: id,
+			Details: map[string]any{"approver_user_id": approver}}, e
 	})
 	if err != nil {
 		s.txErr(w, r, err)
@@ -381,6 +391,41 @@ func (s *Server) handleHDSubstitutionCreate(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, 201, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) handleHDSubstitutionDelete(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono.")
+		return
+	}
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	if r.Body != nil {
+		_ = decode(w, r, &req)
+	}
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	tid, _ := requestScope(r)
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		tag, e := tx.Exec(r.Context(), `
+			DELETE FROM hd_ticket_substitutions
+			WHERE id=$1::uuid AND ($2='' OR tenant_id IS NULL OR tenant_id=$2::uuid)`, id, tid)
+		if e != nil {
+			return audit.Entry{}, e
+		}
+		if tag.RowsAffected() == 0 {
+			return audit.Entry{}, store.ErrNotFound
+		}
+		return audit.Entry{Action: "helpdesk.substitution_delete", ObjectType: "hd_ticket_substitution", ObjectID: id}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "deleted": id})
 }
 
 // ---------- AD business cards ----------

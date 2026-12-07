@@ -8389,9 +8389,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Host") : null;
       const linkedAssets = await api("GET", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/assets").catch(() => ({ assets: [] }));
-      let fieldVals = { values: [] }, approvals = { approvals: [] };
+      let fieldVals = { values: [] }, approvals = { approvals: [] }, watchers = { watchers: [] };
       try { fieldVals = await api("GET", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/fields"); } catch (_) { /* ignore */ }
       try { approvals = await api("GET", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/approvals"); } catch (_) { /* ignore */ }
+      try { watchers = await api("GET", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/watchers"); } catch (_) { /* ignore */ }
       const linkAssetBtn = can("operator") ? h("button", { class: "btn sm", onclick: async () => {
         const all = await api("GET", "/assets").catch(() => ({ assets: [] }));
         const opts = (all.assets || []).map((a) => [a.id, (a.tag ? a.tag + " · " : "") + a.name]);
@@ -8407,15 +8408,28 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "+ Zasób") : null;
       const requestApprovalBtn = can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+        const users = await api("GET", "/users").catch(() => ({ users: [] }));
+        const approverOpts = [["", "— dowolny admin —"], ...(users.users || [])
+          .filter((u) => u.role === "admin" || u.role === "operator")
+          .map((u) => [u.id, (u.email || u.id) + " · " + (u.role || "")])];
         const a = await ask("Poproś o zatwierdzenie", [
           { name: "note", label: "Notatka", placeholder: "Powód / kontekst" },
+          { name: "approver_user_id", label: "Wskazany zatwierdzający", options: approverOpts },
         ], "Wyślij");
         if (!a) return;
         try {
-          await api("POST", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/approvals", { note: a.note || "" });
+          await api("POST", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/approvals", {
+            note: a.note || "", approver_user_id: a.approver_user_id || "",
+          });
           viewHDTicketDetail(ticketId);
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Zatwierdzenie") : null;
+      const watchBtn = can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+        try {
+          await api("POST", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/watchers", {});
+          viewHDTicketDetail(ticketId);
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Obserwuj") : null;
       const saveFieldsBtn = can("operator") ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
         const values = {};
         (fieldVals.values || []).forEach((f) => {
@@ -8450,19 +8464,31 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       hdShell("tickety", "Ticket #" + (t.number || ""), t.subject || "",
         fileInput,
         h("div", { class: "row-actions" },
-          h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "← Lista"), statusBtn, assignCatBtn, hostBtn, uploadBtn, linkAssetBtn, requestApprovalBtn),
+          h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "← Lista"), statusBtn, assignCatBtn, hostBtn, uploadBtn, linkAssetBtn, requestApprovalBtn, watchBtn),
         h("section", { class: "card" },
           h("p", {}, hdStatusBadge(t.status), " ", hdPriorityBadge(t.priority), " · ", t.tenant_name || "—", " · ", t.requester_email || "—"),
           h("p", { class: "muted" }, "Kategoria: ", t.category_name || "—", " · Przypisany: ", t.assignee_email || "—"),
           h("p", { class: "muted" }, "Host: ", t.agent_hostname
             ? h("a", { href: "#/computers/" + encodeURIComponent(t.agent_id) }, t.agent_hostname)
-            : "—", " · SLA: ", t.sla_name || "—"),
+            : "—", " · SLA: ", t.sla_name || "—",
+            " · Czas łącznie: ", String(t.time_spent_total_min || 0), " min"),
           h("p", { class: "row-actions" },
             hdDueBadge("Odpowiedź", t.respond_due_at),
             hdDueBadge("Rozwiązanie", t.resolve_due_at),
             h("span", { class: "muted" }, "Utworzono: " + fmtDate(t.created_at))),
           hostActions,
           h("pre", { class: "mono", style: "white-space:pre-wrap" }, t.body || "(brak treści)")),
+        h("section", { class: "card" }, h("h2", {}, "Obserwujący", watchBtn),
+          table(["Użytkownik", "Od", ""], (watchers.watchers || []).map((w) => h("tr", {},
+            h("td", {}, w.email || w.user_id),
+            h("td", { class: "muted" }, fmtDate(w.created_at)),
+            h("td", {}, can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+              try {
+                await api("DELETE", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/watchers/" + encodeURIComponent(w.user_id));
+                viewHDTicketDetail(ticketId);
+              } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Usuń") : null))),
+            "Brak obserwujących — kliknij Obserwuj.")),
         h("section", { class: "card" }, h("h2", {}, "Powiązane zasoby", linkAssetBtn),
           table(["Tag", "Nazwa", "Kategoria", "Właściciel", ""], (linkedAssets.assets || []).map((a) => h("tr", {},
             h("td", { class: "mono" }, a.tag || "—"),
@@ -8492,9 +8518,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                 hdFieldInput(f))))
             : h("p", { class: "muted" }, "Brak zdefiniowanych pól — dodaj w HelpDesk → Pola własne.")),
         h("section", { class: "card" }, h("h2", {}, "Zatwierdzenia"),
-          table(["Status", "Kto prosił", "Decyzja", "Notatka", ""], (approvals.approvals || []).map((a) => h("tr", {},
+          table(["Status", "Kto prosił", "Dla kogo", "Decyzja", "Notatka", ""], (approvals.approvals || []).map((a) => h("tr", {},
             h("td", {}, a.status),
             h("td", { class: "muted" }, a.requested_by_email || "—"),
+            h("td", { class: "muted" }, a.approver_email || "—"),
             h("td", { class: "muted" }, a.decided_by_email || "—"),
             h("td", {}, a.note || "—"),
             h("td", {}, (can("admin") && a.status === "pending") ? h("div", { class: "row-actions" },
@@ -8698,7 +8725,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   // KB articles list with inline create/edit/delete.
   function viewHDKB() {
     return loadInto(async () => {
-      const data = await api("GET", "/helpdesk/kb?published=0").catch(() => ({ articles: [] }));
+      const qParam = (new URLSearchParams(location.hash.split("?")[1] || "")).get("q") || "";
+      let searchQ = qParam;
+      const qs = new URLSearchParams({ published: "0" });
+      if (searchQ) qs.set("q", searchQ);
+      const data = await api("GET", "/helpdesk/kb?" + qs.toString()).catch(() => ({ articles: [] }));
       const articles = data.articles || [];
 
       const addBtn = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
@@ -8718,13 +8749,20 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Nowy artykuł") : null;
+      const searchBox = h("input", { type: "search", placeholder: "Szukaj w KB…", value: searchQ, style: "min-width:14rem" });
+      const searchBtn = h("button", { class: "btn sm", type: "button", onclick: () => {
+        const q = (searchBox.value || "").trim();
+        location.hash = q ? "#/helpdesk/kb?q=" + encodeURIComponent(q) : "#/helpdesk/kb";
+        render();
+      } }, "Szukaj");
 
       shell(h("div", { class: "stack" },
         moduleBanner("HelpDesk · Baza wiedzy (KB)",
-          "Artykuły Markdown — tagi, publikacja. Klienci mogą czytać opublikowane.",
-          ["Markdown", "Tagi", "Draft", "Publish"],
-          [h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Tickety")]),
-        pageHead("Baza wiedzy (KB)", `Artykuły: ${articles.length}`, addBtn),
+          "Artykuły Markdown — tagi, publikacja, wyszukiwanie. Publiczny portal: /baza-wiedzy.",
+          ["Markdown", "Tagi", "Draft", "Publish", "Search"],
+          [h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Tickety"),
+           h("a", { class: "btn sm", href: "/baza-wiedzy", target: "_blank" }, "Portal publiczny")]),
+        pageHead("Baza wiedzy (KB)", `Artykuły: ${articles.length}`, h("span", { class: "row-actions" }, searchBox, searchBtn, addBtn)),
         h("section", { class: "card" },
           table(
             ["Tytuł", "Tagi", "Status", "Zaktualizowany", ""],
@@ -8745,7 +8783,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                   try { await api("DELETE", "/helpdesk/kb/" + encodeURIComponent(a.id)); render(); }
                   catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
                 } }, "Usuń") : null))),
-            "Brak artykułów KB."))));
+            searchQ ? "Brak wyników dla: " + searchQ : "Brak artykułów KB."))));
     });
   }
 
@@ -8976,8 +9014,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       } }, "Ingest e-mail") : null;
       shell(h("div", { class: "stack" },
         moduleBanner("HelpDesk · Poczta",
-          "Skrzynki IMAP (konfiguracja) + ręczne / webhook tworzenie ticketów z e-mail (mail→ticket).",
-          ["IMAP", "Ingest", "Tenant"],
+          "Skrzynki IMAP (CRUD) + ręczne / webhook tworzenie ticketów z e-mail (mail→ticket).",
+          ["IMAP", "PATCH", "Ingest", "Tenant"],
           [h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Tickety")]),
         pageHead("Poczta HelpDesk", `${inboxes.length} skrzynek`, h("span", { class: "row-actions" }, addBtn, ingestBtn)),
         h("section", { class: "card" },
@@ -8989,16 +9027,41 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               h("td", {}, x.use_tls ? "tak" : "nie"),
               h("td", {}, x.enabled ? h("span", { class: "badge ok" }, "on") : h("span", { class: "badge" }, "off")),
               h("td", { class: "muted" }, x.last_error ? x.last_error : fmtDate(x.last_poll_at)),
-              h("td", {}, can("operator") ? h("button", { class: "btn sm danger", onclick: async () => {
-                const a = await ask("Usuń skrzynkę", [{ text: x.name }, totpField], "Usuń");
-                if (!a) return;
-                try {
-                  await api("POST", "/helpdesk/mail/inboxes/" + encodeURIComponent(x.id) + "/delete", { totp_code: a.totp_code || "" });
-                  render();
-                } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-              } }, "Usuń") : null))),
+              h("td", { class: "row-actions" },
+                can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+                  const a = await ask("Edytuj skrzynkę IMAP", [
+                    { name: "name", label: "Nazwa", value: x.name || "" },
+                    { name: "host", label: "Host", value: x.host || "" },
+                    { name: "port", label: "Port", value: String(x.port || 993) },
+                    { name: "username", label: "Login", value: x.username || "" },
+                    { name: "secret", label: "Nowe hasło (puste = bez zmiany)", type: "password" },
+                    { name: "enabled", label: "Włączona (tak/nie)", value: x.enabled ? "tak" : "nie" },
+                    { name: "poll_interval_sec", label: "Interwał poll (s)", value: String(x.poll_interval_sec || 300) },
+                    totpField,
+                  ], "Zapisz");
+                  if (!a) return;
+                  const body = {
+                    name: a.name, host: a.host, port: Number(a.port) || 993,
+                    username: a.username, enabled: a.enabled === "tak",
+                    poll_interval_sec: Number(a.poll_interval_sec) || 300,
+                    totp_code: a.totp_code || "",
+                  };
+                  if ((a.secret || "").trim()) body.secret = a.secret;
+                  try {
+                    await api("PATCH", "/helpdesk/mail/inboxes/" + encodeURIComponent(x.id), body);
+                    render();
+                  } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+                } }, "Edytuj") : null,
+                can("operator") ? h("button", { class: "btn sm danger", onclick: async () => {
+                  const a = await ask("Usuń skrzynkę", [{ text: x.name }, totpField], "Usuń");
+                  if (!a) return;
+                  try {
+                    await api("POST", "/helpdesk/mail/inboxes/" + encodeURIComponent(x.id) + "/delete", { totp_code: a.totp_code || "" });
+                    render();
+                  } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+                } }, "Usuń") : null))),
             "Brak skrzynek — dodaj IMAP albo użyj Ingest e-mail."),
-          h("p", { class: "note" }, "IMAP poller można włączyć przez ARNET_IMAP_POLL_ENABLED=true. Co 5 min pobiera nowe wiadomości i tworzy tickety (source=email). last_error / last_poll_at widoczne w tabeli."))));
+          h("p", { class: "note" }, "IMAP poller: ARNET_IMAP_POLL_ENABLED=true. Edycja skrzynki (PATCH) pozwala zmienić host/login/hasło/włączenie bez kasowania. last_error / last_poll_at w tabeli."))));
     });
   }
 
@@ -10257,13 +10320,21 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         h("div", { class: "row-actions" }, addBtn),
         h("section", { class: "card" },
           h("p", { class: "note" }, "Przy przypisaniu ticketa do nieobecnego operatora panel automatycznie przekierowuje na zastępcę (jeśli zakres dat aktywny)."),
-          table(["Nieobecny", "Zastępca", "Od", "Do", "Utworzono"],
+          table(["Nieobecny", "Zastępca", "Od", "Do", "Utworzono", ""],
             list.map((s) => h("tr", {},
               h("td", {}, s.user_email || s.user_id),
               h("td", {}, s.substitute_email || s.substitute_user_id),
               h("td", { class: "muted" }, fmtDate(s.starts_at)),
               h("td", { class: "muted" }, s.ends_at ? fmtDate(s.ends_at) : "—"),
-              h("td", { class: "muted" }, fmtDate(s.created_at)))),
+              h("td", { class: "muted" }, fmtDate(s.created_at)),
+              h("td", {}, can("operator") ? h("button", { class: "btn sm danger", onclick: async () => {
+                const a = await ask("Usuń zastępstwo", [{ text: (s.user_email || "") + " → " + (s.substitute_email || "") }, totpField], "Usuń");
+                if (!a) return;
+                try {
+                  await api("DELETE", "/helpdesk/substitutions/" + encodeURIComponent(s.id), { totp_code: a.totp_code || "" });
+                  render();
+                } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Usuń") : null))),
             "Brak zastępstw.")));
     });
   }

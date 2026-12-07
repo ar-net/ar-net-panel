@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-08 · **Panel:** ≥ 0.15.9 · **Agent:** ≥ 0.13.5  
+**Data:** 2026-12-08 · **Panel:** ≥ 0.15.11 · **Agent:** ≥ 0.13.5  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.15.x).
 
@@ -12,7 +12,7 @@
 
 Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Inventory · Users · SmartTime · DataGuard · HelpDesk · Alarmowanie): większość pozycji z publicznej tabeli „Functionality of modules” jest **OK** albo świadomie **Out** z produktowym odpowiednikiem (PAC/proxy zamiast kernel MITM, LGPO zamiast GPO DC, UIA zamiast DPI, SMIv2 zamiast pełnego MIB, Relay dial-out, `agent-android/`).
 
-### Pokrycie per moduł (2026-12-08, po 0.15.9)
+### Pokrycie per moduł (2026-12-08, po 0.15.11)
 
 | Moduł | Checklist API | Głębokość SPA/ops | Uwagi |
 |---|---|---|---|
@@ -20,16 +20,16 @@ Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Invent
 | Inventory / CMDB | ~95% | mocna | 0.15.8 attrs UI |
 | Users / SmartTime | ~90% | mocna | WWW block = PAC; MITM Out |
 | DataGuard | ~90% | dobra | per-SID ACL agent ≥ 0.13.5 |
-| HelpDesk | ~90% API | **poprawiona 0.15.9** (była Thin) | nadal: watchers, public KB, IMAP PATCH, multi-step approvals |
+| HelpDesk | ~95% API | **mocna 0.15.11** | IMAP PATCH, watchers, public KB, approver; multi-step chain nadal thin |
 | Alarmowanie / Raporty | ~95% | mocna | ~130 kinds; speech/XML Out |
 | Platforma / Mobile | ~85% | dobra | Play listing Out |
 | Nakivo (extra) | n/a | read-only | restore później |
 
-**FEATURE-AUDIT (Missing: 0)** dotyczy **własnej** zadeklarowanej macierzy — nie oznacza „parytetu głębokości z nVision 17/18”. Po Package 3 + 0.15.9 realne luki to głównie:
+**FEATURE-AUDIT (Missing: 0)** dotyczy **własnej** zadeklarowanej macierzy — nie oznacza „parytetu głębokości z nVision 17/18”. Po Package 3 + 0.15.11 realne luki to głównie:
 
 1. **Out** — kernel MITM / MIB RFC compiler / netTools / Play listing (świadomie).  
 2. **Nakivo (extra)** — read-only podgląd ostatnich kopii z API; restore/testy później.  
-3. **HelpDesk residual** — watchers, public KB search, IMAP edit, multi-step approval paths.
+3. **HelpDesk depth** — pełne multi-step approval workflows (łańcuch kroków) nadal thin; reszta residual domknięta w 0.15.11.
 
 **Już nie proponować ponownie (wdrożone 0.12–0.14.x):** licencja AR-…, mapy user/smart, profile agentów, smart groups/merge, compliance/Regulacje, productivity per-user + account picker, installer MSI/ZIP per client, docs operatorskie, RD cursor 0.12.4 / soft-KVM, tray + ACK, report account select, usunięcie Axence z UI, IPFIX/sFlow, Cloud Relay dial-out, PAC/deny-default, RSoP/LGPO, UIA, mega patterns, SNMP v3 GET, itd.
 
@@ -109,9 +109,11 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 
 | Feature | Status | Effort | Pri | Uwagi |
 |---|---|---|---|---|
-| Tickety / SLA / KPI / KB / chat / IMAP / categories / attachments / broadcasts ACK | OK / partial | — | — | Core OK; IMAP bez PATCH; chat client reply **0.15.9**; seed wzorców **0.15.10** |
-| Ticket ↔ host + due badges + time log | OK | — | — | **0.15.9** `agent_id` / due / `time_spent_min` |
+| Tickety / SLA / KPI / KB / chat / IMAP / categories / attachments / broadcasts ACK | OK | — | — | IMAP **PATCH 0.15.11**; KB `?q=` + `/baza-wiedzy`; seed **0.15.10** |
+| Ticket ↔ host + due badges + time log | OK | — | — | **0.15.9** + `time_spent_total_min` / tenant check hosta **0.15.11** |
 | Ticket → IM / Pulpit / Skrypty | OK | — | — | **0.15.9** skróty gdy host powiązany |
+| Watchers / public KB | OK | — | — | **0.15.11** |
+| Approvals z wskazanym approverem | OK / partial | — | — | `approver_user_id` **0.15.11**; łańcuch multi-step later |
 | RD consent | OK | — | — | `require_consent` |
 | RD block mouse/keyboard u użytkownika | OK | — | — | Wave 3: `block_input` |
 | Multi-monitor / wybór ekranu / multi-admin session | OK | — | — | Wave 4 |
@@ -120,11 +122,11 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Process manager / registry edit z HD | OK / partial | — | — | Na karcie hosta (nie z ticketa) |
 | Instant messenger agent↔operator (tray) | OK | — | — | Wave 3 + **0.15.9** historia GET na hoście |
 | Whistleblower (anonimowa strona + polityka) | OK | — | — | Wave 2; link w hubie HD **0.15.9** |
-| Custom ticket fields / approvals / substitutions | OK / partial | — | — | SPA pól + zastępstw + auto-assign **0.15.9**; multi-step approvals later |
+| Custom ticket fields / approvals / substitutions | OK / partial | — | — | SPA pól + zastępstw + DELETE **0.15.11**; multi-step chain later |
 | PowerShell library w HD (multi-host + historia) | OK / partial | — | — | Hub `#/skrypty` + skrót z ticketa **0.15.9** |
 | Ticket screenshots (paste image) | OK | — | — | Wave 5 |
 | Business cards użytkowników (tel/email/przełożony) | OK | — | — | Wave 6 |
-| Watchers / public KB search | missing | S | P2 | residual |
+| Watchers / public KB search | OK | — | — | **0.15.11** (było residual) |
 
 ### 3.6 Raporty / Alarmowanie / Platforma
 
@@ -364,7 +366,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Alarmowanie / powiadomienia (sekcja 3.7) | **~97%** baseline MSP; OAuth2/szablony/delay/map-inherit = done (0.15.1) |
 | Świadome Out | Udokumentowane; nie liczyć jako dług |
 
-Po Package 3 + 0.15.9 (HelpDesk SPA depth) głębokość MSP ≈ **~95–97%** checklisty; HelpDesk ops głębokość znacząco poprawiona vs „API OK / SPA Thin”. Świadome Out: MITM / MIB / netTools / Play listing. Nakivo = extra monitoring (read-only).
+Po Package 3 + 0.15.11 głębokość MSP ≈ **~96–98%** checklisty; HelpDesk residual (IMAP PATCH, watchers, public KB, approver) domknięty. Świadome Out: MITM / MIB / netTools / Play listing. Nakivo = extra monitoring (read-only). Multi-step approval chain = remaining thin.
 
 ---
 

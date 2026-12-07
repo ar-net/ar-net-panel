@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>Baza wiedzy — Ar-Net</title>
+  <link rel="stylesheet" href="/docs-public.css"/>
+  <style>
+    .kb-wrap { max-width: 860px; margin: 2rem auto; padding: 0 1.25rem 3rem; }
+    .kb-wrap h1 { font-size: 1.75rem; margin: 0 0 .5rem; }
+    .lead { color: #4a5568; margin-bottom: 1.25rem; }
+    .kb-search { display: flex; gap: .5rem; margin-bottom: 1.25rem; }
+    .kb-search input { flex: 1; padding: .55rem .65rem; border: 1px solid #cbd5e0; border-radius: 6px; font: inherit; }
+    .kb-search button, .kb-back { background: #1a365d; color: #fff; border: 0; border-radius: 6px; padding: .55rem 1rem; font-weight: 600; cursor: pointer; }
+    .kb-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 1rem 1.2rem; margin-bottom: .75rem; }
+    .kb-card a { color: #1a365d; font-weight: 600; text-decoration: none; }
+    .kb-card .muted { color: #718096; font-size: .85rem; margin-top: .35rem; }
+    .kb-body { white-space: pre-wrap; line-height: 1.55; color: #2d3748; }
+    .msg.err { color: #c53030; }
+  </style>
+</head>
+<body>
+  <div class="kb-wrap">
+    <h1>Baza wiedzy</h1>
+    <p class="lead">Opublikowane artykuły pomocy (HelpDesk). Bez logowania.</p>
+    <div class="kb-search">
+      <input id="q" type="search" placeholder="Szukaj…"/>
+      <button type="button" id="go">Szukaj</button>
+    </div>
+    <div id="list"></div>
+    <div id="detail" style="display:none"></div>
+  </div>
+  <script>
+    (function () {
+      var params = new URLSearchParams(location.search);
+      var tenant = params.get("tenant_id") || "";
+      var listEl = document.getElementById("list");
+      var detailEl = document.getElementById("detail");
+      var qEl = document.getElementById("q");
+      qEl.value = params.get("q") || "";
+
+      function api(path) {
+        return fetch("/api/v1/public" + path, { credentials: "omit" }).then(function (r) {
+          if (!r.ok) throw new Error("HTTP " + r.status);
+          return r.json();
+        });
+      }
+
+      function showList() {
+        detailEl.style.display = "none";
+        listEl.style.display = "";
+        var q = (qEl.value || "").trim();
+        var qs = new URLSearchParams();
+        if (tenant) qs.set("tenant_id", tenant);
+        if (q) qs.set("q", q);
+        listEl.innerHTML = "Ładowanie…";
+        api("/helpdesk/kb?" + qs.toString()).then(function (data) {
+          var arts = data.articles || [];
+          if (!arts.length) {
+            listEl.innerHTML = '<p class="muted">Brak opublikowanych artykułów.</p>';
+            return;
+          }
+          listEl.innerHTML = arts.map(function (a) {
+            return '<div class="kb-card"><a href="#a/' + encodeURIComponent(a.id) + '">' +
+              (a.title || "(bez tytułu)") + '</a><div class="muted">' +
+              ((a.tags || []).join(", ") || "—") + '</div></div>';
+          }).join("");
+        }).catch(function (e) {
+          listEl.innerHTML = '<p class="msg err">' + e.message + '</p>';
+        });
+      }
+
+      function showArticle(id) {
+        listEl.style.display = "none";
+        detailEl.style.display = "";
+        detailEl.innerHTML = "Ładowanie…";
+        api("/helpdesk/kb/" + encodeURIComponent(id)).then(function (a) {
+          detailEl.innerHTML =
+            '<button class="kb-back" type="button" id="back">← Lista</button>' +
+            '<div class="kb-card" style="margin-top:1rem"><h2 style="margin:0 0 .5rem">' +
+            (a.title || "") + '</h2><div class="muted">' + ((a.tags || []).join(", ") || "") +
+            '</div><div class="kb-body" style="margin-top:1rem">' + (a.body_md || "") + '</div></div>';
+          document.getElementById("back").onclick = function () {
+            location.hash = "";
+            showList();
+          };
+        }).catch(function (e) {
+          detailEl.innerHTML = '<p class="msg err">' + e.message + '</p>';
+        });
+      }
+
+      function route() {
+        var m = location.hash.match(/^#a\/([0-9a-fA-F-]{36})$/);
+        if (m) showArticle(m[1]);
+        else showList();
+      }
+
+      document.getElementById("go").onclick = function () {
+        location.hash = "";
+        showList();
+      };
+      qEl.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter") { location.hash = ""; showList(); }
+      });
+      window.addEventListener("hashchange", route);
+      route();
+    })();
+  </script>
+</body>
+</html>

@@ -33,6 +33,8 @@ func (s *Server) spa() http.Handler {
 			p = "changelog.html"
 		case "sygnalista", "sygnalista/", "whistleblower", "whistleblower/":
 			p = "sygnalista.html"
+		case "baza-wiedzy", "baza-wiedzy/", "kb", "kb/":
+			p = "baza-wiedzy.html"
 		}
 		if st, err := fs.Stat(s.Static, p); err != nil || st.IsDir() {
 			r2 := r.Clone(r.Context())

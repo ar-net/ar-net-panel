@@ -1,7 +1,7 @@
 # Scenariusze „jak zrobić X” — Ar-Net Control Panel
 
-Krótkie procedury operatorskie. Wymagania ogólne: panel ≥ 0.14.x, konto z TOTP, allowlista IP.  
-Szczegóły: [ADMIN-GUIDE.md](ADMIN-GUIDE.md) · [AGENT-INSTALL.md](AGENT-INSTALL.md).
+Krótkie procedury operatorskie. Wymagania ogólne: panel ≥ 0.15.11, konto z TOTP, allowlista IP.  
+Szczegóły: [USER-GUIDE.md](USER-GUIDE.md) · [ADMIN-GUIDE.md](ADMIN-GUIDE.md) · [AGENT-INSTALL.md](AGENT-INSTALL.md).
 
 ---
 
@@ -109,6 +109,20 @@ Wymaga agenta z obsługą Activity (≥ 0.9.x; pełne WWW/UIA wg FEATURE-MATRIX)
 | Backup panelu | `sudo arnetctl backup` |
 | Nowy operator | `sudo arnetctl admin create --email … --role operator` |
 | Skrypt na hostach | Computers → Skrypty · [SCRIPTS.md](SCRIPTS.md) |
+| HelpDesk wzorce | Atlas → HelpDesk → „Wzorce domyślne” (TOTP) |
+| IMAP edycja | `#/helpdesk/poczta` → Edytuj (PATCH) |
+| Publiczna KB | `/baza-wiedzy` (opublikowane artykuły) |
+| Obserwuj ticket | detail ticketa → Obserwuj / lista obserwujących |
+
+---
+
+## 9. HelpDesk — ticket z hostem i czasem
+
+1. `#/helpdesk/tickety` → otwórz lub utwórz ticket.  
+2. **Host** — powiąż agenta z tego samego klienta (Atlas).  
+3. Dodaj komentarz + **Czas (min)**; suma `time_spent_total_min` w nagłówku.  
+4. Skróty: IM tray / Pulpit / Skrypty gdy host ustawiony.  
+5. **Obserwuj** — lista obserwujących; **Zatwierdzenie** — opcjonalnie wskaż approvera.
 
 ---
 

@@ -1,5 +1,13 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.11 — HelpDesk residual + USER-GUIDE (2026-12-08)
+
+- IMAP inbox **PATCH** (host/login/secret/enabled/poll/defaults) + SPA Edytuj.
+- Ticket **watchers** (list/add/remove); approvals **approver_user_id**.
+- Substitutions **DELETE**; KB `?q=` search + public portal `/baza-wiedzy`.
+- Ticket GET `time_spent_total_min`; agent_id validated against ticket tenant.
+- Docs: `USER-GUIDE.md`, HOWTO/FEATURE-GAP bump; unit tests HD helpers/seed.
+
 ## 0.15.10 — HelpDesk default templates (2026-12-08)
 
 - Seed global HD defaults: 10 categories, 4 SLA policies, 10 custom fields (migration `00091`).

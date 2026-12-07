@@ -269,6 +269,7 @@ func (s *Server) handleHDTicketGet(w http.ResponseWriter, r *http.Request) {
 	defer erows.Close()
 
 	var events []map[string]any
+	var timeSpentTotal int
 	for erows.Next() {
 		var eid int64
 		var kind, ebdy, authorEmail string
@@ -278,6 +279,7 @@ func (s *Server) handleHDTicketGet(w http.ResponseWriter, r *http.Request) {
 			s.internalErr(w, r, err)
 			return
 		}
+		timeSpentTotal += timeSpent
 		events = append(events, map[string]any{
 			"id": eid, "kind": kind, "body": ebdy,
 			"time_spent_min": timeSpent, "created_at": ets, "author_email": authorEmail,
@@ -292,7 +294,8 @@ func (s *Server) handleHDTicketGet(w http.ResponseWriter, r *http.Request) {
 		"assignee_user_id": assID, "category_id": catID, "category_name": catName,
 		"respond_due_at": respondDue, "resolve_due_at": resolveDue,
 		"sla_name": slaName, "agent_id": agentID, "agent_hostname": agentHost,
-		"events": nz(events),
+		"time_spent_total_min": timeSpentTotal,
+		"events":              nz(events),
 	})
 }
 
@@ -322,10 +325,11 @@ func (s *Server) handleHDTicketPatch(w http.ResponseWriter, r *http.Request) {
 	clientUser := isClientUser(u)
 
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
-		var requesterID string
+		var requesterID, ticketTenant string
 		if err := tx.QueryRow(r.Context(),
-			`SELECT COALESCE(requester_user_id::text,'') FROM hd_tickets WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)`,
-			id, tid).Scan(&requesterID); err != nil {
+			`SELECT COALESCE(requester_user_id::text,''), COALESCE(tenant_id::text,'')
+			 FROM hd_tickets WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)`,
+			id, tid).Scan(&requesterID, &ticketTenant); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return audit.Entry{}, store_ErrNotFound()
 			}
@@ -422,19 +426,25 @@ func (s *Server) handleHDTicketPatch(w http.ResponseWriter, r *http.Request) {
 				}
 			} else if !reUUID.MatchString(raw) {
 				return audit.Entry{}, userErr{400, "bad_agent", "Nieprawidłowy identyfikator hosta."}
-			} else if _, err := tx.Exec(r.Context(),
-				`UPDATE hd_tickets SET agent_id=$2::uuid, updated_at=now() WHERE id=$1::uuid`, id, raw); err != nil {
-				return audit.Entry{}, err
+			} else {
+				ok, aerr := agentBelongsToTicketTenant(r.Context(), tx, raw, ticketTenant)
+				if aerr != nil {
+					return audit.Entry{}, aerr
+				}
+				if !ok {
+					return audit.Entry{}, userErr{400, "bad_agent", "Host nie należy do klienta zgłoszenia."}
+				}
+				if _, err := tx.Exec(r.Context(),
+					`UPDATE hd_tickets SET agent_id=$2::uuid, updated_at=now() WHERE id=$1::uuid`, id, raw); err != nil {
+					return audit.Entry{}, err
+				}
 			}
 		}
 		// Add optional comment/event entry (with optional time spent).
 		comment := trunc(strings.TrimSpace(req.Comment), 10000)
 		mins := 0
 		if req.TimeSpentMin != nil && *req.TimeSpentMin > 0 {
-			mins = *req.TimeSpentMin
-			if mins > 24*60 {
-				mins = 24 * 60
-			}
+			mins = clampHDTimeSpentMin(*req.TimeSpentMin)
 		}
 		operatorComment := comment != "" && !clientUser && auth.HasRole(u.Role, auth.RoleOperator)
 		if comment != "" || mins > 0 {
@@ -571,11 +581,19 @@ func (s *Server) handleHDSLACreate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleHDKBList(w http.ResponseWriter, r *http.Request) {
 	tid, _ := requestScope(r)
 	onlyPublished := r.URL.Query().Get("published") != "0" // default: published only
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
 
 	args := []any{tid}
 	where := "($1='' OR tenant_id=$1::uuid)"
 	if onlyPublished {
 		where += " AND published = true"
+	}
+	if q != "" {
+		args = append(args, q)
+		n := len(args)
+		where += ` AND (title ILIKE '%'||$` + itoa(n) + `||'%'
+			OR body_md ILIKE '%'||$` + itoa(n) + `||'%'
+			OR EXISTS (SELECT 1 FROM unnest(COALESCE(tags, ARRAY[]::text[])) t WHERE t ILIKE '%'||$` + itoa(n) + `||'%'))`
 	}
 
 	rows, err := s.Store.DB.Query(r.Context(), `
@@ -603,7 +621,7 @@ func (s *Server) handleHDKBList(w http.ResponseWriter, r *http.Request) {
 			"published": published, "created_at": createdAt, "updated_at": updatedAt,
 		})
 	}
-	writeJSON(w, 200, map[string]any{"articles": nz(list)})
+	writeJSON(w, 200, map[string]any{"articles": nz(list), "q": q})
 }
 
 // handleHDKBGet returns a single KB article including its Markdown body.

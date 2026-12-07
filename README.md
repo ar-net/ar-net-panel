@@ -1,13 +1,13 @@
 # Ar-Net Control Panel
 
-Panel MSP (Network, Inventory, Users/SmartTime, DataGuard, Alarmy/Raporty) — **bez HelpDesk**.
- / Ar-Net: bezpieczeństwo (Event Log), sieć (PING/TCP/HTTP/SNMP OID), Inventory HW/SW, Activity użytkowników, DataGuard USB/file-audit, WU/OTA, Nakivo, portal klienta.
+Panel MSP (Network, Inventory, Users/SmartTime, DataGuard, HelpDesk, Alarmy/Raporty).
+ / Ar-Net: bezpieczeństwo (Event Log), sieć (PING/TCP/HTTP/SNMP OID), Inventory HW/SW, Activity użytkowników, DataGuard USB/file-audit, HelpDesk/KB, WU/OTA, Nakivo (read-only), portal klienta.
 
 Paczka instaluje **kompletny panel (frontend + backend + PostgreSQL + Caddy TLS) w Docker Compose** na **Ubuntu Server 22.04+ LTS (amd64)**.
 Agent Windows (.NET 8, ≥ **0.10.1**) łączy się wyłącznie wychodząco po mTLS (:9443); komendy ECDSA P-256.
 
-**Dokumentacja (od zera):** [docs/README.md](docs/README.md) · [docs/INSTALL-GUIDE.md](docs/INSTALL-GUIDE.md) · [docs/AGENT-INSTALL.md](docs/AGENT-INSTALL.md) · [docs/ADMIN-GUIDE.md](docs/ADMIN-GUIDE.md) · [docs/HOWTO.md](docs/HOWTO.md) · [docs/SECURITY-GUIDE.md](docs/SECURITY-GUIDE.md)  
-**Macierz / katalog:** [docs/FEATURE-MATRIX.md](docs/FEATURE-MATRIX.md) · [docs/FUNKCJE.md](docs/FUNKCJE.md) · [docs/FEATURE-AUDIT.md](docs/FEATURE-AUDIT.md) · [docs/PRODUKT.md](docs/PRODUKT.md)
+**Dokumentacja (od zera):** [docs/README.md](docs/README.md) · [docs/USER-GUIDE.md](docs/USER-GUIDE.md) · [docs/INSTALL-GUIDE.md](docs/INSTALL-GUIDE.md) · [docs/AGENT-INSTALL.md](docs/AGENT-INSTALL.md) · [docs/ADMIN-GUIDE.md](docs/ADMIN-GUIDE.md) · [docs/HOWTO.md](docs/HOWTO.md) · [docs/SECURITY-GUIDE.md](docs/SECURITY-GUIDE.md)  
+**Macierz / katalog:** [docs/FEATURE-MATRIX.md](docs/FEATURE-MATRIX.md) · [docs/FUNKCJE.md](docs/FUNKCJE.md) · [docs/FEATURE-AUDIT.md](docs/FEATURE-AUDIT.md) · [docs/FEATURE-GAP.md](docs/FEATURE-GAP.md) · [docs/PRODUKT.md](docs/PRODUKT.md)
 
 ## Instalacja w 5 krokach
 

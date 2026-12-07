@@ -1,6 +1,6 @@
 # Dokumentacja Ar-Net Control Panel
 
-**Wersja produktu:** panel ≥ **0.14.2** · agent Windows ≥ **0.12.1**  
+**Wersja produktu:** panel ≥ **0.15.11** · agent Windows ≥ **0.13.5**  
 **Marka:** Ar-Net / ArNet Control Panel ()
 
 Komplet instrukcji operacyjnych — od instalacji serwera, przez wdrożenie agentów, po codzienną administrację MSP i scenariusze „jak zrobić X”.
@@ -16,8 +16,9 @@ Czytaj w tej kolejności przy pierwszym wdrożeniu:
 | 1 | [INSTALL-GUIDE.md](INSTALL-GUIDE.md) | Wymagania, Docker Compose, TLS/Caddy, pierwsze logowanie, TOTP, allowlista IP |
 | 2 | [SECURITY-GUIDE.md](SECURITY-GUIDE.md) | Model bezpieczeństwa: mTLS, role, sekrety, obowiązki admina |
 | 3 | [AGENT-INSTALL.md](AGENT-INSTALL.md) | MSI/ZIP per klient, klucz `AR-…`, enroll, weryfikacja w panelu |
-| 4 | [ADMIN-GUIDE.md](ADMIN-GUIDE.md) | Podręcznik administratora — wszystkie moduły konsoli |
-| 5 | [HOWTO.md](HOWTO.md) | Krótkie scenariusze (dodać klienta, mapa, raport, QR, Regulacje…) |
+| 4 | [USER-GUIDE.md](USER-GUIDE.md) | **Instrukcja użytkownika** — mapa modułów (operator / client) |
+| 5 | [ADMIN-GUIDE.md](ADMIN-GUIDE.md) | Podręcznik administratora — wszystkie moduły konsoli |
+| 6 | [HOWTO.md](HOWTO.md) | Krótkie scenariusze (dodać klienta, mapa, raport, QR, HelpDesk…) |
 
 Potem — według potrzeby: katalog funkcji, macierz statusów, skrypty, architektura.
 
@@ -31,6 +32,7 @@ Potem — według potrzeby: katalog funkcji, macierz statusów, skrypty, archite
 |---|---|
 | [INSTALL-GUIDE.md](INSTALL-GUIDE.md) | **Instrukcja instalacji** panelu (serwer Ubuntu + Compose) |
 | [AGENT-INSTALL.md](AGENT-INSTALL.md) | **Instalacja agenta** Windows (LICENSE_KEY / legacy token) |
+| [USER-GUIDE.md](USER-GUIDE.md) | **Instrukcja użytkownika** (mapa modułów, HelpDesk, raporty) |
 | [ADMIN-GUIDE.md](ADMIN-GUIDE.md) | **Podręcznik administratora** (klienci, licencje, agenci, mapa, Users, HD, DG, raporty…) |
 | [HOWTO.md](HOWTO.md) | **Scenariusze „jak zrobić X”** |
 | [SECURITY-GUIDE.md](SECURITY-GUIDE.md) | **Instrukcja bezpieczeństwa** |
