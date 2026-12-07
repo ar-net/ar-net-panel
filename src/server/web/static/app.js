@@ -238,6 +238,7 @@
     try { state.me = await api("GET", "/me"); } catch (e) { return; }
     state.csrf = state.me.csrf; state.demo = state.me.demo;
     if (state.me.must_change_password) { showPasswordChange(true); return; }
+    ensureClientsCache();
     if (!location.hash || location.hash === "#") location.hash = "#/przeglad";
     render();
   }
@@ -1240,9 +1241,24 @@
   function ensureClientsCache() {
     if (state._clientsCache === undefined && !state._clientsLoading) {
       state._clientsLoading = true;
-      api("GET", "/clients").then((r) => { state._clientsCache = r.clients || []; state._clientsLoading = false; render(); })
-        .catch(() => { state._clientsCache = []; state._clientsLoading = false; });
+      api("GET", "/clients").then((r) => {
+        state._clientsCache = r.clients || [];
+        state._clientsLoading = false;
+        // Single-tenant MSP: auto-select Atlas so scripts/HelpDesk do not block on "Wybierz klienta".
+        if (!isClient() && !(state.me && state.me.tenant_id) && !state.contextTenant && state._clientsCache.length === 1) {
+          state.contextTenant = state._clientsCache[0].id;
+          localStorage.setItem("arnet_ctx_tenant", state.contextTenant);
+        }
+        render();
+      }).catch(() => { state._clientsCache = []; state._clientsLoading = false; });
     }
+  }
+  function adoptTenantFromAgent(agent) {
+    const tid = (agent && (agent.tenant_id || agent.tenantId)) || "";
+    if (!tid || isClient() || (state.me && state.me.tenant_id)) return;
+    if (state.contextTenant === tid) return;
+    state.contextTenant = tid;
+    localStorage.setItem("arnet_ctx_tenant", tid);
   }
   function requireContextTenant(moduleTitle, note, extraBefore) {
     if (!needsContextTenant()) return false;
@@ -4092,6 +4108,9 @@ Get-Service ArNetAgent
             h("td", {}, c.revoked_at ? h("span", { class: "badge" }, "odwołany") : c.superseded_at ? h("span", { class: "badge" }, "zastąpiony") : h("span", { class: "badge ok" }, "aktywny")))),
             "Brak certyfikatów."));
       } else if (tab === "skrypty") {
+        adoptTenantFromAgent(d);
+        ensureClientsCache();
+        const hostTenant = d.tenant_id || effectiveTenantId() || "";
         const outBox = h("pre", { class: "mono script-out", style: "max-height:320px;overflow:auto;white-space:pre-wrap" }, "Wybierz skrypt z biblioteki wbudowanej lub wklej własny (cmd / PowerShell).");
         let lib = { scripts: [] };
         try { lib = await api("GET", "/scripts"); } catch (_) { /* ignore */ }
@@ -4123,11 +4142,17 @@ Get-Service ArNetAgent
               agent_id: id, slug: sel.value || "", engine: eng.value, body: bodyArea.value,
               totp_code: a.totp_code || "",
             });
-            outBox.textContent = "Wysłano command_id=" + (r.command_id || "?") + " · odśwież zakładkę Komendy za ~30–60 s, aby zobaczyć wynik.";
-            info("Skrypt", h("p", {}, "Komenda ", h("code", {}, r.command_id || ""), " w kolejce. Wynik w Komendy / log_tail."));
+            const cid = r.command_id || (r.runs && r.runs[0] && r.runs[0].command_id) || "?";
+            outBox.textContent = "Wysłano command_id=" + cid + " · odśwież zakładkę Komendy za ~30–60 s, aby zobaczyć wynik.";
+            info("Skrypt", h("p", {}, "Komenda ", h("code", {}, cid), " w kolejce. Wynik w Komendy / log_tail."));
           } catch (e) { outBox.textContent = e.message; info("Błąd", h("p", { class: "err" }, e.message)); }
         } }, "Uruchom na hoście") : h("p", { class: "muted" }, "Wymagana rola operatora i aktywny agent.");
         const addLib = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+          const tidSave = hostTenant || effectiveTenantId();
+          if (!tidSave) {
+            info("Klient", h("p", {}, "Ustaw klienta w Atlas (pasek u góry) albo otwórz host przypisany do tenanta — wtedy zapisze się do jego biblioteki."));
+            return;
+          }
           const a = await ask("Dodaj skrypt do biblioteki klienta", [
             { name: "slug", label: "Slug", placeholder: "moj-skrypt" },
             { name: "name", label: "Nazwa", placeholder: "Mój skrypt" },
@@ -4141,7 +4166,7 @@ Get-Service ArNetAgent
             await api("POST", "/scripts", {
               slug: a.slug, name: a.name, engine: a.engine || eng.value, description: a.description || "",
               body: bodyArea.value, totp_code: a.totp_code || "",
-              tenant_id: state.contextTenant || (state.me && state.me.tenant_id) || "",
+              tenant_id: tidSave,
             });
             info("Zapisano", h("p", {}, "Skrypt dodany do biblioteki tenanta."));
             setTab("skrypty");

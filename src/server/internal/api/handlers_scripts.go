@@ -123,10 +123,6 @@ func (s *Server) handleScriptRun(w http.ResponseWriter, r *http.Request) {
 	if !s.reauth(w, r, req.TotpCode) {
 		return
 	}
-	tid, ok := requireRequestTenant(w, r, "")
-	if !ok {
-		return
-	}
 	agentIDs := make([]string, 0, len(req.AgentIDs)+1)
 	seen := map[string]bool{}
 	add := func(id string) {
@@ -149,7 +145,11 @@ func (s *Server) handleScriptRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "too_many", "Maks. 50 hostów na jedno uruchomienie.")
 		return
 	}
+	// Resolve tenant from Atlas/header first; if MSP has no Atlas context, inherit from agents
+	// so Computers → Skrypty → Uruchom works without a separate client pick.
+	tid, _ := requestScope(r)
 	u := current(r)
+	agentTenants := make([]string, 0, len(agentIDs))
 	for _, agentID := range agentIDs {
 		var agentTenant string
 		_ = s.Store.DB.QueryRow(r.Context(), `SELECT COALESCE(tenant_id::text,'') FROM agents WHERE id=$1::uuid AND status<>'revoked'`, agentID).Scan(&agentTenant)
@@ -157,6 +157,7 @@ func (s *Server) handleScriptRun(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 404, "not_found", "Nie znaleziono agenta: "+agentID)
 			return
 		}
+		agentTenants = append(agentTenants, agentTenant)
 		if tid != "" && tid != agentTenant {
 			writeErr(w, 403, "tenant_mismatch", "Agent nie należy do wybranego klienta.")
 			return
@@ -164,6 +165,15 @@ func (s *Server) handleScriptRun(w http.ResponseWriter, r *http.Request) {
 		if u.User.Role == "client" && u.User.TenantID != "" && agentTenant != u.User.TenantID {
 			writeErr(w, 403, "forbidden", "Agent poza Twoim klientem.")
 			return
+		}
+	}
+	if tid == "" {
+		tid = agentTenants[0]
+		for _, at := range agentTenants[1:] {
+			if at != tid {
+				writeErr(w, 400, "tenant_required", "Hosty z różnych klientów — wybierz jednego klienta w Atlas albo uruchom osobno.")
+				return
+			}
 		}
 	}
 

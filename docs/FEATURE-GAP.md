@@ -14,10 +14,9 @@ Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Invent
 
 **FEATURE-AUDIT (Missing: 0)** dotyczy **własnej** zadeklarowanej macierzy — nie oznacza „parytetu głębokości z nVision 17/18”. Po Package 3 + agent 0.13.5 + Android scanner 0.2.0 realne luki to głównie:
 
-1. **Android** — companion inventory scanner w monorepo (`agent-android/` 0.2.0: kamera + public ingest); Play listing nadal Out.  
-2. **Out** — kernel MITM / MIB RFC compiler / netTools (świadomie).  
-3. **Nakivo (extra)** — read-only podgląd ostatnich kopii z API; restore/testy później.  
-4. **Nice-to-have** — głębszy polish UX mapy (toolbar P3).
+1. **Out** — kernel MITM / MIB RFC compiler / netTools / Play listing (świadomie).  
+2. **Nakivo (extra)** — read-only podgląd ostatnich kopii z API; restore/testy później.  
+3. **Nice-to-have** — głębszy polish UX mapy (toolbar P3); asset attribute schema depth.
 
 **Już nie proponować ponownie (wdrożone 0.12–0.14.x):** licencja AR-…, mapy user/smart, profile agentów, smart groups/merge, compliance/Regulacje, productivity per-user + account picker, installer MSI/ZIP per client, docs operatorskie, RD cursor 0.12.4 / soft-KVM, tray + ACK, report account select, usunięcie Axence z UI, IPFIX/sFlow, Cloud Relay dial-out, PAC/deny-default, RSoP/LGPO, UIA, mega patterns, SNMP v3 GET, itd.
 
@@ -240,7 +239,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 2. Port map ↔ host auto-correlation. → **done** (`/network/port-maps/correlate`).  
 3. Report pack +5. → **done** (`helpdesk_aging`, `software_seats`, `traps_summary`, `dataguard_acl_summary`, `smarttime_top_users`).  
 4. Mobile inventory audit sessions (panel). → **done** (`mobile_inventory_audits`).  
-5. Full Android scanner app. → **deferred** (panel barcode + audit sessions).
+5. Full Android scanner app. → **done** (`agent-android` 0.2.0; Play listing Out).
 
 ### Fala 10 — Depth (port traffic / ACL host / trap alerts / reports) — **done 2026-12-07** (migracja `00077`)
 
@@ -249,27 +248,30 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 3. SNMP trap → alert rules. → **done** (`event_type=snmp_trap`, `match_oid_prefix`).  
 4. Report pack +10. → **done** (ops/network kinds incl. syslog/netflow/file_scan/approvals/scripts).  
 5. Smart-map agent latency from linked devices. → **done**.  
-6. Full Android scanner app. → **deferred**.
+6. Full Android scanner app. → **done** (0.15.2).
 
 ### Fala 11 — Depth (USB plain block / path filter / reports) — **done 2026-12-07** (migracja `00078`, agent **0.13.2**)
 
 1. Block unencrypted USB. → **done** (`usb_policies.block_unencrypted` + agent BitLocker gate).  
 2. File-audit path prefix filter. → **done** (`?path_prefix=` + SPA).  
 3. Report pack +15 (compliance/HD/inventory/ops/map groups). → **done**.  
-4. Full Android scanner app. → **deferred**.  
+4. Full Android scanner app. → **done** (0.15.2).  
+
 5. ~130 literal nVision report templates / kernel MITM / MIB compiler. → **Out** (see §6).
 
 ### Fala 12 — Depth (ACL path push / CMDB-HD-network reports) — **done 2026-12-07** (migracja `00079`, agent **0.13.3**)
 
 1. ACL path_prefix/deny_paths → agent file-audit filters. → **done**.  
 2. Report pack +10 (asset attrs/types, HD fields, WinGet, traps OID, after-hours, patterns, AD members, sites, license keys). → **done**.  
-3. Full Android scanner app. → **deferred**.  
+3. Full Android scanner app. → **done** (0.15.2).  
+
 4. Literal ~130 templates / kernel MITM / MIB compiler. → **Out**.
 
 ### Fala 13 — Residual depth reports — **done 2026-12-07** (migracja `00080`)
 
 1. Print cost / productivity rules / MDM commands / quiet hours / map tools / local policy / alert catalog. → **done**.  
-2. Full Android scanner app. → **deferred**.  
+2. Full Android scanner app. → **done** (0.15.2).  
+
 3. Literal ~130 templates / kernel MITM / MIB compiler. → **Out**.
 
 ### Fala 14 — Inventory residuals + site smart map — **done 2026-12-07** (migracja `00081`)
@@ -292,7 +294,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 1. Activity `business_hours` on policy + SPA + after-hours report. → **done**.  
 2. SNMP trap `oid_label` from MIB catalog + SPA column. → **done**.  
 3. Report pack +4 (`business_hours_config`, `winget_upgrades_due`, `smtp_server_status`, `trap_oid_labeled`). → **done**.  
-4. Full Android inventory scanner app. → **deferred** (na później).
+4. Full Android inventory scanner app. → **done** (`agent-android` 0.2.0; Play listing Out).
 
 ### Fala 17 — Notifications polish — **done 2026-12-07** (migracja `00085`, panel **0.14.14**)
 

@@ -1,5 +1,11 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.7 — Scripts run without Atlas pick (2026-12-08)
+
+- `/scripts/run` inherits tenant from target agent(s) when Atlas context is empty.
+- Host Scripts tab adopts agent tenant; single-client MSP auto-selects Atlas.
+- Save-to-library uses host/Atlas tenant with a clear prompt if still missing.
+
 ## 0.15.6 — Never-lock all panel accounts (2026-12-08)
 
 - All known panel users (admin / operator / client / readonly) are never account-locked and skip login/MFA rate limits.
