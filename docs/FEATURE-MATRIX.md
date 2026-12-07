@@ -116,7 +116,7 @@ Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 | Ochrona agenta przed usunięciem | OK | Auto-start + `sc failure` / failureflag + service SDDL (IU bez stop/delete) + `icacls` RX Users na katalogu instalacji (≥ 0.10.5); admin/SYSTEM nadal może odinstalować |
 | Mobile MDM (light) | OK | API `mobile_devices` + tokeny + lock/wipe/unlock; UI Platforma → Mobile; **`agent-android/`** (Kotlin, Device Admin); listing Google Play poza hostingiem |
 | Backup panelu | OK | `arnetctl backup` |
-| Backup/Nakivo | Out | UI wycofany 0.15.3; nie produkt Ar-Net |
+| Nakivo | Extra | Read-only status ostatnich kopii z API; sync odczytu; restore później |
 
 ---
 

@@ -15,8 +15,9 @@ Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Invent
 **FEATURE-AUDIT (Missing: 0)** dotyczy **własnej** zadeklarowanej macierzy — nie oznacza „parytetu głębokości z nVision 17/18”. Po Package 3 + agent 0.13.5 + Android scanner 0.2.0 realne luki to głównie:
 
 1. **Android** — companion inventory scanner w monorepo (`agent-android/` 0.2.0: kamera + public ingest); Play listing nadal Out.  
-2. **Out** — kernel MITM / MIB RFC compiler / netTools / **Backup·Nakivo UI** (świadomie; nie produkt Ar-Net).  
-3. **Nice-to-have** — głębszy polish UX mapy (toolbar P3).
+2. **Out** — kernel MITM / MIB RFC compiler / netTools (świadomie).  
+3. **Nakivo (extra)** — read-only podgląd ostatnich kopii z API; restore/testy później.  
+4. **Nice-to-have** — głębszy polish UX mapy (toolbar P3).
 
 **Już nie proponować ponownie (wdrożone 0.12–0.14.x):** licencja AR-…, mapy user/smart, profile agentów, smart groups/merge, compliance/Regulacje, productivity per-user + account picker, installer MSI/ZIP per client, docs operatorskie, RD cursor 0.12.4 / soft-KVM, tray + ACK, report account select, usunięcie Axence z UI, IPFIX/sFlow, Cloud Relay dial-out, PAC/deny-default, RSoP/LGPO, UIA, mega patterns, SNMP v3 GET, itd.
 
@@ -224,7 +225,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 2. Self-service „moja aktywność”. → **done** (`#/moja-aktywnosc`, `/my-activity`).  
 3. EXE + Run-key inventory. → **done** (`collect_exe_registry`, host tab EXE / Run).  
 4. File distribute (WMI-copy thin). → **done** (`file_distribute` URL/UNC → dest).  
-5. Full Android scanner app. → **deferred** (panel barcode already Wave 4).
+5. Full Android scanner app. → **done** (`agent-android` 0.2.0, panel 0.15.2).
 
 ### Fala 8 — Atlas / audit / reports — **done 2026-12-07** (migracja `00075`)
 
@@ -345,7 +346,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Alarmowanie / powiadomienia (sekcja 3.7) | **~97%** baseline MSP; OAuth2/szablony/delay/map-inherit = done (0.15.1) |
 | Świadome Out | Udokumentowane; nie liczyć jako dług |
 
-Po Package 3 + 3b + Android scanner 0.2.0 + password guard 0.15.3 głębokość MSP ≈ **~92–94%+**; świadome Out: MITM / MIB / netTools / Play listing / Backup·Nakivo (UI wycofany).
+Po Package 3 + 3b + Android scanner 0.2.0 + password guard 0.15.3 głębokość MSP ≈ **~92–94%+**; świadome Out: MITM / MIB / netTools / Play listing. Nakivo = extra monitoring (read-only).
 
 ---
 

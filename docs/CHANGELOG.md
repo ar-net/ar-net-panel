@@ -2,12 +2,17 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
-## 0.15.3 — 2026-12-07 (password hash guard + Backup UI Out)
+## 0.15.4 — 2026-12-07 (Nakivo read-only monitoring)
+
+- Nakivo wraca jako **extra**: podgląd ostatnich kopii z API Directora.
+- Bez zmiany ustawień jobów; restore później; admin = połączenie API + sync odczytu.
+
+## 0.15.3 — 2026-12-07 (password hash guard)
 
 - Migracja `00090`: trigger blokuje raw UPDATE `password_hash`; `admin reset-password` wymaga `--force`.
 - Install assert: po update hashe haseł muszą zostać bez zmian.
 - Raport aktywności logowań: SQL bez nieistniejącego `e.details`.
-- **Backup/Nakivo:** usunięte z nawigacji, menubar, kafelków, „O produkcie” i listy modułów w System; trasy stub (Out).
+- **Nakivo (extra):** podgląd ostatnich kopii z API (read-only); bez zmiany ustawień jobów; restore później.
 
 ## 0.15.2 — 2026-12-07 (Android inventory scanner)
 

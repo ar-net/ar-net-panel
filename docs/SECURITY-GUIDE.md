@@ -65,7 +65,7 @@ Komendy z panelu: podpis ECDSA P-256 (`command_sign.key`) + anti-replay (nonce /
 |---|---|
 | `readonly` | Podgląd MSP |
 | `operator` | Alerty, plany aktualizacji, wnioski restore, operacje dzienne |
-| `admin` | Użytkownicy, allowlist, tokeny/licencje, polityki, klienci |
+| `admin` | Użytkownicy, allowlist, tokeny/licencje, połączenie API Nakivo (odczyt), polityki, klienci |
 | `client` | Podgląd **tylko** swojego tenanta / oddziału; bez operacji MSP |
 
 Sesja: cookie `__Host-` (Secure, HttpOnly, SameSite=Strict), 8 h absolutnie / 15 min idle; rotacja po MFA. CSRF: `X-CSRF-Token` + Origin.
@@ -123,7 +123,7 @@ Podgląd klucza produktu: wyłącznie admin + TOTP → reveal (plaintext tylko w
 |---|---|
 | Allowlist / użytkownicy / tokeny / revoke | TOTP |
 | Rotate `LICENSE_KEY` | TOTP |
-| Przywracanie backup (legacy) | **Out** w produkcie — UI wycofany w 0.15.3 |
+| Nakivo restore | Później (MVP = tylko podgląd statusu kopii) |
 | Instalacja WU / restore | Okno serwisowe walidowane serwerem |
 
 ---

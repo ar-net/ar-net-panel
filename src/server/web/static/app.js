@@ -314,6 +314,9 @@
       ["powiadomienia", "Powiadomienia", "SMTP · webhook · reguły"],
       ["raporty", "Raporty", "CSV/PDF · harmonogramy"],
     ]},
+    { title: "Backup", items: [
+      ["nakivo", "Nakivo", "Podgląd ostatnich kopii · API"],
+    ]},
     { title: "Platforma", items: [
       ["agenci", "Agenci", "Licencje · OTA · revoke"],
       ["skrypty", "Skrypty", "Biblioteka centralna · run"],
@@ -358,6 +361,7 @@
       ["zdarzenia", "Zdarzenia", "Logowania i alerty"],
       ["raporty", "Raporty", "Eksport CSV/PDF"],
     ]},
+    { title: "Backup", items: [["nakivo", "Nakivo", "Ostatnie kopie"]] },
     { title: "Platforma", items: [
       ["agenci", "Agenci", "Status agentów"],
       ["mobile", "Mobile", "MDM light · rejestracja · lock/wipe"],
@@ -415,8 +419,8 @@
     zdarzenia: ["Alarmowanie", "Zdarzenia"],
     powiadomienia: ["Alarmowanie", "Powiadomienia"],
     raporty: ["Alarmowanie", "Raporty"],
-    nakivo: ["Platforma", "Backup (retired)"],
-    przywracanie: ["Platforma", "Backup (retired)"],
+    nakivo: ["Backup", "Nakivo"],
+    przywracanie: ["Backup", "Przywracanie (później)"],
     agenci: ["Platforma", "Agenci"],
     skrypty: ["Platforma", "Skrypty"],
     produkt: ["Platforma", "O produkcie"],
@@ -516,10 +520,12 @@
     ["dataguard", "DataGuard"],
     ["helpdesk", "HelpDesk"],
     ["alarmowanie", "Alarmowanie"],
+    ["nakivo", "Backup"],
     ["o-programie", "Licencja"],
   ];
 
   function menubarMatch(routeFull, id) {
+    if (id === "nakivo" && (routeFull === "nakivo" || routeFull.startsWith("nakivo/"))) return true;
     if (id === "o-programie" && (routeFull === "o-programie" || routeFull === "produkt")) return true;
     return !!navMatch(routeFull, id);
   }
@@ -1121,6 +1127,7 @@
         featureTile("#/dataguard", "DataGuard", "Polityki USB audit/block, zdarzenia, BitLocker/Firewall"),
         featureTile("#/zdarzenia", "Alarmowanie", "Security events + otwarte alerty"),
         featureTile("#/raporty", "Raporty", "KB, OTA, sieć, USB, licencje, WWW/app — CSV/PDF + cron"),
+        featureTile("#/nakivo", "Nakivo", "Podgląd ostatnich kopii (API · read-only)"),
         featureTile("#/agenci", "Agenci", "Tokeny enroll, revoke, self_update"),
         featureTile("#/assets", "Zasoby (Assets)", "Rejestr IT: sprzęt, seryjne, lokalizacja"),
         featureTile("#/helpdesk/tickety", "HelpDesk", "Tickety · SLA · KB · Chat · Komunikaty"),
@@ -5290,17 +5297,107 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     });
   }
 
-  // ---------- Backup module (product Out — UI retired) ----------
+  // ---------- Nakivo (extra product — read-only backup monitoring) ----------
   function fmtDur(min) { if (min >= 999999) return "nigdy"; if (min < 60) return min + " min"; if (min < 2880) return Math.round(min / 60) + " h"; return Math.round(min / 1440) + " dni"; }
   function viewNakivo() {
-    shell(h("div", { class: "stack" },
-      pageHead("Backup", "Moduł poza produktem"),
-      h("section", { class: "card" },
-        h("p", {}, "Integracja backup/restore nie jest częścią Ar-Net Control Panel."),
-        h("p", { class: "muted" }, "Stare bookmarki backup/przywracanie prowadzą tutaj — użyj Przeglądu."),
-        h("p", {}, h("a", { class: "btn primary", href: "#/przeglad" }, "Wróć do przeglądu")))));
+    const tab = state.route.split("/")[1] || "kopie";
+    const tabs = subTabs("nakivo", [
+      ["kopie", "Ostatnie kopie"],
+      ["polaczenie", "Połączenie API"],
+      ["raporty", "Raport"],
+    ], tab === "joby" || tab === "director" ? (tab === "director" ? "polaczenie" : "kopie") : tab);
+    return loadInto(async () => {
+      const r = await api("GET", "/backups/jobs");
+      let body;
+      const active = (tab === "director" || tab === "polaczenie") ? "polaczenie" : (tab === "raporty" ? "raporty" : "kopie");
+      if (active === "polaczenie") body = await nakivoConnectionPane(r.nakivo);
+      else if (active === "raporty") body = nakivoReportPane();
+      else body = nakivoRecentBackupsPane(r);
+      shell(h("div", { class: "stack" },
+        moduleBanner("Backup · Nakivo",
+          "Dodatkowy produkt: czysty podgląd ostatnich kopii z API Directora. Bez zmiany ustawień / parametrów jobów w Nakivo. Restore i testy — później.",
+          ["Read-only", "Ostatnie kopie", "API"],
+          [h("a", { class: "btn sm", href: "#/raporty" }, "Raporty panelu"),
+           h("a", { class: "btn sm", href: "#/powiadomienia" }, "Alerty")]),
+        pageHead("Nakivo", r.connector_status || "Podgląd kopii"),
+        tabs, body));
+    });
   }
-  const viewBackups = viewNakivo; // legacy alias
+  const viewBackups = viewNakivo;
+  function nakivoStatusBadge(st) {
+    const s = (st || "").toLowerCase();
+    const ok = s === "successful" || s === "success" || s === "ok";
+    const warn = s === "running" || s === "waiting" || s === "queued";
+    return h("span", { class: "badge " + (ok ? "ok" : warn ? "warn" : s ? "hot" : "") }, st || "—");
+  }
+  function nakivoRecentBackupsPane(r) {
+    const jobs = (r.jobs || []).slice().sort((a, b) => String(b.last_run_at || "").localeCompare(String(a.last_run_at || "")));
+    const ok = jobs.filter((j) => String(j.last_status || "").toLowerCase() === "successful").length;
+    const fail = jobs.length - ok;
+    const rows = jobs.map((j) => h("tr", {},
+      h("td", {}, j.name || "—"),
+      h("td", { class: "mono" }, j.type || "—"),
+      h("td", {}, fmtDate(j.last_run_at)),
+      h("td", {}, fmtDate(j.last_success_at)),
+      h("td", {}, nakivoStatusBadge(j.last_status)),
+      h("td", { class: "muted" }, j.in_rpo === false ? "poza oknem RPO" : (j.in_rpo ? "w oknie RPO" : "—"))));
+    return h("div", { class: "stack" },
+      h("div", { class: "kpis" },
+        kpi("Joby", String(r.total || jobs.length || 0), "zsynchronizowane z API (auto ~10 min)", "ok"),
+        kpi("Ostatni sukces", String(ok), "status successful", ok === jobs.length && jobs.length ? "ok" : "warn"),
+        kpi("Inne statusy", String(fail), "wymaga sprawdzenia w Directorze", fail ? "hot" : "ok")),
+      h("section", { class: "card" },
+        h("h2", {}, "Ostatnie kopie"),
+        h("p", { class: "note" }, "Tylko odczyt — panel nie zmienia jobów ani ustawień w Nakivo. Dane z GET/sync API Directora."),
+        table(["Job", "Typ", "Ostatnie uruchomienie", "Ostatni sukces", "Status", "RPO (info)"], rows,
+          "Brak jobów. Admin: zakładka Połączenie API → zapisz Director i Synchronizuj (odczyt).")));
+  }
+  async function nakivoConnectionPane(conn) {
+    const c = conn || {};
+    let clients = { clients: [] };
+    try { clients = await api("GET", "/clients"); } catch (_) { /* ignore */ }
+    const tenantSel = h("select", { id: "nk-tenant" },
+      h("option", { value: "" }, "— domyślny tenant —"),
+      ...(clients.clients || []).map((cl) => h("option", { value: cl.id, selected: state.contextTenant === cl.id ? true : null }, cl.name)));
+    const status = h("p", { class: "note" }, conn
+      ? ("Połączenie: " + fmtDate(c.updated_at) + " · secret: " + (c.secret_set ? "ustawiony" : "brak") + (c.last_error ? (" · " + c.last_error) : ""))
+      : "Brak połączenia — potrzebne wyłącznie do odczytu listy jobów z API.");
+    if (!can("admin")) {
+      return h("section", { class: "card" }, h("h2", {}, "Połączenie API (Director)"), status,
+        conn ? h("p", { class: "mono" }, (c.base_url || "") + " · " + (c.username || "")) : h("p", { class: "muted" }, "Skontaktuj się z adminem MSP."));
+    }
+    const url = inp({ placeholder: "https://nakivo.firma.local:4443", value: c.base_url || "" });
+    const user = inp({ placeholder: "konto serwisowe (read)", value: c.username || "", autocomplete: "off" });
+    const pass = inp({ type: "password", placeholder: c.secret_set ? "•••••• (puste = bez zmian)" : "hasło", autocomplete: "new-password" });
+    const fp = inp({ placeholder: "AA:BB:… (opcjonalny pin TLS)", value: c.tls_fingerprint || "" });
+    const form = h("form", { class: "grid2", onsubmit: async (e) => {
+      e.preventDefault();
+      const tid = tenantSel.value || state.contextTenant || "";
+      const ok = await withTotp("Połączenie API Nakivo (odczyt)", "Zapisujemy tylko dane dostępu do API — nie zmieniamy konfiguracji jobów w Directorze.",
+        (code) => api("PUT", "/settings/nakivo", {
+          tenant_id: tid, base_url: url.value.trim(), username: user.value.trim(), password: pass.value,
+          tls_fingerprint: fp.value.trim(), totp_code: code,
+        }), "Zapisz");
+      if (ok) render();
+    } }, field("nk-tenant", "Klient (tenant)", tenantSel),
+      field("nk-url", "Adres Director (HTTPS)", url), field("nk-user", "Konto API", user),
+      field("nk-pass", "Hasło (write-only w panelu)", pass), field("nk-fp", "Odcisk TLS", fp),
+      h("div", {}, h("button", { class: "btn primary", type: "submit" }, "Zapisz połączenie")));
+    const sync = conn && c.secret_set ? h("button", { class: "btn", onclick: () => withTotp("Synchronizacja odczytu Nakivo", "Pobiera listę jobów / statusów z API (bez zmian w Directorze).",
+      (code) => api("POST", "/settings/nakivo/sync", { totp_code: code, tenant_id: tenantSel.value || state.contextTenant || "" }), "Synchronizuj").then((ok) => ok && render()) }, "Synchronizuj (odczyt)") : null;
+    return h("section", { class: "card" }, h("h2", {}, "Połączenie API Directora"), status, form,
+      h("div", { class: "row-actions mt" }, sync),
+      h("p", { class: "note" }, "Sync = import statusów do panelu. Żadnych PATCH jobów / restore z tej konsoli."));
+  }
+  function nakivoReportPane() {
+    return h("section", { class: "card" }, h("h2", {}, "Raport statusu kopii"),
+      h("p", { class: "note" }, "Eksport bieżącego podglądu jobów (CSV/PDF). Nie zmienia ustawień w Nakivo."),
+      h("div", { class: "row-actions" },
+        can("operator") ? h("button", { class: "btn primary", onclick: () => downloadReport("backup_rpo", "csv") }, "CSV") : null,
+        can("operator") ? h("button", { class: "btn", onclick: () => downloadReport("backup_rpo", "pdf") }, "PDF") : null,
+        h("a", { class: "btn sm", href: "#/raporty" }, "Wszystkie raporty")));
+  }
+
   // ---------- O produkcie (opis Ar-Net Control Panel) ----------
   function viewProduct() {
     const ver = (state.me && state.me.version) || "—";
@@ -5312,17 +5409,18 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       ["HelpDesk", "Tickety, SLA/KPI, KB, chat, komunikaty z ACK/dostarczeniem, IMAP→ticket."],
       ["Alarmy / Raporty", "Reguły event→akcja, SMTP/webhook (test-send), szablony CSV/PDF, harmonogramy cron."],
       ["MSP / Admin", "Tenant+oddziały, RBAC, audyt, allowlist IP, TOTP, konektory AD LDAP."],
+      ["Nakivo (extra)", "Read-only monitoring ostatnich kopii z API Directora — bez zmiany ustawień jobów; restore później."],
     ];
     shell(h("div", { class: "stack" },
       moduleBanner("Platforma · O produkcie",
         "Ar-Net Control Panel — konsola MSP utrzymania IT z modułem HelpDesk.",
-        ["Network", "Inventory", "Users", "DataGuard", "SmartTime", "HelpDesk"],
+        ["Network", "Inventory", "Users", "DataGuard", "SmartTime", "Nakivo"],
         [h("a", { class: "btn sm", href: "https://ar-net.info/", target: "_blank", rel: "noopener" }, "ar-net.info"),
          h("a", { class: "btn sm", href: "/dokumentacja", target: "_blank", rel: "noopener" }, "Dokumentacja"),
          h("a", { class: "btn sm", href: "#/przeglad" }, "Przegląd")]),
       h("section", { class: "card" },
         h("h2", {}, "Czym jest Ar-Net Control"),
-        h("p", {}, "Panel MSP utrzymania IT: agenci Windows mTLS, sieć, patche, Inventory, Users/SmartTime, DataGuard, HelpDesk (tickety/SLA/KB/chat/komunikaty)."),
+        h("p", {}, "Panel MSP utrzymania IT: agenci Windows mTLS, sieć, patche, Inventory, Users/SmartTime, DataGuard, HelpDesk, Nakivo (podgląd kopii)."),
         h("p", { class: "muted" }, "Panel v" + ver + " · Agent Windows ≥ 0.12.1 · Okno serwisowe zwykle 20:00–2:00."),
         h("p", {}, "Marka: ", h("strong", {}, "Ar-Net"), " · ", h("strong", {}, ""), " (Szczecin).")),
       h("section", { class: "card" },
@@ -5343,7 +5441,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     ["patch_compliance", "Brakujące KB / zgodność patchy", "Lista KB per host"],
     ["agent_outdated", "Agenci outdated (OTA)", "Wersja vs najnowszy release"],
     ["network_uptime", "Sieć — uptime %", "Historia statusu urządzeń (zakres dat poniżej)"],
-    ["backup_rpo", "Backup RPO (legacy)", "Wyłączone w produkcie — kind zachowany dla starych harmonogramów"],
+    ["backup_rpo", "Nakivo — status kopii", "Ostatnie joby / sukces z API (read-only)"],
     ["license_compliance", "Licencje", "Seats vs zainstalowane (delta)"],
     ["security_summary", "Aktywność logowań", "4624/4625 z Event Log (ops)"],
     ["inventory_snapshot", "Inwentaryzacja — snapshot", "Hosty, wersja agenta, liczba pakietów"],
@@ -6754,10 +6852,15 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       h("p", { class: "note" }, r.note));
   }
 
-  // ---------- Przywracanie (product Out — same stub as Backup) ----------
+  // ---------- Przywracanie (planned later — not in monitoring MVP) ----------
   function viewRestore() {
-    return viewNakivo();
+    shell(h("div", { class: "stack" },
+      pageHead("Przywracanie", "W przygotowaniu"),
+      h("section", { class: "card" },
+        h("p", {}, "Testy restore Nakivo przygotujemy później. Teraz dostępny jest tylko podgląd ostatnich kopii."),
+        h("p", {}, h("a", { class: "btn primary", href: "#/nakivo" }, "Przejdź do Nakivo")))));
   }
+
   function errorCard(e) { return h("section", { class: "card" }, h("h2", {}, "Błąd"), h("p", { class: "err" }, e.message)); }
 
   // ---------- settings ----------
@@ -7818,6 +7921,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           "Users/SmartTime — czas pracy, app/WWW, druk, screenshoty, e-mail, blokady, digest",
           "DataGuard — USB, file-audit, BitLocker/Firewall",
           "HelpDesk — tickety, SLA, KB, chat, komunikaty (broadcasts)",
+          "Nakivo — podgląd ostatnich kopii (API read-only; restore później)",
           "Alarmowanie — SMTP/webhook, reguły (w tym patch_critical), raporty CSV/PDF",
           "Network deep — NetFlow v5/IPFIX/sFlow, MIB SMIv2, Syslog/traps, SNMP v3",
           "Access — Cloud Relay dial-out, RSoP/LGPO local, agent-android MDM"].map((x) => h("li", {}, x)))));

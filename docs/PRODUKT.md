@@ -1,7 +1,7 @@
 # Ar-Net Control Panel — dokumentacja produktu
 
 **Wersja panelu:** ≥ **0.14.14** · **Agent Windows:** ≥ **0.13.4** · **Data:** 2026-12-07  
-**Zakres:** Network · Inventory · Users/SmartTime · DataGuard · Alarmowanie · HelpDesk · Licencje produktu · Profile agentów · Regulacje · Mobile MDM · Cloud Relay (Backup/Nakivo = Out)  
+**Zakres:** Network · Inventory · Users/SmartTime · DataGuard · Alarmowanie · HelpDesk · Licencje produktu · Profile agentów · Regulacje · Nakivo (extra, read-only) · Mobile MDM · Cloud Relay  
 **Poza zakresem:** GPO write na DC · listing Google Play · kernel MITM/DPI sniffer · pełny RFC 2578 MIB — w monorepo są odpowiedniki produktowe (LGPO, agent-android, PAC/proxy, UIA, SMIv2 importer, IPFIX/sFlow, Relay dial-out).  
 
 **Publicznie (bez logowania):** `/dokumentacja` · `/changelog` (theme Ar-Net / PDC) · PDF przez druk z przeglądarki.  
@@ -37,7 +37,7 @@ Ar-Net Control Panel to konsola MSP utrzymania IT (Network, Inventory, Users/Sma
 | Panel WWW | SPA (vanilla JS), Go API `/api/v1`, TLS przez Caddy |
 | Agenci | Windows .NET 8, mTLS na `:9443` (legacy `:8443`), OTA podpisane ECDSA |
 | Dane | PostgreSQL 16, migracje goose (**00016–00067**) |
-| Extra | Mobile MDM / OTA (Backup·Nakivo Out od 0.15.3) |
+| Extra | Nakivo — podgląd ostatnich kopii (API read-only); Mobile MDM / OTA |
 
 Dostęp: allowlist IP (Caddy + panel), logowanie e-mail + hasło + **TOTP obowiązkowe**, RBAC (`admin` / `operator` / `client`).
 
@@ -137,9 +137,15 @@ Trasa: `#/users/…` — konta Windows + Activity.
 
 Tickety per tenant, SLA/KPI, KB, chat, komunikaty z ACK, skrzynki IMAP → ticket (`#/helpdesk`).
 
-### 2.9 Backup / Nakivo (Out)
+### 2.9 Nakivo (extra — monitoring)
 
-Moduł **poza produktem** od 0.15.3 — UI i nawigacja usunięte. Kod API/worker może pozostać w repo do czasu osobnego sprzątania, ale nie jest eksponowany operatorom.
+| Zakres | Opis |
+|---|---|
+| Podgląd | `#/nakivo` — ostatnie joby: uruchomienie, sukces, status (z API Directora) |
+| Połączenie | Admin: URL/konto API tylko do **odczytu** + sync statusów do panelu |
+| Poza MVP | Restore / zmiana ustawień jobów w Nakivo — później |
+
+Panel **nie** zmienia parametrów jobów w Directorze — tylko raport „czy kopie się wykonały”.
 
 ### 2.10 Administracja MSP
 

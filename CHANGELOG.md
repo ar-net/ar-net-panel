@@ -1,12 +1,18 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.4 — Nakivo read-only monitoring (2026-12-07)
+
+- Nakivo restored as **extra** product: UI shows recent backup jobs/status from Director API only.
+- No job/settings changes from the panel; restore planner deferred („później”).
+- Admin: API connection + sync (read import) only.
+
 ## 0.15.3 — Password guard + product surface cleanup (2026-12-07)
 
 - DB trigger blocks raw `UPDATE users.password_hash` unless `arnet.allow_password_change=on` (migration `00090`).
 - `admin reset-password` requires `--force`; install update asserts hashes unchanged.
 - Root cause of post-deploy login breakage: CLI/smoke resets — not install/entrypoint.
 - Login-activity report SQL aligned to `security_events` columns (no `e.details`).
-- **Backup/Nakivo removed from product UI** (nav, menubar, tiles, System modules, marketing); routes stubbed as Out.
+- **Nakivo (extra):** read-only monitoring of recent backups via Director API — no job/settings changes; restore testing later.
 
 ## 0.15.2 — Android inventory scanner companion (2026-12-07)
 
