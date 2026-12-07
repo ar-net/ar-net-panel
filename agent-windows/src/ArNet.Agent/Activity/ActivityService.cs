@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using ArNet.Agent.Api;
+using ArNet.Agent.Configuration;
 using ArNet.Agent.DataGuard;
 
 namespace ArNet.Agent.Activity;
@@ -51,6 +52,9 @@ public sealed class ActivityService : IDisposable
     private readonly HashSet<string> _seenDnsKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _seenPrintKeys = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<int, TimeSpan> _prevCpu = new();
+    private string _activeUrl = "";
+    private string _activeTitle = "";
+    private string _activeHost = "";
 
     public ActivityService(ILogger log)
     {
@@ -79,6 +83,20 @@ public sealed class ActivityService : IDisposable
         if (o.TryGetProperty("block_websites", out var bw)) p.BlockWebsites = bw.ValueKind == JsonValueKind.True;
         if (o.TryGetProperty("tcpip_filter_enabled", out var tcp))
             p.TcpipFilterEnabled = tcp.ValueKind != JsonValueKind.False;
+        if (o.TryGetProperty("pac_enabled", out var pac)) p.PacEnabled = pac.ValueKind == JsonValueKind.True;
+        if (o.TryGetProperty("mitm_enabled", out var mitm)) p.MitmEnabled = mitm.ValueKind == JsonValueKind.True;
+        if (o.TryGetProperty("web_deny_default", out var wdd)) p.WebDenyDefault = wdd.ValueKind == JsonValueKind.True;
+        if (o.TryGetProperty("web_allow_list", out var wal) && wal.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var x in wal.EnumerateArray())
+            {
+                if (x.ValueKind == JsonValueKind.String)
+                {
+                    var s = x.GetString();
+                    if (!string.IsNullOrWhiteSpace(s)) p.WebAllowList.Add(s.Trim());
+                }
+            }
+        }
         if (o.TryGetProperty("block_page_html", out var bph) && bph.ValueKind == JsonValueKind.String)
             p.BlockPageHtml = bph.GetString() ?? "";
         if (o.TryGetProperty("block_app_message", out var bam) && bam.ValueKind == JsonValueKind.String)
@@ -93,6 +111,9 @@ public sealed class ActivityService : IDisposable
             p.DynamicRevision = drev.GetString() ?? "";
         if (o.TryGetProperty("dynamic_enabled", out var den))
             p.DynamicEnabled = den.ValueKind == JsonValueKind.True;
+        // Opt-in: UIA reads the interactive desktop (foreground HWND). Default false when omitted.
+        if (o.TryGetProperty("uia_active_tab_enabled", out var uia))
+            p.UiaActiveTabEnabled = uia.ValueKind == JsonValueKind.True;
         if (o.TryGetProperty("local_networks", out var ln) && ln.ValueKind == JsonValueKind.Array)
         {
             foreach (var x in ln.EnumerateArray())
@@ -129,8 +150,36 @@ public sealed class ActivityService : IDisposable
         var hasWeb = p.BlockRules.Any(r => string.Equals(r.Kind, "website", StringComparison.OrdinalIgnoreCase))
             || p.DynamicEnabled || _matcher.BlockExactCount > 0 || _matcher.BlockSuffixCount > 0;
         if (p.BlockApps || p.BlockWebsites || prev.BlockApps || prev.BlockWebsites || hadWeb || hasWeb
-            || prev.TcpipFilterEnabled != p.TcpipFilterEnabled)
+            || prev.TcpipFilterEnabled != p.TcpipFilterEnabled
+            || prev.PacEnabled != p.PacEnabled || prev.MitmEnabled != p.MitmEnabled
+            || prev.WebDenyDefault != p.WebDenyDefault
+            || !prev.WebAllowList.SequenceEqual(p.WebAllowList))
             BlockEnforcer.Enforce(p, _matcher, _log);
+
+        ApplyPacAndProxy(p, prev);
+    }
+
+    private void ApplyPacAndProxy(ActivityPolicy p, ActivityPolicy prev)
+    {
+        var proxyOn = p.PacEnabled || p.MitmEnabled;
+        var wasOn = prev.PacEnabled || prev.MitmEnabled;
+        if (!OperatingSystem.IsWindows()) return;
+        if (!proxyOn && !wasOn
+            && p.WebDenyDefault == prev.WebDenyDefault
+            && string.Equals(p.BlockPageHtml, prev.BlockPageHtml, StringComparison.Ordinal)
+            && p.WebAllowList.SequenceEqual(prev.WebAllowList))
+            return;
+
+        var dataDir = AgentOptions.DefaultDataDir();
+        try
+        {
+            MitmProxy.Apply(proxyOn, dataDir, _log);
+            LocalHttpProxy.Apply(proxyOn, p.WebDenyDefault, p.WebAllowList, p.BlockPageHtml, _matcher, _log);
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "PAC/local HTTP proxy apply failed");
+        }
     }
 
     /// <summary>Sync dynamic CERT lists when heartbeat revision changes; re-enforce on update.</summary>
@@ -149,12 +198,22 @@ public sealed class ActivityService : IDisposable
     public void Dispose()
     {
         try { BlockTcpFilter.Clear(_log); } catch { /* ignore */ }
+        try { LocalHttpProxy.Stop(_log); MitmProxy.Apply(false, AgentOptions.DefaultDataDir(), _log); } catch { /* ignore */ }
         _usbFiles.Dispose();
     }
 
     public bool Due => DateTimeOffset.UtcNow >= _nextUpload;
 
     public void ScheduleSoon() => _nextUpload = DateTimeOffset.UtcNow.AddMinutes(1);
+
+    /// <summary>Refreshes cached foreground tab snapshot (heartbeat + activity).</summary>
+    public void RefreshActiveTab()
+    {
+        if (!OperatingSystem.IsWindows() || !_policy.UiaActiveTabEnabled || !_policy.Websites) return;
+        MergeUiaSample(UiaActiveTabSampler.TrySample(), DateTimeOffset.UtcNow);
+    }
+
+    public (string ActiveUrl, string ActiveTitle) GetActiveTabSnapshot() => (_activeUrl, _activeTitle);
 
     public async Task TickAndMaybeUploadAsync(AgentApiClient client, CancellationToken ct)
     {
@@ -200,6 +259,8 @@ public sealed class ActivityService : IDisposable
             SampleApps(sessionId, elapsed);
         if (_policy.Websites)
         {
+            if (_policy.UiaActiveTabEnabled)
+                MergeUiaSample(UiaActiveTabSampler.TrySample(), now);
             SampleDns(now);
             if (now - _lastBrowserHistory >= TimeSpan.FromMinutes(10))
             {
@@ -246,6 +307,40 @@ public sealed class ActivityService : IDisposable
             BlockEnforcer.Enforce(_policy, _matcher, _log);
             _lastBlockEnforce = now;
         }
+    }
+
+    private void MergeUiaSample(UiaActiveTabSampler.Sample? sample, DateTimeOffset now)
+    {
+        if (sample is null) return;
+        _activeTitle = sample.Title;
+        _activeUrl = sample.Url;
+        _activeHost = sample.Host;
+        if (string.IsNullOrWhiteSpace(_activeHost)) return;
+
+        var acct = string.IsNullOrWhiteSpace(_account) ? "" : _account;
+        var sk = SiteKey(acct, _activeHost);
+        if (!_sites.TryGetValue(sk, out var cur)) cur = (acct, 0, 0, now);
+        cur.visits += 1;
+        cur.activeSec += 5;
+        cur.last = now;
+        _sites[sk] = cur;
+        _siteMeta.TryGetValue(sk, out var prevMeta);
+        _siteMeta[sk] = (
+            string.IsNullOrWhiteSpace(_activeTitle) ? prevMeta.title : _activeTitle,
+            string.IsNullOrWhiteSpace(_activeUrl) ? prevMeta.url : _activeUrl);
+
+        if (!string.IsNullOrWhiteSpace(_activeUrl))
+        {
+            var pk = PageKey(acct, _activeUrl);
+            if (!_pages.TryGetValue(pk, out var pg)) pg = (acct, _activeHost, _activeTitle, 0, 0, now);
+            pg.visits += 1;
+            pg.activeSec += 5;
+            pg.last = now;
+            if (!string.IsNullOrWhiteSpace(_activeTitle)) pg.title = _activeTitle;
+            pg.host = _activeHost;
+            _pages[pk] = pg;
+        }
+        CapSites();
     }
 
     private void SampleDnsForBlocks(DateTimeOffset now)
@@ -674,7 +769,13 @@ public sealed class ActivityService : IDisposable
     {
         var now = DateTimeOffset.UtcNow;
         var day = now.UtcDateTime.ToString("yyyy-MM-dd");
-        var batch = new ActivityBatch { Account = _account, CollectedAt = now.ToString("o") };
+        var batch = new ActivityBatch
+        {
+            Account = _account,
+            CollectedAt = now.ToString("o"),
+            ActiveUrl = Trunc(_activeUrl, 2000),
+            ActiveTitle = Trunc(_activeTitle, 500),
+        };
 
         if (_policy.WorkTime && (_slotActiveSec > 0 || _slotIdleSec > 0))
         {
@@ -703,6 +804,8 @@ public sealed class ActivityService : IDisposable
             {
                 _siteMeta.TryGetValue(sk, out var meta);
                 var host = sk.Contains('|') ? sk[(sk.IndexOf('|') + 1)..] : sk;
+                var isActiveHost = !string.IsNullOrWhiteSpace(_activeHost)
+                    && string.Equals(host, _activeHost, StringComparison.OrdinalIgnoreCase);
                 batch.Websites.Add(new ActivityWebsiteDto
                 {
                     Day = day,
@@ -711,11 +814,15 @@ public sealed class ActivityService : IDisposable
                     ActiveSeconds = v.activeSec, LastSeenAt = v.last.ToString("o"),
                     LastTitle = Trunc(meta.title ?? "", 180),
                     LastUrl = Trunc(meta.url ?? "", 500),
+                    ActiveTitle = isActiveHost ? Trunc(_activeTitle, 500) : "",
+                    ActiveUrl = isActiveHost ? Trunc(_activeUrl, 2000) : "",
                 });
             }
             foreach (var (uk, v) in _pages)
             {
                 var url = uk.Contains('|') ? uk[(uk.IndexOf('|') + 1)..] : uk;
+                var isActivePage = !string.IsNullOrWhiteSpace(_activeUrl)
+                    && string.Equals(url, _activeUrl, StringComparison.OrdinalIgnoreCase);
                 batch.WebsitePages.Add(new ActivityWebsitePageDto
                 {
                     Day = day,
@@ -723,6 +830,8 @@ public sealed class ActivityService : IDisposable
                     Host = Trunc(v.host, 253), Url = Trunc(url, 500),
                     Title = Trunc(v.title ?? "", 180), Visits = v.visits,
                     ActiveSeconds = v.activeSec, LastSeenAt = v.last.ToString("o"),
+                    ActiveTitle = isActivePage ? Trunc(_activeTitle, 500) : "",
+                    ActiveUrl = isActivePage ? Trunc(_activeUrl, 2000) : "",
                 });
             }
         }

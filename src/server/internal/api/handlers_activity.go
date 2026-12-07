@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -16,6 +17,41 @@ import (
 )
 
 const maxBlockPageHTML = 100_000
+
+func parseWebAllowListJSON(raw []byte) []string {
+	if len(raw) == 0 {
+		return []string{}
+	}
+	var list []string
+	if json.Unmarshal(raw, &list) != nil {
+		return []string{}
+	}
+	return cleanWebAllowList(list)
+}
+
+func cleanWebAllowList(in []string) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	out := make([]string, 0, len(in))
+	seen := map[string]struct{}{}
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s == "" || len(s) > 253 {
+			continue
+		}
+		k := strings.ToLower(s)
+		if _, ok := seen[k]; ok {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, s)
+		if len(out) >= 500 {
+			break
+		}
+	}
+	return out
+}
 
 // cleanBlockPageHTML keeps admin-authored HTML (Axence-style) with a hard size cap.
 func cleanBlockPageHTML(s string) string {
@@ -608,19 +644,25 @@ func (s *Server) handleActivityPolicyGet(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 400, "tenant_required", "Wybierz klienta.")
 		return
 	}
-	var work, apps, sites, prints, bw, shots, emails, blockApps, blockSites, digest, tcpip bool
+	var work, apps, sites, prints, bw, shots, emails, blockApps, blockSites, digest, tcpip, uiaTab bool
+	var pacEnabled, mitmEnabled, webDenyDefault bool
 	var idle, shotI int
 	var cost float64
 	var blockHTML string
+	var webAllowRaw []byte
 	err := s.Store.DB.QueryRow(r.Context(), `
 		SELECT work_time, apps, websites, prints, bandwidth,
 			COALESCE(screenshots,false), COALESCE(emails,false),
 			COALESCE(block_apps,false), COALESCE(block_websites,false),
 			idle_break_minutes, COALESCE(screenshot_interval_min,15),
 			COALESCE(print_cost_per_page,0.05), COALESCE(productivity_digest,false),
-			COALESCE(block_page_html,''), COALESCE(tcpip_filter_enabled, true)
+			COALESCE(block_page_html,''), COALESCE(tcpip_filter_enabled, true),
+			COALESCE(pac_enabled, false), COALESCE(mitm_enabled, false),
+			COALESCE(web_deny_default, false), COALESCE(web_allow_list, '[]'::jsonb),
+			COALESCE(uia_active_tab_enabled, false)
 		FROM activity_policies WHERE tenant_id=$1::uuid`, tid).
-		Scan(&work, &apps, &sites, &prints, &bw, &shots, &emails, &blockApps, &blockSites, &idle, &shotI, &cost, &digest, &blockHTML, &tcpip)
+		Scan(&work, &apps, &sites, &prints, &bw, &shots, &emails, &blockApps, &blockSites, &idle, &shotI, &cost, &digest, &blockHTML, &tcpip,
+			&pacEnabled, &mitmEnabled, &webDenyDefault, &webAllowRaw, &uiaTab)
 	if err != nil {
 		writeJSON(w, 200, map[string]any{
 			"tenant_id": tid, "work_time": true, "apps": true, "websites": true, "prints": true, "bandwidth": true,
@@ -628,6 +670,8 @@ func (s *Server) handleActivityPolicyGet(w http.ResponseWriter, r *http.Request)
 			"idle_break_minutes": 5, "screenshot_interval_min": 15,
 			"print_cost_per_page": 0.05, "productivity_digest": false, "block_page_html": "",
 			"tcpip_filter_enabled": true, "defaults": true,
+			"pac_enabled": false, "mitm_enabled": false, "web_deny_default": false, "web_allow_list": []string{},
+			"uia_active_tab_enabled": false,
 		})
 		return
 	}
@@ -636,7 +680,9 @@ func (s *Server) handleActivityPolicyGet(w http.ResponseWriter, r *http.Request)
 		"screenshots": shots, "emails": emails, "block_apps": blockApps, "block_websites": blockSites,
 		"idle_break_minutes": idle, "screenshot_interval_min": shotI,
 		"print_cost_per_page": cost, "productivity_digest": digest, "block_page_html": blockHTML,
-		"tcpip_filter_enabled": tcpip, "defaults": false,
+		"tcpip_filter_enabled": tcpip, "uia_active_tab_enabled": uiaTab, "defaults": false,
+		"pac_enabled": pacEnabled, "mitm_enabled": mitmEnabled, "web_deny_default": webDenyDefault,
+		"web_allow_list": parseWebAllowListJSON(webAllowRaw),
 	})
 }
 
@@ -653,11 +699,16 @@ func (s *Server) handleActivityPolicyPut(w http.ResponseWriter, r *http.Request)
 		BlockApps             *bool    `json:"block_apps"`
 		BlockWebsites         *bool    `json:"block_websites"`
 		TcpipFilterEnabled    *bool    `json:"tcpip_filter_enabled"`
+		PacEnabled            *bool    `json:"pac_enabled"`
+		MitmEnabled           *bool    `json:"mitm_enabled"`
+		WebDenyDefault        *bool    `json:"web_deny_default"`
+		WebAllowList          []string `json:"web_allow_list"`
 		BlockPageHTML         *string  `json:"block_page_html"`
 		IdleBreakMinutes      int      `json:"idle_break_minutes"`
 		ScreenshotIntervalMin int      `json:"screenshot_interval_min"`
 		PrintCostPerPage      *float64 `json:"print_cost_per_page"`
 		ProductivityDigest    *bool    `json:"productivity_digest"`
+		UiaActiveTabEnabled   *bool    `json:"uia_active_tab_enabled"`
 		TOTPCode              string   `json:"totp_code"`
 	}
 	if !decode(w, r, &req) {
@@ -690,6 +741,25 @@ func (s *Server) handleActivityPolicyPut(w http.ResponseWriter, r *http.Request)
 	blockApps := pick(req.BlockApps, false)
 	blockSites := pick(req.BlockWebsites, false)
 	tcpip := pick(req.TcpipFilterEnabled, true)
+	pacOn, mitmOn, webDeny := false, false, false
+	webAllowJSON := []byte("[]")
+	_ = s.Store.DB.QueryRow(r.Context(), `
+		SELECT COALESCE(pac_enabled,false), COALESCE(mitm_enabled,false),
+			COALESCE(web_deny_default,false), COALESCE(web_allow_list,'[]'::jsonb)
+		FROM activity_policies WHERE tenant_id=$1::uuid`, req.TenantID).
+		Scan(&pacOn, &mitmOn, &webDeny, &webAllowJSON)
+	if req.PacEnabled != nil {
+		pacOn = *req.PacEnabled
+	}
+	if req.MitmEnabled != nil {
+		mitmOn = *req.MitmEnabled
+	}
+	if req.WebDenyDefault != nil {
+		webDeny = *req.WebDenyDefault
+	}
+	if req.WebAllowList != nil {
+		webAllowJSON, _ = json.Marshal(cleanWebAllowList(req.WebAllowList))
+	}
 	idle := req.IdleBreakMinutes
 	if idle < 1 || idle > 120 {
 		idle = 5
@@ -703,6 +773,7 @@ func (s *Server) handleActivityPolicyPut(w http.ResponseWriter, r *http.Request)
 		cost = *req.PrintCostPerPage
 	}
 	digest := pick(req.ProductivityDigest, false)
+	uiaTab := pick(req.UiaActiveTabEnabled, false)
 	blockHTML := ""
 	if req.BlockPageHTML != nil {
 		blockHTML = cleanBlockPageHTML(*req.BlockPageHTML)
@@ -715,8 +786,9 @@ func (s *Server) handleActivityPolicyPut(w http.ResponseWriter, r *http.Request)
 				tenant_id, work_time, apps, websites, prints, bandwidth,
 				screenshots, emails, block_apps, block_websites,
 				idle_break_minutes, screenshot_interval_min,
-				print_cost_per_page, productivity_digest, block_page_html, tcpip_filter_enabled, updated_at)
-			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now())
+				print_cost_per_page, productivity_digest, block_page_html, tcpip_filter_enabled,
+				pac_enabled, mitm_enabled, web_deny_default, web_allow_list, uia_active_tab_enabled, updated_at)
+			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20::jsonb, $21, now())
 			ON CONFLICT (tenant_id) DO UPDATE SET
 				work_time=EXCLUDED.work_time, apps=EXCLUDED.apps, websites=EXCLUDED.websites,
 				prints=EXCLUDED.prints, bandwidth=EXCLUDED.bandwidth,
@@ -728,10 +800,17 @@ func (s *Server) handleActivityPolicyPut(w http.ResponseWriter, r *http.Request)
 				productivity_digest=EXCLUDED.productivity_digest,
 				block_page_html=EXCLUDED.block_page_html,
 				tcpip_filter_enabled=EXCLUDED.tcpip_filter_enabled,
+				pac_enabled=EXCLUDED.pac_enabled, mitm_enabled=EXCLUDED.mitm_enabled,
+				web_deny_default=EXCLUDED.web_deny_default, web_allow_list=EXCLUDED.web_allow_list,
+				uia_active_tab_enabled=EXCLUDED.uia_active_tab_enabled,
 				updated_at=now()`,
-			req.TenantID, work, apps, sites, prints, bw, shots, emails, blockApps, blockSites, idle, shotI, cost, digest, blockHTML, tcpip)
+			req.TenantID, work, apps, sites, prints, bw, shots, emails, blockApps, blockSites, idle, shotI, cost, digest, blockHTML, tcpip,
+			pacOn, mitmOn, webDeny, string(webAllowJSON), uiaTab)
 		return audit.Entry{Action: "activity.policy_put", ObjectType: "activity_policy", ObjectID: req.TenantID,
-			Details: map[string]any{"work_time": work, "apps": apps, "websites": sites, "screenshots": shots, "tcpip_filter": tcpip, "block_page_html_len": len(blockHTML)}}, err
+			Details: map[string]any{
+				"work_time": work, "apps": apps, "websites": sites, "screenshots": shots, "tcpip_filter": tcpip,
+				"pac_enabled": pacOn, "web_deny_default": webDeny, "web_allow_list_len": len(parseWebAllowListJSON(webAllowJSON)), "block_page_html_len": len(blockHTML),
+			}}, err
 	})
 	if err != nil {
 		s.txErr(w, r, err)

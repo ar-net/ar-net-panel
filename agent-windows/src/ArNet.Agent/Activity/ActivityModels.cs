@@ -13,6 +13,14 @@ public sealed class ActivityPolicy
     public bool BlockWebsites { get; set; }
     /// <summary>Axence-like TCP/IP stack integration (WFP ALE outbound IP blocks).</summary>
     public bool TcpipFilterEnabled { get; set; } = true;
+    /// <summary>Install PAC (Proxy Auto-Config) pointing at the local HTTP proxy.</summary>
+    public bool PacEnabled { get; set; }
+    /// <summary>Legacy MITM flag — same PAC/proxy path as <see cref="PacEnabled"/>.</summary>
+    public bool MitmEnabled { get; set; }
+    /// <summary>When true, WWW is denied by default; only allow rules / <see cref="WebAllowList"/> pass.</summary>
+    public bool WebDenyDefault { get; set; }
+    /// <summary>Extra allowlist host suffixes for deny-default (from panel policy JSON).</summary>
+    public List<string> WebAllowList { get; set; } = new();
     /// <summary>HTML landing page for hosts-file WWW blocks (Axence-style).</summary>
     public string BlockPageHtml { get; set; } = "";
     public string BlockAppMessage { get; set; } = "";
@@ -25,6 +33,11 @@ public sealed class ActivityPolicy
     public List<BlockRule> BlockRules { get; set; } = new();
     public string DynamicRevision { get; set; } = "";
     public bool DynamicEnabled { get; set; }
+    /// <summary>
+    /// Read foreground browser tab via UI Automation (title + Chromium address bar).
+    /// Default off — enable only when tenant accepts desktop accessibility reads.
+    /// </summary>
+    public bool UiaActiveTabEnabled { get; set; }
 }
 
 public sealed class BlockRule
@@ -48,6 +61,9 @@ public sealed class ActivityBatch
     public List<ActivityEmailDto> Emails { get; set; } = new();
     public List<UsbFileEventDto> UsbFiles { get; set; } = new();
     public List<BlockViolationDto> BlockViolations { get; set; } = new();
+    /// <summary>Latest UIA snapshot at batch upload (when policy uia_active_tab_enabled).</summary>
+    public string ActiveUrl { get; set; } = "";
+    public string ActiveTitle { get; set; } = "";
 }
 
 public sealed class ActivitySessionDto
@@ -78,6 +94,8 @@ public sealed class ActivityWebsiteDto
     public string LastSeenAt { get; set; } = "";
     public string LastTitle { get; set; } = "";
     public string LastUrl { get; set; } = "";
+    public string ActiveTitle { get; set; } = "";
+    public string ActiveUrl { get; set; } = "";
 }
 
 public sealed class ActivityWebsitePageDto
@@ -90,6 +108,8 @@ public sealed class ActivityWebsitePageDto
     public int Visits { get; set; }
     public int ActiveSeconds { get; set; }
     public string LastSeenAt { get; set; } = "";
+    public string ActiveTitle { get; set; } = "";
+    public string ActiveUrl { get; set; } = "";
 }
 
 public sealed class ActivityPrintDto

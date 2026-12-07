@@ -50,6 +50,8 @@ public sealed class AgentApiClient : IDisposable
         {
             collected_at = batch.CollectedAt,
             account = batch.Account,
+            active_url = batch.ActiveUrl,
+            active_title = batch.ActiveTitle,
             sessions = batch.Sessions.Select(s => new
             {
                 started_at = s.StartedAt,
@@ -69,12 +71,28 @@ public sealed class AgentApiClient : IDisposable
             websites = batch.Websites.Select(w => new
             {
                 day = w.Day,
+                account = w.Account,
                 host = w.Host,
                 visits = w.Visits,
                 active_seconds = w.ActiveSeconds,
                 last_seen_at = w.LastSeenAt,
                 last_title = w.LastTitle,
                 last_url = w.LastUrl,
+                active_title = w.ActiveTitle,
+                active_url = w.ActiveUrl,
+            }),
+            website_pages = batch.WebsitePages.Select(p => new
+            {
+                day = p.Day,
+                account = p.Account,
+                host = p.Host,
+                url = p.Url,
+                title = p.Title,
+                visits = p.Visits,
+                active_seconds = p.ActiveSeconds,
+                last_seen_at = p.LastSeenAt,
+                active_title = p.ActiveTitle,
+                active_url = p.ActiveUrl,
             }),
             prints = batch.Prints.Select(p => new
             {
@@ -255,12 +273,30 @@ public sealed class AgentApiClient : IDisposable
     }
 
     /// <summary>Opens the persistent remote session tunnel over the same mTLS connection settings.</summary>
-    public async Task<System.Net.WebSockets.ClientWebSocket> ConnectRemoteWsAsync(string sessionId, string token, CancellationToken ct)
+    public Task<System.Net.WebSockets.ClientWebSocket> ConnectRemoteWsAsync(string sessionId, string token, CancellationToken ct)
+        => ConnectRemoteWsAsync(sessionId, token, useRelay: false, ct);
+
+    /// <summary>Opens the agent remote or Cloud Relay dial-out tunnel (mTLS → wss).</summary>
+    public async Task<System.Net.WebSockets.ClientWebSocket> ConnectRemoteWsAsync(string sessionId, string token, bool useRelay, CancellationToken ct)
     {
         if (_handler == null) throw new InvalidOperationException("remote tunnel requires the mTLS handler");
-        var uri = new UriBuilder(new Uri(_http.BaseAddress!, $"agent/v1/remote/{Uri.EscapeDataString(sessionId)}/ws")) { Scheme = "wss" }.Uri;
+        var path = useRelay
+            ? $"agent/v1/relay/session/{Uri.EscapeDataString(sessionId)}"
+            : $"agent/v1/remote/{Uri.EscapeDataString(sessionId)}/ws";
+        return await ConnectAgentWsAsync(path, token, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Persistent Cloud Relay dial-out socket (optional; panel may push attach messages).</summary>
+    public Task<System.Net.WebSockets.ClientWebSocket> ConnectRelayPersistentAsync(CancellationToken ct)
+        => ConnectAgentWsAsync("agent/v1/relay", remoteToken: null, ct);
+
+    private async Task<System.Net.WebSockets.ClientWebSocket> ConnectAgentWsAsync(string relativePath, string? remoteToken, CancellationToken ct)
+    {
+        if (_handler == null) throw new InvalidOperationException("websocket requires the mTLS handler");
+        var uri = new UriBuilder(new Uri(_http.BaseAddress!, relativePath)) { Scheme = "wss" }.Uri;
         var ws = new System.Net.WebSockets.ClientWebSocket();
-        ws.Options.SetRequestHeader("X-Arnet-Remote-Token", token);
+        if (!string.IsNullOrEmpty(remoteToken))
+            ws.Options.SetRequestHeader("X-Arnet-Remote-Token", remoteToken);
         ws.Options.SetRequestHeader("User-Agent", $"ArNetAgent/{AgentInfo.Version}");
         ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
         try

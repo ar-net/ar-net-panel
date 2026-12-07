@@ -1,7 +1,6 @@
 package api
 
 // workers_netflow.go — background NetFlow v5 UDP collector → network_netflow_agg.
-// IPFIX and sFlow are not parsed here (use POST ingest or an external sidecar).
 
 import (
 	"context"
@@ -10,10 +9,6 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
-	"sync"
-	"time"
-
-	"github.com/ar-net/ar-net-panel/server/internal/ipallow"
 )
 
 const (
@@ -38,11 +33,6 @@ type netflowAggKey struct {
 	proto            int
 }
 
-type netflowSiteMatch struct {
-	tenantID, siteID string
-	matcher          *ipallow.Matcher
-}
-
 // RunNetFlowCollector listens on UDP addr for NetFlow v5 datagrams and upserts day aggregates.
 func (s *Server) RunNetFlowCollector(ctx context.Context, addr, defaultTenant string) {
 	conn, err := net.ListenPacket("udp", addr)
@@ -57,88 +47,7 @@ func (s *Server) RunNetFlowCollector(ctx context.Context, addr, defaultTenant st
 		conn.Close()
 	}()
 
-	var siteMu sync.RWMutex
-	var siteCache []netflowSiteMatch
-	var siteLoaded time.Time
-
-	loadSites := func() []netflowSiteMatch {
-		siteMu.RLock()
-		if time.Since(siteLoaded) < 2*time.Minute && siteCache != nil {
-			out := siteCache
-			siteMu.RUnlock()
-			return out
-		}
-		siteMu.RUnlock()
-
-		siteMu.Lock()
-		defer siteMu.Unlock()
-		if time.Since(siteLoaded) < 2*time.Minute && siteCache != nil {
-			return siteCache
-		}
-		rows, err := s.Store.DB.Query(ctx, `
-			SELECT id::text, tenant_id::text, cidrs
-			FROM network_sites
-			WHERE enabled`)
-		if err != nil {
-			slog.Debug("netflow site cache", "err", err)
-			return siteCache
-		}
-		defer rows.Close()
-		var next []netflowSiteMatch
-		for rows.Next() {
-			var siteID, tenantID string
-			var cidrs []string
-			if err := rows.Scan(&siteID, &tenantID, &cidrs); err != nil {
-				continue
-			}
-			var prefixes []netip.Prefix
-			for _, c := range cidrs {
-				p, err := ipallow.ParseCIDR(c)
-				if err != nil {
-					continue
-				}
-				prefixes = append(prefixes, p)
-			}
-			if len(prefixes) == 0 {
-				continue
-			}
-			next = append(next, netflowSiteMatch{
-				tenantID: tenantID,
-				siteID:   siteID,
-				matcher:  ipallow.NewMatcher(prefixes),
-			})
-		}
-		siteCache = next
-		siteLoaded = time.Now()
-		return siteCache
-	}
-
-	matchSite := func(ip netip.Addr, sites []netflowSiteMatch) (tenantID, siteID string) {
-		if !ip.IsValid() {
-			return "", ""
-		}
-		ip = ip.Unmap()
-		for _, sm := range sites {
-			if sm.matcher.Contains(ip) {
-				return sm.tenantID, sm.siteID
-			}
-		}
-		return "", ""
-	}
-
-	resolveScope := func(exporter netip.Addr, flowSrc netip.Addr, sites []netflowSiteMatch) (tenantID, siteID string) {
-		if t, sid := matchSite(exporter, sites); sid != "" {
-			return t, sid
-		}
-		if t, sid := matchSite(flowSrc, sites); sid != "" {
-			return t, sid
-		}
-		if defaultTenant != "" {
-			return defaultTenant, ""
-		}
-		return "", ""
-	}
-
+	resolver := s.newNetflowSiteResolver(ctx, defaultTenant)
 	buf := make([]byte, 65536)
 	for {
 		n, src, err := conn.ReadFrom(buf)
@@ -154,50 +63,15 @@ func (s *Server) RunNetFlowCollector(ctx context.Context, addr, defaultTenant st
 		if !ok {
 			continue
 		}
-		exporter := netip.Addr{}
-		if udp, ok := src.(*net.UDPAddr); ok && udp.IP != nil {
-			if a, err := netip.ParseAddr(udp.IP.String()); err == nil {
-				exporter = a
-			}
-		}
-		day := time.Unix(int64(unixSec), 0).UTC().Format("2006-01-02")
-		sites := loadSites()
-
-		buckets := map[netflowAggKey]struct {
-			bytesIn, bytesOut, flowCount int64
-		}{}
+		exporter := udpPeerAddr(src)
+		norm := make([]netflowNormalizedFlow, 0, len(flows))
 		for _, fl := range flows {
-			tenantID, siteID := resolveScope(exporter, fl.src, sites)
-			srcS := fl.src.String()
-			dstS := fl.dst.String()
-			key := netflowAggKey{
-				tenantID: tenantID,
-				siteID:   siteID,
-				day:      day,
-				src:      srcS,
-				dst:      dstS,
-				proto:    fl.proto,
-			}
-			b := buckets[key]
-			b.bytesIn += int64(fl.octets)
-			pkts := int64(fl.packets)
-			if pkts < 1 {
-				pkts = 1
-			}
-			b.flowCount += pkts
-			buckets[key] = b
+			norm = append(norm, netflowNormalizedFlow{
+				src: fl.src, dst: fl.dst, proto: fl.proto,
+				packets: uint64(fl.packets), octets: uint64(fl.octets),
+			})
 		}
-		for key, ctr := range buckets {
-			if key.tenantID == "" {
-				// Avoid NULL-tenant rows that tenant-scoped API queries would never return.
-				slog.Debug("netflow skip aggregate: no tenant (set ARNET_NETFLOW_TENANT or site CIDR)")
-				continue
-			}
-			if err := s.storeNetflowAggregate(ctx, key.tenantID, key.siteID, key.day,
-				key.src, key.dst, key.proto, ctr.bytesIn, ctr.bytesOut, ctr.flowCount); err != nil {
-				slog.Debug("netflow aggregate store", "err", err)
-			}
-		}
+		s.storeNetflowFlows(ctx, resolver, exporter, unixSec, norm, "netflow")
 	}
 }
 

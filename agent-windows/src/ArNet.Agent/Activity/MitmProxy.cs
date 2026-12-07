@@ -24,15 +24,15 @@ namespace ArNet.Agent.Activity;
 [SupportedOSPlatform("windows")]
 public static class MitmProxy
 {
+    private const string ListenHost = "127.0.0.1";
     private const string RegInternetSettings =
         @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
 
     /// <summary>Applies or reverts the MITM proxy PAC configuration.</summary>
     /// <param name="enabled">True = write PAC + set registry; false = clean up.</param>
-    /// <param name="panelHost">Hostname/IP of the panel (used as proxy upstream hint in PAC).</param>
     /// <param name="dataDir">Directory where the PAC file is written.</param>
     /// <param name="log">Logger for diagnostics.</param>
-    public static void Apply(bool enabled, string panelHost, string dataDir, ILogger log)
+    public static void Apply(bool enabled, string dataDir, ILogger log)
     {
         if (!OperatingSystem.IsWindows()) return;
 
@@ -45,13 +45,14 @@ public static class MitmProxy
             return;
         }
 
-        // Build a minimal PAC that bypasses localhost and routes everything
-        // else through the panel host on port 3128 (future nv-proxy port).
+        // Route HTTP/HTTPS through the in-process local proxy (PAC + optional MITM prep).
         var pac = $"""
             function FindProxyForURL(url, host) {{
-                if (isPlainHostName(host) || host === "127.0.0.1" || host === "localhost")
+                if (isPlainHostName(host) || shExpMatch(host, "*.local") || host === "127.0.0.1" || host === "localhost")
                     return "DIRECT";
-                return "PROXY {panelHost}:3128; DIRECT";
+                if (isInNet(host, "10.0.0.0", "255.0.0.0") || isInNet(host, "172.16.0.0", "255.240.0.0") || isInNet(host, "192.168.0.0", "255.255.0.0"))
+                    return "DIRECT";
+                return "PROXY {ListenHost}:{LocalHttpProxy.ListenPort}; DIRECT";
             }}
             """;
 
@@ -68,7 +69,7 @@ public static class MitmProxy
 
         // Set AutoConfigURL in HKCU (always) — no elevation required.
         SetProxyPac("file://" + pacPath.Replace('\\', '/'), log);
-        log.LogInformation("MitmProxy: PAC zapisany ({Path}); proxy gotowy do aktywacji po uruchomieniu nv-proxy.", pacPath);
+        log.LogInformation("MitmProxy: PAC written ({Path}); local proxy {Host}:{Port}", pacPath, ListenHost, LocalHttpProxy.ListenPort);
     }
 
     // ── private helpers ──────────────────────────────────────────────────────

@@ -80,6 +80,16 @@ public sealed class BlockMatcher
         }
     }
 
+    /// <summary>True when static/dynamic rules explicitly allow the host (allow wins).</summary>
+    public bool IsAllowed(string hostOrIp)
+    {
+        var h = NormalizeHost(hostOrIp);
+        if (h.Length == 0 && !TryParseIp(hostOrIp, out _)) return false;
+        var key = h.Length > 0 ? h : hostOrIp.Trim();
+        lock (_gate)
+            return IsAllowed(_static, key) || IsAllowed(_dynamic, key);
+    }
+
     private static bool IsAllowed(PatternSet set, string key)
     {
         if (set.ExactAllow.Contains(key)) return true;
@@ -169,6 +179,36 @@ public sealed class BlockMatcher
         get
         {
             lock (_gate) return _static.SuffixBlock.Count + _dynamic.SuffixBlock.Count;
+        }
+    }
+
+    /// <summary>Hosts to resolve for deny-default WFP allow exceptions (suffix apex + www).</summary>
+    public IReadOnlyList<string> HostsForAllowResolve(int max, IEnumerable<string> extraAllow)
+    {
+        lock (_gate)
+        {
+            var list = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void add(string? x)
+            {
+                if (string.IsNullOrWhiteSpace(x) || list.Count >= max) return;
+                var h = NormalizeHost(x);
+                if (h.Length == 0 && !TryParseIp(x, out _)) return;
+                var key = h.Length > 0 ? h : x.Trim();
+                if (!seen.Add(key)) return;
+                list.Add(key);
+            }
+            foreach (var x in extraAllow) add(x);
+            foreach (var set in new[] { _static, _dynamic })
+            {
+                foreach (var x in set.ExactAllow) add(x);
+                foreach (var s in set.SuffixAllow)
+                {
+                    add(s);
+                    add("www." + s);
+                }
+            }
+            return list;
         }
     }
 

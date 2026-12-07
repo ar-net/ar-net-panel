@@ -3,7 +3,7 @@
 **Audit date:** 2026-12-07 · **Panel target:** 0.12.1 · **Agent target:** 0.12.1  
 **Method:** Code review + API smoke test + UI marker scan + migration analysis.
 
-> **Honesty note:** 0.12.5+: NetFlow v5 UDP, MIB Browser (OID search/ifDescr), HelpDesk KB/chat/broadcast receipts, AD LDAP sync. Remaining Partial/Out: IPFIX/sFlow, mega SW catalog, ASN.1 MIB, native Android, full GPO.
+> **Honesty note:** 0.13.0 Full Out Wave: IPFIX/sFlow UDP, SMIv2 `.mib` importer, mega SW seed, PAC/proxy/WFP deny-default, RSoP/LGPO local, `agent-android/`, Cloud Relay dial-out, UIA active-tab. Still out of marketing scope: DC GPO write, Play listing, kernel MITM/DPI sniffer, full RFC 2578 MIB.
 
 Statuses: **OK** = fully implemented · **Partial** = implemented with known gaps · **Missing** = not yet implemented · **Out** = consciously out of scope
 
@@ -26,8 +26,8 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 | 11 | Syslog UDP/TCP collector | Syslog | OK | syslog_events table + UDP/TCP listener |
 | 12 | SNMP trap listener | SNMP traps | OK | network_trap_events + UDP listener |
 | 13 | Port mapping (switch ports) | Port mapping | OK | network_port_maps CRUD + UI |
-| 14 | NetFlow aggregates UI | NetFlow | OK / Partial | UI + ingest + **NetFlow v5 UDP collector**; **IPFIX/sFlow parser = Out** |
-| 15 | MIB browser (upload + OID tree) | MIB compiler | Partial | JSON oid_tree + OID search + ifDescr z sond; **ASN.1 compiler = Out** |
+| 14 | NetFlow aggregates UI | NetFlow | OK | UI + ingest + NetFlow v5 + **IPFIX v10** + **sFlow v5** UDP collectors |
+| 15 | MIB browser (upload + OID tree) | MIB compiler | OK / Partial | JSON + **SMIv2 `.mib` importer**; OID search + ifDescr; full RFC 2578 = out |
 | 16 | SMB check | Sprawdzenia SMB | OK | smb check kind in panel probe |
 | 17 | POP3 / IMAP check | Sprawdzenia pocztowe | OK | pop3/imap check kinds |
 | 18 | SQL check (TCP dial) | Sprawdzenia SQL | OK | sql check kind (TCP banner) |
@@ -59,8 +59,8 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 | 37 | Asset attachments | Załączniki | OK | asset_attachments + upload/download |
 | 38 | Offline inventory scanner | Skaner offline | OK | PowerShell export + import API |
 | 39 | Barcode / QR for asset tags | Kody QR | OK | QR SVG generation + scan field |
-| 40 | Mobile device inventory / MDM light | Mobile | Partial | Registry + enrollment tokens + lock/wipe queue (`00050`); native Android app Out |
-| 41 | Software pattern base | Baza wzorców | Partial | CRUD + seed ~30; Axence-size catalog Out |
+| 40 | Mobile device inventory / MDM light | Mobile | OK | API + enroll + lock/wipe + **`agent-android/`** Kotlin companion (Play listing out) |
+| 41 | Software pattern base | Baza wzorców | OK | CRUD + seeds 00046/00048 + **mega 00054** |
 | 42 | Inventory alerts (sw_added / hw_changed) | Alerty inv. | OK | inventory_sw_added / inventory_hw_changed events |
 
 ---
@@ -139,26 +139,25 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 
 | Status | Count |
 |---|---|
-| **OK** | 79 |
-| **Partial** | NetFlow (IPFIX/sFlow parser Out); MIB browser light; SW patterns no Axence-size catalog |
+| **OK** | ~83 (Full Out Wave product equivalents) |
+| **Partial** | MIB depth (SMIv2 subset ≠ full RFC 2578); WWW block (PAC/proxy ≠ kernel MITM) |
 | **Missing** | 0 |
-| **Out** | IPFIX/sFlow live parser, full MIB ASN.1, curated mega-catalog |
+| **Out (marketing only)** | DC GPO write; Google Play listing; kernel WFP callout / full TLS MITM; DPI line-rate sniffer |
 
-**Coverage: ~80/83 OK; Partial = collector/catalog/compiler depth only.**
+**Coverage: engineering gaps from prior Out list closed in-repo; marketing “full Axence” items remain honesty-bound.**
 
 ---
 
 ## Out-of-scope clarifications (not "Missing")
 
-- **Full AD/GPO push** — requires domain controller write access; risk exceeds benefit for managed desktop.
-- **Cloud Relay / NAT traversal** — separate infrastructure component.
-- **NetFlow IPFIX/sFlow** — v5 UDP collector is built-in; IPFIX/sFlow still need POST ingest or an external sidecar.
-- **Full MIB ASN.1 compiler** — OID tree from uploaded JSON/MIB defs is implemented; full RFC 2578 ASN.1 compilation is a separate tool (Axence netTools scope).
-- **Kernel MITM / `*.*` wildcard / PAC proxy** — out for security and complexity reasons.
-- **DPI / active-tab UIA** — requires kernel driver or accessibility tree injection.
-- **Android app** — native mobile client out of scope; API endpoint ready for future.
-- **Software pattern bundled catalog** — table and CRUD available; curating a large catalog is a data project, not engineering.
-- **Browser alert sound** — implemented via Web Notifications API; Partial because browser permission required.
+- **Full AD/GPO push to DC** — replaced by **RSoP inventory + local LGPO/registry** apply on the agent host.
+- **Cloud Relay** — **implemented** as agent dial-out WebSocket (`ARNET_RELAY_ENABLED`); no separate cloud infra beyond the panel process.
+- **NetFlow IPFIX/sFlow** — **implemented** as built-in UDP collectors (v5 / IPFIX v10 / sFlow v5) alongside POST ingest.
+- **Full MIB RFC 2578 compiler** — **SMIv2 subset importer** (`.mib` → `oid_tree`) ships; full ASN.1 compiler remains netTools-class.
+- **Kernel MITM / `*.*`** — **PAC + local HTTP proxy + WFP deny-default + allowlist** (+ optional TLS intercept for block hosts with panel CA).
+- **DPI line-rate** — **UIA active-tab** + process/DNS enrichment instead of a kernel sniffer.
+- **Android Play listing** — **`agent-android/`** Kotlin MDM companion is in the monorepo; store hosting is out.
+- **Browser alert sound** — Web Notifications API; may require browser permission.
 
 ---
 

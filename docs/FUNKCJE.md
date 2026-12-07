@@ -51,8 +51,8 @@ Moduł Network monitoruje usługi TCP/IP, liczniki SNMP i WMI, zdarzenia Windows
 | Syslog | Kolektor UDP/TCP (RFC 3164/5424), przegląd zdarzeń w UI. |
 | SNMP traps | Odbiornik UDP + dekodowanie BER, lista trapów w module Sieć. |
 | Port mapping | Mapowanie portów switchy — CRUD i widok w panelu. |
-| NetFlow | Agregaty dzienne + wbudowany kolektor **NetFlow v5** UDP (`ARNET_NETFLOW_LISTEN`). IPFIX/sFlow: ingest POST / sidecar. |
-| MIB Browser | Import drzewa OID (JSON), wyszukiwanie, wskazówki ifDescr z sond. Pełny kompilator ASN.1 poza zakresem. |
+| NetFlow / IPFIX / sFlow | Agregaty dzienne + kolektory UDP: **NetFlow v5**, **IPFIX v10** (`ARNET_IPFIX_LISTEN`), **sFlow v5** (`ARNET_SFLOW_LISTEN`) + opcjonalny POST ingest. |
+| MIB Browser | Import JSON (`oid_tree`) oraz **plików SMIv2 `.mib`/`.txt`** (subset OBJECT-TYPE / MODULE-IDENTITY); wyszukiwanie OID, wskazówki ifDescr. |
 
 ### Alerty i raporty sieci
 
@@ -98,8 +98,8 @@ Moduł Inventory automatycznie zbiera dane o komputerach Windows: konfigurację 
 | Kody QR | SVG `arnet://asset/{uuid}` do oznaczania sprzętu. |
 | Skaner offline | Skrypt PowerShell + sesje importu JSON (bez agenta online). |
 | Skan plików użytkownika | Media / archiwa / EXE według polityki `file_scan`. |
-| Remote desktop | Soft-KVM HTML5 (operacyjny, nie ticket HelpDesk). |
-| Mobile MDM light | Rejestracja urządzeń, tokeny enroll, kolejka lock/wipe/unlock. Natywna app Android — osobny produkt. |
+| Remote desktop | Soft-KVM HTML5 + **Cloud Relay dial-out** (agent łączy się wychodząco; bez inbound NAT). |
+| Mobile MDM | Rejestracja, tokeny enroll, lock/wipe/unlock + companion **`agent-android/`** (Kotlin). Listing Play poza hostingiem. |
 
 ---
 
@@ -112,8 +112,8 @@ Moduł Users raportuje rzeczywisty czas pracy, użycie aplikacji, wizyty WWW, wy
 | Czas pracy / przerwy | Sesje active/idle z agenta. |
 | Aplikacje | Czas aktywny i uruchomiony; procesy z podniesionymi uprawnieniami. |
 | Blokowanie aplikacji | Reguły + egzekucja (kill) na agencie. |
-| Odwiedzane WWW | DNS + historia Chromium/Firefox (tytuł, URL, czas wizyty); per konto Windows. |
-| Blokada WWW | Hosts/NRPT + lokalna strona HTTP/HTTPS + opcjonalnie WFP; listy static/dynamic (np. CERT.pl). |
+| Odwiedzane WWW | DNS + historia Chromium/Firefox + **UIA active-tab** (tytuł/URL foreground); per konto Windows. |
+| Blokada WWW | Hosts/NRPT + strona HTTP/HTTPS + WFP; **PAC + lokalny proxy**; tryb **deny-default + allowlist**; listy static/dynamic. |
 | Naruszenia blokad | Raport prób wejścia na zablokowane domeny / uruchomienia aplikacji. |
 | Wydruki + koszty | Audyt wydruków i koszt za stronę w polityce. |
 | Nagłówki e-mail | Outlook COM, pliki .eml, Thunderbird. |
@@ -121,8 +121,9 @@ Moduł Users raportuje rzeczywisty czas pracy, użycie aplikacji, wizyty WWW, wy
 | Screenshoty | Okresowe JPEG według polityki aktywności. |
 | Dostęp przełożonych | Rola `client` + filtr `windows_accounts` / oddział. |
 | Synchronizacja AD | LDAP/LDAPS read-only → użytkownicy, grupy, członkostwa; drzewo AD w UI. |
+| RSoP / polityka lokalna | Inventory `gpresult` + lokalne szablony LGPO/registry (proxy, USB, blokady) — bez zapisu na DC. |
 
-**Poza zakresem Users:** DPI warstwy 7, active-tab UIA, kernel MITM, pełne PAC / `*.*`.
+**Poza zakresem Users:** sniffer DPI L7 line-rate; kernel WFP callout / TLS MITM wszystkich domen bez CA użytkownika.
 
 ---
 
@@ -218,16 +219,13 @@ Wspólna warstwa powiadomień dla Network, Inventory, Users i DataGuard.
 
 ---
 
-## Świadomie poza zakresem (nie jest „brakiem wdrożenia”)
+## Świadomie poza zakresem (marketing ≠ odpowiednik w monorepo)
 
-- Pełny push GPO / zapis do kontrolera domeny  
-- Cloud Relay / NAT traversal  
-- Parser IPFIX/sFlow na żywo (jest v5 + ingest)  
-- Pełny kompilator MIB ASN.1  
-- Kernel MITM WWW, PAC, wildcard `*.*`  
-- DPI / active-tab UIA  
-- Natywna aplikacja Android (API MDM light gotowe)  
-- Mega-katalog wzorców SW w skali Axence  
+- Zapis GPO na Domain Controller (jest: RSoP + lokalne LGPO/registry)  
+- Oficjalny listing Google Play (jest: `agent-android/` w repo)  
+- Kernel-mode WFP callout / pełny TLS MITM wszystkich domen bez CA (jest: PAC + lokalny proxy + CA + deny-default)  
+- Sniffer DPI line-rate (jest: process + UIA enrichment)  
+- Pełny kompilator MIB RFC 2578 (jest: importer SMIv2 subset `.mib`)  
 
 ---
 

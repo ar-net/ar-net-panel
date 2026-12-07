@@ -1,0 +1,1 @@
+# Minimal companion app — no obfuscation rules required yet.

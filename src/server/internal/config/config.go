@@ -62,6 +62,14 @@ type Config struct {
 	NetFlowListen string
 	// NetFlowTenant is the default tenant UUID for aggregates when site CIDR mapping fails.
 	NetFlowTenant string
+	// IPFIXListen is the UDP address for the built-in IPFIX collector (version 10).
+	// Empty disables. Example: "0.0.0.0:4739".
+	IPFIXListen string
+	// SFlowListen is the UDP address for the built-in sFlow v5 collector.
+	// Empty disables. Example: "0.0.0.0:6343".
+	SFlowListen string
+	// RelayEnabled enables agent dial-out Cloud Relay for remotedesk (NAT traversal).
+	RelayEnabled bool
 	// IMAPPollEnabled enables the background IMAP → HelpDesk ticket poller.
 	IMAPPollEnabled bool
 }
@@ -179,6 +187,9 @@ func Load(needMasterKey bool) (*Config, error) {
 	c.SNMPTrapListen = env("ARNET_SNMP_TRAP_LISTEN", "")
 	c.NetFlowListen = env("ARNET_NETFLOW_LISTEN", "")
 	c.NetFlowTenant = env("ARNET_NETFLOW_TENANT", "")
+	c.IPFIXListen = env("ARNET_IPFIX_LISTEN", "")
+	c.SFlowListen = env("ARNET_SFLOW_LISTEN", "")
+	c.RelayEnabled = envBool("ARNET_RELAY_ENABLED", false)
 	c.IMAPPollEnabled = envBool("ARNET_IMAP_POLL_ENABLED", false)
 	if needMasterKey {
 		mk, err := secret("ARNET_MASTER_KEY", "master-key")

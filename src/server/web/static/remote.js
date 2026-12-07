@@ -7,6 +7,7 @@
   const sessionId = qs.get("id") || "";
   const hostname = qs.get("host") || "host";
   const viewOnly = qs.get("view_only") === "1";
+  let viaRelay = qs.get("via_relay") === "1";
   if (!sessionId) {
     document.getElementById("rd-status").textContent = "Brak session id.";
     return;
@@ -67,6 +68,7 @@
 
   function streamingStatus() {
     return (viewOnly ? "Podgląd" : "Sterowanie") + " · " + hostname
+      + (viaRelay ? " · via relay" : "")
       + " · klatka " + seq
       + (frameW ? (" · " + frameW + "×" + frameH) : "")
       + " · " + modeLabel()
@@ -271,6 +273,7 @@
     lastStatusAt = now;
     const st = await api("GET", "/remote/" + sessionId).catch(() => null);
     if (!st) return false;
+    if (st.via_relay) viaRelay = true;
     if (st.status === "failed" || st.status === "ended") {
       setStatus("Sesja: " + st.status + (st.error ? " — " + st.error : ""));
       stopped = true;

@@ -1,8 +1,8 @@
 # Ar-Net Control Panel — dokumentacja produktu
 
-**Wersja panelu:** ≥ 0.12.6 · **Agent Windows:** ≥ 0.12.1 · **Data:** 2026-12-07  
-**Zakres:** Network · Inventory · Users/SmartTime · DataGuard · Alarmowanie · HelpDesk · Nakivo (extra) · Mobile MDM light  
-**Poza zakresem:** pełny MIB ASN.1, Cloud Relay, IPFIX/sFlow live, GPO write, kernel MITM/`*.*`/PAC, DPI/UIA, natywna app Android  
+**Wersja panelu:** ≥ 0.13.0 · **Agent Windows:** ≥ 0.12.1 · **Data:** 2026-12-07  
+**Zakres:** Network · Inventory · Users/SmartTime · DataGuard · Alarmowanie · HelpDesk · Nakivo (extra) · Mobile MDM · Cloud Relay  
+**Poza zakresem (marketing):** GPO write na DC · listing Google Play · kernel MITM/DPI sniffer · pełny RFC 2578 MIB — w monorepo są odpowiedniki produktowe (LGPO, agent-android, PAC/proxy, UIA, SMIv2 importer, IPFIX/sFlow, Relay dial-out).  
 
 **Publicznie (bez logowania):** `/dokumentacja` · `/changelog` (theme Ar-Net / PDC) · PDF przez druk z przeglądarki.  
 **Oferta WWW (osobny katalog):** [`website/arnet/`](../website/arnet/) → docelowo [ar-net.info](https://ar-net.info/).
@@ -53,7 +53,7 @@ KPI agentów, sieć, logowania 4625, Backup RPO, widgety KB / USB / licencje / s
 | Checki | ICMP, TCP, HTTP, SNMP, **SNMP OID** (community + OID) |
 | Alerty down/latency | lista + ACK |
 
-**Poza zakresem Network:** parser IPFIX/sFlow (agregaty przez ingest), pełny MIB compiler ASN.1 (browser JSON + OID tree = Partial).
+**Network deep:** NetFlow v5 + IPFIX v10 + sFlow v5 UDP; MIB Browser JSON + importer SMIv2 `.mib` (nie pełny RFC 2578).
 
 ### 2.3 Inventory · Computers
 
@@ -88,8 +88,8 @@ Trasa: `#/users/…` — konta Windows + Activity.
 | Produktywność | kategorie + digest dzienny | ≥ 0.10.1 |
 | Polityka | flagi Activity + branch override; listy **per klient (tenant)** | ≥ 0.10.0 |
 
-**OK (light):** WWW = DNS + Chromium `visit_duration` + Firefox/Opera/Arc/Yandex + per-URL; łącze NIC+TcpTable; live CPU/RAM/disk/net; `client` + `windows_accounts`.  
-**Out (świadomie):** DPI / active-tab UIA, kernel MITM WWW / `*.*` / PAC, NetFlow collector.
+**OK:** WWW = DNS + Chromium/Firefox + UIA active-tab; PAC + lokalny proxy + WFP deny-default; łącze NIC+TcpTable; live metrics; RSoP/LGPO local; Cloud Relay dial-out.  
+**Poza zakresem:** sniffer DPI L7; kernel TLS MITM bez CA; zapis GPO na DC.
 
 ### 2.5 DataGuard
 

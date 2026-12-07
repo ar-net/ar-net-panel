@@ -67,6 +67,7 @@ type Live struct {
 	StreamPhase   string
 	ByteCount     int64
 	StallCount    int
+	ViaRelay      bool // Cloud Relay dial-out (agent outbound WS)
 	waiters       []chan struct{}
 	inputWaiters  []chan struct{}
 	viewers       map[chan FrameUpdate]struct{}
@@ -270,6 +271,7 @@ func (l *Live) StatusSnapshot() map[string]any {
 		phase = PhaseStalled
 	}
 	return map[string]any{
+		"via_relay":          l.ViaRelay,
 		"stream_phase":       phase,
 		"helper_state":       l.HelperState,
 		"desktop":            l.Desktop,
@@ -464,6 +466,13 @@ func (l *Live) TouchAgent() {
 	if l.StreamPhase == PhaseConnecting {
 		l.StreamPhase = PhaseSwitching
 	}
+}
+
+// SetViaRelay marks the session as using Cloud Relay dial-out transport.
+func (l *Live) SetViaRelay(v bool) {
+	l.mu.Lock()
+	l.ViaRelay = v
+	l.mu.Unlock()
 }
 
 func (l *Live) AgentConnected() bool {

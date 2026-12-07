@@ -16,6 +16,8 @@ namespace ArNet.Agent.Activity;
 public static class BlockTcpFilter
 {
     private const string RulePrefix = "ArNet-TCPIP-";
+    private const string DenyRulePrefix = "ArNet-TCPIP-DENY-";
+    private const string DenyAllowPrefix = "ArNet-TCPIP-DENY-ALLOW-";
     private const int MaxIps = 2000;
     private static readonly IPEndPoint[] Resolvers =
     {
@@ -35,11 +37,13 @@ public static class BlockTcpFilter
             if (!enabled)
             {
                 ClearRules(log);
+                ClearDenyDefaultRules(log);
                 ActiveIps.Clear();
                 HostResolvedAt.Clear();
                 return;
             }
         }
+        ClearDenyDefaultRules(log);
 
         var hosts = matcher.HostsForProactiveResolve(400);
         var ips = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -86,12 +90,50 @@ public static class BlockTcpFilter
         BlockViolationLog.Record("website", host, "tcpip connect block (resolved IP)");
     }
 
+    /// <summary>
+    /// Deny-default: block outbound HTTP/HTTPS (ports 80/443) except resolved allowlist IPs.
+    /// Best-effort — domain changes require DNS observations or policy refresh.
+    /// </summary>
+    public static void ApplyDenyDefault(bool enabled, BlockMatcher matcher, IEnumerable<string> webAllowList, ILogger log)
+    {
+        ClearDenyDefaultRules(log);
+        if (!enabled) return;
+
+        var hosts = matcher.HostsForAllowResolve(400, webAllowList);
+        var ips = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var h in hosts)
+        {
+            foreach (var ip in ResolvePublic(h, log))
+                ips.Add(ip);
+        }
+        ips.RemoveWhere(IsNonPublic);
+
+        const int chunk = 60;
+        var ordered = ips.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        var idx = 0;
+        for (var i = 0; i < ordered.Count; i += chunk)
+        {
+            var part = ordered.Skip(i).Take(chunk).ToList();
+            var name = DenyAllowPrefix + (idx++).ToString("D3");
+            var remote = string.Join(",", part);
+            RunNetsh(
+                $"advfirewall firewall add rule name=\"{name}\" dir=out action=allow protocol=TCP remoteip={remote} remoteport=80,443 enable=yes profile=any",
+                log);
+        }
+
+        RunNetsh(
+            $"advfirewall firewall add rule name=\"{DenyRulePrefix}WEB\" dir=out action=block protocol=TCP remoteport=80,443 enable=yes profile=any",
+            log);
+        log.LogInformation("BlockTcpFilter: deny-default WFP (allow {AllowIps} IPs, block TCP 80/443)", ordered.Count);
+    }
+
     public static void Clear(ILogger log)
     {
         lock (Gate)
         {
             Enabled = false;
             ClearRules(log);
+            ClearDenyDefaultRules(log);
             ActiveIps.Clear();
             HostResolvedAt.Clear();
         }
@@ -129,7 +171,15 @@ public static class BlockTcpFilter
         log.LogInformation("BlockTcpFilter: WFP/Firewall ALE outbound blocks applied ({Count} IPs)", ordered.Count);
     }
 
-    private static void ClearRules(ILogger log)
+    private static void ClearRules(ILogger log) => ClearRulesByPrefix(RulePrefix, log, "ALE");
+
+    private static void ClearDenyDefaultRules(ILogger log)
+    {
+        ClearRulesByPrefix(DenyAllowPrefix, log, "deny-default allow");
+        ClearRulesByPrefix(DenyRulePrefix, log, "deny-default block");
+    }
+
+    private static void ClearRulesByPrefix(string prefix, ILogger log, string label)
     {
         try
         {
@@ -144,17 +194,17 @@ public static class BlockTcpFilter
                 var idx = t.IndexOf(':');
                 if (idx < 0) continue;
                 var name = t[(idx + 1)..].Trim();
-                if (name.StartsWith(RulePrefix, StringComparison.OrdinalIgnoreCase))
+                if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                     names.Add(name);
             }
             foreach (var n in names)
                 RunNetsh($"advfirewall firewall delete rule name=\"{n}\"", log);
             if (names.Count > 0)
-                log.LogInformation("BlockTcpFilter: cleared {Count} ALE firewall rules", names.Count);
+                log.LogInformation("BlockTcpFilter: cleared {Count} {Label} firewall rules", names.Count, label);
         }
         catch (Exception ex)
         {
-            log.LogDebug(ex, "BlockTcpFilter: clear rules failed");
+            log.LogDebug(ex, "BlockTcpFilter: clear {Prefix} rules failed", prefix);
         }
     }
 

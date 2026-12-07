@@ -17,6 +17,7 @@ internal sealed class RemoteChannel : IAsyncDisposable
     private readonly AgentApiClient _client;
     private readonly string _sessionId;
     private readonly string _token;
+    private readonly bool _useRelay;
     private readonly ILogger _log;
     private readonly SemaphoreSlim _send = new(1, 1);
     private ClientWebSocket? _ws;
@@ -25,9 +26,9 @@ internal sealed class RemoteChannel : IAsyncDisposable
     private int _failures;
     private DateTime _nextAttempt = DateTime.MinValue;
 
-    public RemoteChannel(AgentApiClient client, string sessionId, string token, ILogger log)
+    public RemoteChannel(AgentApiClient client, string sessionId, string token, ILogger log, bool useRelay = false)
     {
-        _client = client; _sessionId = sessionId; _token = token; _log = log;
+        _client = client; _sessionId = sessionId; _token = token; _useRelay = useRelay; _log = log;
     }
 
     public bool Connected => _ws?.State == WebSocketState.Open;
@@ -47,7 +48,7 @@ internal sealed class RemoteChannel : IAsyncDisposable
         {
             using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             connectCts.CancelAfter(TimeSpan.FromSeconds(8));
-            var ws = await _client.ConnectRemoteWsAsync(_sessionId, _token, connectCts.Token).ConfigureAwait(false);
+            var ws = await _client.ConnectRemoteWsAsync(_sessionId, _token, _useRelay, connectCts.Token).ConfigureAwait(false);
             _ws = ws;
             _recvCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             _recv = Task.Run(() => ReceiveLoopAsync(ws, _recvCts.Token));

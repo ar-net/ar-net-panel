@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
@@ -629,6 +630,10 @@ func (s *Server) handleActivityBranchPolicyPut(w http.ResponseWriter, r *http.Re
 		BlockApps             *bool    `json:"block_apps"`
 		BlockWebsites         *bool    `json:"block_websites"`
 		TcpipFilterEnabled    *bool    `json:"tcpip_filter_enabled"`
+		PacEnabled            *bool    `json:"pac_enabled"`
+		MitmEnabled           *bool    `json:"mitm_enabled"`
+		WebDenyDefault        *bool    `json:"web_deny_default"`
+		WebAllowList          []string `json:"web_allow_list"`
 		BlockPageHTML         *string  `json:"block_page_html"`
 		IdleBreakMinutes      int      `json:"idle_break_minutes"`
 		ScreenshotIntervalMin int      `json:"screenshot_interval_min"`
@@ -680,6 +685,28 @@ func (s *Server) handleActivityBranchPolicyPut(w http.ResponseWriter, r *http.Re
 		}
 		digest := b(req.ProductivityDigest, false)
 		tcpip := b(req.TcpipFilterEnabled, true)
+		pacOn, mitmOn, webDeny := false, false, false
+		var webAllowJSON []byte
+		_ = tx.QueryRow(r.Context(), `
+			SELECT COALESCE(pac_enabled,false), COALESCE(mitm_enabled,false),
+				COALESCE(web_deny_default,false), COALESCE(web_allow_list,'[]'::jsonb)
+			FROM activity_branch_policies WHERE branch_id=$1::uuid`, req.BranchID).
+			Scan(&pacOn, &mitmOn, &webDeny, &webAllowJSON)
+		if len(webAllowJSON) == 0 {
+			webAllowJSON = []byte("[]")
+		}
+		if req.PacEnabled != nil {
+			pacOn = *req.PacEnabled
+		}
+		if req.MitmEnabled != nil {
+			mitmOn = *req.MitmEnabled
+		}
+		if req.WebDenyDefault != nil {
+			webDeny = *req.WebDenyDefault
+		}
+		if req.WebAllowList != nil {
+			webAllowJSON, _ = json.Marshal(cleanWebAllowList(req.WebAllowList))
+		}
 		blockHTML := ""
 		if req.BlockPageHTML != nil {
 			blockHTML = cleanBlockPageHTML(*req.BlockPageHTML)
@@ -693,8 +720,9 @@ func (s *Server) handleActivityBranchPolicyPut(w http.ResponseWriter, r *http.Re
 			INSERT INTO activity_branch_policies (
 				branch_id, tenant_id, work_time, apps, websites, prints, bandwidth,
 				screenshots, emails, block_apps, block_websites, idle_break_minutes, screenshot_interval_min,
-				print_cost_per_page, productivity_digest, block_page_html, tcpip_filter_enabled, updated_at)
-			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, now())
+				print_cost_per_page, productivity_digest, block_page_html, tcpip_filter_enabled,
+				pac_enabled, mitm_enabled, web_deny_default, web_allow_list, updated_at)
+			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21::jsonb, now())
 			ON CONFLICT (branch_id) DO UPDATE SET
 				work_time=EXCLUDED.work_time, apps=EXCLUDED.apps, websites=EXCLUDED.websites,
 				prints=EXCLUDED.prints, bandwidth=EXCLUDED.bandwidth, screenshots=EXCLUDED.screenshots,
@@ -702,11 +730,13 @@ func (s *Server) handleActivityBranchPolicyPut(w http.ResponseWriter, r *http.Re
 				idle_break_minutes=EXCLUDED.idle_break_minutes, screenshot_interval_min=EXCLUDED.screenshot_interval_min,
 				print_cost_per_page=EXCLUDED.print_cost_per_page, productivity_digest=EXCLUDED.productivity_digest,
 				block_page_html=EXCLUDED.block_page_html, tcpip_filter_enabled=EXCLUDED.tcpip_filter_enabled,
+				pac_enabled=EXCLUDED.pac_enabled, mitm_enabled=EXCLUDED.mitm_enabled,
+				web_deny_default=EXCLUDED.web_deny_default, web_allow_list=EXCLUDED.web_allow_list,
 				updated_at=now()`,
 			req.BranchID, req.TenantID,
 			b(req.WorkTime, true), b(req.Apps, true), b(req.Websites, true), b(req.Prints, true), b(req.Bandwidth, true),
 			b(req.Screenshots, false), b(req.Emails, false), b(req.BlockApps, false), b(req.BlockWebsites, false),
-			idle, shotI, cost, digest, blockHTML, tcpip)
+			idle, shotI, cost, digest, blockHTML, tcpip, pacOn, mitmOn, webDeny, string(webAllowJSON))
 		return audit.Entry{Action: "activity.branch_policy_put", ObjectType: "activity_branch_policy", ObjectID: req.BranchID,
 			Details: map[string]any{"tcpip_filter": tcpip}}, err
 	})

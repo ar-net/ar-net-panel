@@ -247,6 +247,7 @@
     ], more: [
       ["users/ad-connectors", "Konektory AD", "LDAP/LDAPS · synchronizacja"],
       ["users/ad-tree", "Drzewo AD", "Grupy i użytkownicy AD"],
+      ["users/ad-rsop", "RSoP / polityka lokalna", "gpresult · LGPO na hoście"],
       ["users/productywnosc-trend", "Trend produktywności", "SmartTime — wykres"],
     ]},
     { title: "DataGuard", items: [
@@ -336,6 +337,7 @@
     users: ["Users / SmartTime", "Users"],
     "users/ad-connectors": ["Users / SmartTime", "Konektory AD"],
     "users/ad-tree": ["Users / SmartTime", "Drzewo AD"],
+    "users/ad-rsop": ["Users / SmartTime", "RSoP / polityka lokalna"],
     "users/productywnosc-trend": ["Users / SmartTime", "Trend produktywności"],
     dataguard: ["DataGuard", "DataGuard"],
     "dataguard/acls": ["DataGuard", "ACL"],
@@ -591,6 +593,7 @@
       const usersSubRoutes = {
         "ad-connectors": viewADConnectors,
         "ad-tree": viewADTree,
+        "ad-rsop": viewADRsop,
         "productywnosc-trend": viewProductivityTrend,
       };
       if (usersSubRoutes[parts[1]]) { usersSubRoutes[parts[1]](); return; }
@@ -1639,6 +1642,32 @@
         rows: "14", class: "mono", style: "width:100%;min-height:14rem;font-size:12px",
         placeholder: "Wklej HTML strony blokady (jak w Axence)…",
       }, pol.block_page_html || defaultBlockPageHTML());
+      const pacBox = h("input", { type: "checkbox", checked: pol.pac_enabled === true ? true : null });
+      const denyBox = h("input", { type: "checkbox", checked: pol.web_deny_default === true ? true : null });
+      const allowArea = h("textarea", {
+        rows: "5", class: "mono", style: "width:100%;min-height:6rem;font-size:12px",
+        placeholder: "intranet.firma.pl\n*.office365.com",
+      }, Array.isArray(pol.web_allow_list) ? pol.web_allow_list.join("\n") : "");
+      const saveProxyPolicy = can("admin") ? h("button", { class: "btn primary sm", type: "button", onclick: async () => {
+        if (!tid) { info("Klient", h("p", {}, "Wybierz klienta.")); return; }
+        const a = await ask("Zapisz PAC / deny-default", [totpField], "Zapisz");
+        if (!a) return;
+        const allowLines = (allowArea.value || "").split("\n").map((x) => x.trim()).filter(Boolean);
+        try {
+          await api("PUT", "/activity/policy", {
+            tenant_id: tid,
+            totp_code: a.totp_code || "",
+            pac_enabled: pacBox.checked,
+            mitm_enabled: pacBox.checked,
+            web_deny_default: denyBox.checked,
+            web_allow_list: allowLines,
+            tcpip_filter_enabled: pol.tcpip_filter_enabled !== false,
+            block_websites: denyBox.checked ? true : (pol.block_websites === true),
+          });
+          info("PAC / deny-default", h("p", {}, "Zapisano. Agent: PAC → lokalny proxy HTTP (CONNECT + plain), WFP deny-default TCP 80/443 poza allowlistą (wymaga tcpip_filter_enabled). TLS intercept tylko dla hostów z listy block przy lokalnym CA."));
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Zapisz PAC / deny-default") : null;
       const fmtFetch = (x) => {
         const st = x.last_fetch_status || "—";
         const at = x.last_fetched_at ? fmtDate(x.last_fetched_at) : "nigdy";
@@ -1765,6 +1794,13 @@
           h("div", { class: "form-row" }, field("blk-tenant", "Klient (zakres list i polityki)", tenantSel)),
           htmlArea,
           h("div", { class: "row-actions", style: "margin-top:.75rem" }, useDefault, savePage)),
+        h("section", { class: "card" },
+          h("h2", {}, "PAC i deny-default WWW"),
+          h("p", { class: "note" }, "PAC kieruje przeglądarkę na lokalny proxy agenta (127.0.0.1:3128). Deny-default blokuje cały ruch HTTP/S poza allowlistą (proxy + WFP przy włączonym TCP/IP). Listy „Zezwól” powyżej też liczą się jako wyjątki."),
+          h("label", { class: "chip" }, pacBox, " Włącz PAC (Proxy Auto-Config)"),
+          h("label", { class: "chip", style: "margin-left:.5rem" }, denyBox, " Deny-default WWW (blokuj wszystko poza allowlistą)"),
+          field("blk-allow", "Allowlista (1 domena / linia, obsługa *.suffix)", allowArea),
+          h("div", { class: "row-actions", style: "margin-top:.75rem" }, saveProxyPolicy)),
         h("section", { class: "card" },
           h("h2", {}, `Listy filtrowania WWW (${visibleLists.length})` + (tid ? (" · " + tenantName(tid)) : ""), addList, addCert),
           h("p", { class: "note" }, "Statyczna: domeny/IP (priorytet przed CERT). ", h("code", {}, "*.domena"), " = apex + subdomeny (≥ 0.10.23). Egzekucja ~60 s (heartbeat). Oddział pusty = wszystkie komputery klienta. CERT.pl: ",
@@ -1956,9 +1992,10 @@
         ["screenshots", "Screenshoty"], ["emails", "Nagłówki e-mail"],
         ["block_apps", "Blokady aplikacji"], ["block_websites", "Blokady WWW"],
         ["tcpip_filter_enabled", "Integracja ze stosem TCP/IP (blokada connect)"],
+        ["uia_active_tab_enabled", "UIA: aktywna karta WWW (Chrome/Edge)"],
         ["productivity_digest", "Dzienny alarm produktywności"],
       ].map(([k, l]) => {
-        const on = k === "screenshots" || k === "emails" || k.startsWith("block_") || k === "productivity_digest"
+        const on = k === "screenshots" || k === "emails" || k.startsWith("block_") || k === "productivity_digest" || k === "uia_active_tab_enabled"
           ? pol[k] === true
           : (k === "tcpip_filter_enabled" ? pol[k] !== false : pol[k] !== false);
         const box = h("input", { type: "checkbox", checked: on ? true : null });
@@ -1971,6 +2008,7 @@
         screenshots: flags.screenshots.checked, emails: flags.emails.checked,
         block_apps: flags.block_apps.checked, block_websites: flags.block_websites.checked,
         tcpip_filter_enabled: flags.tcpip_filter_enabled.checked,
+        uia_active_tab_enabled: flags.uia_active_tab_enabled.checked,
         idle_break_minutes: Number(idle.value) || 5,
         screenshot_interval_min: Number(shotI.value) || 15,
       });
@@ -2548,16 +2586,18 @@ Get-Service ArNetAgent
     if (!a) return;
     const requireConsent = a.require_consent === "yes";
     let sessionId;
+    let startRes;
     try {
-      const res = await api("POST", "/agents/" + encodeURIComponent(agentId) + "/remote/start", {
+      startRes = await api("POST", "/agents/" + encodeURIComponent(agentId) + "/remote/start", {
         totp_code: a.totp_code, view_only: !!viewOnly, require_consent: requireConsent,
       });
-      sessionId = res.session_id;
+      sessionId = startRes.session_id;
     } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); return; }
 
+    const relayQ = startRes && (startRes.via_relay || startRes.use_relay) ? "&via_relay=1" : "";
     const url = "/remote.html?id=" + encodeURIComponent(sessionId)
       + "&host=" + encodeURIComponent(hostname)
-      + "&view_only=" + (viewOnly ? "1" : "0");
+      + "&view_only=" + (viewOnly ? "1" : "0") + relayQ;
     const win = window.open(url, "arnet-remote-" + sessionId, "noopener,noreferrer");
     if (!win) {
       info("Pulpit", h("p", {}, "Przeglądarka zablokowała nową kartę. "),
@@ -4107,11 +4147,12 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         h("h2", {}, "Moduły"),
         h("div", { class: "cols" }, ...mods.map(([t, d]) => h("div", { class: "card" }, h("h3", {}, t), h("p", { class: "muted" }, d))))),
       h("section", { class: "card" },
-        h("h2", {}, "Poza zakresem (świadomie)"),
+        h("h2", {}, "Odpowiedniki produktowe (honesty)"),
         h("ul", {},
-          h("li", {}, "IPFIX / sFlow live, DPI, pełny kompilator MIB ASN.1"),
-          h("li", {}, "Pełne AD/GPO (jest LDAP sync użytkowników/grup, bez GPO)"),
-          h("li", {}, "Natywna aplikacja Android (MDM light API OK); mega-katalog wzorców SW Axence")),
+          h("li", {}, "IPFIX v10 + sFlow v5 UDP w panelu; MIB: importer SMIv2 subset (.mib), nie pełny RFC 2578"),
+          h("li", {}, "RSoP + lokalne LGPO/registry (bez zapisu na Domain Controller)"),
+          h("li", {}, "Cloud Relay dial-out; PAC + lokalny proxy + WFP deny-default (bez kernel MITM)"),
+          h("li", {}, "UIA active-tab (nie sniffer DPI); agent-android w repo (listing Play poza hostingiem)")),
         h("p", { class: "note" }, "Publiczna dokumentacja: /dokumentacja · /changelog.")),
       h("p", { class: "note" }, "Kontakt: biuro@ar-net.info")));
   }
@@ -5651,7 +5692,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           "HelpDesk — tickety, SLA, KB, chat, komunikaty (broadcasts)",
           "Nakivo — Director sync, RPO, recovery points, restore dual-approve + wykonanie",
           "Alarmowanie — SMTP/webhook, reguły (w tym backup_rpo/patch_critical), raporty CSV/PDF",
-          "Poza zakresem — SNMP v3/traps, NetFlow, pełne AD ACL"].map((x) => h("li", {}, x)))));
+          "Network deep — NetFlow v5/IPFIX/sFlow, MIB SMIv2, Syslog/traps, SNMP v3",
+          "Access — Cloud Relay dial-out, RSoP/LGPO local, agent-android MDM"].map((x) => h("li", {}, x)))));
   }
 
   // ---------- HelpDesk views ----------
@@ -6396,18 +6438,26 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       const hintMap = mibBuildIfDescrHintMap(res.if_descr_polls || []);
       const pollCount = (res.if_descr_polls || []).length;
       const fileImport = can("operator") ? h("label", { class: "btn primary", style: "cursor:pointer" },
-        "Importuj plik JSON",
+        "Importuj JSON / MIB",
         h("input", {
-          type: "file", accept: ".json,application/json", style: "display:none",
+          type: "file", accept: ".json,.mib,.txt,application/json,text/plain", style: "display:none",
           onchange: async (ev) => {
             const f = ev.target.files && ev.target.files[0];
             ev.target.value = "";
             if (!f) return;
             try {
-              const parsed = JSON.parse(await f.text());
-              const oid_tree = parsed.oid_tree != null ? parsed.oid_tree : parsed;
-              let name = (parsed.name || "").trim() || f.name.replace(/\.json$/i, "");
-              await api("POST", "/network/mibs", { name, source_filename: f.name, oid_tree });
+              const raw = await f.text();
+              const ext = (f.name.split(".").pop() || "").toLowerCase();
+              const isMib = ext === "mib" || ext === "txt";
+              if (isMib) {
+                const name = f.name.replace(/\.(mib|txt)$/i, "");
+                await api("POST", "/network/mibs", { name, source_filename: f.name, mib_text: raw });
+              } else {
+                const parsed = JSON.parse(raw);
+                const oid_tree = parsed.oid_tree != null ? parsed.oid_tree : parsed;
+                let name = (parsed.name || "").trim() || f.name.replace(/\.json$/i, "");
+                await api("POST", "/network/mibs", { name, source_filename: f.name, oid_tree });
+              }
               render();
             } catch (e) { info("Błąd importu", h("p", { class: "err" }, e.message || String(e))); }
           },
@@ -6443,7 +6493,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         ? h("p", { class: "muted small" }, "Wzbogacenie ifDescr: " + pollCount + " interfejsów z ostatnich sond SNMP (IF-MIB).")
         : h("p", { class: "muted small" }, "Brak danych ifDescr z sond — uruchom checki SNMP i snmp_poll_interfaces na urządzeniach sieciowych.");
       shell(h("div", { class: "stack" },
-        moduleBanner("Network · MIB Browser", "Partial: drzewo OID z JSON (bez kompilatora ASN.1 / plików .mib).", ["MIB", "OID"], []),
+        moduleBanner("Network · MIB Browser", "Import JSON (oid_tree) lub tekst SMIv2 (.mib/.txt).", ["MIB", "OID", "SMIv2"], []),
         pageHead("MIB Browser", `${mibs.length} wgranych`, fileImport),
         noteEl,
         pollHint,
@@ -6453,7 +6503,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             ? h("div", { class: "table-wrap" }, h("table", {},
               h("thead", {}, h("tr", {}, ["Nazwa", "Plik", "Węzły OID", "Data"].map((x) => h("th", {}, x)))),
               h("tbody", {}, mibRows)))
-            : h("div", { class: "empty" }, "Brak definicji MIB. Zaimportuj plik JSON z drzewem OID (pole oid_tree)."))));
+            : h("div", { class: "empty" }, "Brak definicji MIB. Zaimportuj JSON (oid_tree) lub plik .mib/.txt."))));
     });
   }
 
@@ -6632,6 +6682,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       shell(h("div", { class: "stack" },
         moduleBanner("Users · Konektory AD", "Synchronizacja użytkowników i grup przez LDAP/LDAPS (bez GPO push).", ["LDAP", "AD"], [
           h("a", { class: "btn sm", href: "#/users/ad-tree" }, "Drzewo AD"),
+          h("a", { class: "btn sm", href: "#/users/ad-rsop" }, "RSoP"),
         ]),
         pageHead("Konektory Active Directory", String(connectors.length), addBtn),
         h("section", { class: "card" },
@@ -6656,6 +6707,84 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     });
   }
 
+  // ---------- AD RSoP / local policy (gpresult, LGPO-style registry) ----------
+  function viewADRsop() {
+    return loadInto(async () => {
+      const [rsopRes, tplRes] = await Promise.all([
+        api("GET", "/ad/rsop").catch(() => ({ agents: [] })),
+        api("GET", "/ad/local-policy/templates").catch(() => ({ templates: [] })),
+      ]);
+      const agents = rsopRes.agents || [];
+      const templates = tplRes.templates || [];
+      const tplOpts = [["", "— wybierz szablon —"]].concat(
+        templates.map((t) => [t.id, t.name + (t.tenant_id ? "" : " (globalny)"]),
+      );
+      const collectOne = async (agentId, hostname) => {
+        try {
+          const res = await api("POST", "/agents/" + agentId + "/rsop/collect", { totp_code: "", scope: "both" });
+          info("Zlecono zbieranie RSoP", h("p", {}, "Host: ", hostname), h("p", { class: "mono muted" }, "command_id: ", res.command_id),
+            h("p", { class: "muted" }, "Wynik pojawi się po wykonaniu komendy collect_gpresult przez agenta (Windows, gpresult /X)."));
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      };
+      const applyTpl = async (agentId, hostname) => {
+        const a = await ask("Zastosuj politykę lokalną", [
+          { name: "template_id", label: "Szablon", options: tplOpts },
+          { text: "Zapis w rejestrze HKLM/HKCU na hoście — bez zapisu na kontrolerze domeny." },
+        ], "Wyślij");
+        if (!a || !a.template_id) return;
+        try {
+          const res = await api("POST", "/agents/" + agentId + "/local-policy/apply", {
+            totp_code: "", template_id: a.template_id,
+          });
+          info("Zlecono apply_local_policy", h("p", {}, "Host: ", hostname),
+            h("p", { class: "mono muted" }, res.command_id || "—"));
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      };
+      const showDetail = (row) => {
+        const sum = row.summary || {};
+        const comp = (sum.computer && sum.computer.gpos) || [];
+        const user = (sum.user && sum.user.gpos) || [];
+        info("RSoP — " + row.hostname,
+          h("p", { class: "muted" }, "Ostatnie zbieranie: ", row.collected_at ? fmtDate(row.collected_at) : "brak"),
+          h("h4", {}, "Computer GPO (", String(row.computer_gpos ?? comp.length), ")"),
+          comp.length ? h("ul", {}, ...comp.map((g) => h("li", { class: "mono" }, g.name || "—"))) : h("p", { class: "muted" }, "—"),
+          h("h4", {}, "User GPO (", String(row.user_gpos ?? user.length), ")"),
+          user.length ? h("ul", {}, ...user.map((g) => h("li", { class: "mono" }, g.name || "—"))) : h("p", { class: "muted" }, "—"),
+          row.log_excerpt ? h("details", {}, h("summary", {}, "Fragment logu"), h("pre", { class: "mono", style: "max-height:200px;overflow:auto" }, row.log_excerpt)) : null);
+      };
+      shell(h("div", { class: "stack" },
+        moduleBanner("Users · RSoP", "Inwentaryzacja Group Policy (gpresult) i lokalne ustawienia rejestru/LGPO na agentach Windows — bez zapisu na DC.", ["AD", "GPO"], [
+          h("a", { class: "btn sm", href: "#/users/ad-connectors" }, "Konektory AD"),
+        ]),
+        pageHead("RSoP i polityka lokalna", `${agents.length} hostów w zakresie`, null),
+        h("section", { class: "card" },
+          h("p", { class: "note" }, "„Zbierz RSoP” kolejkuje komendę ",
+            h("code", {}, "collect_gpresult"), " (gpresult /X, podsumowanie JSON). „Szablon” wysyła ",
+            h("code", {}, "apply_local_policy"), " — m.in. PAC proxy w HKLM, opcjonalnie Deny_Write USB (jak DataGuard)."),
+          table(["Host", "Ostatnie RSoP", "GPO komp.", "GPO user", "Akcje"],
+            agents.map((row) => h("tr", {},
+              h("td", { class: "mono" }, row.hostname),
+              h("td", { class: "muted" }, row.collected_at ? fmtDate(row.collected_at) : "—"),
+              h("td", {}, String(row.computer_gpos ?? 0)),
+              h("td", {}, String(row.user_gpos ?? 0)),
+              h("td", { class: "row-actions" },
+                can("operator") ? h("button", { class: "btn sm primary", type: "button", onclick: () => collectOne(row.agent_id, row.hostname) }, "Zbierz RSoP") : null,
+                row.collected_at ? h("button", { class: "btn sm", type: "button", onclick: () => showDetail(row) }, "Szczegóły") : null,
+                can("operator") && templates.length ? h("button", { class: "btn sm", type: "button", onclick: () => applyTpl(row.agent_id, row.hostname) }, "Szablon") : null))),
+            "Brak agentów w zakresie.")),
+        h("section", { class: "card" },
+          h("h2", {}, "Szablony polityki lokalnej"),
+          templates.length === 0 ? h("p", { class: "muted" }, "Brak szablonów (migracja 00052 seeduje arnet-baseline).") :
+            table(["Nazwa", "Opis", "Zakres"],
+              templates.map((t) => h("tr", {},
+                h("td", {}, t.name),
+                h("td", { class: "muted" }, t.description || "—"),
+                h("td", {}, t.tenant_id ? h("span", { class: "badge" }, "tenant") : h("span", { class: "badge ok" }, "globalny"))))))));
+    });
+  }
+
   // ---------- AD Tree View ----------
   function viewADTree() {
     return loadInto(async () => {
@@ -6669,6 +6798,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       shell(h("div", { class: "stack" },
         moduleBanner("Users · Drzewo AD", "Grupy i użytkownicy Active Directory zsynchronizowani przez konektory LDAP.", [], [
           h("a", { class: "btn sm", href: "#/users/ad-connectors" }, "Konektory AD"),
+          h("a", { class: "btn sm", href: "#/users/ad-rsop" }, "RSoP"),
         ]),
         pageHead("Active Directory — drzewo grup", `${groups.length} grup`, headActions),
         treeRev ? h("p", { class: "note" }, "Właśnie zakończono synchronizację LDAP — poniżej aktualna pamięć podręczna z bazy panelu.") : null,
@@ -7167,21 +7297,27 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         h("td", {}, x.flows != null ? String(x.flows) : "—"),
         h("td", { class: "muted" }, fmtProto(x.proto))));
       const coll = data.collector || {};
-      const collOn = !!coll.v5_enabled;
-      const collAddr = coll.listen ? String(coll.listen) : "";
-      const collStatus = h("p", { class: collOn ? "note" : "note hot" },
-        collOn
-          ? ("Kolektor NetFlow v5: aktywny na UDP " + collAddr + " (" + (coll.env || "ARNET_NETFLOW_LISTEN") + "). Eksportuj ruch z routera (NetFlow v5, IPv4).")
-          : ("Kolektor NetFlow v5: wyłączony — ustaw zmienną " + (coll.env || "ARNET_NETFLOW_LISTEN") + " (np. 0.0.0.0:2055) i opcjonalnie " + (coll.tenant_env || "ARNET_NETFLOW_TENANT") + " oraz dopasowanie site CIDR."));
-      const ingestNote = h("p", { class: "muted small" }, "IPFIX i sFlow: poza zakresem parsera — agregaty przez POST ingest (sidecar) lub ręczny import testowy.");
+      const collLines = [];
+      const pushColl = (on, label, addr, env) => {
+        collLines.push(on
+          ? (label + ": aktywny na UDP " + addr + " (" + env + ").")
+          : (label + ": wyłączony — ustaw " + env + "."));
+      };
+      pushColl(!!coll.v5_enabled, "NetFlow v5", coll.listen || "", coll.env || "ARNET_NETFLOW_LISTEN");
+      pushColl(!!coll.ipfix_enabled, "IPFIX v10", coll.ipfix_listen || "", coll.ipfix_env || "ARNET_IPFIX_LISTEN");
+      pushColl(!!coll.sflow_enabled, "sFlow v5", coll.sflow_listen || "", coll.sflow_env || "ARNET_SFLOW_LISTEN");
+      const collStatus = h("div", { class: "stack sm" },
+        ...collLines.map((txt, i) => h("p", { class: (i === 0 && coll.v5_enabled) || (i === 1 && coll.ipfix_enabled) || (i === 2 && coll.sflow_enabled) ? "note" : "note hot" }, txt)),
+        h("p", { class: "muted small" }, "Tenant: " + (coll.tenant_env || "ARNET_NETFLOW_TENANT") + " lub dopasowanie CIDR site."));
+      const ingestNote = h("p", { class: "muted small" }, "POST ingest nadal dostępny dla zewnętrznych sidecarów lub testów.");
       const noteEl = data.note ? h("p", { class: "note" }, data.note) : null;
       shell(h("div", { class: "stack" },
-        moduleBanner("Network · NetFlow", "Agregaty dzienne (read-only). Wbudowany kolektor NetFlow v5 UDP; IPFIX/sFlow tylko przez ingest.", ["NetFlow v5"], [h("a", { class: "btn sm", href: "#/siec" }, "Sieć")]),
-        pageHead("NetFlow v5", list.length + " rekordów · " + days + " dni", h("span", { class: "row-actions" }, ...dayBtns)),
+        moduleBanner("Network · NetFlow", "Agregaty dzienne (read-only). Kolektory UDP: NetFlow v5, IPFIX v10, sFlow v5.", ["NetFlow v5", "IPFIX", "sFlow"], [h("a", { class: "btn sm", href: "#/siec" }, "Sieć")]),
+        pageHead("NetFlow / IPFIX / sFlow", list.length + " rekordów · " + days + " dni", h("span", { class: "row-actions" }, ...dayBtns)),
         collStatus,
         ingestNote,
         noteEl,
-        h("section", { class: "card" }, table(["Dzień", "Źródło", "Cel", "Bajty wej.", "Bajty wyj.", "Przepływy", "Protokół"], rows, "Brak agregatów — włącz ARNET_NETFLOW_LISTEN lub wyślij dane przez POST ingest / sidecar IPFIX."))));
+        h("section", { class: "card" }, table(["Dzień", "Źródło", "Cel", "Bajty wej.", "Bajty wyj.", "Przepływy", "Protokół"], rows, "Brak agregatów — włącz ARNET_NETFLOW_LISTEN / ARNET_IPFIX_LISTEN / ARNET_SFLOW_LISTEN lub POST ingest."))));
     });
   }
 

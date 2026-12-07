@@ -27,7 +27,6 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,6 +40,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -86,6 +86,11 @@ type Handler struct {
 	Now          func() time.Time
 	CmdSigner    *cmdsign.Signer // nil => commands queued without signature (rejected by modern agents)
 	Remote       *remotedesk.Hub
+	Relay        *remotedesk.RelayRegistry
+	RelayEnabled bool
+
+	natMu     sync.RWMutex
+	behindNAT map[string]bool // agent UUID → self-reported behind_nat from heartbeat
 
 	enrollRL *auth.RateLimiter
 	agentRL  *auth.RateLimiter
@@ -123,6 +128,8 @@ func (h *Handler) Mount(r chi.Router) {
 			r.Get("/remote/{id}/events", h.handleRemoteEvents)
 			r.Get("/remote/{id}/ws", h.handleRemoteAgentWS)
 			r.Post("/remote/{id}/bye", h.handleRemoteBye)
+			r.Get("/relay", h.handleRelayPersistent)
+			r.Get("/relay/session/{id}", h.handleRelaySessionWS)
 			r.Get("/update/{id}/artifact", func(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, 404, "no_active_plan", "Brak aktywnego planu aktualizacji dla tego agenta (OTA — faza F5).")
 			})
@@ -173,7 +180,7 @@ func (h *Handler) authAgent(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip := clientIP(r)
 		// Remote desktop streams run at frame rate and carry their own per-session token.
-		if !strings.Contains(r.URL.Path, "/remote/") && !h.agentRL.Allow(ip) {
+		if !strings.Contains(r.URL.Path, "/remote/") && !strings.Contains(r.URL.Path, "/relay") && !h.agentRL.Allow(ip) {
 			w.Header().Set("Retry-After", "60")
 			writeErr(w, 429, "rate_limited", "Zbyt wiele żądań.")
 			return
@@ -465,6 +472,9 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		MemPct        *float64          `json:"mem_pct"`
 		DiskPct       *float64          `json:"disk_pct"`
 		NetBps        *float64          `json:"net_bps"`
+		BehindNAT     *bool             `json:"behind_nat"`
+		ActiveURL     string            `json:"active_url"`
+		ActiveTitle   string            `json:"active_title"`
 	}
 	if !decode(w, r, &req, 64<<10) {
 		return
@@ -510,6 +520,9 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if req.UptimeSec < 0 {
 		req.UptimeSec = 0
 	}
+	if req.BehindNAT != nil {
+		h.setAgentBehindNAT(a.ID, *req.BehindNAT)
+	}
 	ip := clientIP(r)
 	var prevStatus, minVer string
 	var pending int
@@ -520,6 +533,8 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		if prevStatus == "revoked" {
 			return apiErr{403, "agent_revoked", "revoked"}
 		}
+		activeURL := cleanText(req.ActiveURL, 2000)
+		activeTitle := cleanText(req.ActiveTitle, 500)
 		if _, err := tx.Exec(r.Context(), `UPDATE agents SET last_heartbeat_at=now(), last_ip=$2, status='active',
 			agent_version=COALESCE(NULLIF($3,''), agent_version), uptime_sec=$4, modules_status=$5,
 			hostname=COALESCE(NULLIF($6,''), hostname), os_version=COALESCE(NULLIF($7,''), os_version),
@@ -527,11 +542,30 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 			live_mem_pct=COALESCE($9::real, live_mem_pct),
 			live_disk_pct=COALESCE($10::real, live_disk_pct),
 			live_net_bps=COALESCE($11::real, live_net_bps),
-			live_metrics_at=CASE WHEN $8::real IS NOT NULL OR $9::real IS NOT NULL OR $10::real IS NOT NULL OR $11::real IS NOT NULL THEN now() ELSE live_metrics_at END
+			live_metrics_at=CASE WHEN $8::real IS NOT NULL OR $9::real IS NOT NULL OR $10::real IS NOT NULL OR $11::real IS NOT NULL THEN now() ELSE live_metrics_at END,
+			active_url=CASE WHEN $12<>'' THEN $12 ELSE active_url END,
+			active_title=CASE WHEN $13<>'' THEN $13 ELSE active_title END,
+			active_tab_at=CASE WHEN $12<>'' OR $13<>'' THEN now() ELSE active_tab_at END
 			WHERE id=$1`,
 			a.ID, nullIP(ip), req.AgentVersion, req.UptimeSec, mods, req.Hostname, cleanText(req.OSVersion, 200),
-			clampPct(req.CpuPct), clampPct(req.MemPct), clampPct(req.DiskPct), clampNet(req.NetBps)); err != nil {
-			return err
+			clampPct(req.CpuPct), clampPct(req.MemPct), clampPct(req.DiskPct), clampNet(req.NetBps), activeURL, activeTitle); err != nil {
+			if strings.Contains(err.Error(), "active_url") || strings.Contains(err.Error(), "active_title") {
+				if _, err = tx.Exec(r.Context(), `UPDATE agents SET last_heartbeat_at=now(), last_ip=$2, status='active',
+					agent_version=COALESCE(NULLIF($3,''), agent_version), uptime_sec=$4, modules_status=$5,
+					hostname=COALESCE(NULLIF($6,''), hostname), os_version=COALESCE(NULLIF($7,''), os_version),
+					live_cpu_pct=COALESCE($8::real, live_cpu_pct),
+					live_mem_pct=COALESCE($9::real, live_mem_pct),
+					live_disk_pct=COALESCE($10::real, live_disk_pct),
+					live_net_bps=COALESCE($11::real, live_net_bps),
+					live_metrics_at=CASE WHEN $8::real IS NOT NULL OR $9::real IS NOT NULL OR $10::real IS NOT NULL OR $11::real IS NOT NULL THEN now() ELSE live_metrics_at END
+					WHERE id=$1`,
+					a.ID, nullIP(ip), req.AgentVersion, req.UptimeSec, mods, req.Hostname, cleanText(req.OSVersion, 200),
+					clampPct(req.CpuPct), clampPct(req.MemPct), clampPct(req.DiskPct), clampNet(req.NetBps)); err != nil {
+					return err
+				}
+			} else {
+				return err
+			}
 		}
 		if req.CpuPct != nil || req.MemPct != nil || req.DiskPct != nil || req.NetBps != nil {
 			// Throttle history to ~1/min; prune older than 24h.
@@ -606,6 +640,10 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		resp["usb_policy"] = pol
 	}
 	resp["activity_policy"] = loadActivityPolicyForAgent(r.Context(), h.DB, a.ID, a.TenantID)
+	if h.RelayEnabled {
+		resp["relay_recommended"] = true
+		resp["relay_ws_path"] = "agent/v1/relay"
+	}
 	writeJSON(w, 200, resp)
 }
 
@@ -895,6 +933,10 @@ func (h *Handler) handleCommandResult(w http.ResponseWriter, r *http.Request) {
 			case "hd_message":
 				if err := applyHDBroadcastDelivery(r.Context(), tx, a.ID, payload); err != nil {
 					slog.Warn("hd_message delivery record", "agent", a.ID, "err", err)
+				}
+			case "collect_gpresult":
+				if err := applyGpResultSnapshot(r.Context(), tx, a.ID, id, req.Details); err != nil {
+					slog.Warn("collect_gpresult persist", "agent", a.ID, "err", err)
 				}
 			}
 		} else if req.Status == "failed" && (typ == "wu_install" || typ == "wu_scan") {
@@ -1731,101 +1773,9 @@ func (h *Handler) handleRemoteFrameUpload(w http.ResponseWriter, r *http.Request
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// handleRemoteAgentWS is the persistent agent tunnel for one session (soft-KVM console socket):
-// agent→panel binary frames ['F', width u16, height u16, JPEG] and text state
-// {"t":"state",...}; panel→agent {"t":"input","events":[...]} and {"t":"end"}.
-// The HTTP frame/events endpoints stay as the fallback path.
+// handleRemoteAgentWS is the direct agent tunnel for one session (see runAgentRemoteTunnel).
 func (h *Handler) handleRemoteAgentWS(w http.ResponseWriter, r *http.Request) {
-	live, id, err := h.remoteAuth(r)
-	if err != nil {
-		h.writeRemoteErr(w, err)
-		return
-	}
-	if live.IsEnded() {
-		h.writeRemoteErr(w, errRemote("ended", "session ended"))
-		return
-	}
-	conn, err := remotedesk.UpgradeWebSocket(w, r)
-	if err != nil {
-		writeErr(w, 400, "bad_upgrade", "WebSocket upgrade required")
-		return
-	}
-	defer conn.Close()
-	live.TouchAgent()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() {
-		defer cancel()
-		defer conn.Close()
-		var after int64
-		lastDBCheck := time.Now()
-		for ctx.Err() == nil {
-			evs := live.WaitEvents(ctx, after, 10*time.Second)
-			if ctx.Err() != nil {
-				return
-			}
-			if !live.IsEnded() && time.Since(lastDBCheck) > 5*time.Second {
-				lastDBCheck = time.Now()
-				var status string
-				_ = h.DB.QueryRow(ctx, `SELECT status FROM remote_sessions WHERE id=$1::uuid`, id).Scan(&status)
-				if status == "ended" || status == "expired" || status == "failed" {
-					live.MarkEnded()
-				}
-			}
-			if live.IsEnded() {
-				_ = conn.WriteText([]byte(`{"t":"end"}`))
-				_ = conn.WriteClose()
-				return
-			}
-			if len(evs) > 0 {
-				after = evs[len(evs)-1].Seq
-				b, _ := json.Marshal(map[string]any{"t": "input", "events": evs})
-				if conn.WriteText(b) != nil {
-					return
-				}
-			} else if conn.WritePing(nil) != nil {
-				return
-			}
-		}
-	}()
-
-	var lastDB time.Time
-	for ctx.Err() == nil {
-		op, payload, err := conn.ReadMessage()
-		if err != nil {
-			return
-		}
-		switch op {
-		case 0x2:
-			if len(payload) < 5+100 || payload[0] != 'F' {
-				continue
-			}
-			fw := int(binary.BigEndian.Uint16(payload[1:3]))
-			fh := int(binary.BigEndian.Uint16(payload[3:5]))
-			live.SetFrame(payload[5:], fw, fh)
-			if time.Since(lastDB) > time.Second {
-				lastDB = time.Now()
-				dbCtx, dbCancel := context.WithTimeout(ctx, 3*time.Second)
-				_, _ = h.DB.Exec(dbCtx, `UPDATE remote_sessions SET last_frame_at=now(), width=CASE WHEN $2>0 THEN $2 ELSE width END, height=CASE WHEN $3>0 THEN $3 ELSE height END, status='active' WHERE id=$1::uuid`, id, fw, fh)
-				dbCancel()
-			}
-		case 0x1:
-			var m struct {
-				T             string `json:"t"`
-				Desktop       string `json:"desktop"`
-				SecureDesktop bool   `json:"secure_desktop"`
-				Phase         string `json:"phase"`
-			}
-			if json.Unmarshal(payload, &m) == nil && m.T == "state" {
-				live.SetHelperState(m.Desktop, "", m.SecureDesktop, m.Phase)
-			}
-		case 0x8:
-			return
-		case 0x9:
-			_ = conn.WritePong(payload)
-		}
-	}
+	h.serveAgentRemoteWS(w, r, false)
 }
 
 func (h *Handler) handleRemoteEvents(w http.ResponseWriter, r *http.Request) {

@@ -6,6 +6,7 @@ using ArNet.Agent.Inventory;
 using ArNet.Agent.Security;
 using ArNet.Agent.Telemetry;
 using ArNet.Agent.Tray;
+using ArNet.Agent.Remote;
 using ArNet.Agent.Update;
 
 namespace ArNet.Agent;
@@ -62,10 +63,19 @@ public sealed class AgentWorker : BackgroundService
                 _client ??= CreateClient();
 
                 var (cpuPct, memPct, diskPct, netBps) = LiveMetrics.Sample();
+                string? hbActiveUrl = null, hbActiveTitle = null;
+                if (OperatingSystem.IsWindows())
+                {
+                    _activity.RefreshActiveTab();
+                    var tab = _activity.GetActiveTabSnapshot();
+                    if (!string.IsNullOrWhiteSpace(tab.ActiveUrl)) hbActiveUrl = tab.ActiveUrl;
+                    if (!string.IsNullOrWhiteSpace(tab.ActiveTitle)) hbActiveTitle = tab.ActiveTitle;
+                }
                 var hb = await _client.HeartbeatAsync(new HeartbeatRequest(AgentInfo.Version, InventoryCollector.UptimeSec(),
                     new() { ["heartbeat"] = "ok", ["inventory"] = "ok", ["commands"] = "pull", ["telemetry"] = "ok", ["patches"] = "ok", ["network"] = "probe", ["remote"] = "desktop", ["activity"] = "ok" },
                     InventoryCollector.Hostname(), InventoryCollector.OsVersion(),
-                    CpuPct: cpuPct, MemPct: memPct, DiskPct: diskPct, NetBps: netBps), ct);
+                    CpuPct: cpuPct, MemPct: memPct, DiskPct: diskPct, NetBps: netBps,
+                    ActiveUrl: hbActiveUrl, ActiveTitle: hbActiveTitle), ct);
                 ApplyAgentId(hb.AgentId);
                 ApplyServerSignPubkey(hb.ServerSignPubkey);
                 if (OperatingSystem.IsWindows())
@@ -95,6 +105,7 @@ public sealed class AgentWorker : BackgroundService
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     { _log.LogWarning(ex, "Activity sample/upload failed"); }
                 }
+                RelayDialout.MaybeStart(_client, hb.RelayRecommended, _log, ct);
                 if (hb.CommandsPending > 0) await ProcessCommandsAsync(ct);
                 await FlushHelpdeskBroadcastAcksAsync(ct);
                 if (hb.RenewRecommended) await RenewAsync(ct);
@@ -392,6 +403,20 @@ public sealed class AgentWorker : BackgroundService
                     await _client.AckAsync(c.Id, ct);
                     var (dgOk, dgMsg) = DataGuard.DeviceClassBlocker.Apply(c.Payload);
                     await _client.ResultAsync(c.Id, new CommandResult(dgOk ? "succeeded" : "failed", dgOk ? 0 : 1, dgMsg, null), ct);
+                    break;
+                }
+                case "collect_gpresult":
+                {
+                    await _client.AckAsync(c.Id, ct);
+                    var (gpOk, gpMsg, gpDet) = await Commands.GpResultCollector.CollectAsync(c.Payload, ct);
+                    await _client.ResultAsync(c.Id, new CommandResult(gpOk ? "succeeded" : "failed", gpOk ? 0 : 1, gpMsg, gpDet), ct);
+                    break;
+                }
+                case "apply_local_policy":
+                {
+                    await _client.AckAsync(c.Id, ct);
+                    var (lpOk, lpMsg, lpDet) = Commands.LocalPolicyApplier.Apply(c.Payload);
+                    await _client.ResultAsync(c.Id, new CommandResult(lpOk ? "succeeded" : "failed", lpOk ? 0 : 1, lpMsg, lpDet), ct);
                     break;
                 }
                 case "run_script":

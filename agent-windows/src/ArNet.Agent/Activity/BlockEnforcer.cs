@@ -45,7 +45,16 @@ public static class BlockEnforcer
             }
 
             var tcpipOn = policy.TcpipFilterEnabled && (policy.BlockWebsites || hasWebsiteRules || hasMatcher);
-            BlockTcpFilter.Apply(tcpipOn, matcher, log);
+            if (policy.WebDenyDefault && policy.TcpipFilterEnabled)
+            {
+                BlockTcpFilter.Apply(false, matcher, log);
+                BlockTcpFilter.ApplyDenyDefault(true, matcher, policy.WebAllowList, log);
+            }
+            else
+            {
+                BlockTcpFilter.ApplyDenyDefault(false, matcher, policy.WebAllowList, log);
+                BlockTcpFilter.Apply(tcpipOn, matcher, log);
+            }
         }
         catch (Exception ex)
         {

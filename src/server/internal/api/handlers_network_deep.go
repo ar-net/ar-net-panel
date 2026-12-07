@@ -8,14 +8,19 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/ar-net/ar-net-panel/server/internal/mibparse"
 )
 
 // ─── SNMP Traps ──────────────────────────────────────────────────────────────
@@ -155,22 +160,39 @@ func (s *Server) handleNetworkNetflow(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []map[string]any{}
 	}
-	collectorListen := ""
-	collectorEnabled := false
-	if s.Cfg != nil && strings.TrimSpace(s.Cfg.NetFlowListen) != "" {
-		collectorEnabled = true
-		collectorListen = strings.TrimSpace(s.Cfg.NetFlowListen)
+	v5Listen, v5On := "", false
+	ipfixListen, ipfixOn := "", false
+	sflowListen, sflowOn := "", false
+	if s.Cfg != nil {
+		if strings.TrimSpace(s.Cfg.NetFlowListen) != "" {
+			v5On = true
+			v5Listen = strings.TrimSpace(s.Cfg.NetFlowListen)
+		}
+		if strings.TrimSpace(s.Cfg.IPFIXListen) != "" {
+			ipfixOn = true
+			ipfixListen = strings.TrimSpace(s.Cfg.IPFIXListen)
+		}
+		if strings.TrimSpace(s.Cfg.SFlowListen) != "" {
+			sflowOn = true
+			sflowListen = strings.TrimSpace(s.Cfg.SFlowListen)
+		}
 	}
 	writeJSON(w, 200, map[string]any{
 		"records": list,
 		"days":    days,
 		"collector": map[string]any{
-			"v5_enabled": collectorEnabled,
-			"listen":     collectorListen,
-			"env":        "ARNET_NETFLOW_LISTEN",
-			"tenant_env": "ARNET_NETFLOW_TENANT",
+			"v5_enabled":    v5On,
+			"listen":        v5Listen,
+			"env":           "ARNET_NETFLOW_LISTEN",
+			"tenant_env":    "ARNET_NETFLOW_TENANT",
+			"ipfix_enabled": ipfixOn,
+			"ipfix_listen":  ipfixListen,
+			"ipfix_env":     "ARNET_IPFIX_LISTEN",
+			"sflow_enabled": sflowOn,
+			"sflow_listen":  sflowListen,
+			"sflow_env":     "ARNET_SFLOW_LISTEN",
 		},
-		"note": "Wbudowany kolektor NetFlow v5 (UDP, IPv4) — ustaw ARNET_NETFLOW_LISTEN. IPFIX i sFlow nie są parsowane; użyj POST /api/v1/agent/network/netflow lub sidecara.",
+		"note": "Kolektory UDP: NetFlow v5 (ARNET_NETFLOW_LISTEN), IPFIX v10 (ARNET_IPFIX_LISTEN), sFlow v5 (ARNET_SFLOW_LISTEN). Domyślny tenant: ARNET_NETFLOW_TENANT lub dopasowanie site CIDR.",
 	})
 }
 
@@ -286,7 +308,7 @@ func (s *Server) handleNetworkMIBs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"mibs": list,
 		"if_descr_polls": ifHints,
-		"note": "Przeglądarka MIB (Partial): import JSON z polem oid_tree — bez kompilatora ASN.1. Wskazówki ifDescr z ostatnich sond SNMP, gdy dostępne.",
+		"note": "Przeglądarka MIB: import JSON (oid_tree), tekst SMIv2 (.mib/.txt, pole mib_text) lub upload multipart. Wskazówki ifDescr z ostatnich sond SNMP, gdy dostępne.",
 	})
 }
 
@@ -330,31 +352,117 @@ func (s *Server) loadSnmpIfDescrHints(ctx context.Context, tenantID string) ([]m
 	return out, nil
 }
 
-// handleNetworkMIBCreate stores an uploaded MIB OID tree (JSON format).
-// Body: { name, source_filename, oid_tree: [...] }
+const maxMIBUpload = 8 << 20 // 8 MiB for .mib text uploads
+
+// handleNetworkMIBCreate stores an uploaded MIB as JSON oid_tree and/or parses SMIv2 text.
+// JSON: { name, source_filename?, oid_tree?, mib_text? }
+// Raw body: text/plain or application/octet-stream MIB module text (?name= &optional source_filename=).
+// Multipart: fields name, source_filename?, mib_text or file part.
 func (s *Server) handleNetworkMIBCreate(w http.ResponseWriter, r *http.Request) {
 	tid, _ := requestScope(r)
-	var req struct {
-		TenantID       string `json:"tenant_id"`
-		Name           string `json:"name"`
-		SourceFilename string `json:"source_filename"`
-		OIDTree        any    `json:"oid_tree"` // arbitrary JSON array/object
-	}
-	if !decode(w, r, &req) {
-		return
-	}
-	name := cleanText(req.Name, 120)
-	if name == "" {
-		writeErr(w, 400, "name_required", "name jest wymagane.")
-		return
-	}
-	tenantID := req.TenantID
+
+	name := cleanText(r.URL.Query().Get("name"), 120)
+	sourceFilename := cleanText(r.URL.Query().Get("source_filename"), 200)
+	tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
 	if tid != "" {
 		tenantID = tid
 	}
-	tree, _ := json.Marshal(req.OIDTree)
-	if tree == nil {
-		tree = []byte("[]")
+
+	var mibText string
+	var oidTree any
+	var parseErr error
+
+	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	switch {
+	case strings.HasPrefix(mediaType, "multipart/form-data"):
+		if err := r.ParseMultipartForm(maxMIBUpload); err != nil {
+			writeErr(w, 400, "bad_form", "Błąd parsowania formularza multipart.")
+			return
+		}
+		if v := strings.TrimSpace(r.FormValue("name")); v != "" {
+			name = cleanText(v, 120)
+		}
+		if v := strings.TrimSpace(r.FormValue("source_filename")); v != "" {
+			sourceFilename = cleanText(v, 200)
+		}
+		if v := strings.TrimSpace(r.FormValue("tenant_id")); v != "" && tid == "" {
+			tenantID = v
+		}
+		if v := strings.TrimSpace(r.FormValue("mib_text")); v != "" {
+			mibText = v
+		} else if fh, header, err := r.FormFile("file"); err == nil {
+			defer fh.Close()
+			raw, err := io.ReadAll(io.LimitReader(fh, maxMIBUpload))
+			if err != nil {
+				s.internalErr(w, r, err)
+				return
+			}
+			mibText = string(raw)
+			if sourceFilename == "" && header.Filename != "" {
+				sourceFilename = cleanText(header.Filename, 200)
+			}
+		}
+	case mediaType == "text/plain" || mediaType == "application/octet-stream" || strings.HasSuffix(mediaType, "text/mib"):
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMIBUpload))
+		if err != nil {
+			var mbe *http.MaxBytesError
+			if errors.As(err, &mbe) {
+				writeErr(w, http.StatusRequestEntityTooLarge, "body_too_large", "Zbyt duże żądanie.")
+				return
+			}
+			writeErr(w, 400, "bad_request", "Nieprawidłowe dane wejściowe.")
+			return
+		}
+		mibText = string(raw)
+	default:
+		var req struct {
+			TenantID       string `json:"tenant_id"`
+			Name           string `json:"name"`
+			SourceFilename string `json:"source_filename"`
+			MIBText        string `json:"mib_text"`
+			OIDTree        any    `json:"oid_tree"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		if req.Name != "" {
+			name = cleanText(req.Name, 120)
+		}
+		if req.SourceFilename != "" {
+			sourceFilename = cleanText(req.SourceFilename, 200)
+		}
+		if req.TenantID != "" && tid == "" {
+			tenantID = req.TenantID
+		}
+		mibText = req.MIBText
+		oidTree = req.OIDTree
+	}
+
+	var treeJSON []byte
+	if strings.TrimSpace(mibText) != "" {
+		parsed, err := mibparse.Parse(mibText)
+		if err != nil {
+			writeErr(w, 400, "mib_parse_failed", err.Error())
+			return
+		}
+		if name == "" {
+			name = cleanText(parsed.ModuleName, 120)
+		}
+		treeJSON, parseErr = json.Marshal(parsed.Tree)
+		if parseErr != nil {
+			s.internalErr(w, r, parseErr)
+			return
+		}
+	} else {
+		treeJSON, _ = json.Marshal(oidTree)
+		if treeJSON == nil || string(treeJSON) == "null" {
+			treeJSON = []byte("[]")
+		}
+	}
+
+	if name == "" {
+		writeErr(w, 400, "name_required", "name jest wymagane.")
+		return
 	}
 
 	var id string
@@ -362,7 +470,7 @@ func (s *Server) handleNetworkMIBCreate(w http.ResponseWriter, r *http.Request) 
 		INSERT INTO network_mibs (tenant_id, name, source_filename, oid_tree)
 		VALUES (NULLIF($1,'')::uuid, $2, $3, $4::jsonb)
 		RETURNING id::text`,
-		tenantID, name, cleanText(req.SourceFilename, 200), tree,
+		tenantID, name, sourceFilename, treeJSON,
 	).Scan(&id)
 	if err != nil {
 		s.internalErr(w, r, err)

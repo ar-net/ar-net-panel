@@ -16,11 +16,14 @@ public sealed record HeartbeatRequest(
     double? CpuPct = null,
     double? MemPct = null,
     double? DiskPct = null,
-    double? NetBps = null);
+    double? NetBps = null,
+    string? ActiveUrl = null,
+    string? ActiveTitle = null,
+    bool? BehindNat = null);
 
 public sealed record HeartbeatResponse(string Status, string AgentId, DateTimeOffset ServerTime, int HeartbeatIntervalSec, int CommandsPending,
     bool RenewRecommended, DateTimeOffset CertNotAfter, bool UpdateAvailable, string? MinAgentVersion, string? ServerSignPubkey,
-    JsonElement? UsbPolicy = null, JsonElement? ActivityPolicy = null);
+    JsonElement? UsbPolicy = null, JsonElement? ActivityPolicy = null, bool RelayRecommended = false, string? RelayWsPath = null);
 
 public sealed record InventoryRequest(DateTimeOffset CollectedAt, Dictionary<string, object?> Data);
 

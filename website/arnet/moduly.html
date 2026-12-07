@@ -28,7 +28,7 @@
     <nav class="nav" id="nav" aria-label="Główne">
       <a href="index.html#moduly">Moduły</a>
       <a href="#mapa">Mapa</a>
-      <a href="#poza">Poza zakresem</a>
+      <a href="#poza">Honesty</a>
       <a href="index.html#kontakt" class="btn btn-sm">Kontakt</a>
     </nav>
   </header>
@@ -74,7 +74,7 @@
     <section id="network" class="section module-block" data-reveal>
       <p class="mod-kicker">Network</p>
       <h2>Monitoring i wizualizacja <span class="accent">sieci</span></h2>
-      <p class="section-lead">Odkrywa urządzenia i usługi TCP/IP, prezentuje je na mapie lokalizacji, zbiera SNMP/WMI, Syslog i traps oraz agreguje NetFlow v5.</p>
+      <p class="section-lead">Odkrywa urządzenia i usługi TCP/IP, prezentuje je na mapie lokalizacji, zbiera SNMP/WMI, Syslog i traps oraz agreguje NetFlow / IPFIX / sFlow.</p>
       <ul class="feat-list">
         <li><strong>Discovery / CIDR</strong> — skan lokalizacji, probe z panelu lub agenta.</li>
         <li><strong>Mapa interaktywna</strong> — status hostów, drag-drop, oddziały MSP.</li>
@@ -82,8 +82,8 @@
         <li><strong>SNMP v3</strong> — authNoPriv / authPriv, poświadczenia w panelu, GET na agencie.</li>
         <li><strong>Live WMI</strong> — CPU, RAM, dysk, przepustowość w heartbeatcie.</li>
         <li><strong>Syslog + traps</strong> — kolektory UDP/TCP, przegląd w UI.</li>
-        <li><strong>NetFlow v5</strong> — wbudowany listener UDP; IPFIX/sFlow przez ingest.</li>
-        <li><strong>MIB Browser</strong> — drzewo OID (JSON), wyszukiwanie; bez pełnego ASN.1.</li>
+        <li><strong>NetFlow / IPFIX / sFlow</strong> — wbudowane kolektory UDP v5 / IPFIX v10 / sFlow v5.</li>
+        <li><strong>MIB Browser</strong> — JSON OID tree + importer SMIv2 (`.mib`).</li>
         <li><strong>Raport uptime</strong> — dostępność urządzeń z historii statusu.</li>
       </ul>
     </section>
@@ -100,8 +100,9 @@
         <li><strong>MSI/EXE</strong> — upload, deploy, katalog self-service, uninstall.</li>
         <li><strong>Assets</strong> — rejestr IT, załączniki, QR, skaner offline PowerShell.</li>
         <li><strong>Skan plików</strong> — multimedia / archiwa / EXE według polityki.</li>
-        <li><strong>Remote</strong> — soft-KVM HTML5 (operacyjny).</li>
-        <li><strong>Mobile MDM light</strong> — enroll, lock/wipe/unlock (bez natywnej app Android).</li>
+        <li><strong>Remote</strong> — soft-KVM HTML5 + Cloud Relay dial-out (NAT).</li>
+        <li><strong>Mobile MDM</strong> — enroll, lock/wipe/unlock + companion Android w repo.</li>
+        <li><strong>Katalog SW</strong> — mega seed wzorców (Office, Adobe, CAD, ERP PL/EU).</li>
       </ul>
     </section>
 
@@ -112,13 +113,15 @@
       <ul class="feat-list">
         <li><strong>Czas pracy</strong> — sesje active/idle.</li>
         <li><strong>Aplikacje</strong> — czas aktywny/uruchomiony, procesy elevated, blokady.</li>
-        <li><strong>WWW</strong> — wizyty i czas (Chromium/Firefox/DNS); blokady Hosts/NRPT/WFP.</li>
+        <li><strong>WWW</strong> — wizyty/czas (Chromium/Firefox/DNS) + UIA active-tab.</li>
+        <li><strong>Blokady WWW</strong> — Hosts/NRPT/WFP + PAC + lokalny proxy + deny-default.</li>
         <li><strong>Listy filtrów</strong> — static/dynamic (np. CERT.pl), okna czasowe.</li>
         <li><strong>Wydruki i koszty</strong> — audyt + stawka za stronę.</li>
         <li><strong>E-mail</strong> — nagłówki Outlook / Thunderbird / .eml.</li>
         <li><strong>Łącze</strong> — LAN/Internet, top procesów.</li>
         <li><strong>Screenshoty</strong> — JPEG według polityki.</li>
-        <li><strong>AD LDAP</strong> — sync użytkowników/grup, drzewo w UI (bez push GPO).</li>
+        <li><strong>AD LDAP</strong> — sync użytkowników/grup, drzewo w UI.</li>
+        <li><strong>RSoP / LGPO</strong> — inventory gpresult + lokalne polityki (bez zapisu na DC).</li>
       </ul>
     </section>
 
@@ -173,17 +176,14 @@
     </section>
 
     <section id="poza" class="section" data-reveal>
-      <h2>Świadomie <span class="accent">poza zakresem</span></h2>
-      <p class="section-lead">Nie traktujemy tego jako „braku” — to decyzja produktowa (ryzyko, infrastruktura lub osobny produkt).</p>
+      <h2>Honesty — <span class="accent">poza marketingiem Axence</span></h2>
+      <p class="section-lead">W monorepo są odpowiedniki produktowe. Nadal nie obiecujemy wariantów wymagających DC write, sklepu Play, sterownika kernel ani sniffera line-rate.</p>
       <ul class="tags">
-        <li>Pełne GPO write</li>
-        <li>Cloud Relay / NAT</li>
-        <li>IPFIX / sFlow live</li>
-        <li>Kompilator MIB ASN.1</li>
-        <li>Kernel MITM / PAC / *.*</li>
-        <li>DPI / UIA active-tab</li>
-        <li>Natywna app Android</li>
-        <li>Mega-katalog SW Axence</li>
+        <li>GPO write na DC → LGPO/RSoP local</li>
+        <li>Listing Google Play → app w repo</li>
+        <li>Kernel MITM / *.* → PAC + proxy + deny-default</li>
+        <li>DPI sniffer → UIA + process enrichment</li>
+        <li>Pełny RFC 2578 MIB → importer SMIv2 subset</li>
       </ul>
       <p class="fineprint" style="margin-top:1.25rem"><a href="index.html">← Oferta</a> · biuro@ar-net.info</p>
     </section>

@@ -20,8 +20,10 @@ import (
 func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 	a := current(r)
 	var req struct {
-		CollectedAt string `json:"collected_at"`
-		Account     string `json:"account"`
+		CollectedAt  string `json:"collected_at"`
+		Account      string `json:"account"`
+		ActiveURL    string `json:"active_url"`
+		ActiveTitle  string `json:"active_title"`
 		Sessions    []struct {
 			StartedAt     string `json:"started_at"`
 			EndedAt       string `json:"ended_at"`
@@ -45,6 +47,8 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 			LastSeenAt    string `json:"last_seen_at"`
 			LastTitle     string `json:"last_title"`
 			LastUrl       string `json:"last_url"`
+			ActiveTitle   string `json:"active_title"`
+			ActiveURL     string `json:"active_url"`
 		} `json:"websites"`
 		WebsitePages []struct {
 			Day           string `json:"day"`
@@ -55,6 +59,8 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 			Visits        int    `json:"visits"`
 			ActiveSeconds int    `json:"active_seconds"`
 			LastSeenAt    string `json:"last_seen_at"`
+			ActiveTitle   string `json:"active_title"`
+			ActiveURL     string `json:"active_url"`
 		} `json:"website_pages"`
 		Prints []struct {
 			ObservedAt   string `json:"observed_at"`
@@ -118,6 +124,8 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 	}
 	account := cleanWindowsAccount(req.Account, 120)
 	tid := a.TenantID
+	batchActiveURL := cleanText(req.ActiveURL, 2000)
+	batchActiveTitle := cleanText(req.ActiveTitle, 500)
 	err := pgx.BeginFunc(r.Context(), h.DB, func(tx pgx.Tx) error {
 		for _, s := range req.Sessions {
 			start, e1 := parseTime(s.StartedAt)
@@ -176,17 +184,40 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 			}
 			title := cleanText(site.LastTitle, 180)
 			url := cleanText(site.LastUrl, 500)
+			siteActiveTitle := cleanText(site.ActiveTitle, 500)
+			siteActiveURL := cleanText(site.ActiveURL, 2000)
+			if siteActiveURL == "" && batchActiveURL != "" {
+				siteActiveURL = batchActiveURL
+				siteActiveTitle = batchActiveTitle
+			}
 			if _, err := tx.Exec(r.Context(), `
-				INSERT INTO activity_websites (agent_id, tenant_id, day, account, host, visits, active_seconds, last_seen_at, last_title, last_url)
-				VALUES ($1::uuid, NULLIF($2,'')::uuid, $3::date, $4, $5, $6, $7, $8, $9, $10)
+				INSERT INTO activity_websites (agent_id, tenant_id, day, account, host, visits, active_seconds, last_seen_at, last_title, last_url, active_title, active_url)
+				VALUES ($1::uuid, NULLIF($2,'')::uuid, $3::date, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 				ON CONFLICT (agent_id, day, account, host) DO UPDATE SET
 					visits=activity_websites.visits + EXCLUDED.visits,
 					active_seconds=activity_websites.active_seconds + EXCLUDED.active_seconds,
 					last_seen_at=GREATEST(activity_websites.last_seen_at, EXCLUDED.last_seen_at),
 					last_title=COALESCE(NULLIF(EXCLUDED.last_title,''), activity_websites.last_title),
-					last_url=COALESCE(NULLIF(EXCLUDED.last_url,''), activity_websites.last_url)`,
-				a.ID, tid, day, siteAcct, host, max0i(site.Visits), max0i(site.ActiveSeconds), last, title, url); err != nil {
-				return err
+					last_url=COALESCE(NULLIF(EXCLUDED.last_url,''), activity_websites.last_url),
+					active_title=COALESCE(NULLIF(EXCLUDED.active_title,''), activity_websites.active_title),
+					active_url=COALESCE(NULLIF(EXCLUDED.active_url,''), activity_websites.active_url)`,
+				a.ID, tid, day, siteAcct, host, max0i(site.Visits), max0i(site.ActiveSeconds), last, title, url, siteActiveTitle, siteActiveURL); err != nil {
+				if strings.Contains(err.Error(), "active_url") || strings.Contains(err.Error(), "active_title") {
+					if _, err = tx.Exec(r.Context(), `
+						INSERT INTO activity_websites (agent_id, tenant_id, day, account, host, visits, active_seconds, last_seen_at, last_title, last_url)
+						VALUES ($1::uuid, NULLIF($2,'')::uuid, $3::date, $4, $5, $6, $7, $8, $9, $10)
+						ON CONFLICT (agent_id, day, account, host) DO UPDATE SET
+							visits=activity_websites.visits + EXCLUDED.visits,
+							active_seconds=activity_websites.active_seconds + EXCLUDED.active_seconds,
+							last_seen_at=GREATEST(activity_websites.last_seen_at, EXCLUDED.last_seen_at),
+							last_title=COALESCE(NULLIF(EXCLUDED.last_title,''), activity_websites.last_title),
+							last_url=COALESCE(NULLIF(EXCLUDED.last_url,''), activity_websites.last_url)`,
+						a.ID, tid, day, siteAcct, host, max0i(site.Visits), max0i(site.ActiveSeconds), last, title, url); err != nil {
+						return err
+					}
+				} else {
+					return err
+				}
 			}
 		}
 		for _, page := range req.WebsitePages {
@@ -205,17 +236,40 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 				last = time.Now().UTC()
 			}
 			title := cleanText(page.Title, 180)
+			pageActiveTitle := cleanText(page.ActiveTitle, 500)
+			pageActiveURL := cleanText(page.ActiveURL, 2000)
+			if pageActiveURL == "" && batchActiveURL != "" && strings.EqualFold(url, batchActiveURL) {
+				pageActiveURL = batchActiveURL
+				pageActiveTitle = batchActiveTitle
+			}
 			if _, err := tx.Exec(r.Context(), `
-				INSERT INTO activity_website_pages (agent_id, tenant_id, day, account, host, url, title, visits, active_seconds, last_seen_at)
-				VALUES ($1::uuid, NULLIF($2,'')::uuid, $3::date, $4, $5, $6, $7, $8, $9, $10)
+				INSERT INTO activity_website_pages (agent_id, tenant_id, day, account, host, url, title, visits, active_seconds, last_seen_at, active_title, active_url)
+				VALUES ($1::uuid, NULLIF($2,'')::uuid, $3::date, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 				ON CONFLICT (agent_id, day, account, url) DO UPDATE SET
 					visits=activity_website_pages.visits + EXCLUDED.visits,
 					active_seconds=activity_website_pages.active_seconds + EXCLUDED.active_seconds,
 					last_seen_at=GREATEST(activity_website_pages.last_seen_at, EXCLUDED.last_seen_at),
 					title=COALESCE(NULLIF(EXCLUDED.title,''), activity_website_pages.title),
-					host=EXCLUDED.host`,
-				a.ID, tid, day, pageAcct, host, url, title, max0i(page.Visits), max0i(page.ActiveSeconds), last); err != nil {
-				if strings.Contains(err.Error(), "activity_website_pages") {
+					host=EXCLUDED.host,
+					active_title=COALESCE(NULLIF(EXCLUDED.active_title,''), activity_website_pages.active_title),
+					active_url=COALESCE(NULLIF(EXCLUDED.active_url,''), activity_website_pages.active_url)`,
+				a.ID, tid, day, pageAcct, host, url, title, max0i(page.Visits), max0i(page.ActiveSeconds), last, pageActiveTitle, pageActiveURL); err != nil {
+				if strings.Contains(err.Error(), "activity_website_pages") || strings.Contains(err.Error(), "active_url") {
+					if _, err = tx.Exec(r.Context(), `
+						INSERT INTO activity_website_pages (agent_id, tenant_id, day, account, host, url, title, visits, active_seconds, last_seen_at)
+						VALUES ($1::uuid, NULLIF($2,'')::uuid, $3::date, $4, $5, $6, $7, $8, $9, $10)
+						ON CONFLICT (agent_id, day, account, url) DO UPDATE SET
+							visits=activity_website_pages.visits + EXCLUDED.visits,
+							active_seconds=activity_website_pages.active_seconds + EXCLUDED.active_seconds,
+							last_seen_at=GREATEST(activity_website_pages.last_seen_at, EXCLUDED.last_seen_at),
+							title=COALESCE(NULLIF(EXCLUDED.title,''), activity_website_pages.title),
+							host=EXCLUDED.host`,
+						a.ID, tid, day, pageAcct, host, url, title, max0i(page.Visits), max0i(page.ActiveSeconds), last); err != nil {
+						if strings.Contains(err.Error(), "activity_website_pages") {
+							continue
+						}
+						return err
+					}
 					continue
 				}
 				return err
@@ -377,6 +431,18 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
+		if batchActiveURL != "" || batchActiveTitle != "" {
+			if _, err := tx.Exec(r.Context(), `
+				UPDATE agents SET
+					active_url=CASE WHEN $2<>'' THEN $2 ELSE active_url END,
+					active_title=CASE WHEN $3<>'' THEN $3 ELSE active_title END,
+					active_tab_at=now()
+				WHERE id=$1::uuid`, a.ID, batchActiveURL, batchActiveTitle); err != nil {
+				if !strings.Contains(err.Error(), "active_url") && !strings.Contains(err.Error(), "active_title") {
+					return err
+				}
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -420,6 +486,24 @@ func max0i(v int) int {
 	return v
 }
 
+func parseWebAllowList(raw []byte) []string {
+	if len(raw) == 0 {
+		return []string{}
+	}
+	var list []string
+	if json.Unmarshal(raw, &list) != nil {
+		return []string{}
+	}
+	out := make([]string, 0, len(list))
+	for _, s := range list {
+		s = strings.TrimSpace(s)
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func loadActivityPolicyForAgent(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 	Query(context.Context, string, ...any) (pgx.Rows, error)
@@ -427,6 +511,7 @@ func loadActivityPolicyForAgent(ctx context.Context, db interface {
 	out := map[string]any{
 		"work_time": true, "apps": true, "websites": true, "prints": true, "bandwidth": true,
 		"screenshots": false, "emails": false, "block_apps": false, "block_websites": false,
+		"uia_active_tab_enabled": false,
 		"idle_break_minutes": 5, "screenshot_interval_min": 15,
 		"block_page_html": "", "block_rules": []any{},
 	}
@@ -436,18 +521,24 @@ func loadActivityPolicyForAgent(ctx context.Context, db interface {
 	var branchID string
 	_ = db.QueryRow(ctx, `SELECT COALESCE(branch_id::text,'') FROM agents WHERE id=$1::uuid`, agentID).Scan(&branchID)
 
-	var work, apps, sites, prints, bw, shots, emails, blockApps, blockSites, tcpipFilter bool
+	var work, apps, sites, prints, bw, shots, emails, blockApps, blockSites, tcpipFilter, uiaTab bool
+	var pacEnabled, mitmEnabled, webDenyDefault bool
 	var idle, shotInterval int
 	var blockHTML string
+	var webAllowRaw []byte
 	tcpipFilter = true
 	loaded := false
 	if branchID != "" {
 		err := db.QueryRow(ctx, `
 			SELECT work_time, apps, websites, prints, bandwidth, screenshots, emails, block_apps, block_websites,
 				idle_break_minutes, screenshot_interval_min, COALESCE(block_page_html,''),
-				COALESCE(tcpip_filter_enabled, true)
+				COALESCE(tcpip_filter_enabled, true),
+				COALESCE(pac_enabled, false), COALESCE(mitm_enabled, false),
+				COALESCE(web_deny_default, false), COALESCE(web_allow_list, '[]'::jsonb),
+				COALESCE(uia_active_tab_enabled, false)
 			FROM activity_branch_policies WHERE branch_id=$1::uuid`, branchID).
-			Scan(&work, &apps, &sites, &prints, &bw, &shots, &emails, &blockApps, &blockSites, &idle, &shotInterval, &blockHTML, &tcpipFilter)
+			Scan(&work, &apps, &sites, &prints, &bw, &shots, &emails, &blockApps, &blockSites, &idle, &shotInterval, &blockHTML, &tcpipFilter,
+				&pacEnabled, &mitmEnabled, &webDenyDefault, &webAllowRaw, &uiaTab)
 		loaded = err == nil
 	}
 	if !loaded {
@@ -456,9 +547,13 @@ func loadActivityPolicyForAgent(ctx context.Context, db interface {
 				COALESCE(screenshots,false), COALESCE(emails,false),
 				COALESCE(block_apps,false), COALESCE(block_websites,false),
 				idle_break_minutes, COALESCE(screenshot_interval_min,15),
-				COALESCE(block_page_html,''), COALESCE(tcpip_filter_enabled, true)
+				COALESCE(block_page_html,''), COALESCE(tcpip_filter_enabled, true),
+				COALESCE(pac_enabled, false), COALESCE(mitm_enabled, false),
+				COALESCE(web_deny_default, false), COALESCE(web_allow_list, '[]'::jsonb),
+				COALESCE(uia_active_tab_enabled, false)
 			FROM activity_policies WHERE tenant_id=$1::uuid`, tenantID).
-			Scan(&work, &apps, &sites, &prints, &bw, &shots, &emails, &blockApps, &blockSites, &idle, &shotInterval, &blockHTML, &tcpipFilter)
+			Scan(&work, &apps, &sites, &prints, &bw, &shots, &emails, &blockApps, &blockSites, &idle, &shotInterval, &blockHTML, &tcpipFilter,
+				&pacEnabled, &mitmEnabled, &webDenyDefault, &webAllowRaw, &uiaTab)
 		if err != nil {
 			work, apps, sites, prints, bw = true, true, true, true, true
 			idle, shotInterval = 5, 15
@@ -472,6 +567,11 @@ func loadActivityPolicyForAgent(ctx context.Context, db interface {
 		"idle_break_minutes": idle, "screenshot_interval_min": shotInterval,
 		"block_page_html": blockHTML,
 		"tcpip_filter_enabled": tcpipFilter,
+		"pac_enabled":          pacEnabled,
+		"mitm_enabled":         mitmEnabled,
+		"web_deny_default":     webDenyDefault,
+		"web_allow_list":       parseWebAllowList(webAllowRaw),
+		"uia_active_tab_enabled": uiaTab,
 	}
 
 	rules := []any{}
@@ -522,6 +622,10 @@ func loadActivityPolicyForAgent(ctx context.Context, db interface {
 			blockSites = true
 			out["block_websites"] = true
 		}
+	}
+	if webDenyDefault {
+		blockSites = true
+		out["block_websites"] = true
 	}
 	if !blockApps {
 		for _, r := range rules {

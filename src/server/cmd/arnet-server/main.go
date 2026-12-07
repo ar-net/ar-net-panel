@@ -208,6 +208,9 @@ func serve() error {
 	} else {
 		slog.Warn("ARNET_COMMAND_SIGN_KEY_FILE not set — agent commands will be unsigned (modern agents reject them)")
 	}
+	if cfg.RelayEnabled {
+		slog.Info("Cloud Relay dial-out enabled (ARNET_RELAY_ENABLED) — remotedesk prefers agent outbound WS")
+	}
 	_ = (&audit.Logger{DB: st.DB}).Record(ctx, audit.Entry{ActorType: "system", ActorID: "arnet-server", Action: "system.start", Result: "ok", Details: map[string]any{"version": version, "demo": cfg.DemoData}})
 
 	panel := &http.Server{Addr: cfg.Listen, Handler: srv.PanelHandler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10}
@@ -455,6 +458,14 @@ func startBackground(ctx context.Context, srv *api.Server, st *store.Store) {
 	// NetFlow v5 collector (UDP).
 	if srv.Cfg != nil && srv.Cfg.NetFlowListen != "" {
 		go srv.RunNetFlowCollector(ctx, srv.Cfg.NetFlowListen, srv.Cfg.NetFlowTenant)
+	}
+	// IPFIX collector (UDP).
+	if srv.Cfg != nil && srv.Cfg.IPFIXListen != "" {
+		go srv.RunIPFIXCollector(ctx, srv.Cfg.IPFIXListen, srv.Cfg.NetFlowTenant)
+	}
+	// sFlow collector (UDP).
+	if srv.Cfg != nil && srv.Cfg.SFlowListen != "" {
+		go srv.RunSFlowCollector(ctx, srv.Cfg.SFlowListen, srv.Cfg.NetFlowTenant)
 	}
 	// IMAP poller (HelpDesk email → ticket).
 	if srv.Cfg != nil && srv.Cfg.IMAPPollEnabled {

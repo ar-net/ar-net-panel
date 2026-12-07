@@ -56,6 +56,7 @@ func (s *Server) handleRemoteStart(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "revoked", "Agent jest odwołany.")
 		return
 	}
+	useRelay, relayReason := s.agentPreferRelay(r.Context(), agentID)
 	plain, hash, err := remotedesk.NewToken()
 	if err != nil {
 		s.internalErr(w, r, err)
@@ -83,6 +84,10 @@ func (s *Server) handleRemoteStart(w http.ResponseWriter, r *http.Request) {
 			"quality":         72,
 			"max_width":       1920,
 		}
+		if useRelay {
+			payload["use_relay"] = true
+			payload["relay_ws_path"] = "agent/v1/relay/session/" + sessionID
+		}
 		var err error
 		cmdID, err = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, agentID, "remote_desktop", payload, 35*time.Minute, &uid, &uid)
 		if err != nil {
@@ -96,15 +101,22 @@ func (s *Server) handleRemoteStart(w http.ResponseWriter, r *http.Request) {
 		s.txErr(w, r, err)
 		return
 	}
-	s.Remote.Put(&remotedesk.Live{
+	live := &remotedesk.Live{
 		SessionID: sessionID, AgentID: agentID, ViewOnly: req.ViewOnly, TokenHash: hash,
-		StreamPhase: remotedesk.PhaseConnecting,
-	})
+		StreamPhase: remotedesk.PhaseConnecting, ViaRelay: useRelay,
+	}
+	s.Remote.Put(live)
+	if useRelay && s.Agents != nil && s.Agents.Relay != nil {
+		s.Agents.Relay.PushAttach(agentID, sessionID, plain)
+	}
 	writeJSON(w, 200, map[string]any{
 		"ok": true, "session_id": sessionID, "hostname": host, "view_only": req.ViewOnly,
 		"expires_at": expires, "command_id": cmdID,
-		"ws_path": "/api/v1/remote/" + sessionID + "/ws",
-		"note":    "Agent połączy się w następnym cyklu (~60 s jeśli online). Podgląd w oknie pulpitu.",
+		"ws_path":    "/api/v1/remote/" + sessionID + "/ws",
+		"use_relay":  useRelay,
+		"via_relay":  useRelay,
+		"relay_reason": relayReason,
+		"note":       "Agent połączy się w następnym cyklu (~5 s jeśli online). Podgląd w oknie pulpitu.",
 	})
 }
 
@@ -180,6 +192,7 @@ func (s *Server) handleRemoteStatus(w http.ResponseWriter, r *http.Request) {
 		"stream_phase": remotedesk.PhaseConnecting, "helper_state": "", "desktop": "",
 		"secure_desktop": false, "last_frame_age_ms": int64(-1), "bytes_uploaded": int64(0),
 		"stall_count": 0, "ws_path": "/api/v1/remote/" + id + "/ws",
+		"via_relay": false, "use_relay": false,
 	}
 	if s.Remote != nil {
 		if live := s.Remote.Get(id); live != nil {

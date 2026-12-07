@@ -125,7 +125,7 @@ Day-level aggregates are upserted into `network_netflow_agg` and viewable at `#/
 
 Optional `ARNET_NETFLOW_TENANT=<uuid>` sets the default tenant when exporter/source IP does not match a `network_sites` CIDR.
 
-Supports NetFlow v5 export only (IPv4). IPFIX and sFlow are not parsed — use `POST /api/v1/agent/network/netflow` ingest or an external collector.
+Supports NetFlow v5 export (IPv4). The panel also accepts **IPFIX v10** (`ARNET_IPFIX_LISTEN`) and **sFlow v5** (`ARNET_SFLOW_LISTEN`). POST `/api/v1/.../network/netflow` ingest remains available for sidecars.
 
 ---
 

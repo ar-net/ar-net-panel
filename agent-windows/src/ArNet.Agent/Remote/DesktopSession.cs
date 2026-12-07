@@ -29,6 +29,9 @@ public static class DesktopSession
         var fps = payload.TryGetProperty("fps", out var f) && f.TryGetInt32(out var fi) ? Math.Clamp(fi, 1, 15) : 8;
         var quality = payload.TryGetProperty("quality", out var q) && q.TryGetInt32(out var qi) ? Math.Clamp(qi, 20, 90) : 70;
         var maxW = payload.TryGetProperty("max_width", out var mw) && mw.TryGetInt32(out var mwi) ? Math.Clamp(mwi, 640, 2560) : 1920;
+        var useRelay = payload.TryGetProperty("use_relay", out var ur)
+            && (ur.ValueKind == JsonValueKind.True
+                || (ur.ValueKind == JsonValueKind.String && ur.GetString() is "1" or "true" or "yes"));
         if (string.IsNullOrWhiteSpace(sessionId) || string.IsNullOrWhiteSpace(token))
             return (false, "payload.session_id/token required");
 
@@ -41,7 +44,7 @@ public static class DesktopSession
         // Prefer interactive-session helper when service is in Session 0 (or GDI capture is empty).
         var needHelper = ProcessSessionId() == 0 || ScreenLooksEmpty();
         if (needHelper)
-            return await RunWithHelperRespawnAsync(client, sessionId, token, viewOnly, fps, quality, maxW, log, ct).ConfigureAwait(false);
+            return await RunWithHelperRespawnAsync(client, sessionId, token, viewOnly, useRelay, fps, quality, maxW, log, ct).ConfigureAwait(false);
 
         var note = "";
         try { AttachInputDesktop(); }
@@ -70,7 +73,7 @@ public static class DesktopSession
                 if (frame == null)
                 {
                     // Fall over to helper + respawn loop (RDP-like continuity).
-                    return await RunWithHelperRespawnAsync(client, sessionId, token, viewOnly, fps, quality, maxW, log, ct, alreadyHello: true).ConfigureAwait(false);
+                    return await RunWithHelperRespawnAsync(client, sessionId, token, viewOnly, useRelay, fps, quality, maxW, log, ct, alreadyHello: true).ConfigureAwait(false);
                 }
                 await using var ms = new MemoryStream();
                 frame.Save(ms, encoder!, encParams);
@@ -113,7 +116,7 @@ public static class DesktopSession
     /// when Winlogon tears down processes). Respawn like an RDP reconnect within the same session.
     /// </summary>
     private static async Task<(bool ok, string log)> RunWithHelperRespawnAsync(
-        AgentApiClient client, string sessionId, string token, bool viewOnly,
+        AgentApiClient client, string sessionId, string token, bool viewOnly, bool useRelay,
         int fps, int quality, int maxW, ILogger log, CancellationToken ct, bool alreadyHello = false)
     {
         var totalFrames = 0;
@@ -122,7 +125,7 @@ public static class DesktopSession
         long after = 0;
         var helloSent = alreadyHello;
         string lastErr = "";
-        await using var channel = new RemoteChannel(client, sessionId, token, log);
+        await using var channel = new RemoteChannel(client, sessionId, token, log, useRelay);
 
         while (!ct.IsCancellationRequested)
         {

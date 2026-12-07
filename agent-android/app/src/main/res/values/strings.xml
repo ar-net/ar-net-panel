@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Ar-Net Mobile Agent</string>
+    <string name="device_admin_description">Umożliwia zdalne zablokowanie i fabryczne resetowanie urządzenia z panelu Ar-Net.</string>
+    <string name="heartbeat_notification_title">Agent mobilny aktywny</string>
+    <string name="heartbeat_notification_text">Heartbeat MDM w tle</string>
+    <string name="wipe_confirm_title">Potwierdź wymazanie</string>
+    <string name="wipe_confirm_message">Panel wysłał komendę WIPE. Potwierdź, aby wykonać reset fabryczny (wymaga uprawnień administratora urządzenia).</string>
+    <string name="wipe_confirm_ok">Wymazuj</string>
+    <string name="wipe_confirm_cancel">Anuluj</string>
+</resources>

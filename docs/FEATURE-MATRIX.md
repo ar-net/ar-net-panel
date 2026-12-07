@@ -1,10 +1,10 @@
 # Ar-Net Control Panel — macierz funkcji
 
-**Zakres produktu:** Network · Inventory · Users · DataGuard · SmartTime · Alarmowanie · HelpDesk · OTA.
-**Agent docelowy:** ≥ **0.12.1** · Panel ≥ **0.12.5** · Migracje goose: **00016–00050**.  
-**Ostatnia fala:** NetFlow v5 · HD receipts · AD LDAP · DataGuard AD group · mobile MDM light · wzorce 00048.
+**Zakres produktu:** Network · Inventory · Users · DataGuard · SmartTime · Alarmowanie · HelpDesk · OTA · Mobile.
+**Agent docelowy:** ≥ **0.12.1** · Panel ≥ **0.13.0** · Migracje goose: **00016–00055**.  
+**Ostatnia fala (Full Out Wave):** IPFIX/sFlow · MIB SMIv2 · mega SW seed · PAC/proxy/WFP · RSoP/LGPO · agent-android · Cloud Relay · UIA active-tab.
 
-Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie)
+Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie; marketing Axence ≠ odpowiednik produktowy)
 
 ---
 
@@ -22,8 +22,8 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | WMI counters (CPU/RAM/disk/net live) | OK | Heartbeat `live_*_pct` + `live_net_bps` (≥ 0.12.1 / 00045) + historia 24h / sparkline + alerty `live_*_high` |
 | Event Log / usługi Windows | OK | Security + System/Application Error/Critical (`/system-errors`, zakładka Logi) + inventory usług (snapshot) + **detekcja zmian usług** (snapshot diff, alert `service_state_changed`) |
 | Syslog / SNMP traps | OK | `syslog_events` tbl + UDP/TCP collector (RFC3164/5424, `ARNET_SYSLOG_LISTEN`) + UDP SNMP trap receiver (`ARNET_SNMP_TRAP_LISTEN`, BER decode) + UI Syslog |
-| Port mapping switchy / NetFlow | OK / Partial | Port-maps CRUD UI OK; agregaty dzienne + POST ingest; **kolektor NetFlow v5 UDP OK** (`ARNET_NETFLOW_LISTEN`, IPv4); status w UI `#/siec/netflow`; **IPFIX/sFlow parser = Out** (ingest/sidecar) |
-| MIB compiler | Partial | MIB Browser: import JSON (`oid_tree`), wyszukiwarka OID, wskazówki ifDescr z sond SNMP; **pełny kompilator ASN.1 / .mib = Out** |
+| Port mapping switchy / NetFlow | OK | Port-maps CRUD UI; agregaty dzienne + POST ingest; kolektory UDP **NetFlow v5** (`ARNET_NETFLOW_LISTEN`), **IPFIX v10** (`ARNET_IPFIX_LISTEN`), **sFlow v5** (`ARNET_SFLOW_LISTEN`); status w UI `#/siec/netflow` |
+| MIB compiler | OK / Partial | MIB Browser: JSON `oid_tree` + **importer SMIv2 subset** (`.mib`/`.txt` → `OBJECT-TYPE`/`MODULE-IDENTITY`); OID search + ifDescr; pełny RFC 2578 compiler = poza produktem (netTools) |
 | Alerty event→akcja, e-mail | OK | `alert_rules` + kanały SMTP/webhook (test-send, auth) + nowe akcje: `write_to_file`, `send_snmp_trap`, `desktop_notify`, `sms` (gateway webhook) |
 | Raporty sieci | OK | `network_uptime` = % uptime 7 dni z `network_device_status_history` + UI raport dostępności (host/days selector) |
 
@@ -40,11 +40,11 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Historia zmian HW/SW | OK | SW add/remove/**zmiana wersji** + MB/CPU/RAM/dyski + SMART status/predict_failure |
 | Licencje / seats | OK | Seats vs substring **lub regex** z `software_patterns` (`pattern_id`, 00051); opcjonalny `license_key` |
 | Dystrybucja MSI/EXE | OK | `deploy_msi` + upload/bulk katalogu operatorskiego; kiosk self-service (`msi_catalog` + `catalog-deploy` dla roli `client`) |
-| Baza wzorców oprogramowania | Partial | Seed globalny (00040/00046/00048) + CRUD per tenant; mega-katalog Axence = Out |
+| Baza wzorców oprogramowania | OK | Seed globalny 00040/00046/00048 + **mega seed 00054** (setki wzorców Office/Adobe/CAD/ERP/PL-EU) + CRUD per tenant; katalog nadal rosnący |
 | Assets (ewidencja majątku, CSV, załączniki) | OK | `assets` tbl + CRUD API + UI detail + załączniki upload/download/delete (`asset_attachments`) + kod QR SVG (`arnet://asset/{uuid}`) |
 | Offline scanner / kody kreskowe / Android | OK | PowerShell offline scanner (generatePS1, `offline_scan_sessions`) + import JSON + UI; QR code per asset |
 | Skan plików użytkownika (multimedia/zip) | OK | `file_scan_policies` + agent `file_scan` command (FileScan.cs; media/archive/exe) + API get/put policy |
-| Remote desktop | OK | HTML5 soft-KVM (nie HelpDesk ticket) |
+| Remote desktop | OK | HTML5 soft-KVM + **Cloud Relay dial-out** (`ARNET_RELAY_ENABLED`, agent → panel WS; viewer przez panel; status „via relay”) |
 
 ## 3. Users + SmartTime
 
@@ -53,11 +53,11 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Czas pracy / przerwy | OK | `activity_sessions` |
 | Aplikacje (active/running, elevated) | OK | `activity_app_usage` |
 | Blokowanie aplikacji | OK | `BlockEnforcer` (kill) + reguły |
-| WWW (wizyty, czas) | OK | DNS + Chromium `visits.visit_duration` (Chrome/Edge/Brave/Vivaldi/Opera/Arc/Yandex ≥ 0.10.29) + Firefox places + per-URL pages + per konto; **Out:** DPI / active-tab UIA |
+| WWW (wizyty, czas) | OK | DNS + Chromium `visit_duration` + Firefox + per-URL + per konto; **UIA active-tab** (tytuł/URL foreground, flaga `uia_active_tab_enabled`, migr. 00055) — bez sniffera DPI L7 |
 | Blokada WWW + strona lokalna | OK | hosts → LAN :80/:443 + lokalny CA; HTTP+HTTPS komunikat (Schannel MachineKeySet, Firefox enterprise roots ≥ 0.10.25); `*.domena` NRPT+hosts; static w HB + dynamic CERT sync (≥ 0.10.24) |
 | Naruszenia blokad (WWW/app) | OK | Users → Naruszenia; agent ≥ 0.10.22 raportuje próby (strona blokady / kill app); alert `block_violation` |
 | Listy WWW static / dynamic | OK | `activity_web_filter_lists` (00031): textarea multi-domena, URL `.txt` (max 10 MB), worker co 5 min, CERT.pl jako przykład; expand do `block_rules` agenta; opcjonalne okno czasowe |
-| Blokowanie WWW | OK | Hosts/NRPT + HTML HTTP/HTTPS; WFP ALE na dynamic + static exact/suffix apex+www (≥ 0.10.29) przy `tcpip_filter_enabled`; DoH off (≥ 0.10.26); **Out:** kernel MITM / `*.*` / PAC |
+| Blokowanie WWW | OK | Hosts/NRPT + HTML HTTP/HTTPS; WFP ALE; **PAC + lokalny proxy HTTP** (`pac_enabled`/`mitm_enabled`); **deny-default** + allowlist (`web_deny_default`, migr. 00053); TLS intercept tylko hosty block + lokalny CA — bez kernel WFP callout |
 | Wydruki + koszty | OK | PrintService + `print_cost_per_page` w polityce, UI Wydruki/summary + CSV |
 | Nagłówki e-mail | OK | Outlook COM / .eml / Thunderbird profile+Sent mbox (≥ 0.10.29) |
 | Użycie łącza LAN/Internet | OK | NIC + TcpTable share + top procesy per-PID (≥ 0.10.27); bez ConnTrack/DPI |
@@ -66,7 +66,8 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Digest dzienny produktywności | OK | `productivity_digest` (≥07:00 PL); top apps + top konta Windows |
 | Dane w WWW | OK | Zakładki Users Activity |
 | Dostęp przełożonych / własne dane | OK | `client` + tenant/branch; `windows_accounts` filtruje Activity + CSV/raporty; Users wymusza wybór klienta (MSP) |
-| Synchronizacja AD (LDAP read-only) | OK | `adldap.Fetch` + `POST /ad/connectors/{id}/sync` → `ad_users`/`ad_groups`/`ad_group_members`; UI **Users → Konektory AD**; bez GPO/push do DC |
+| Synchronizacja AD (LDAP read-only) | OK | `adldap.Fetch` + sync → `ad_users`/`ad_groups`/`ad_group_members`; UI Konektory AD |
+| RSoP / lokalne LGPO | OK | `collect_gpresult` → `agent_rsop`; szablony `local_policy_templates` + `apply_local_policy` (registry/LGPO na hoście); UI `#/users/ad-rsop`; **bez zapisu na DC** |
 | AD tree UI | OK | `handleADTree` → grupy + członkowie z cache LDAP; UI **users/ad-tree** |
 | SmartTime trend produktywności | OK | `handleProductivityTrend` → 30-day per-day score + UI bar chart (users/productywnosc-trend) |
 
@@ -103,7 +104,7 @@ Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 |---|---|---|
 | Agent Windows | OK | .NET 8, mTLS, OTA podpisane |
 | Ochrona agenta przed usunięciem | OK | Auto-start + `sc failure` / failureflag + service SDDL (IU bez stop/delete) + `icacls` RX Users na katalogu instalacji (≥ 0.10.5); admin/SYSTEM nadal może odinstalować |
-| Mobile MDM (light) | Partial | `mobile_devices` + tokeny `arnet-mob-…` (`00050`) + kolejka lock/wipe/unlock; public enroll/heartbeat; UI Platforma → Mobile; natywna app Android = Out |
+| Mobile MDM (light) | OK | API `mobile_devices` + tokeny + lock/wipe/unlock; UI Platforma → Mobile; **`agent-android/`** (Kotlin, Device Admin); listing Google Play poza hostingiem |
 | Backup panelu | OK | `arnetctl backup` |
 | Nakivo | Extra | JSON-RPC `/c/router`; auto-sync 10 min; RPO edycja; restore result/task w UI; `JobManagement.run` przy `recovery_job_id` |
 
@@ -135,9 +136,11 @@ Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 | 0.10.29 | Chromium visit_duration; Arc/Yandex; WFP static suffix; Thunderbird headers; Partial WWW/block → OK |
 | 0.12.0 | **Wave A-G parity:** Syslog UDP/TCP + SNMP trap; SNMP v3 creds; check smb/pop3/imap/sql; service change alerts; MIB Browser UI; network uptime report; startup items + file_scan + uninstall_msi; asset attachments + QR codes; offline scanner; AD tree; SmartTime trend; DataGuard device classes; HelpDesk categories + attachments + IMAP poller + KPI; alert actions write_to_file/send_snmp_trap/desktop_notify/sms; browser Notification API; migracje 00039-00041 |
 
-## Świadomie poza zakresem
+## Świadomie poza zakresem (marketing Axence ≠ monorepo)
 
-Pełny AD/GPO, Cloud Relay, IPFIX/sFlow/DPI, active-tab UIA, kernel MITM WWW / `*.*` / PAC, pełny MIB ASN.1, natywna app Android.
+Nadal **nie** obiecujemy: zapisu GPO na Domain Controller · oficjalnego listingu Google Play · kernel-mode WFP callout / pełnego TLS MITM wszystkich domen bez CA · sniffera DPI line-rate · pełnego kompilatora MIB RFC 2578.
+
+**Wdrożone odpowiedniki:** LGPO/RSoP local · `agent-android/` w repo · PAC+local proxy+CA+deny-default · UIA enrichment · IPFIX/sFlow UDP · SMIv2 `.mib` importer · Cloud Relay dial-out.
 
 ---
 

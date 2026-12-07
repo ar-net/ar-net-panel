@@ -81,8 +81,10 @@ func New(cfg *config.Config, st *store.Store, box *secretbox.Box, static fs.FS, 
 	}
 	s.Agents = agentapi.New(st.DB, nil, s.trusted, version)
 	s.Agents.Remote = s.Remote
+	s.Agents.Relay = remotedesk.NewRelayRegistry()
 	if cfg != nil {
 		s.Agents.DistDir = cfg.AgentDistDir
+		s.Agents.RelayEnabled = cfg.RelayEnabled
 	}
 	s.PanelGuard = ipallow.NewGuard(func(ctx context.Context) ([]netip.Prefix, error) { return st.AllowPrefixes(ctx, "panel") }, AllowlistCacheTTL, s.trusted)
 	s.AgentGuard = ipallow.NewGuard(func(ctx context.Context) ([]netip.Prefix, error) { return st.AllowPrefixes(ctx, "agent") }, AllowlistCacheTTL, s.trusted)
@@ -200,6 +202,8 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/ad/users", s.handleADUsers)
 					r.Get("/ad/groups", s.handleADGroups)
 					r.Get("/ad/tree", s.handleADTree)
+					r.Get("/ad/rsop", s.handleADRsopList)
+					r.Get("/ad/local-policy/templates", s.handleLocalPolicyTemplateList)
 					r.Get("/dataguard/acls", s.handleDataGuardACLList)
 					r.Get("/dataguard/device-policy", s.handleDGDevicePolicyGet)
 					// ---------- Mobile devices (read) ----------
@@ -351,6 +355,8 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/agents/{id}/wake", s.handleAgentWakeOnLan)
 						r.Post("/agents/{id}/file-scan", s.handleAgentFileScan)
 						r.Post("/agents/{id}/uninstall-msi", s.handleAgentUninstallMSI)
+						r.Post("/agents/{id}/rsop/collect", s.handleAgentRsopCollect)
+						r.Post("/agents/{id}/local-policy/apply", s.handleAgentLocalPolicyApply)
 						r.Post("/remote/{id}/stop", s.handleRemoteStop)
 						r.Get("/remote/{id}", s.handleRemoteStatus)
 						r.Get("/remote/{id}/frame", s.handleRemoteFrame)
@@ -393,6 +399,7 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/ad/connectors", s.handleADConnectorCreate)
 						r.Delete("/ad/connectors/{id}", s.handleADConnectorDelete)
 						r.Post("/ad/connectors/{id}/sync", s.handleADConnectorSync)
+						r.Post("/ad/local-policy/templates", s.handleLocalPolicyTemplateCreate)
 						r.Post("/mobile/enrollment-tokens", s.handleMobileEnrollmentTokenCreate)
 						r.Post("/mobile/enrollment-tokens/{id}/revoke", s.handleMobileEnrollmentTokenRevoke)
 						// ---------- DataGuard ACLs (admin write) ----------

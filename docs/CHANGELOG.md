@@ -2,6 +2,21 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.13.0 — 2026-12-07 (Full Out Scope Wave)
+
+### Feature
+- **IPFIX v10** + **sFlow v5** UDP collectors (`ARNET_IPFIX_LISTEN`, `ARNET_SFLOW_LISTEN`) → `network_netflow_agg`; NetFlow UI status for all three collectors.
+- **MIB SMIv2 importer** (`internal/mibparse`) — upload `.mib`/`.txt` → `oid_tree`; SPA MIB Browser.
+- **Mega software_patterns seed** (migration `00054`).
+- **PAC + local HTTP proxy + WFP deny-default** (`pac_enabled` / `mitm_enabled` / `web_deny_default`, `00053`) + Users → Blokady toggles.
+- **RSoP / local LGPO** (`00052`): `collect_gpresult`, local policy templates, UI `#/users/ad-rsop` — no DC write.
+- **`agent-android/`** Kotlin MDM companion (enroll/heartbeat/lock/wipe).
+- **Cloud Relay dial-out** (`ARNET_RELAY_ENABLED`): agent→panel WS; remotedesk via relay when NAT/policy.
+- **UIA active-tab** enrichment (`00055`, `uia_active_tab_enabled`).
+
+### Docs
+- FUNKCJE / FEATURE-MATRIX / AXENCE-AUDIT / PRODUKT / website `moduly.html`: former Out items → product equivalents + honesty bounds.
+
 ## 0.12.6 — 2026-12-07 (license regex + product catalog site)
 
 ### Docs / marketing
