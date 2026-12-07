@@ -452,6 +452,10 @@ func startBackground(ctx context.Context, srv *api.Server, st *store.Store) {
 	if srv.Cfg != nil && srv.Cfg.SNMPTrapListen != "" {
 		go srv.RunSNMPTrapReceiver(ctx, srv.Cfg.SNMPTrapListen)
 	}
+	// NetFlow v5 collector (UDP).
+	if srv.Cfg != nil && srv.Cfg.NetFlowListen != "" {
+		go srv.RunNetFlowCollector(ctx, srv.Cfg.NetFlowListen, srv.Cfg.NetFlowTenant)
+	}
 	// IMAP poller (HelpDesk email → ticket).
 	if srv.Cfg != nil && srv.Cfg.IMAPPollEnabled {
 		go func() {

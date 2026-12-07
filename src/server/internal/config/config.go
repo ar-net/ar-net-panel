@@ -57,6 +57,11 @@ type Config struct {
 	// SNMPTrapListen is the UDP address for the built-in SNMP trap receiver.
 	// Empty disables the receiver. Example: "0.0.0.0:162".
 	SNMPTrapListen string
+	// NetFlowListen is the UDP address for the built-in NetFlow v5 collector.
+	// Empty disables the collector. Example: "0.0.0.0:2055".
+	NetFlowListen string
+	// NetFlowTenant is the default tenant UUID for aggregates when site CIDR mapping fails.
+	NetFlowTenant string
 	// IMAPPollEnabled enables the background IMAP → HelpDesk ticket poller.
 	IMAPPollEnabled bool
 }
@@ -172,6 +177,8 @@ func Load(needMasterKey bool) (*Config, error) {
 	c.AlertLogFile = env("ARNET_ALERT_LOG_FILE", "/var/log/arnet-alerts.log")
 	c.SyslogListen = env("ARNET_SYSLOG_LISTEN", "")
 	c.SNMPTrapListen = env("ARNET_SNMP_TRAP_LISTEN", "")
+	c.NetFlowListen = env("ARNET_NETFLOW_LISTEN", "")
+	c.NetFlowTenant = env("ARNET_NETFLOW_TENANT", "")
 	c.IMAPPollEnabled = envBool("ARNET_IMAP_POLL_ENABLED", false)
 	if needMasterKey {
 		mk, err := secret("ARNET_MASTER_KEY", "master-key")

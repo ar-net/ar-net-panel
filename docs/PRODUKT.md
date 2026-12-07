@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — dokumentacja produktu
 
-**Wersja panelu:** ≥ 0.12.3 · **Agent Windows:** ≥ 0.12.1 · **Data:** 2026-12-07  
+**Wersja panelu:** ≥ 0.12.5 · **Agent Windows:** ≥ 0.12.1 · **Data:** 2026-12-07  
 **Zakres:** Network · Inventory · Users/SmartTime · Blokady WWW · DataGuard · Alarmowanie · HelpDesk · Nakivo (extra)  
 **Poza zakresem:** pełny MIB compiler, KB/chat HelpDesk, komunikaty z potwierdzeniem, Cloud Relay, NetFlow/DPI  
 
@@ -51,7 +51,7 @@ KPI agentów, sieć, logowania 4625, Backup RPO, widgety KB / USB / licencje / s
 | Checki | ICMP, TCP, HTTP, SNMP, **SNMP OID** (community + OID) |
 | Alerty down/latency | lista + ACK |
 
-**Poza zakresem Network:** NetFlow collector (UI Partial), pełny MIB compiler (browser light).
+**Poza zakresem Network:** parser IPFIX/sFlow (agregaty przez ingest), pełny MIB compiler ASN.1 (browser JSON + OID tree = Partial).
 
 ### 2.3 Inventory · Computers
 

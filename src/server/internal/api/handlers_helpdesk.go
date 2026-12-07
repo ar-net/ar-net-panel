@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/ar-net/ar-net-panel/server/internal/audit"
+	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
 
 // ---------- Tickets ----------
@@ -653,6 +654,7 @@ func (s *Server) handleHDBroadcastCreate(w http.ResponseWriter, r *http.Request)
 
 	uid := current(r).User.ID
 	var id string
+	var enqueued int
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		var tenIDPtr *string
 		if tid != "" {
@@ -663,16 +665,45 @@ func (s *Server) handleHDBroadcastCreate(w http.ResponseWriter, r *http.Request)
 			VALUES ($1, $2, $3, $4) RETURNING id::text`,
 			tenIDPtr, msg, req.RequireAck, uid,
 		).Scan(&id)
+		if e != nil {
+			return audit.Entry{}, e
+		}
+		if s.CmdSigner != nil {
+			rows, qerr := tx.Query(r.Context(), `
+				SELECT id::text FROM agents
+				WHERE status <> 'revoked' AND ($1='' OR tenant_id=$1::uuid)`,
+				tid)
+			if qerr != nil {
+				return audit.Entry{}, qerr
+			}
+			defer rows.Close()
+			payload := map[string]any{
+				"text":        msg,
+				"id":          id,
+				"require_ack": req.RequireAck,
+			}
+			for rows.Next() {
+				var agentID string
+				if err := rows.Scan(&agentID); err != nil {
+					return audit.Entry{}, err
+				}
+				if _, err := store.EnqueueCommand(r.Context(), tx, s.CmdSigner, agentID, "hd_message",
+					payload, 48*time.Hour, &uid, &uid); err != nil {
+					return audit.Entry{}, err
+				}
+				enqueued++
+			}
+		}
 		return audit.Entry{
 			Action: "helpdesk.broadcast.create", ObjectType: "hd_broadcast", ObjectID: id,
-			Details: map[string]any{"tenant_id": tid, "require_ack": req.RequireAck},
-		}, e
+			Details: map[string]any{"tenant_id": tid, "require_ack": req.RequireAck, "commands_enqueued": enqueued},
+		}, nil
 	})
 	if err != nil {
 		s.txErr(w, r, err)
 		return
 	}
-	writeJSON(w, 201, map[string]any{"id": id})
+	writeJSON(w, 201, map[string]any{"id": id, "commands_enqueued": enqueued})
 }
 
 // handleHDBroadcastList returns broadcasts scoped to the current tenant.
@@ -682,12 +713,14 @@ func (s *Server) handleHDBroadcastList(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT b.id::text, COALESCE(b.tenant_id::text,''), b.message, b.require_ack,
 		       b.created_at, COALESCE(u.email,''),
-		       COUNT(ack.agent_id)::int AS ack_count
+		       (SELECT count(*)::int FROM hd_broadcast_acks ack WHERE ack.broadcast_id = b.id) AS ack_count,
+		       (SELECT count(*)::int FROM hd_broadcast_deliveries d WHERE d.broadcast_id = b.id) AS delivered_count,
+		       (SELECT count(*)::int FROM agents ag
+		         WHERE ag.status <> 'revoked'
+		           AND ag.tenant_id IS NOT DISTINCT FROM b.tenant_id) AS target_count
 		FROM hd_broadcasts b
 		LEFT JOIN users u ON u.id = b.created_by
-		LEFT JOIN hd_broadcast_acks ack ON ack.broadcast_id = b.id
 		WHERE ($1='' OR b.tenant_id=$1::uuid)
-		GROUP BY b.id, b.tenant_id, b.message, b.require_ack, b.created_at, u.email
 		ORDER BY b.created_at DESC LIMIT 200`, tid)
 	if err != nil {
 		s.internalErr(w, r, err)
@@ -700,17 +733,78 @@ func (s *Server) handleHDBroadcastList(w http.ResponseWriter, r *http.Request) {
 		var id, tenID, msg, creatorEmail string
 		var requireAck bool
 		var createdAt time.Time
-		var ackCount int
-		if err := rows.Scan(&id, &tenID, &msg, &requireAck, &createdAt, &creatorEmail, &ackCount); err != nil {
+		var ackCount, deliveredCount, targetCount int
+		if err := rows.Scan(&id, &tenID, &msg, &requireAck, &createdAt, &creatorEmail, &ackCount, &deliveredCount, &targetCount); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
 		list = append(list, map[string]any{
 			"id": id, "tenant_id": tenID, "message": msg, "require_ack": requireAck,
-			"created_at": createdAt, "creator_email": creatorEmail, "ack_count": ackCount,
+			"created_at": createdAt, "creator_email": creatorEmail,
+			"ack_count": ackCount, "delivered_count": deliveredCount, "target_count": targetCount,
 		})
 	}
 	writeJSON(w, 200, map[string]any{"broadcasts": nz(list)})
+}
+
+// handleHDBroadcastAck records a manual read receipt for a given agent (operator/testing).
+func (s *Server) handleHDBroadcastAck(w http.ResponseWriter, r *http.Request) {
+	bcastID := chi.URLParam(r, "id")
+	if !reUUID.MatchString(bcastID) {
+		writeErr(w, 404, "not_found", "Nie znaleziono komunikatu.")
+		return
+	}
+	var req struct {
+		AgentID        string `json:"agent_id"`
+		WindowsAccount string `json:"windows_account"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+
+	tid, _ := requestScope(r)
+	agentID := strings.TrimSpace(req.AgentID)
+	if !reUUID.MatchString(agentID) {
+		writeErr(w, 400, "bad_agent", "Pole agent_id (UUID) jest wymagane.")
+		return
+	}
+	winAcct := cleanText(strings.TrimSpace(req.WindowsAccount), 128)
+
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var exists bool
+		if err := tx.QueryRow(r.Context(),
+			`SELECT EXISTS(SELECT 1 FROM hd_broadcasts WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid))`,
+			bcastID, tid).Scan(&exists); err != nil {
+			return audit.Entry{}, err
+		}
+		if !exists {
+			return audit.Entry{}, store_ErrNotFound()
+		}
+		var agentOK bool
+		if err := tx.QueryRow(r.Context(),
+			`SELECT EXISTS(SELECT 1 FROM agents WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid))`,
+			agentID, tid).Scan(&agentOK); err != nil {
+			return audit.Entry{}, err
+		}
+		if !agentOK {
+			return audit.Entry{}, userErr{404, "not_found", "Nie znaleziono agenta w zakresie klienta."}
+		}
+		_, e := tx.Exec(r.Context(), `
+			INSERT INTO hd_broadcast_acks (broadcast_id, agent_id, ack_at, windows_account)
+			VALUES ($1::uuid, $2::uuid, now(), NULLIF($3,''))
+			ON CONFLICT (broadcast_id, agent_id) DO UPDATE
+			  SET ack_at=now(), windows_account=COALESCE(NULLIF(EXCLUDED.windows_account,''), hd_broadcast_acks.windows_account)`,
+			bcastID, agentID, winAcct)
+		return audit.Entry{
+			Action: "helpdesk.broadcast.ack", ObjectType: "hd_broadcast", ObjectID: bcastID,
+			Details: map[string]any{"agent_id": agentID, "windows_account": winAcct},
+		}, e
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 // ---------- Chat threads ----------
@@ -747,6 +841,93 @@ func (s *Server) handleHDChatList(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, 200, map[string]any{"threads": nz(list)})
+}
+
+// handleHDChatCreate opens a new chat thread in tenant scope.
+func (s *Server) handleHDChatCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TenantID string `json:"tenant_id"`
+		Subject  string `json:"subject"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	tid, _ := requestScope(r)
+	if tid == "" {
+		tid = strings.TrimSpace(req.TenantID)
+	}
+	subject := cleanText(req.Subject, 255)
+
+	var id string
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var tenIDPtr *string
+		if tid != "" {
+			tenIDPtr = &tid
+		}
+		e := tx.QueryRow(r.Context(), `
+			INSERT INTO hd_chat_threads (tenant_id, subject, status)
+			VALUES ($1, $2, 'open') RETURNING id::text`,
+			tenIDPtr, subject,
+		).Scan(&id)
+		return audit.Entry{
+			Action: "helpdesk.chat.create", ObjectType: "hd_chat_thread", ObjectID: id,
+			Details: map[string]any{"subject": subject, "tenant_id": tid},
+		}, e
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"id": id})
+}
+
+// handleHDChatMessages returns messages for one chat thread (tenant-scoped).
+func (s *Server) handleHDChatMessages(w http.ResponseWriter, r *http.Request) {
+	threadID := chi.URLParam(r, "id")
+	if !reUUID.MatchString(threadID) {
+		writeErr(w, 404, "not_found", "Nie znaleziono wątku.")
+		return
+	}
+	tid, _ := requestScope(r)
+	var subject, status, tenID string
+	var threadCreated time.Time
+	err := s.Store.DB.QueryRow(r.Context(), `
+		SELECT subject, status, COALESCE(tenant_id::text,''), created_at
+		FROM hd_chat_threads
+		WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)`,
+		threadID, tid).Scan(&subject, &status, &tenID, &threadCreated)
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT m.id, m.author_role, COALESCE(u.email,''), m.body, m.created_at
+		FROM hd_chat_messages m
+		LEFT JOIN users u ON u.id = m.author_user_id
+		WHERE m.thread_id=$1::uuid
+		ORDER BY m.created_at ASC LIMIT 500`, threadID)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var id int64
+		var role, authorEmail, body string
+		var at time.Time
+		if rows.Scan(&id, &role, &authorEmail, &body, &at) != nil {
+			continue
+		}
+		list = append(list, map[string]any{
+			"id": id, "author_role": role, "author_email": authorEmail,
+			"body": body, "created_at": at,
+		})
+	}
+	writeJSON(w, 200, map[string]any{
+		"thread_id": threadID, "subject": subject, "status": status,
+		"tenant_id": tenID, "created_at": threadCreated, "messages": nz(list),
+	})
 }
 
 // handleHDChatPost adds a new message to a chat thread.

@@ -135,6 +135,10 @@ func (s *Server) PanelHandler() http.Handler {
 		r.Route("/api/v1", func(r chi.Router) {
 			r.Use(noStore)
 			r.Post("/auth/login", s.handleLogin)
+			// Mobile assistant (no panel session — enrollment token or known device_id).
+			r.Post("/mobile/public/enroll", s.handleMobilePublicEnroll)
+			r.Post("/mobile/public/heartbeat", s.handleMobilePublicHeartbeat)
+			r.Post("/mobile/public/commands/{id}/ack", s.handleMobilePublicCommandAck)
 			r.Group(func(r chi.Router) {
 				r.Use(s.withSession(false))
 				r.Use(s.csrf)
@@ -200,6 +204,9 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/dataguard/device-policy", s.handleDGDevicePolicyGet)
 					// ---------- Mobile devices (read) ----------
 					r.Get("/mobile/devices", s.handleMobileDeviceList)
+					r.Get("/mobile/devices/{id}", s.handleMobileDeviceGet)
+					r.Get("/mobile/devices/{id}/commands", s.handleMobileDeviceCommandList)
+					r.Get("/mobile/enrollment-tokens", s.handleMobileEnrollmentTokenList)
 					r.Get("/updates/schedules", s.handleUpdateScheduleList)
 					r.Get("/notifications/channels", s.handleNotificationChannels)
 					r.Get("/clients", s.handleClientsList)
@@ -231,6 +238,7 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/helpdesk/kb/{id}", s.handleHDKBGet)
 					r.Get("/helpdesk/broadcasts", s.handleHDBroadcastList)
 					r.Get("/helpdesk/chat", s.handleHDChatList)
+					r.Get("/helpdesk/chat/{id}/messages", s.handleHDChatMessages)
 					r.Get("/helpdesk/categories", s.handleHDCategoryList)
 					r.Get("/helpdesk/categories/{id}/staff", s.handleHDCategoryStaffList)
 					r.Get("/helpdesk/kpi", s.handleHDKPI)
@@ -261,6 +269,8 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Patch("/helpdesk/kb/{id}", s.handleHDKBPatch)
 						r.Delete("/helpdesk/kb/{id}", s.handleHDKBDelete)
 						r.Post("/helpdesk/broadcasts", s.handleHDBroadcastCreate)
+						r.Post("/helpdesk/broadcasts/{id}/ack", s.handleHDBroadcastAck)
+						r.Post("/helpdesk/chat", s.handleHDChatCreate)
 						r.Post("/helpdesk/chat/{id}/messages", s.handleHDChatPost)
 						// ---------- Assets (write — operator+) ----------
 						r.Post("/assets", s.handleAssetCreate)
@@ -314,6 +324,10 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/network/mibs", s.handleNetworkMIBCreate)
 						r.Put("/network/port-maps", s.handleNetworkPortMapUpsert)
 						r.Post("/mobile/devices", s.handleMobileDeviceRegister)
+						r.Post("/mobile/devices/heartbeat", s.handleMobileDeviceHeartbeat)
+						r.Post("/mobile/devices/{id}/commands", s.handleMobileDeviceCommandCreate)
+						r.Patch("/mobile/devices/{id}", s.handleMobileDevicePatch)
+						r.Delete("/mobile/devices/{id}", s.handleMobileDeviceDelete)
 						r.Post("/network/devices", s.handleNetworkDeviceCreate)
 						r.Delete("/network/devices/{id}", s.handleNetworkDeviceDelete)
 						r.Post("/network/devices/{id}/checks", s.handleDeviceCheckCreate)
@@ -379,8 +393,11 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/ad/connectors", s.handleADConnectorCreate)
 						r.Delete("/ad/connectors/{id}", s.handleADConnectorDelete)
 						r.Post("/ad/connectors/{id}/sync", s.handleADConnectorSync)
+						r.Post("/mobile/enrollment-tokens", s.handleMobileEnrollmentTokenCreate)
+						r.Post("/mobile/enrollment-tokens/{id}/revoke", s.handleMobileEnrollmentTokenRevoke)
 						// ---------- DataGuard ACLs (admin write) ----------
 						r.Post("/dataguard/acls", s.handleDataGuardACLCreate)
+						r.Patch("/dataguard/acls/{id}", s.handleDataGuardACLPatch)
 						r.Delete("/dataguard/acls/{id}", s.handleDataGuardACLDelete)
 						r.Post("/alert-rules", s.handleAlertRuleCreate)
 						r.Delete("/alert-rules/{id}", s.handleAlertRuleDelete)

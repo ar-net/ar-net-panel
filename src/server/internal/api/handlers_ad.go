@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/ar-net/ar-net-panel/server/internal/adldap"
 	"github.com/ar-net/ar-net-panel/server/internal/audit"
 )
 
@@ -136,7 +137,9 @@ func (s *Server) handleADConnectorCreate(w http.ResponseWriter, r *http.Request)
 // handleADConnectorDelete removes an AD connector and cascades users/groups.
 func (s *Server) handleADConnectorDelete(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	ct, err := s.Store.DB.Exec(r.Context(), `DELETE FROM ad_connectors WHERE id=$1::uuid`, id)
+	tid, _ := requestScope(r)
+	ct, err := s.Store.DB.Exec(r.Context(), `
+		DELETE FROM ad_connectors WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)`, id, tid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -153,17 +156,13 @@ func (s *Server) handleADConnectorDelete(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, 200, map[string]any{"deleted": id})
 }
 
-// handleADConnectorSync triggers a stub sync for the given connector.
-// In a full implementation this would run LDAP queries; here it inserts a demo
-// user/group and updates last_sync_at so the UI shows the connector is live.
+// handleADConnectorSync binds to LDAP/LDAPS, searches users and groups under base_dn,
+// upserts local cache tables, and updates last_sync_at / last_error on the connector.
 func (s *Server) handleADConnectorSync(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	tid, _ := requestScope(r)
 
-	// Fetch the connector to get tenant_id.
-	var tenantID string
-	var connName string
-	err := s.Store.DB.QueryRow(r.Context(), `
-		SELECT tenant_id::text, name FROM ad_connectors WHERE id=$1::uuid`, id).Scan(&tenantID, &connName)
+	row, err := s.loadADConnector(r.Context(), id, tid)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			writeErr(w, 404, "not_found", "Nie znaleziono konektora AD.")
@@ -172,31 +171,54 @@ func (s *Server) handleADConnectorSync(w http.ResponseWriter, r *http.Request) {
 		s.internalErr(w, r, err)
 		return
 	}
-
-	// Update last_sync_at timestamp.
-	_, _ = s.Store.DB.Exec(r.Context(), `
-		UPDATE ad_connectors SET last_sync_at=now(), last_error='' WHERE id=$1::uuid`, id)
-
-	// Insert a demo user if none exists for this connector (stub behaviour).
-	var userCount int
-	_ = s.Store.DB.QueryRow(r.Context(), `SELECT count(*) FROM ad_users WHERE connector_id=$1::uuid`, id).Scan(&userCount)
-	if userCount == 0 {
-		_, _ = s.Store.DB.Exec(r.Context(), `
-			INSERT INTO ad_users (connector_id, tenant_id, object_guid, sam, upn, display_name, dn, enabled)
-			VALUES ($1::uuid, $2::uuid, 'demo-guid-0001', 'demo.user', 'demo.user@example.local',
-			        'Demo User (AD stub)', 'CN=Demo User,DC=example,DC=local', true)
-			ON CONFLICT (connector_id, object_guid) DO NOTHING`, id, tenantID)
-		_, _ = s.Store.DB.Exec(r.Context(), `
-			INSERT INTO ad_groups (connector_id, tenant_id, object_guid, name, dn)
-			VALUES ($1::uuid, $2::uuid, 'demo-grp-0001', 'DomainUsers',
-			        'CN=DomainUsers,DC=example,DC=local')
-			ON CONFLICT (connector_id, object_guid) DO NOTHING`, id, tenantID)
+	if !row.Enabled {
+		writeErr(w, 400, "connector_disabled", "Konektor AD jest wyłączony.")
+		return
 	}
 
+	pass, err := ldapPasswordFromSecret(s.Box, row.SecretEnc)
+	if err != nil {
+		s.setADConnectorSyncErr(r.Context(), id, err.Error())
+		writeErr(w, 400, "bind_secret", err.Error())
+		return
+	}
+
+	users, groups, err := adldap.Fetch(adldap.Connector{
+		Host:     row.Host,
+		Port:     row.Port,
+		UseTLS:   row.UseTLS,
+		BindDN:   row.BindDN,
+		Password: pass,
+		BaseDN:   row.BaseDN,
+	})
+	if err != nil {
+		s.setADConnectorSyncErr(r.Context(), id, err.Error())
+		writeErr(w, 502, "ldap_sync_failed", err.Error())
+		return
+	}
+
+	stats, err := s.persistADSync(r.Context(), id, row.TenantID, users, groups)
+	if err != nil {
+		s.setADConnectorSyncErr(r.Context(), id, err.Error())
+		s.internalErr(w, r, err)
+		return
+	}
+	s.setADConnectorSyncOK(r.Context(), id)
+
+	uid := ""
+	if sc := current(r); sc != nil && sc.User != nil {
+		uid = sc.User.ID
+	}
+	s.audit(r, uid, "ad_connector.sync", "ad_connector", id, "ok", map[string]any{
+		"users": stats.Users, "groups": stats.Groups, "memberships": stats.Membership,
+	})
+
 	writeJSON(w, 200, map[string]any{
-		"synced":     true,
-		"connector":  connName,
-		"note":       "Synchronizacja AD — stub. Wdrożenie pełnego LDAP/LDAPS w kolejnej wersji.",
+		"synced":       true,
+		"connector":    row.Name,
+		"users":        stats.Users,
+		"groups":       stats.Groups,
+		"memberships":  stats.Membership,
 	})
 }
 
@@ -279,10 +301,13 @@ func (s *Server) handleDataGuardACLList(w http.ResponseWriter, r *http.Request) 
 		SELECT a.id::text, a.tenant_id::text, t.name,
 		       COALESCE(a.branch_id::text,''), COALESCE(b.name,''),
 		       a.principal_type, a.principal,
-		       a.can_read, a.can_write, a.can_execute, a.scope, a.created_at
+		       a.can_read, a.can_write, a.can_execute, a.scope,
+		       COALESCE(a.ad_group_id::text,''), COALESCE(g.name,''),
+		       a.created_at
 		FROM dataguard_acls a
 		JOIN tenants t ON t.id=a.tenant_id
 		LEFT JOIN branches b ON b.id=a.branch_id
+		LEFT JOIN ad_groups g ON g.id=a.ad_group_id
 		WHERE ($1='' OR a.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
 		ORDER BY t.name, a.principal`, tid, bid)
 	if err != nil {
@@ -292,11 +317,12 @@ func (s *Server) handleDataGuardACLList(w http.ResponseWriter, r *http.Request) 
 	defer rows.Close()
 	var list []map[string]any
 	for rows.Next() {
-		var id, tenantID, tenant, branchID, branch, principalType, principal, scope string
+		var id, tenantID, tenant, branchID, branch, principalType, principal, scope, adGroupID, adGroupName string
 		var canRead, canWrite, canExec bool
 		var createdAt time.Time
 		if err := rows.Scan(&id, &tenantID, &tenant, &branchID, &branch,
-			&principalType, &principal, &canRead, &canWrite, &canExec, &scope, &createdAt); err != nil {
+			&principalType, &principal, &canRead, &canWrite, &canExec, &scope,
+			&adGroupID, &adGroupName, &createdAt); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
@@ -305,7 +331,9 @@ func (s *Server) handleDataGuardACLList(w http.ResponseWriter, r *http.Request) 
 			"branch_id": branchID, "branch": branch,
 			"principal_type": principalType, "principal": principal,
 			"can_read": canRead, "can_write": canWrite, "can_execute": canExec,
-			"scope": scope, "created_at": createdAt,
+			"scope": scope,
+			"ad_group_id": nzEmpty(adGroupID), "ad_group_name": adGroupName,
+			"created_at": createdAt,
 		})
 	}
 	if list == nil {
@@ -315,13 +343,14 @@ func (s *Server) handleDataGuardACLList(w http.ResponseWriter, r *http.Request) 
 }
 
 // handleDataGuardACLCreate adds a new DataGuard ACL entry.
-// Body: { tenant_id, branch_id, principal_type, principal, can_read, can_write, can_execute, scope }
+// Body: { tenant_id, branch_id, principal_type, principal, ad_group_id, can_read, can_write, can_execute, scope }
 func (s *Server) handleDataGuardACLCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		TenantID      string `json:"tenant_id"`
 		BranchID      string `json:"branch_id"`
 		PrincipalType string `json:"principal_type"` // sid|user|group|ad_group
 		Principal     string `json:"principal"`
+		ADGroupID     string `json:"ad_group_id"`
 		CanRead       bool   `json:"can_read"`
 		CanWrite      bool   `json:"can_write"`
 		CanExecute    bool   `json:"can_execute"`
@@ -339,8 +368,22 @@ func (s *Server) handleDataGuardACLCreate(w http.ResponseWriter, r *http.Request
 		writeErr(w, 400, "tenant_required", "tenant_id jest wymagane.")
 		return
 	}
+	adGroupID := strings.TrimSpace(req.ADGroupID)
+	if adGroupID != "" && !s.validateADGroupTenant(r.Context(), tenantID, adGroupID) {
+		writeErr(w, 400, "ad_group_invalid", "Grupa AD nie należy do tego klienta.")
+		return
+	}
 	principal := strings.TrimSpace(req.Principal)
-	if principal == "" {
+	if adGroupID != "" {
+		var gName string
+		_ = s.Store.DB.QueryRow(r.Context(), `SELECT name FROM ad_groups WHERE id=$1::uuid`, adGroupID).Scan(&gName)
+		if principal == "" {
+			principal = gName
+		}
+		if principal == "" {
+			principal = adGroupID
+		}
+	} else if principal == "" {
 		writeErr(w, 400, "principal_required", "principal jest wymagane.")
 		return
 	}
@@ -353,18 +396,20 @@ func (s *Server) handleDataGuardACLCreate(w http.ResponseWriter, r *http.Request
 		scope = "removable"
 	}
 	principalType := req.PrincipalType
-	if principalType == "" {
+	if adGroupID != "" {
+		principalType = "ad_group"
+	} else if principalType == "" {
 		principalType = "sid"
 	}
 
 	var id string
 	err := s.Store.DB.QueryRow(r.Context(), `
 		INSERT INTO dataguard_acls (tenant_id, branch_id, principal_type, principal,
-		                            can_read, can_write, can_execute, scope)
-		VALUES ($1::uuid, NULLIF($2,'')::uuid, $3, $4, $5, $6, $7, $8)
+		                            can_read, can_write, can_execute, scope, ad_group_id)
+		VALUES ($1::uuid, NULLIF($2,'')::uuid, $3, $4, $5, $6, $7, $8, NULLIF($9,'')::uuid)
 		RETURNING id::text`,
 		tenantID, branchID, principalType, principal,
-		req.CanRead, req.CanWrite, req.CanExecute, scope,
+		req.CanRead, req.CanWrite, req.CanExecute, scope, adGroupID,
 	).Scan(&id)
 	if err != nil {
 		s.internalErr(w, r, err)
@@ -376,17 +421,81 @@ func (s *Server) handleDataGuardACLCreate(w http.ResponseWriter, r *http.Request
 	}
 	s.audit(r, uid, "dataguard_acl.create", "dataguard_acl", id, "ok",
 		map[string]any{"principal": principal, "scope": scope})
-	queued := s.enqueueDataGuardApply(r, tenantID, branchID, map[string]any{})
+	queued := s.enqueueDataGuardApply(r, tenantID, branchID, adGroupID, map[string]any{})
 	writeJSON(w, 201, map[string]any{"id": id, "commands_queued": queued})
+}
+
+// handleDataGuardACLPatch updates flags / AD group link on an existing ACL row.
+func (s *Server) handleDataGuardACLPatch(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req struct {
+		CanRead    *bool  `json:"can_read"`
+		CanWrite   *bool  `json:"can_write"`
+		CanExecute *bool  `json:"can_execute"`
+		Scope      string `json:"scope"`
+		ADGroupID  string `json:"ad_group_id"`
+		ClearGroup bool   `json:"clear_ad_group"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	var tenantID, branchID, adGroupID string
+	err := s.Store.DB.QueryRow(r.Context(), `
+		SELECT tenant_id::text, COALESCE(branch_id::text,''), COALESCE(ad_group_id::text,'')
+		FROM dataguard_acls WHERE id=$1::uuid`, id).Scan(&tenantID, &branchID, &adGroupID)
+	if err != nil {
+		writeErr(w, 404, "not_found", "Nie znaleziono wpisu ACL.")
+		return
+	}
+	newGroup := adGroupID
+	if req.ClearGroup {
+		newGroup = ""
+	} else if strings.TrimSpace(req.ADGroupID) != "" {
+		newGroup = strings.TrimSpace(req.ADGroupID)
+	}
+	if newGroup != "" && !s.validateADGroupTenant(r.Context(), tenantID, newGroup) {
+		writeErr(w, 400, "ad_group_invalid", "Grupa AD nie należy do tego klienta.")
+		return
+	}
+	scope := req.Scope
+	_, err = s.Store.DB.Exec(r.Context(), `
+		UPDATE dataguard_acls SET
+		  can_read = COALESCE($2, can_read),
+		  can_write = COALESCE($3, can_write),
+		  can_execute = COALESCE($4, can_execute),
+		  scope = CASE WHEN $5 = '' THEN scope ELSE $5 END,
+		  ad_group_id = NULLIF($6,'')::uuid,
+		  principal_type = CASE WHEN $6 <> '' THEN 'ad_group' ELSE principal_type END
+		WHERE id=$1::uuid`,
+		id, req.CanRead, req.CanWrite, req.CanExecute, scope, newGroup)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	if newGroup != "" {
+		var gName string
+		_ = s.Store.DB.QueryRow(r.Context(), `SELECT name FROM ad_groups WHERE id=$1::uuid`, newGroup).Scan(&gName)
+		if gName != "" {
+			_, _ = s.Store.DB.Exec(r.Context(), `UPDATE dataguard_acls SET principal=$2 WHERE id=$1::uuid`, id, gName)
+		}
+	}
+	uid := ""
+	if sc := current(r); sc != nil && sc.User != nil {
+		uid = sc.User.ID
+	}
+	s.audit(r, uid, "dataguard_acl.patch", "dataguard_acl", id, "ok", nil)
+	queued := s.enqueueDataGuardApply(r, tenantID, branchID, newGroup, map[string]any{})
+	writeJSON(w, 200, map[string]any{"ok": true, "commands_queued": queued})
 }
 
 // handleDataGuardACLDelete removes a DataGuard ACL entry.
 func (s *Server) handleDataGuardACLDelete(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	var tenantID, branchID string
+	var tenantID, branchID, adGroupID string
 	_ = s.Store.DB.QueryRow(r.Context(), `
-		SELECT tenant_id::text, COALESCE(branch_id::text,'') FROM dataguard_acls WHERE id=$1::uuid`, id).
-		Scan(&tenantID, &branchID)
+		SELECT tenant_id::text, COALESCE(branch_id::text,''), COALESCE(ad_group_id::text,'')
+		FROM dataguard_acls WHERE id=$1::uuid`, id).
+		Scan(&tenantID, &branchID, &adGroupID)
 	ct, err := s.Store.DB.Exec(r.Context(), `DELETE FROM dataguard_acls WHERE id=$1::uuid`, id)
 	if err != nil {
 		s.internalErr(w, r, err)
@@ -403,9 +512,16 @@ func (s *Server) handleDataGuardACLDelete(w http.ResponseWriter, r *http.Request
 	s.audit(r, uid, "dataguard_acl.delete", "dataguard_acl", id, "ok", nil)
 	queued := 0
 	if tenantID != "" {
-		queued = s.enqueueDataGuardApply(r, tenantID, branchID, map[string]any{})
+		queued = s.enqueueDataGuardApply(r, tenantID, branchID, adGroupID, map[string]any{})
 	}
 	writeJSON(w, 200, map[string]any{"deleted": id, "commands_queued": queued})
+}
+
+func nzEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
 }
 
 // Ensure unused imports compile; chi is used for URLParam, pgx for ErrNoRows,

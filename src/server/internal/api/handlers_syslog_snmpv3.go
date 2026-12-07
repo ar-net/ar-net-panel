@@ -23,7 +23,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/ar-net/ar-net-panel/server/internal/audit"
-	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
 
 // ─── Syslog Events ───────────────────────────────────────────────────────────
@@ -842,7 +841,7 @@ func (s *Server) handleDGDevicePolicyPut(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		// Swallow conflict — UPDATE handled it.
 	}
-	queued := s.enqueueDataGuardApply(r, tid, req.BranchID, map[string]any{
+	queued := s.enqueueDataGuardApply(r, tid, req.BranchID, req.ADGroupID, map[string]any{
 		"block_bluetooth": req.BlockBT,
 		"block_serial":    req.BlockSerial,
 		"block_irda":      req.BlockIRDA,
@@ -852,83 +851,6 @@ func (s *Server) handleDGDevicePolicyPut(w http.ResponseWriter, r *http.Request)
 		"block_cd_dvd":    req.BlockCD,
 	})
 	writeJSON(w, 200, map[string]any{"ok": true, "commands_queued": queued})
-}
-
-// enqueueDataGuardApply pushes apply_dataguard_acls to active agents in the tenant
-// (optional branch filter). Merges ACL rows so Deny_Write can be enforced on host.
-func (s *Server) enqueueDataGuardApply(r *http.Request, tenantID, branchID string, base map[string]any) int {
-	if s.CmdSigner == nil || tenantID == "" {
-		return 0
-	}
-	payload := map[string]any{}
-	for k, v := range base {
-		payload[k] = v
-	}
-	aclRows, err := s.Store.DB.Query(r.Context(), `
-		SELECT principal_type, principal, can_read, can_write, can_execute, scope
-		FROM dataguard_acls
-		WHERE tenant_id=$1::uuid
-		  AND ($2='' OR branch_id IS NULL OR branch_id=$2::uuid)
-		ORDER BY created_at DESC LIMIT 200`, tenantID, branchID)
-	if err == nil {
-		defer aclRows.Close()
-		var acls []map[string]any
-		denyWrite := false
-		for aclRows.Next() {
-			var pType, principal, scope string
-			var canRead, canWrite, canExec bool
-			if aclRows.Scan(&pType, &principal, &canRead, &canWrite, &canExec, &scope) != nil {
-				continue
-			}
-			acls = append(acls, map[string]any{
-				"principal_type": pType, "principal": principal,
-				"can_read": canRead, "can_write": canWrite, "can_execute": canExec, "scope": scope,
-			})
-			if !canWrite && (scope == "" || scope == "removable" || scope == "all" || scope == "*" || scope == "usb" || scope == "wpd") {
-				denyWrite = true
-			}
-		}
-		if acls == nil {
-			acls = []map[string]any{}
-		}
-		payload["acls"] = acls
-		payload["deny_write_removable"] = denyWrite
-	}
-	uid := ""
-	if sc := current(r); sc != nil && sc.User != nil {
-		uid = sc.User.ID
-	}
-	q := `SELECT id::text FROM agents WHERE tenant_id=$1::uuid AND status='active'`
-	args := []any{tenantID}
-	if branchID != "" && reUUID.MatchString(branchID) {
-		q += ` AND (branch_id IS NULL OR branch_id=$2::uuid)`
-		args = append(args, branchID)
-	}
-	q += ` LIMIT 500`
-	rows, err := s.Store.DB.Query(r.Context(), q, args...)
-	if err != nil {
-		return 0
-	}
-	defer rows.Close()
-	n := 0
-	for rows.Next() {
-		var agentID string
-		if rows.Scan(&agentID) != nil {
-			continue
-		}
-		_ = pgx.BeginFunc(r.Context(), s.Store.DB, func(tx pgx.Tx) error {
-			var reqBy, apprBy *string
-			if uid != "" {
-				reqBy, apprBy = &uid, &uid
-			}
-			_, e := store.EnqueueCommand(r.Context(), tx, s.CmdSigner, agentID, "apply_dataguard_acls", payload, 2*time.Hour, reqBy, apprBy)
-			if e == nil {
-				n++
-			}
-			return e
-		})
-	}
-	return n
 }
 
 // ─── AD Tree ──────────────────────────────────────────────────────────────────

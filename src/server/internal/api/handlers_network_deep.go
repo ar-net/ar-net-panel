@@ -6,8 +6,10 @@ package api
 // (migration 00038).
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -153,8 +155,23 @@ func (s *Server) handleNetworkNetflow(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []map[string]any{}
 	}
-	writeJSON(w, 200, map[string]any{"records": list, "days": days,
-		"note": "Dane NetFlow zbierane przez kolektor zewnętrzny (nv-flow) lub integrację IPFIX/sFlow."})
+	collectorListen := ""
+	collectorEnabled := false
+	if s.Cfg != nil && strings.TrimSpace(s.Cfg.NetFlowListen) != "" {
+		collectorEnabled = true
+		collectorListen = strings.TrimSpace(s.Cfg.NetFlowListen)
+	}
+	writeJSON(w, 200, map[string]any{
+		"records": list,
+		"days":    days,
+		"collector": map[string]any{
+			"v5_enabled": collectorEnabled,
+			"listen":     collectorListen,
+			"env":        "ARNET_NETFLOW_LISTEN",
+			"tenant_env": "ARNET_NETFLOW_TENANT",
+		},
+		"note": "Wbudowany kolektor NetFlow v5 (UDP, IPv4) — ustaw ARNET_NETFLOW_LISTEN. IPFIX i sFlow nie są parsowane; użyj POST /api/v1/agent/network/netflow lub sidecara.",
+	})
 }
 
 // handleNetworkNetflowIngest upserts a day-level NetFlow aggregate row for the
@@ -261,7 +278,56 @@ func (s *Server) handleNetworkMIBs(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []map[string]any{}
 	}
-	writeJSON(w, 200, map[string]any{"mibs": list})
+	ifHints, err := s.loadSnmpIfDescrHints(r.Context(), tid)
+	if err != nil {
+		slog.Debug("mib ifDescr hints", "err", err)
+		ifHints = nil
+	}
+	writeJSON(w, 200, map[string]any{
+		"mibs": list,
+		"if_descr_polls": ifHints,
+		"note": "Przeglądarka MIB (Partial): import JSON z polem oid_tree — bez kompilatora ASN.1. Wskazówki ifDescr z ostatnich sond SNMP, gdy dostępne.",
+	})
+}
+
+// loadSnmpIfDescrHints returns recent interface poll rows for IF-MIB ifDescr OID enrichment in the MIB UI.
+func (s *Server) loadSnmpIfDescrHints(ctx context.Context, tenantID string) ([]map[string]any, error) {
+	rows, err := s.Store.DB.Query(ctx, `
+		SELECT DISTINCT ON (c.device_id, c.if_index)
+		       c.if_index,
+		       c.if_descr,
+		       c.if_name,
+		       COALESCE(NULLIF(d.hostname, ''), host(d.ip), '')
+		FROM snmp_interface_counters c
+		JOIN network_devices d ON d.id = c.device_id
+		WHERE ($1 = '' OR d.tenant_id = $1::uuid)
+		  AND c.sampled_at > now() - interval '7 days'
+		  AND (c.if_descr <> '' OR c.if_name <> '')
+		ORDER BY c.device_id, c.if_index, c.sampled_at DESC
+		LIMIT 200`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []map[string]any
+	for rows.Next() {
+		var ifIndex int
+		var ifDescr, ifName, deviceLabel string
+		if err := rows.Scan(&ifIndex, &ifDescr, &ifName, &deviceLabel); err != nil {
+			return nil, err
+		}
+		out = append(out, map[string]any{
+			"if_index":     ifIndex,
+			"if_descr":     ifDescr,
+			"if_name":      ifName,
+			"device_label": deviceLabel,
+			"if_descr_oid": fmt.Sprintf("1.3.6.1.2.1.2.2.1.2.%d", ifIndex),
+		})
+	}
+	if out == nil {
+		out = []map[string]any{}
+	}
+	return out, nil
 }
 
 // handleNetworkMIBCreate stores an uploaded MIB OID tree (JSON format).

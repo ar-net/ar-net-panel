@@ -114,6 +114,7 @@ func (h *Handler) Mount(r chi.Router) {
 			r.Post("/commands/{id}/result", h.handleCommandResult)
 			r.Post("/telemetry", h.handleTelemetry)
 			r.Post("/renew", h.handleRenew)
+			r.Post("/helpdesk/broadcasts/{id}/ack", h.handleHelpdeskBroadcastAck)
 			r.Get("/update-check", h.handleUpdateCheck)
 			r.Get("/package", h.handlePackageMeta)
 			r.Get("/package/download", h.handlePackageDownload)
@@ -890,6 +891,10 @@ func (h *Handler) handleCommandResult(w http.ResponseWriter, r *http.Request) {
 			case "wu_install":
 				if err := applyWuInstallResult(r.Context(), tx, a.ID, payload, req.Details); err != nil {
 					return err
+				}
+			case "hd_message":
+				if err := applyHDBroadcastDelivery(r.Context(), tx, a.ID, payload); err != nil {
+					slog.Warn("hd_message delivery record", "agent", a.ID, "err", err)
 				}
 			}
 		} else if req.Status == "failed" && (typ == "wu_install" || typ == "wu_scan") {

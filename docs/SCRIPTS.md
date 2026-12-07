@@ -117,6 +117,18 @@ Supports SNMPv1 and SNMPv2c trap PDUs. For SNMPv3 traps, use a dedicated SNMP ma
 
 ---
 
+## NetFlow v5 Collector
+
+Enable by setting `ARNET_NETFLOW_LISTEN=0.0.0.0:2055` (UDP).
+
+Day-level aggregates are upserted into `network_netflow_agg` and viewable at `#/siec/netflow`.
+
+Optional `ARNET_NETFLOW_TENANT=<uuid>` sets the default tenant when exporter/source IP does not match a `network_sites` CIDR.
+
+Supports NetFlow v5 export only (IPv4). IPFIX and sFlow are not parsed — use `POST /api/v1/agent/network/netflow` ingest or an external collector.
+
+---
+
 ## IMAP Email → HelpDesk Ticket Poller
 
 Enable by setting `ARNET_IMAP_POLL_ENABLED=true`.

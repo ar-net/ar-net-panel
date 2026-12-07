@@ -245,6 +245,7 @@
     { title: "Users", items: [
       ["users", "Users", "Activity: WWW · app · czas · druk · polityka"],
     ], more: [
+      ["users/ad-connectors", "Konektory AD", "LDAP/LDAPS · synchronizacja"],
       ["users/ad-tree", "Drzewo AD", "Grupy i użytkownicy AD"],
       ["users/productywnosc-trend", "Trend produktywności", "SmartTime — wykres"],
     ]},
@@ -332,6 +333,7 @@
     assets: ["Inventory", "Zasoby"],
     "inventory/offline": ["Inventory", "Skaner offline"],
     users: ["Users / SmartTime", "Users"],
+    "users/ad-connectors": ["Users / SmartTime", "Konektory AD"],
     "users/ad-tree": ["Users / SmartTime", "Drzewo AD"],
     "users/productywnosc-trend": ["Users / SmartTime", "Trend produktywności"],
     dataguard: ["DataGuard", "DataGuard"],
@@ -562,6 +564,8 @@
     // HelpDesk: #/helpdesk → tickety; #/helpdesk/tickety/{id} → detail; #/helpdesk/<sub> → widok.
     if (r === "helpdesk") {
       if (parts[1] === "tickety" && parts[2]) { viewHDTicketDetail(parts[2]); return; }
+      if (parts[1] === "kb" && parts[2]) { viewHDKBDetail(parts[2]); return; }
+      if (parts[1] === "chat" && parts[2]) { viewHDChatThread(parts[2]); return; }
       r = parts[1] ? ("helpdesk/" + parts[1]) : "helpdesk/tickety";
     }
     // Handle siec sub-routes.
@@ -584,6 +588,7 @@
     // Handle users sub-routes.
     if (r === "users" && parts[1]) {
       const usersSubRoutes = {
+        "ad-connectors": viewADConnectors,
         "ad-tree": viewADTree,
         "productywnosc-trend": viewProductivityTrend,
       };
@@ -4073,13 +4078,13 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   function viewProduct() {
     const ver = (state.me && state.me.version) || "—";
     const mods = [
-      ["Network", "Discovery CIDR, mapa, checki ICMP/TCP/HTTP/SNMP/OID, alerty down/latency (bez MIB compiler / traps / NetFlow)."],
-      ["Inventory", "HW/SW, SMART, usługi, historia zmian, licencje, MSI, WU, remote desktop HTML5, OTA, rejestr zasobów IT."],
-      ["Users / SmartTime", "Czas pracy, aplikacje, WWW (DNS), wydruki+koszt, łącze, screenshoty, e-mail headers, blokady, kategorie produktywności, digest dzienny."],
-      ["DataGuard", "USB audit/block, file-audit USB+udziały sieciowe, BitLocker/Firewall w inventory (≥ 0.8.0 / 0.10.2)."],
-      ["HelpDesk", "Tickety, polityki SLA, baza wiedzy (KB), chat, komunikaty (broadcasts) do agentów."],
+      ["Network", "Discovery CIDR, mapa, checki ICMP/TCP/HTTP/SNMP/OID/v3, Syslog/traps, NetFlow v5 UDP, MIB browser (JSON), alerty."],
+      ["Inventory", "HW/SW, SMART, usługi, historia zmian, licencje, MSI, WU, remote desktop HTML5, OTA, rejestr zasobów IT, QR, skaner offline."],
+      ["Users / SmartTime", "Czas pracy, aplikacje, WWW, wydruki+koszt, łącze, screenshoty, e-mail headers, blokady, produktywność, AD tree + LDAP sync."],
+      ["DataGuard", "USB audit/block, file-audit, ACL, device classes, BitLocker/Firewall, polityki per oddział/grupa AD."],
+      ["HelpDesk", "Tickety, SLA/KPI, KB, chat, komunikaty z ACK/dostarczeniem, IMAP→ticket."],
       ["Alarmy / Raporty", "Reguły event→akcja, SMTP/webhook (test-send), szablony CSV/PDF, harmonogramy cron."],
-      ["MSP / Admin", "Tenant+oddziały, RBAC, audyt, allowlist IP, TOTP — bez pełnego AD sync."],
+      ["MSP / Admin", "Tenant+oddziały, RBAC, audyt, allowlist IP, TOTP, konektory AD LDAP."],
       ["Nakivo", "Własny dodatek Ar-Net: Director sync, joby, RPO, recovery points, restore dual-approve + auto-wykonanie w oknie."],
     ];
     shell(h("div", { class: "stack" },
@@ -4092,7 +4097,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       h("section", { class: "card" },
         h("h2", {}, "Czym jest Ar-Net Control"),
         h("p", {}, "Panel MSP utrzymania IT: agenci Windows mTLS, sieć, patche, Inventory, Users/SmartTime, DataGuard, Nakivo, HelpDesk (tickety/SLA/KB/chat/komunikaty)."),
-        h("p", { class: "muted" }, "Panel v" + ver + " · Agent Windows ≥ 0.10.24 · Okno serwisowe zwykle 20:00–2:00."),
+        h("p", { class: "muted" }, "Panel v" + ver + " · Agent Windows ≥ 0.12.1 · Okno serwisowe zwykle 20:00–2:00."),
         h("p", {}, "Marka: ", h("strong", {}, "Ar-Net"), " · ", h("strong", {}, ""), " (Szczecin).")),
       h("section", { class: "card" },
         h("h2", {}, "Moduły"),
@@ -4100,9 +4105,9 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       h("section", { class: "card" },
         h("h2", {}, "Poza zakresem (świadomie)"),
         h("ul", {},
-          h("li", {}, "HelpDesk kiosk: samoobsługowy portal klienta, dystrybucja plików — poza zakresem tej wersji"),
-          h("li", {}, "Pełny AD/GPO, Cloud Relay, NetFlow/DPI, MIB compiler, SNMP traps, syslog sink"),
-          h("li", {}, "Aplikacja Android / kody kreskowe / offline inventory scanner / baza wzorców SW")),
+          h("li", {}, "IPFIX / sFlow live, DPI, pełny kompilator MIB ASN.1"),
+          h("li", {}, "Pełne AD/GPO (jest LDAP sync użytkowników/grup, bez GPO)"),
+          h("li", {}, "Natywna aplikacja Android (MDM light API OK); mega-katalog wzorców SW Axence")),
         h("p", { class: "note" }, "Publiczna dokumentacja: /dokumentacja · /changelog.")),
       h("p", { class: "note" }, "Kontakt: biuro@ar-net.info")));
   }
@@ -4181,9 +4186,12 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         if (!tenantOpts.length) { info("Brak klientów", h("p", {}, "Dodaj klienta w Administracji.")); return; }
         const branchOpts = [["", "Cały klient (wszystkie oddziały)"]].concat(
           (clients.branches || []).map((b) => [b.id, (b.tenant || "") + " / " + b.name]));
+        const adGr = await api("GET", "/ad/groups").catch(() => ({ groups: [] }));
+        const usbGroupOpts = [["", "— cały zakres (oddział/klient) —"]].concat((adGr.groups || []).map((g) => [g.id, g.name]));
         const a = await ask("Polityka USB", [
           { name: "tenant_id", label: "Klient", options: tenantOpts },
           { name: "branch_id", label: "Oddział / lokalizacja (mapa)", options: branchOpts },
+          { name: "ad_group_id", label: "Grupa AD (opcjonalnie — push tylko na hosty z sesją)", options: usbGroupOpts },
           { name: "mode", label: "Tryb", options: [["audit", "Tylko audyt"], ["block", "Blokuj zapis removable"]], value: "audit" },
           { name: "name", label: "Nazwa", placeholder: "USB biuro", value: "USB policy" },
           { name: "allow_list", label: "Allow-list Hardware ID (przecinki)", placeholder: "USB\\VID_0781&PID_5567" },
@@ -4192,7 +4200,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         try {
           const allow = (a.allow_list || "").split(",").map((x) => x.trim()).filter(Boolean);
           await api("POST", "/dataguard/policies", {
-            tenant_id: a.tenant_id, branch_id: a.branch_id || "", name: a.name || "USB policy", mode: a.mode || "audit",
+            tenant_id: a.tenant_id, branch_id: a.branch_id || "", ad_group_id: a.ad_group_id || "",
+            name: a.name || "USB policy", mode: a.mode || "audit",
             allow_list: allow, totp_code: "",
           });
           render();
@@ -4208,9 +4217,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         pageHead("Polityki i zdarzenia", "Agent ≥ 0.10.0 (file-audit) · USB policy od 0.8.0 · oddział = mapa sieci"),
         h("section", { class: "card" }, h("h2", {}, `Polityki USB (${(policies.policies || []).length})`, addPol),
           h("p", { class: "note" }, "Heartbeat usb_policy (branch nadpisuje tenant). Block bez allow-list → Deny_Write Removable/WPD/CD. Block z allow-list → DeviceInstall AllowDeviceIDs (≥ 0.10.4). Oddział wiąże politykę z lokalizacją mapy (network_sites.branch_id)."),
-          table(["Klient", "Oddział / mapa", "Nazwa", "Tryb", "Allow-list", "Status", ""], (policies.policies || []).map((p) => h("tr", {},
+          table(["Klient", "Oddział / mapa", "Grupa AD", "Nazwa", "Tryb", "Allow-list", "Status", ""], (policies.policies || []).map((p) => h("tr", {},
             h("td", {}, p.tenant || "—"),
             h("td", {}, p.branch || (p.branch_id ? p.branch_id.slice(0, 8) : "cały klient")),
+            h("td", { class: "muted" }, p.ad_group_name || "—"),
             h("td", {}, p.name),
             h("td", {}, p.mode),
             h("td", { class: "mono muted" }, Array.isArray(p.allow_list) && p.allow_list.length ? p.allow_list.join(", ") : "—"),
@@ -5868,6 +5878,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         const a = await ask("Nowy artykuł KB", [
           { name: "title", label: "Tytuł", placeholder: "Jak zresetować hasło…" },
           { name: "tags", label: "Tagi (oddzielone przecinkami)", placeholder: "windows, hasło" },
+          { name: "body_md", label: "Treść (Markdown)", rows: 8, placeholder: "## Kroki…" },
           { name: "published", label: "Opublikuj od razu? (tak/nie)", value: "nie" },
         ], "Utwórz");
         if (!a) return;
@@ -5875,7 +5886,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         try {
           await api("POST", "/helpdesk/kb", {
             title: a.title, tags, published: a.published === "tak",
-            body_md: "",
+            body_md: a.body_md || "",
           });
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
@@ -5891,11 +5902,12 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           table(
             ["Tytuł", "Tagi", "Status", "Zaktualizowany", ""],
             articles.map((a) => h("tr", {},
-              h("td", {}, a.title),
+              h("td", {}, h("a", { href: "#/helpdesk/kb/" + encodeURIComponent(a.id) }, a.title)),
               h("td", { class: "muted" }, (a.tags || []).join(", ") || "—"),
               h("td", {}, a.published ? h("span", { class: "badge ok" }, "opublikowany") : h("span", { class: "badge" }, "szkic")),
               h("td", { class: "muted" }, fmtDate(a.updated_at)),
               h("td", { class: "row-actions" },
+                h("a", { class: "btn sm", href: "#/helpdesk/kb/" + encodeURIComponent(a.id) }, "Otwórz"),
                 can("operator") ? h("button", { class: "btn sm", onclick: async () => {
                   const pub = !a.published;
                   try { await api("PATCH", "/helpdesk/kb/" + encodeURIComponent(a.id), { published: pub }); render(); }
@@ -5910,23 +5922,69 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     });
   }
 
+  function viewHDKBDetail(articleId) {
+    return loadInto(async () => {
+      const a = await api("GET", "/helpdesk/kb/" + encodeURIComponent(articleId));
+      const editBtn = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
+        const f = await ask("Edytuj artykuł KB", [
+          { name: "title", label: "Tytuł", value: a.title },
+          { name: "tags", label: "Tagi", value: (a.tags || []).join(", ") },
+          { name: "body_md", label: "Treść (Markdown)", rows: 12, value: a.body_md || "" },
+          { name: "published", label: "Opublikowany? (tak/nie)", value: a.published ? "tak" : "nie" },
+        ], "Zapisz");
+        if (!f) return;
+        const tags = (f.tags || "").split(",").map((t) => t.trim()).filter(Boolean);
+        try {
+          await api("PATCH", "/helpdesk/kb/" + encodeURIComponent(articleId), {
+            title: f.title, body_md: f.body_md, tags, published: f.published === "tak",
+          });
+          viewHDKBDetail(articleId);
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Edytuj") : null;
+
+      shell(h("div", { class: "stack" },
+        moduleBanner("HelpDesk · Baza wiedzy", a.title, (a.tags || []), [
+          h("a", { class: "btn sm", href: "#/helpdesk/kb" }, "← Lista KB"),
+        ]),
+        pageHead(a.title,
+          (a.published ? "Opublikowany" : "Szkic") + " · " + fmtDate(a.updated_at),
+          editBtn),
+        h("section", { class: "card stack" },
+          h("p", { class: "muted" }, "Tagi: " + ((a.tags || []).join(", ") || "—")),
+          h("div", { class: "card", style: "padding:1rem" },
+            h("pre", { class: "mono", style: "white-space:pre-wrap;margin:0" }, a.body_md || "(brak treści)")))));
+    });
+  }
+
   // Chat threads list.
   function viewHDChat() {
     return loadInto(async () => {
       const data = await api("GET", "/helpdesk/chat").catch(() => ({ threads: [] }));
       const threads = data.threads || [];
 
+      const addBtn = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
+        const a = await ask("Nowy wątek chat", [
+          { name: "subject", label: "Temat", placeholder: "Pytanie o VPN…" },
+        ], "Utwórz");
+        if (!a) return;
+        try {
+          const r = await api("POST", "/helpdesk/chat", { subject: a.subject || "" });
+          if (r && r.id) location.hash = "#/helpdesk/chat/" + encodeURIComponent(r.id);
+          else render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Nowy wątek") : null;
+
       shell(h("div", { class: "stack" },
         moduleBanner("HelpDesk · Chat",
           "Wątki rozmów z klientami — odpowiedzi operatora i klienta.",
           ["Wątki", "Wiadomości"],
           [h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Tickety")]),
-        pageHead("Chat — wątki", `Łącznie: ${threads.length}`),
+        pageHead("Chat — wątki", `Łącznie: ${threads.length}`, addBtn),
         h("section", { class: "card" },
           table(
             ["Temat", "Klient", "Status", "Wiadomości", "Utworzony"],
             threads.map((t) => h("tr", {},
-              h("td", {}, t.subject || "— (bez tematu)"),
+              h("td", {}, h("a", { href: "#/helpdesk/chat/" + encodeURIComponent(t.id) }, t.subject || "— (bez tematu)")),
               h("td", { class: "muted" }, t.tenant_id || "—"),
               h("td", {}, h("span", { class: "badge " + (t.status === "open" ? "ok" : "") }, t.status)),
               h("td", {}, String(t.message_count || 0)),
@@ -5935,11 +5993,49 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     });
   }
 
-  // Broadcasts (komunikaty) list with create form.
+  function viewHDChatThread(threadId) {
+    return loadInto(async () => {
+      const data = await api("GET", "/helpdesk/chat/" + encodeURIComponent(threadId) + "/messages");
+      const messages = data.messages || [];
+      const replyBtn = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
+        const a = await ask("Wiadomość (operator)", [
+          { name: "body", label: "Treść", rows: 4 },
+        ], "Wyślij");
+        if (!a || !a.body) return;
+        try {
+          await api("POST", "/helpdesk/chat/" + encodeURIComponent(threadId) + "/messages", {
+            body: a.body, author_role: "agent",
+          });
+          viewHDChatThread(threadId);
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Odpowiedz jako agent") : null;
+
+      shell(h("div", { class: "stack" },
+        moduleBanner("HelpDesk · Chat", data.subject || "Wątek", [data.status || "open"], [
+          h("a", { class: "btn sm", href: "#/helpdesk/chat" }, "← Wątki"),
+        ]),
+        pageHead(data.subject || "Wątek chat", `Wiadomości: ${messages.length}`, replyBtn),
+        h("section", { class: "card stack" },
+          messages.length ? messages.map((m) => h("div", { class: "stack", style: "border-bottom:1px solid var(--border);padding:.6rem 0" },
+            h("div", { class: "row-actions" },
+              h("strong", {}, m.author_role === "agent" ? "Agent" : "Klient"),
+              h("span", { class: "muted" }, m.author_email || ""),
+              h("span", { class: "muted" }, fmtDate(m.created_at))),
+            h("p", { style: "white-space:pre-wrap;margin:.35rem 0 0" }, m.body))) :
+            h("p", { class: "muted" }, "Brak wiadomości — wyślij pierwszą odpowiedź."),
+        )));
+    });
+  }
+
+  // Broadcasts (komunikaty) list with create + manual ACK.
   function viewHDBroadcasts() {
     return loadInto(async () => {
       const data = await api("GET", "/helpdesk/broadcasts").catch(() => ({ broadcasts: [] }));
       const broadcasts = data.broadcasts || [];
+      const agentsData = can("operator")
+        ? await api("GET", "/agents?limit=200").catch(() => ({ agents: [] }))
+        : { agents: [] };
+      const agentOpts = (agentsData.agents || []).map((ag) => [ag.id, ag.hostname || ag.id]);
 
       const addBtn = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
         const a = await ask("Nowy komunikat (broadcast)", [
@@ -5959,19 +6055,35 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       shell(h("div", { class: "stack" },
         moduleBanner("HelpDesk · Komunikaty (Broadcasts)",
           "Wiadomości do wszystkich agentów danego klienta — z opcjonalnym potwierdzeniem (ACK).",
-          ["Broadcast", "ACK", "Harmonogram"],
+          ["Broadcast", "ACK", "Deliveries"],
           [h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Tickety")]),
         pageHead("Komunikaty (Broadcasts)", `Łącznie: ${broadcasts.length}`, addBtn),
         h("section", { class: "card" },
           table(
-            ["Treść", "Klient", "Wymaga ACK", "Potwierdzenia", "Wysłał", "Wysłane"],
+            ["Treść", "Klient", "ACK", "Dostarczone / Odczytane / Cel", "Wysłał", ""],
             broadcasts.map((b) => h("tr", {},
               h("td", {}, b.message.length > 80 ? b.message.slice(0, 80) + "…" : b.message),
               h("td", { class: "muted" }, b.tenant_id || "—"),
               h("td", {}, b.require_ack ? h("span", { class: "badge warn" }, "tak") : h("span", { class: "badge" }, "nie")),
-              h("td", {}, String(b.ack_count || 0)),
+              h("td", {}, `${b.delivered_count || 0} / ${b.ack_count || 0} / ${b.target_count || 0}`),
               h("td", { class: "muted" }, b.creator_email || "—"),
-              h("td", { class: "muted" }, fmtDate(b.created_at)))),
+              h("td", { class: "row-actions" },
+                can("operator") && agentOpts.length
+                  ? h("button", { class: "btn sm", onclick: async () => {
+                      const a = await ask("Ręczne ACK komunikatu", [
+                        { name: "agent_id", label: "Agent", options: agentOpts },
+                        { name: "windows_account", label: "Konto Windows (opcjonalnie)", placeholder: "DOMENA\\user" },
+                      ], "Potwierdź");
+                      if (!a || !a.agent_id) return;
+                      try {
+                        await api("POST", "/helpdesk/broadcasts/" + encodeURIComponent(b.id) + "/ack", {
+                          agent_id: a.agent_id,
+                          windows_account: a.windows_account || "",
+                        });
+                        render();
+                      } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+                    } }, "ACK")
+                  : null))),
             "Brak komunikatów."))));
     });
   }
@@ -6207,21 +6319,52 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
 
   // ---------- MIB Browser View ----------
   let _mibExpandId = null;
-  function mibOidTreeBlocks(tree, depth) {
+  let _mibOidSearch = "";
+  const _mibIfDescrOIDPrefix = "1.3.6.1.2.1.2.2.1.2.";
+  function mibBuildIfDescrHintMap(polls) {
+    const m = new Map();
+    (polls || []).forEach((p) => {
+      const oid = p.if_descr_oid || (_mibIfDescrOIDPrefix + String(p.if_index));
+      const label = [p.if_descr, p.if_name].filter(Boolean).join(" / ");
+      const dev = (p.device_label || "").trim();
+      const text = label ? (dev ? label + " · " + dev : label) : dev;
+      if (oid && text) m.set(oid, text);
+    });
+    return m;
+  }
+  function mibOidLineExtra(oid, hintMap) {
+    if (!oid || !hintMap || !hintMap.size) return "";
+    const hit = hintMap.get(oid);
+    return hit ? " · poll: " + hit : "";
+  }
+  function mibOidMatchesSearch(oid, name, q) {
+    if (!q) return true;
+    const hay = (oid + " " + name).toLowerCase();
+    return hay.includes(q);
+  }
+  function mibOidTreeBlocks(tree, depth, searchQ, hintMap) {
     depth = depth || 0;
+    searchQ = (searchQ || "").trim().toLowerCase();
     if (tree == null) return [];
-    if (Array.isArray(tree)) return tree.flatMap((n) => mibOidTreeBlocks(n, depth));
+    if (Array.isArray(tree)) return tree.flatMap((n) => mibOidTreeBlocks(n, depth, searchQ, hintMap));
     if (typeof tree === "object") {
       const oid = tree.oid != null ? String(tree.oid) : (tree.id != null ? String(tree.id) : "");
       const name = tree.name || tree.label || tree.descr || tree.symbol || "";
-      const line = [oid, name].filter(Boolean).join(" — ") || "—";
       const kids = tree.children || tree.nodes || tree.subtree;
-      return [
-        h("div", { class: "mono small", style: "padding-left:" + (depth * 14) + "px" }, line),
-        ...(kids ? mibOidTreeBlocks(kids, depth + 1) : []),
-      ];
+      const kidBlocks = kids ? mibOidTreeBlocks(kids, depth + 1, searchQ, hintMap) : [];
+      const selfMatch = mibOidMatchesSearch(oid, name, searchQ);
+      if (searchQ && !selfMatch && !kidBlocks.length) return [];
+      const line = [oid, name].filter(Boolean).join(" — ") || "—";
+      const extra = mibOidLineExtra(oid, hintMap);
+      const blocks = [];
+      if (!searchQ || selfMatch) {
+        blocks.push(h("div", { class: "mono small", style: "padding-left:" + (depth * 14) + "px" }, line + extra));
+      }
+      return blocks.concat(kidBlocks);
     }
-    return [h("div", { class: "mono small", style: "padding-left:" + (depth * 14) + "px" }, String(tree))];
+    const s = String(tree);
+    if (searchQ && !s.toLowerCase().includes(searchQ)) return [];
+    return [h("div", { class: "mono small", style: "padding-left:" + (depth * 14) + "px" }, s)];
   }
   function mibOidNodeCount(tree) {
     if (tree == null) return 0;
@@ -6236,6 +6379,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     return loadInto(async () => {
       const res = await api("GET", "/network/mibs").catch(() => ({ mibs: [] }));
       const mibs = res.mibs || [];
+      const hintMap = mibBuildIfDescrHintMap(res.if_descr_polls || []);
+      const pollCount = (res.if_descr_polls || []).length;
       const fileImport = can("operator") ? h("label", { class: "btn primary", style: "cursor:pointer" },
         "Importuj plik JSON",
         h("input", {
@@ -6265,22 +6410,36 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         h("td", { class: "muted" }, mibOidNodeCount(m.oid_tree) || "—"),
         h("td", { class: "muted" }, fmtDate(m.created_at))));
         if (expanded) {
-          const blocks = mibOidTreeBlocks(m.oid_tree);
+          const blocks = mibOidTreeBlocks(m.oid_tree, 0, _mibOidSearch, hintMap);
           mibRows.push(h("tr", {},
             h("td", { colspan: 4 },
               h("div", { style: "max-height:320px;overflow:auto;padding:.35rem 0" },
-                blocks.length ? blocks : h("p", { class: "muted" }, "Puste drzewo OID.")))));
+                blocks.length ? blocks : h("p", { class: "muted" }, _mibOidSearch ? "Brak węzłów pasujących do wyszukiwania." : "Puste drzewo OID.")))));
         }
       });
+      const searchEl = h("input", {
+        type: "search",
+        class: "search",
+        placeholder: "Szukaj OID lub nazwy symbolicznej…",
+        value: _mibOidSearch,
+        oninput: (ev) => { _mibOidSearch = ev.target.value; render(); },
+      });
+      const noteEl = res.note ? h("p", { class: "note" }, res.note) : null;
+      const pollHint = pollCount
+        ? h("p", { class: "muted small" }, "Wzbogacenie ifDescr: " + pollCount + " interfejsów z ostatnich sond SNMP (IF-MIB).")
+        : h("p", { class: "muted small" }, "Brak danych ifDescr z sond — uruchom checki SNMP i snmp_poll_interfaces na urządzeniach sieciowych.");
       shell(h("div", { class: "stack" },
-        moduleBanner("Network · MIB Browser", "Import JSON (pole oid_tree) i przegląd drzewa OID — kliknij wiersz.", ["MIB", "OID"], []),
+        moduleBanner("Network · MIB Browser", "Partial: drzewo OID z JSON (bez kompilatora ASN.1 / plików .mib).", ["MIB", "OID"], []),
         pageHead("MIB Browser", `${mibs.length} wgranych`, fileImport),
+        noteEl,
+        pollHint,
+        h("section", { class: "card filter-row" }, searchEl),
         h("section", { class: "card" },
           mibRows.length
             ? h("div", { class: "table-wrap" }, h("table", {},
               h("thead", {}, h("tr", {}, ["Nazwa", "Plik", "Węzły OID", "Data"].map((x) => h("th", {}, x)))),
               h("tbody", {}, mibRows)))
-            : h("div", { class: "empty" }, "Brak definicji MIB. Zaimportuj plik JSON z drzewem OID."))));
+            : h("div", { class: "empty" }, "Brak definicji MIB. Zaimportuj plik JSON z drzewem OID (pole oid_tree)."))));
     });
   }
 
@@ -6408,6 +6567,69 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     });
   }
 
+  // ---------- AD Connectors (LDAP sync) ----------
+  function viewADConnectors() {
+    return loadInto(async () => {
+      const data = await api("GET", "/ad/connectors").catch(() => ({ connectors: [] }));
+      const connectors = data.connectors || [];
+      const showTenant = !(state.me && state.me.tenant_id);
+      const syncOne = async (c) => {
+        try {
+          const res = await api("POST", "/ad/connectors/" + c.id + "/sync", {});
+          info("Synchronizacja AD", h("p", {}, "Konektor: ", c.name),
+            h("p", {}, "Użytkownicy: ", String(res.users), " · Grupy: ", String(res.groups),
+              " · Członkostwa: ", String(res.memberships ?? 0)));
+          render();
+        } catch (e) { info("Błąd synchronizacji", h("p", { class: "err" }, e.message)); }
+      };
+      const addBtn = can("admin") ? h("button", { class: "btn primary", onclick: async () => {
+        const tenants = (await api("GET", "/clients").catch(() => ({ clients: [] }))).clients || [];
+        const tOpts = tenants.map((t) => [t.id, t.name]);
+        const a = await ask("Nowy konektor AD", [
+          { name: "tenant_id", label: "Klient", options: tOpts, value: state.contextTenant || (tOpts[0] && tOpts[0][0]) },
+          { name: "name", label: "Nazwa", placeholder: "DC główny" },
+          { name: "host", label: "Host LDAP", placeholder: "dc.example.local" },
+          { name: "port", label: "Port", placeholder: "636" },
+          { name: "use_tls", label: "TLS", options: [["true", "Tak (LDAPS/StartTLS)"], ["false", "Nie"]] },
+          { name: "bind_dn", label: "Bind DN", placeholder: "CN=svc,OU=Service,DC=example,DC=local" },
+          { name: "secret", label: "Hasło bind", type: "password" },
+          { name: "base_dn", label: "Base DN", placeholder: "DC=example,DC=local" },
+        ], "Utwórz");
+        if (!a) return;
+        try {
+          await api("POST", "/ad/connectors", {
+            tenant_id: a.tenant_id, name: a.name, host: a.host,
+            port: Number(a.port) || 636, use_tls: a.use_tls !== "false",
+            bind_dn: a.bind_dn, secret: a.secret, base_dn: a.base_dn,
+          });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "+ Konektor") : null;
+      shell(h("div", { class: "stack" },
+        moduleBanner("Users · Konektory AD", "Synchronizacja użytkowników i grup przez LDAP/LDAPS (bez GPO push).", ["LDAP", "AD"], [
+          h("a", { class: "btn sm", href: "#/users/ad-tree" }, "Drzewo AD"),
+        ]),
+        pageHead("Konektory Active Directory", String(connectors.length), addBtn),
+        h("section", { class: "card" },
+          table(["Nazwa", ...(showTenant ? ["Klient"] : []), "Host", "Base DN", "Ostatnia sync", "Błąd", "Akcje"],
+            connectors.map((c) => h("tr", {},
+              h("td", {}, c.name),
+              ...(showTenant ? [h("td", { class: "muted" }, c.tenant || "—")] : []),
+              h("td", { class: "mono" }, `${c.host}:${c.port}${c.use_tls ? " TLS" : ""}`),
+              h("td", { class: "mono muted", style: "font-size:.85em" }, c.base_dn || "—"),
+              h("td", { class: "muted" }, c.last_sync_at ? fmtDate(c.last_sync_at) : "—"),
+              h("td", {}, c.last_error ? h("span", { class: "err", title: c.last_error }, "tak") : "—"),
+              h("td", { class: "row-actions" },
+                can("admin") ? h("button", { class: "btn sm primary", onclick: () => syncOne(c) }, "Synchronizuj") : null,
+                can("admin") ? h("button", { class: "btn sm danger", onclick: async () => {
+                  if (!confirm("Usunąć konektor " + c.name + " i zsynchronizowane obiekty AD?")) return;
+                  try { await api("DELETE", "/ad/connectors/" + c.id); render(); }
+                  catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+                } }, "Usuń") : null))),
+            "Brak konektorów — dodaj połączenie LDAP i uruchom synchronizację."))));
+    });
+  }
+
   // ---------- AD Tree View ----------
   function viewADTree() {
     return loadInto(async () => {
@@ -6415,7 +6637,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       const groups = res.groups || [];
       shell(h("div", { class: "stack" },
         moduleBanner("Users · Drzewo AD", "Grupy i użytkownicy Active Directory zsynchronizowani przez konektory LDAP.", [], [
-          h("a", { class: "btn sm", href: "#/uzytkownicy" }, "Zarządzanie AD"),
+          h("a", { class: "btn sm", href: "#/users/ad-connectors" }, "Konektory AD"),
         ]),
         pageHead("Active Directory — drzewo grup", `${groups.length} grup`, null),
         groups.length === 0 ? h("section", { class: "card" }, h("p", { class: "muted" }, "Brak danych. Skonfiguruj konektor AD i wykonaj synchronizację.")) :
@@ -6519,14 +6741,17 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   function viewDataGuardACLs() {
     return loadInto(async () => {
       const data = await api("GET", "/dataguard/acls").catch(() => ({ acls: [] }));
+      const adGroups = await api("GET", "/ad/groups").catch(() => ({ groups: [] }));
+      const groupOpts = [["", "— bez grupy AD —"], ...(adGroups.groups || []).map((g) => [g.id, g.name])];
       const acls = data.acls || [];
       const addBtn = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
         const clients = await api("GET", "/clients").catch(() => ({ clients: [] }));
         const tenantOpts = [["", "— klient —"], ...(clients.clients || []).map((c) => [c.id, c.name])];
         const a = await ask("Nowe ACL DataGuard", [
           { name: "tenant_id", label: "Klient", options: tenantOpts },
-          { name: "principal_type", label: "Typ", options: [["user", "user"], ["group", "group"], ["sid", "sid"]], value: "user" },
-          { name: "principal", label: "Principal (user/SID/grupa)", placeholder: "DOMAIN\\user" },
+          { name: "ad_group_id", label: "Grupa AD (opcjonalnie)", options: groupOpts },
+          { name: "principal_type", label: "Typ", options: [["user", "user"], ["group", "group"], ["sid", "sid"], ["ad_group", "ad_group"]], value: "user" },
+          { name: "principal", label: "Principal (user/SID/grupa)", placeholder: "DOMAIN\\user — puste gdy wybrano grupę AD" },
           { name: "can_read", label: "Read (tak/nie)", value: "tak" },
           { name: "can_write", label: "Write (tak/nie)", value: "nie" },
           { name: "can_execute", label: "Execute (tak/nie)", value: "nie" },
@@ -6537,6 +6762,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         try {
           await api("POST", "/dataguard/acls", {
             tenant_id: a.tenant_id || state.contextTenant || "",
+            ad_group_id: a.ad_group_id || "",
             principal_type: a.principal_type, principal: a.principal,
             can_read: yn(a.can_read), can_write: yn(a.can_write), can_execute: yn(a.can_execute),
             totp_code: a.totp_code || "",
@@ -6545,13 +6771,14 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "+ ACL") : null;
       shell(h("div", { class: "stack" },
-        moduleBanner("DataGuard · ACL", "Uprawnienia R/W/X per principal (egzekucja agenta w OTA ≥ 0.12.x).", ["ACL", "USB"], [h("a", { class: "btn sm", href: "#/dataguard" }, "DataGuard")]),
+        moduleBanner("DataGuard · ACL", "Uprawnienia R/W/X per principal lub grupa AD (push `apply_dataguard_acls` na hosty z zalogowanym członkiem grupy; egzekucja machine-wide, bez GPO).", ["ACL", "USB", "AD"], [h("a", { class: "btn sm", href: "#/dataguard" }, "DataGuard")]),
         pageHead("ACL R/W/X", String(acls.length), addBtn),
         h("section", { class: "card" },
-          table(["Principal", "Typ", "R", "W", "X", "Klient", ""],
+          table(["Principal", "Typ", "Grupa AD", "R", "W", "X", "Klient", ""],
             acls.map((a) => h("tr", {},
               h("td", { class: "mono" }, a.principal),
               h("td", {}, a.principal_type),
+              h("td", { class: "muted" }, a.ad_group_name || "—"),
               h("td", {}, a.can_read ? "✓" : "—"),
               h("td", {}, a.can_write ? "✓" : "—"),
               h("td", {}, a.can_execute ? "✓" : "—"),
@@ -6565,38 +6792,133 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
 
   function viewMobileDevices() {
     return loadInto(async () => {
-      const data = await api("GET", "/mobile/devices").catch(() => ({ devices: [] }));
+      const [data, tokData] = await Promise.all([
+        api("GET", "/mobile/devices").catch(() => ({ devices: [] })),
+        can("admin") ? api("GET", "/mobile/enrollment-tokens").catch(() => ({ tokens: [] })) : Promise.resolve({ tokens: [] }),
+      ]);
       const devices = data.devices || [];
+      const mobTokens = tokData.tokens || [];
+      const queueCmd = async (d, kind) => {
+        const label = kind === "wipe" ? "Wymazanie danych" : kind === "lock" ? "Zablokuj ekran" : "Odblokuj";
+        if (kind === "wipe" && !confirm("Wymazanie zdalne — kontynuować dla " + d.device_id + "?")) return;
+        try {
+          await api("POST", "/mobile/devices/" + d.id + "/commands", { kind, message: "Z panelu operatorskiego" });
+          info(label, h("p", {}, "Komenda kolejkowana — urządzenie odbierze ją przy następnym heartbeat (publicznym lub z sesji)."));
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      };
+      const showTenant = !(state.me && state.me.tenant_id);
+      const headers = ["Status", "Nazwa / ID", ...(showTenant ? ["Klient"] : []), "Platforma", "Model", "OS", "Agent", "Inventarz", "Ostatnio", "Akcje"];
       const addBtn = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
         const a = await ask("Zarejestruj urządzenie mobilne", [
           { name: "device_id", label: "Device ID", placeholder: "android-…" },
-          { name: "platform", label: "Platforma", options: [["android", "Android"], ["ios", "iOS"]], value: "android" },
+          { name: "friendly_name", label: "Nazwa wyświetlana", placeholder: "Telefon Jana" },
+          { name: "platform", label: "Platforma", options: [["android", "Android"], ["ios", "iOS"], ["other", "Inna"]], value: "android" },
           { name: "model", label: "Model", placeholder: "Pixel 8" },
           { name: "os_version", label: "OS", placeholder: "14" },
-          { name: "agent_version", label: "Wersja app", placeholder: "0.1.0" },
+          { name: "agent_version", label: "Wersja agenta", placeholder: "0.1.0" },
+          { name: "serial", label: "Numer seryjny (meta)", placeholder: "opcjonalnie" },
         ], "Zapisz");
         if (!a) return;
+        const meta = {};
+        if (a.friendly_name) meta.friendly_name = a.friendly_name;
+        if (a.serial) meta.serial = a.serial;
         try {
           await api("POST", "/mobile/devices", {
             device_id: a.device_id, platform: a.platform, model: a.model,
-            os_version: a.os_version, agent_version: a.agent_version,
+            os_version: a.os_version, agent_version: a.agent_version, meta,
           });
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "+ Urządzenie") : null;
+      const metaLine = (d) => {
+        const m = d.meta || {};
+        const parts = [m.serial, m.imei, m.owner].filter(Boolean);
+        return parts.length ? parts.join(" · ") : "—";
+      };
       shell(h("div", { class: "stack" },
-        moduleBanner("Mobile · Inventory Assistant light", "Rejestr urządzeń (MDM stub). Pełna app Android = osobny produkt.", ["Android", "MDM"], []),
+        moduleBanner("Mobile · MDM light", "Rejestr urządzeń, tokeny rejestracji (arnet-mob-…), kolejka lock/wipe/unlock na heartbeat. Natywna aplikacja Android = poza zakresem.", ["Android", "iOS", "MDM"], []),
         pageHead("Urządzenia mobilne", String(devices.length), addBtn),
+        can("admin") ? h("section", { class: "card" },
+          h("h2", {}, "Tokeny rejestracji mobilnej"),
+          h("p", { class: "muted" }, "Rejestracja bez logowania do panelu: POST /api/v1/mobile/public/enroll z enrollment_token."),
+          h("button", { class: "btn sm primary", onclick: async () => {
+            const tenants = (await api("GET", "/clients").catch(() => ({ clients: [] }))).clients || [];
+            const tOpts = tenants.map((t) => [t.id, t.name]);
+            const a = await ask("Token mobilny", [
+              { name: "tenant_id", label: "Klient", options: tOpts, value: state.contextTenant || (tOpts[0] && tOpts[0][0]) },
+              { name: "description", label: "Opis", placeholder: "Telefon magazyn" },
+              { name: "ttl_hours", label: "Ważność (h)", placeholder: "48" },
+              totpField,
+            ], "Generuj");
+            if (!a) return;
+            try {
+              const res = await api("POST", "/mobile/enrollment-tokens", {
+                tenant_id: a.tenant_id, description: a.description,
+                ttl_hours: Number(a.ttl_hours) || 48, totp_code: a.totp_code,
+              });
+              info("Token mobilny", h("p", {}, "Skopiuj teraz — ważny do ", fmtDate(res.expires_at)),
+                h("div", { class: "secret mono" }, res.token));
+            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+          } }, "Generuj token"),
+          table(["Utworzono", "Klient", "Opis", "Wygasa", "Status", ""],
+            mobTokens.map((t) => {
+              const expired = new Date(t.expires_at) < new Date();
+              const st = t.revoked_at ? "unieważniony" : t.used_at ? "użyty" : expired ? "wygasł" : "aktywny";
+              return h("tr", {},
+                h("td", {}, fmtDate(t.created_at)),
+                h("td", {}, t.tenant),
+                h("td", {}, t.description || "—"),
+                h("td", {}, fmtDate(t.expires_at)),
+                h("td", {}, h("span", { class: "badge" }, st)),
+                h("td", {}, !t.revoked_at && !t.used_at && !expired ? h("button", { class: "btn sm danger", onclick: async () => {
+                  const a = await ask("Unieważnij", [totpField], "Unieważnij");
+                  if (!a) return;
+                  try { await api("POST", "/mobile/enrollment-tokens/" + t.id + "/revoke", { totp_code: a.totp_code }); render(); }
+                  catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+                } }, "Unieważnij") : null));
+            }), "Brak tokenów.")) : null,
         h("section", { class: "card" },
-          table(["Device ID", "Platforma", "Model", "OS", "Agent", "Ostatnio"],
+          table(headers,
             devices.map((d) => h("tr", {},
-              h("td", { class: "mono" }, d.device_id),
+              h("td", {}, d.online ? h("span", { class: "badge ok" }, "online") : h("span", { class: "badge" }, "offline")),
+              h("td", {},
+                h("div", {}, d.device_name || "—"),
+                h("div", { class: "mono muted", style: "font-size:.8em" }, d.device_id)),
+              ...(showTenant ? [h("td", { class: "muted" }, d.tenant || "—")] : []),
               h("td", {}, d.platform),
               h("td", {}, d.model || "—"),
               h("td", {}, d.os_version || "—"),
               h("td", { class: "muted" }, d.agent_version || "—"),
-              h("td", { class: "muted" }, fmtDate(d.last_seen_at)))),
-            "Brak urządzeń — zarejestruj lub poczekaj na heartbeat aplikacji."))));
+              h("td", { class: "muted", style: "font-size:.85em" }, metaLine(d)),
+              h("td", { class: "muted" }, fmtDate(d.last_seen_at)),
+              h("td", { class: "row-actions" },
+                can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+                  try {
+                    await api("POST", "/mobile/devices/heartbeat", { device_id: d.device_id, tenant_id: d.tenant_id });
+                    render();
+                  } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+                } }, "Heartbeat") : null,
+                can("operator") ? h("button", { class: "btn sm", onclick: () => queueCmd(d, "lock") }, "Lock") : null,
+                can("operator") ? h("button", { class: "btn sm warn", onclick: () => queueCmd(d, "wipe") }, "Wipe") : null,
+                can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+                  try {
+                    const res = await api("GET", "/mobile/devices/" + d.id + "/commands");
+                    const cmds = res.commands || [];
+                    info("Historia komend — " + d.device_id,
+                      cmds.length ? table(["Rodzaj", "Status", "Utworzono", "Wynik"],
+                        cmds.map((c) => h("tr", {},
+                          h("td", {}, c.kind),
+                          h("td", {}, c.status),
+                          h("td", { class: "muted" }, fmtDate(c.created_at)),
+                          h("td", { class: "muted" }, c.result_message || "—"))), "Brak.") : h("p", { class: "muted" }, "Brak komend."));
+                  } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+                } }, "Komendy") : null,
+                can("operator") ? h("button", { class: "btn sm danger", onclick: async () => {
+                  if (!confirm("Usunąć urządzenie " + d.device_id + "?")) return;
+                  try { await api("DELETE", "/mobile/devices/" + d.id); render(); }
+                  catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+                } }, "Usuń") : null))),
+            "Brak urządzeń — zarejestruj lub poczekaj na heartbeat agenta."))));
     });
   }
 
@@ -6627,7 +6949,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       const adGroups = await api("GET", "/ad/groups").catch(() => ({ groups: [] }));
       const groupOpts = [["", "— brak powiązania AD"]].concat((adGroups.groups || []).map((g) => [g.id, g.name]));
       shell(h("div", { class: "stack" },
-        moduleBanner("DataGuard · Klasy urządzeń", "Blokowanie klas urządzeń (Bluetooth, COM/serial, IrDA, 1394, imaging, WPD, CD/DVD).", [], []),
+        moduleBanner("DataGuard · Klasy urządzeń", "Blokowanie klas urządzeń (Bluetooth, COM/serial, IrDA, 1394, imaging, WPD, CD/DVD). Opcjonalna grupa AD zawęża kolejkę `apply_dataguard_acls` do hostów z zalogowanym członkiem (po sync LDAP).", [], []),
         pageHead("Polityka klas urządzeń", "", null),
         h("section", { class: "card" },
           h("form", { onsubmit: async (ev) => {
@@ -6809,12 +7131,22 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         h("td", {}, fmtBytes(x.bytes_out)),
         h("td", {}, x.flows != null ? String(x.flows) : "—"),
         h("td", { class: "muted" }, fmtProto(x.proto))));
+      const coll = data.collector || {};
+      const collOn = !!coll.v5_enabled;
+      const collAddr = coll.listen ? String(coll.listen) : "";
+      const collStatus = h("p", { class: collOn ? "note" : "note hot" },
+        collOn
+          ? ("Kolektor NetFlow v5: aktywny na UDP " + collAddr + " (" + (coll.env || "ARNET_NETFLOW_LISTEN") + "). Eksportuj ruch z routera (NetFlow v5, IPv4).")
+          : ("Kolektor NetFlow v5: wyłączony — ustaw zmienną " + (coll.env || "ARNET_NETFLOW_LISTEN") + " (np. 0.0.0.0:2055) i opcjonalnie " + (coll.tenant_env || "ARNET_NETFLOW_TENANT") + " oraz dopasowanie site CIDR."));
+      const ingestNote = h("p", { class: "muted small" }, "IPFIX i sFlow: poza zakresem parsera — agregaty przez POST ingest (sidecar) lub ręczny import testowy.");
       const noteEl = data.note ? h("p", { class: "note" }, data.note) : null;
       shell(h("div", { class: "stack" },
-        moduleBanner("Network · NetFlow", "Agregaty dzienne ruchu (read-only). Kolektor zewnętrzny lub IPFIX/sFlow.", ["NetFlow", "IPFIX"], [h("a", { class: "btn sm", href: "#/siec" }, "Sieć")]),
-        pageHead("NetFlow / IPFIX", list.length + " rekordów · " + days + " dni", h("span", { class: "row-actions" }, ...dayBtns)),
+        moduleBanner("Network · NetFlow", "Agregaty dzienne (read-only). Wbudowany kolektor NetFlow v5 UDP; IPFIX/sFlow tylko przez ingest.", ["NetFlow v5"], [h("a", { class: "btn sm", href: "#/siec" }, "Sieć")]),
+        pageHead("NetFlow v5", list.length + " rekordów · " + days + " dni", h("span", { class: "row-actions" }, ...dayBtns)),
+        collStatus,
+        ingestNote,
         noteEl,
-        h("section", { class: "card" }, table(["Dzień", "Źródło", "Cel", "Bajty wej.", "Bajty wyj.", "Przepływy", "Protokół"], rows, "Brak agregatów — skonfiguruj kolektor NetFlow/IPFIX/sFlow."))));
+        h("section", { class: "card" }, table(["Dzień", "Źródło", "Cel", "Bajty wej.", "Bajty wyj.", "Przepływy", "Protokół"], rows, "Brak agregatów — włącz ARNET_NETFLOW_LISTEN lub wyślij dane przez POST ingest / sidecar IPFIX."))));
     });
   }
 

@@ -1,10 +1,10 @@
 # Ar-Net Control Panel — macierz funkcji
 
 **Zakres produktu:** Network · Inventory · Users · DataGuard · SmartTime · Alarmowanie · HelpDesk · OTA.
-**Agent docelowy:** ≥ **0.12.1** · Panel ≥ **0.12.3** · Migracje goose: **00016–00046**.  
-**Ostatnia fala:** optymalizacja układu konsoli web (nawigacja, gęstość, mobile drawer, cache-bust).
+**Agent docelowy:** ≥ **0.12.1** · Panel ≥ **0.12.5** · Migracje goose: **00016–00050**.  
+**Ostatnia fala:** NetFlow v5 · HD receipts · AD LDAP · DataGuard AD group · mobile MDM light · wzorce 00048.
 
-Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie) · **HD** = HelpDesk (nie wdrażamy)
+Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie)
 
 ---
 
@@ -22,8 +22,8 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | WMI counters (CPU/RAM/disk/net live) | OK | Heartbeat `live_*_pct` + `live_net_bps` (≥ 0.12.1 / 00045) + historia 24h / sparkline + alerty `live_*_high` |
 | Event Log / usługi Windows | OK | Security + System/Application Error/Critical (`/system-errors`, zakładka Logi) + inventory usług (snapshot) + **detekcja zmian usług** (snapshot diff, alert `service_state_changed`) |
 | Syslog / SNMP traps | OK | `syslog_events` tbl + UDP/TCP collector (RFC3164/5424, `ARNET_SYSLOG_LISTEN`) + UDP SNMP trap receiver (`ARNET_SNMP_TRAP_LISTEN`, BER decode) + UI Syslog |
-| Port mapping switchy / NetFlow | OK / Partial | Port-maps CRUD UI OK; NetFlow agregaty+ingest OK; **live collector z routerów = Out** |
-| MIB compiler | Partial | MIB Browser: JSON/plik + drzewo OID; pełny kompilator ASN.1 = Out |
+| Port mapping switchy / NetFlow | OK / Partial | Port-maps CRUD UI OK; agregaty dzienne + POST ingest; **kolektor NetFlow v5 UDP OK** (`ARNET_NETFLOW_LISTEN`, IPv4); status w UI `#/siec/netflow`; **IPFIX/sFlow parser = Out** (ingest/sidecar) |
+| MIB compiler | Partial | MIB Browser: import JSON (`oid_tree`), wyszukiwarka OID, wskazówki ifDescr z sond SNMP; **pełny kompilator ASN.1 / .mib = Out** |
 | Alerty event→akcja, e-mail | OK | `alert_rules` + kanały SMTP/webhook (test-send, auth) + nowe akcje: `write_to_file`, `send_snmp_trap`, `desktop_notify`, `sms` (gateway webhook) |
 | Raporty sieci | OK | `network_uptime` = % uptime 7 dni z `network_device_status_history` + UI raport dostępności (host/days selector) |
 
@@ -40,7 +40,7 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Historia zmian HW/SW | OK | SW add/remove/**zmiana wersji** + MB/CPU/RAM/dyski + SMART status/predict_failure |
 | Licencje / seats | OK | Seats vs substring; edycja seats/wzorca; opcjonalny `license_key` |
 | Dystrybucja MSI/EXE | OK | `deploy_msi` + upload/bulk katalogu operatorskiego; kiosk self-service (`msi_catalog` + `catalog-deploy` dla roli `client`) |
-| Baza wzorców oprogramowania | Partial | Seed globalny (00040/00046) + CRUD per tenant; wielka baza kuratorska Axence = Out |
+| Baza wzorców oprogramowania | Partial | Seed globalny (00040/00046/00048) + CRUD per tenant; mega-katalog Axence = Out |
 | Assets (ewidencja majątku, CSV, załączniki) | OK | `assets` tbl + CRUD API + UI detail + załączniki upload/download/delete (`asset_attachments`) + kod QR SVG (`arnet://asset/{uuid}`) |
 | Offline scanner / kody kreskowe / Android | OK | PowerShell offline scanner (generatePS1, `offline_scan_sessions`) + import JSON + UI; QR code per asset |
 | Skan plików użytkownika (multimedia/zip) | OK | `file_scan_policies` + agent `file_scan` command (FileScan.cs; media/archive/exe) + API get/put policy |
@@ -66,7 +66,8 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Digest dzienny produktywności | OK | `productivity_digest` (≥07:00 PL); top apps + top konta Windows |
 | Dane w WWW | OK | Zakładki Users Activity |
 | Dostęp przełożonych / własne dane | OK | `client` + tenant/branch; `windows_accounts` filtruje Activity + CSV/raporty; Users wymusza wybór klienta (MSP) |
-| AD tree UI | OK | `handleADTree` → `ad_users` grouped by `department` + UI drzewo AD (users/ad-tree) |
+| Synchronizacja AD (LDAP read-only) | OK | `adldap.Fetch` + `POST /ad/connectors/{id}/sync` → `ad_users`/`ad_groups`/`ad_group_members`; UI **Users → Konektory AD**; bez GPO/push do DC |
+| AD tree UI | OK | `handleADTree` → grupy + członkowie z cache LDAP; UI **users/ad-tree** |
 | SmartTime trend produktywności | OK | `handleProductivityTrend` → 30-day per-day score + UI bar chart (users/productywnosc-trend) |
 
 ## 4. DataGuard
@@ -76,8 +77,8 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Lista urządzeń / USB connect | OK | `usb_events` |
 | Audyt operacji na nośnikach | OK | `usb_file_events` (USB + network shares) |
 | Polityki audit/block zapisu | OK | Deny_Write (block bez listy) lub DeviceInstall AllowDeviceIDs (block + allow_list, ≥ 0.10.4) |
-| ACL read/write/execute per user/AD | OK | `dataguard_acls` + device-policy UI; zapis/ACL → enqueue `apply_dataguard_acls`; DenyDeviceClasses + Deny_Write Removable gdy `can_write=false` (machine-wide; bez per-logon SID) |
-| Polityki per mapa / grupa AD | OK | USB allow_list + Activity branch policy z walidacją branch∈tenant (mapa = oddział); bez grup AD |
+| ACL read/write/execute per user/AD | OK | `dataguard_acls` (+ opcj. `ad_group_id`, migr. `00049`) + device-policy; create/patch/delete → `apply_dataguard_acls`; DenyDeviceClasses + Deny_Write (machine-wide; bez per-logon SID / GPO) |
+| Polityki per mapa / grupa AD | OK | Oddział/mapa + `ad_group_id` na `usb_policies`, `dataguard_device_policies`, ACL; enqueue na agentów z `logged_on` ∩ `ad_group_members` po sync LDAP; bez GPO |
 | Alerty podłączenia / pliki | OK | Alert engine + notify |
 | BitLocker / Firewall widok | OK | Inventory security |
 
@@ -90,8 +91,8 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Załączniki do ticketów | OK | `hd_ticket_attachments` + upload/download API + UI |
 | IMAP auto-poller | OK | Worker `RunIMAPPoller` (TLS IMAP4rev1, `hd_mail_inboxes`) + tworzy ticket z maila; `ARNET_IMAP_POLL_ENABLED` |
 | SLA / KPI widgety | OK | `handleHDKPI` (open, sla_breach, aging, resolved_today, unassigned) + UI dashboard KPI |
-| KB / chat | Out | — |
-| Komunikaty z potwierdzeniem | Out | — |
+| KB / chat | OK | `hd_kb_articles` CRUD + GET detail + SPA `#/helpdesk/kb/{id}`; chat wątki + wiadomości + SPA `#/helpdesk/chat/{id}` |
+| Komunikaty z potwierdzeniem | OK | `hd_broadcasts` + `hd_message` + `hd_broadcast_deliveries` / `hd_broadcast_acks` (migr. 00047); UI dostarczone/odczytane/cel |
 
 **Kiosk + dystrybucja plików** budujemy jako produkt **Inventory** (katalog MSI/EXE, upload, bulk `deploy_msi`), nie jako HelpDesk.
 Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
@@ -102,7 +103,7 @@ Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 |---|---|---|
 | Agent Windows | OK | .NET 8, mTLS, OTA podpisane |
 | Ochrona agenta przed usunięciem | OK | Auto-start + `sc failure` / failureflag + service SDDL (IU bez stop/delete) + `icacls` RX Users na katalogu instalacji (≥ 0.10.5); admin/SYSTEM nadal może odinstalować |
-| Narzędzia mobilne / app Android | Out | — |
+| Mobile MDM (light) | Partial | Rejestracja urządzeń + komendy wipe/lock (API/UI); natywna app Android = Out |
 | Backup panelu | OK | `arnetctl backup` |
 | Nakivo | Extra | JSON-RPC `/c/router`; auto-sync 10 min; RPO edycja; restore result/task w UI; `JobManagement.run` przy `recovery_job_id` |
 
@@ -136,7 +137,7 @@ Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 
 ## Świadomie poza zakresem
 
-Pełny AD/GPO, Cloud Relay, NetFlow/DPI, active-tab UIA, kernel MITM WWW / `*.*` / PAC, pełny MIB compiler, baza wzorców SW, KB/chat HelpDesk, komunikaty z potwierdzeniem.
+Pełny AD/GPO, Cloud Relay, IPFIX/sFlow/DPI, active-tab UIA, kernel MITM WWW / `*.*` / PAC, pełny MIB ASN.1, natywna app Android.
 
 ---
 

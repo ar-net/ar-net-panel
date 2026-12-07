@@ -96,6 +96,7 @@ public sealed class AgentWorker : BackgroundService
                     { _log.LogWarning(ex, "Activity sample/upload failed"); }
                 }
                 if (hb.CommandsPending > 0) await ProcessCommandsAsync(ct);
+                await FlushHelpdeskBroadcastAcksAsync(ct);
                 if (hb.RenewRecommended) await RenewAsync(ct);
 
                 // Responsive remote desktop: never sleep longer than 5s between cycles.
@@ -368,6 +369,23 @@ public sealed class AgentWorker : BackgroundService
                         shown ? "balloon shown" : "tray not available", null), ct);
                     break;
                 }
+                case "hd_message":
+                {
+                    await _client.AckAsync(c.Id, ct);
+                    var text = c.Payload.TryGetProperty("text", out var tx) ? tx.GetString() ?? "" : "";
+                    var bcastId = c.Payload.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
+                    var requireAck = c.Payload.TryGetProperty("require_ack", out var ra) &&
+                                     (ra.ValueKind == System.Text.Json.JsonValueKind.True);
+                    var shown = false;
+                    if (OperatingSystem.IsWindows() && text.Length > 0)
+                    {
+                        TrayHub.Publish("hd_message", text, bcastId, requireAck);
+                        shown = true;
+                    }
+                    await _client.ResultAsync(c.Id, new CommandResult(shown ? "succeeded" : "failed", shown ? 0 : 1,
+                        shown ? "hd_message delivered" : "tray not available", null), ct);
+                    break;
+                }
                 case "apply_dataguard_acls":
                 {
                     // Apply DataGuard device class block flags from policy payload.
@@ -421,6 +439,20 @@ public sealed class AgentWorker : BackgroundService
                     await _client.ResultAsync(c.Id, new CommandResult("failed", 2, $"unsupported command type '{c.Type}' in agent {AgentInfo.Version}", null), ct);
                     break;
             }
+        }
+    }
+
+    private async Task FlushHelpdeskBroadcastAcksAsync(CancellationToken ct)
+    {
+        if (_client == null || !OperatingSystem.IsWindows()) return;
+        string? winUser = null;
+        try { winUser = Environment.UserName; } catch { /* ignore */ }
+        while (TrayAckStore.PendingAcks.TryDequeue(out var broadcastId))
+        {
+            if (string.IsNullOrWhiteSpace(broadcastId)) continue;
+            try { await _client.HelpdeskBroadcastAckAsync(broadcastId, winUser, ct).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            { _log.LogDebug(ex, "Helpdesk broadcast ack failed for {Id}", broadcastId); }
         }
     }
 

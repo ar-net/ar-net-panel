@@ -133,6 +133,10 @@ public sealed class AgentApiClient : IDisposable
         }, ct);
     public Task<RenewResponse> RenewAsync(RenewRequest r, CancellationToken ct) => PostAsync<RenewResponse>("agent/v1/renew", r, ct);
     public Task AckAsync(string id, CancellationToken ct) => PostAsync<Dictionary<string, object>>($"agent/v1/commands/{Uri.EscapeDataString(id)}/ack", new { }, ct);
+    public Task HelpdeskBroadcastAckAsync(string broadcastId, string? windowsAccount, CancellationToken ct) =>
+        PostAsync<Dictionary<string, object>>(
+            $"agent/v1/helpdesk/broadcasts/{Uri.EscapeDataString(broadcastId)}/ack",
+            new { windows_account = windowsAccount ?? "" }, ct);
     public Task ResultAsync(string id, CommandResult r, CancellationToken ct) => PostAsync<Dictionary<string, object>>($"agent/v1/commands/{Uri.EscapeDataString(id)}/result", r, ct);
     public Task<TelemetryResponse> TelemetryAsync(TelemetryBatch batch, CancellationToken ct) =>
         PostAsync<TelemetryResponse>("agent/v1/telemetry", new

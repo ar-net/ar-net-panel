@@ -2,6 +2,17 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.12.5 — 2026-12-07 (NetFlow v5 + HelpDesk receipts + AD LDAP)
+
+### Feature
+- Built-in NetFlow v5 UDP collector (`ARNET_NETFLOW_LISTEN`, optional `ARNET_NETFLOW_TENANT`); aggregates into `network_netflow_agg` with site CIDR tenant mapping; unit tests for v5 parse.
+- HelpDesk: KB detail/edit, chat threads+messages, broadcast enqueue `hd_message` + deliveries/acks (00047) + agent ACK endpoint; SPA counters Dostarczone/Odczytane/Cel.
+- AD: real LDAP/LDAPS sync (`internal/adldap` + go-ldap) upsert users/groups/memberships.
+- DataGuard: `00049` — `ad_group_id` na `dataguard_acls` i `usb_policies`; `Store.AgentIDsForADGroup` + enqueue `apply_dataguard_acls` zawężony do hostów z sesją członka grupy (best-effort); PATCH `/dataguard/acls/{id}`; SPA wybór grupy AD.
+- Mobile MDM light: enrollment tokens + lock/wipe/unlock command queue (00050); native Android app remains Out.
+- Software patterns seed expand (00048).
+- IPFIX/sFlow remain Out (POST ingest / external sidecar).
+
 ## 0.12.4 — 2026-12-07 (shell reuse + dense ops tables)
 
 ### UX / web

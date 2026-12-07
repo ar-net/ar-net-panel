@@ -3,7 +3,7 @@
 **Audit date:** 2026-12-07 · **Panel target:** 0.12.1 · **Agent target:** 0.12.1  
 **Method:** Code review + API smoke test + UI marker scan + migration analysis.
 
-> **Honesty note:** Follow-ups through 0.12.2 closed SPA/API gaps (NetFlow records+ingest, port-maps form, MIB JSON tree, patterns CRUD+seed, alert beep). Remaining Partial: live NetFlow collector from routers, huge curated SW catalog, full MIB ASN.1 compiler.
+> **Honesty note:** 0.12.5+: NetFlow v5 UDP, MIB Browser (OID search/ifDescr), HelpDesk KB/chat/broadcast receipts, AD LDAP sync. Remaining Partial/Out: IPFIX/sFlow, mega SW catalog, ASN.1 MIB, native Android, full GPO.
 
 Statuses: **OK** = fully implemented · **Partial** = implemented with known gaps · **Missing** = not yet implemented · **Out** = consciously out of scope
 
@@ -26,8 +26,8 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 | 11 | Syslog UDP/TCP collector | Syslog | OK | syslog_events table + UDP/TCP listener |
 | 12 | SNMP trap listener | SNMP traps | OK | network_trap_events + UDP listener |
 | 13 | Port mapping (switch ports) | Port mapping | OK | network_port_maps CRUD + UI |
-| 14 | NetFlow aggregates UI | NetFlow | Partial | UI+ingest OK; live router collector Out |
-| 15 | MIB browser (upload + OID tree) | MIB compiler | OK | network_mibs upload + OID tree UI |
+| 14 | NetFlow aggregates UI | NetFlow | OK / Partial | UI + ingest + **NetFlow v5 UDP collector**; **IPFIX/sFlow parser = Out** |
+| 15 | MIB browser (upload + OID tree) | MIB compiler | Partial | JSON oid_tree + OID search + ifDescr z sond; **ASN.1 compiler = Out** |
 | 16 | SMB check | Sprawdzenia SMB | OK | smb check kind in panel probe |
 | 17 | POP3 / IMAP check | Sprawdzenia pocztowe | OK | pop3/imap check kinds |
 | 18 | SQL check (TCP dial) | Sprawdzenia SQL | OK | sql check kind (TCP banner) |
@@ -59,7 +59,7 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 | 37 | Asset attachments | Załączniki | OK | asset_attachments + upload/download |
 | 38 | Offline inventory scanner | Skaner offline | OK | PowerShell export + import API |
 | 39 | Barcode / QR for asset tags | Kody QR | OK | QR SVG generation + scan field |
-| 40 | Mobile device inventory | Mobile | OK | mobile_devices register + list |
+| 40 | Mobile device inventory / MDM light | Mobile | Partial | Registry + enrollment tokens + lock/wipe queue (`00049`); native Android app Out |
 | 41 | Software pattern base | Baza wzorców | Partial | CRUD + seed ~30; Axence-size catalog Out |
 | 42 | Inventory alerts (sw_added / hw_changed) | Alerty inv. | OK | inventory_sw_added / inventory_hw_changed events |
 
@@ -82,8 +82,9 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 | 53 | Screenshots | Zrzuty | OK | JPEG periodic |
 | 54 | Productivity categories | Produktywność | OK | CRUD + score per user |
 | 55 | Daily productivity digest | Digest | OK | productivity_digest |
-| 56 | AD tree in Users UI | Drzewo AD | OK | /ad/tree endpoint + Users#AD tab |
-| 57 | SmartTime productivity charts | Wykresy SmartTime | OK | /activity/productivity-trend endpoint + chart UI |
+| 56 | AD LDAP connector sync | Sync AD | OK | `adldap.Fetch` + upsert users/groups/members; SPA konektory AD |
+| 57 | AD tree in Users UI | Drzewo AD | OK | /ad/tree endpoint + Users#AD tab |
+| 58 | SmartTime productivity charts | Wykresy SmartTime | OK | /activity/productivity-trend endpoint + chart UI |
 
 ---
 
@@ -139,9 +140,9 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 | Status | Count |
 |---|---|
 | **OK** | 79 |
-| **Partial** | 2 (NetFlow no live collector; SW patterns no Axence-size catalog) + MIB compiler light |
+| **Partial** | NetFlow (IPFIX/sFlow parser Out); MIB browser light; SW patterns no Axence-size catalog |
 | **Missing** | 0 |
-| **Out** | live NetFlow collector, full MIB ASN.1, curated mega-catalog |
+| **Out** | IPFIX/sFlow live parser, full MIB ASN.1, curated mega-catalog |
 
 **Coverage: ~80/83 OK; Partial = collector/catalog/compiler depth only.**
 
@@ -151,7 +152,7 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 
 - **Full AD/GPO push** — requires domain controller write access; risk exceeds benefit for managed desktop.
 - **Cloud Relay / NAT traversal** — separate infrastructure component.
-- **NetFlow live collector** — requires dedicated router integration (sFlow/NetFlow export from managed switches); aggregates table is ready when a collector sidecar is added.
+- **NetFlow IPFIX/sFlow** — v5 UDP collector is built-in; IPFIX/sFlow still need POST ingest or an external sidecar.
 - **Full MIB ASN.1 compiler** — OID tree from uploaded JSON/MIB defs is implemented; full RFC 2578 ASN.1 compilation is a separate tool (Axence netTools scope).
 - **Kernel MITM / `*.*` wildcard / PAC proxy** — out for security and complexity reasons.
 - **DPI / active-tab UIA** — requires kernel driver or accessibility tree injection.
