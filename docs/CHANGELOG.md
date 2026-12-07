@@ -2,6 +2,12 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.12.4 — 2026-12-07 (shell reuse + dense ops tables)
+
+### UX / web
+- `shell()` reuse: sidebar/nav stay mounted; tylko `#main` + nav swap przy zmianie trasy.
+- Dense tables: Sieć (urządzenia/discovery), Zdarzenia/alerty/system errors.
+
 ## 0.12.3 — 2026-12-07 (web console layout)
 
 ### UX / web

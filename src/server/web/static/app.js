@@ -3,6 +3,7 @@
 (() => {
   const app = document.getElementById("app");
   const state = { me: null, csrf: "", route: "", demo: false, contextTenant: localStorage.getItem("arnet_ctx_tenant") || "" };
+  let shellRoot = null; // persistent console layout (nav reuse across routes)
 
   // ---------- DOM helpers (textContent only — no HTML injection) ----------
   function h(tag, attrs, ...kids) {
@@ -115,6 +116,8 @@
   function brand() { return h("div", { class: "brand" }, h("img", { src: "/favicon.svg", alt: "" }), "Ar-Net", h("small", {}, "Control Panel")); }
 
   function showLogin(msg) {
+    shellRoot = null;
+    document.body.classList.remove("nav-open");
     const err = h("p", { class: "err", role: "alert" }, msg || "");
     const email = h("input", { id: "email", type: "email", autocomplete: "username", required: true });
     const pass = h("input", { id: "password", type: "password", autocomplete: "current-password", required: true });
@@ -456,18 +459,14 @@
     const routeFull = (state.route || "przeglad").split("?")[0];
     const nav = buildNav(routeFull);
     const clientLabel = me.tenant_name
-      ? h("div", { class: "side-foot" },
+      ? h("div", { class: "side-foot", id: "shell-foot" },
           h("div", { class: "side-foot-title" }, me.tenant_name),
           me.branch_name ? h("div", { class: "muted" }, "Oddział: " + me.branch_name) : null,
           h("div", { class: "mono" }, "panel v" + me.version))
-      : h("div", { class: "side-foot" },
+      : h("div", { class: "side-foot", id: "shell-foot" },
           h("div", { class: "side-foot-title" }, "MSP · okno 20:00–2:00"),
           h("div", { class: "muted" }, "Moduły Ar-Net Control Panel"),
           h("div", { class: "mono" }, "panel v" + me.version));
-    const side = h("aside", { class: "side" },
-      brand(),
-      h("p", { class: "side-tagline muted" }, isClient() ? "Panel admina klienta" : "Konsola MSP · SaaS"),
-      nav, clientLabel);
     const logout = h("button", { class: "btn sm", onclick: async () => { try { await api("POST", "/auth/logout"); } catch (_) { /* ignore */ } state.me = null; location.hash = ""; showLogin("Wylogowano."); } }, "Wyloguj");
     const roleBadge = h("span", { class: isClient() ? "badge info" : "badge cyan" }, roleLabel());
     const mspSwitch = (!isClient() && !me.tenant_id) ? h("select", {
@@ -500,7 +499,6 @@
           state.demo ? h("span", { class: "badge demo", title: "ARNET_DEMO_DATA=true" }, "TRYB DEMO") : null,
           ctxBadge, saasHint, mspSwitch)),
       h("div", { class: "who" }, roleBadge, h("span", { class: "who-name" }, me.display_name || me.email), logout));
-    // Avoid duplicating Atlas badge: strip only when MSP has no tenant selected, or for fixed client admins.
     const tenantStrip = (!isClient() && !me.tenant_id && !state.contextTenant)
       ? h("div", { class: "tenant-strip" },
           h("span", {}, "SaaS: wybierz klienta (Atlas), aby izolować Sieć / Users / HelpDesk."))
@@ -510,12 +508,36 @@
               me.branch_name ? " · " + me.branch_name : "",
               " — tylko Twoja organizacja."))
         : null);
-    const backdrop = h("div", {
-      class: "nav-backdrop",
-      onclick: () => document.body.classList.remove("nav-open"),
-      "aria-hidden": "true",
-    });
-    mount(h("div", { class: "shell" }, backdrop, side, h("main", { class: "main", id: "main" }, top, tenantStrip, content)));
+    const mainKids = [top, tenantStrip, content].filter(Boolean);
+
+    // Reuse shell chrome: swap nav + main only (avoids remounting 40+ links every route).
+    if (shellRoot && document.body.contains(shellRoot) && shellRoot.isConnected) {
+      const side = shellRoot.querySelector(".side");
+      const oldNav = side && side.querySelector("nav.nav");
+      const oldFoot = side && side.querySelector(".side-foot");
+      const tag = side && side.querySelector(".side-tagline");
+      if (oldNav) oldNav.replaceWith(nav);
+      if (oldFoot) oldFoot.replaceWith(clientLabel);
+      else if (side) side.append(clientLabel);
+      if (tag) tag.textContent = isClient() ? "Panel admina klienta" : "Konsola MSP · SaaS";
+      const main = shellRoot.querySelector("#main");
+      if (main) main.replaceChildren(...mainKids);
+      else shellRoot.append(h("main", { class: "main", id: "main" }, ...mainKids));
+    } else {
+      const backdrop = h("div", {
+        class: "nav-backdrop",
+        onclick: () => document.body.classList.remove("nav-open"),
+        "aria-hidden": "true",
+      });
+      const side = h("aside", { class: "side" },
+        brand(),
+        h("p", { class: "side-tagline muted" }, isClient() ? "Panel admina klienta" : "Konsola MSP · SaaS"),
+        nav, clientLabel);
+      shellRoot = h("div", { class: "shell", id: "shell-root" },
+        backdrop, side, h("main", { class: "main", id: "main" }, ...mainKids));
+      mount(shellRoot);
+    }
+
     if (!isClient() && !me.tenant_id && state._clientsCache === undefined && !state._clientsLoading) {
       state._clientsLoading = true;
       api("GET", "/clients").then((r) => { state._clientsCache = r.clients || []; state._clientsLoading = false; render(); })
@@ -3692,14 +3714,14 @@ Get-Service ArNetAgent
               table(["Host", "IP", "Status", "Wersja"], discAgents.map((a) => h("tr", {},
                 h("td", {}, a.hostname || "—"), h("td", { class: "mono" }, a.last_ip || "—"),
                 h("td", {}, a.online ? h("span", { class: "badge ok" }, "online") : h("span", { class: "badge" }, a.status || "offline")),
-                h("td", { class: "mono" }, a.agent_version || "—"))), "Brak agentów.")),
+                h("td", { class: "mono" }, a.agent_version || "—"))), "Brak agentów.", true)),
             h("div", {},
               h("h3", {}, `Hosty bez agenta (${discMissing.length})`),
               table(["IP", "Host", "Lokalizacja", "Status", ""], discMissing.map((d) => h("tr", {},
                 h("td", { class: "mono" }, d.ip), h("td", {}, d.hostname || "—"), h("td", {}, d.site || "—"),
                 h("td", {}, h("span", { class: "badge warn" }, d.status || "unknown")),
                 h("td", {}, can("admin") ? h("a", { class: "btn sm", href: "#/agenci", title: "Pobierz MSI i zainstaluj na tym IP" }, "Instaluj") : null))),
-                "Brak hostów bez agenta (uruchom Sondę albo dodaj urządzenia)."))),
+                "Brak hostów bez agenta (uruchom Sondę albo dodaj urządzenia).", true))),
           h("div", { class: "secret mono" },
 `# Przyklad instalacji na hoscie bez agenta (Administrator):
 msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr-XXXX`)),
@@ -3719,11 +3741,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                   await api("DELETE", "/network/devices/" + encodeURIComponent(d.id), { totp_code: a.totp_code || "" });
                   render();
                 } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-              } }, "Usuń") : null)))), "Brak urządzeń.")),
+              } }, "Usuń") : null)))), "Brak urządzeń.", true)),
         h("section", { class: "card mt" }, h("h2", {}, "Alerty sieci"),
           table(["Czas", "Ważność", "Tytuł", "Status", ""], (alerts.alerts || []).filter((a) => !selected || a.site_id === selected).map((a) => h("tr", {},
             h("td", {}, fmtDate(a.created_at)), h("td", {}, a.severity), h("td", {}, a.title), h("td", {}, a.status),
-            h("td", {}, can("operator") && a.status === "open" ? h("button", { class: "btn sm", onclick: () => act(() => api("POST", "/network/alerts/" + a.id + "/ack", {})) }, "Ack") : null))), "Brak otwartych alertów."))));
+            h("td", {}, can("operator") && a.status === "open" ? h("button", { class: "btn sm", onclick: () => act(() => api("POST", "/network/alerts/" + a.id + "/ack", {})) }, "Ack") : null))), "Brak otwartych alertów.", true))));
     });
   }
 
@@ -3896,7 +3918,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       const chips = h("div", { class: "chips" }, evStats.length ? evStats.map((s) => h("button", { class: "chip" + (String(s.event_id) === evState.event_id ? " active" : "") + ([1102, 4740, 4720, 4732].includes(s.event_id) ? " hot" : ""),
         onclick: () => { evState.event_id = String(s.event_id) === evState.event_id ? "" : String(s.event_id); render(); } }, h("b", {}, String(s.count)), " ", s.event_id + " " + (EVENT_NAMES[s.event_id] || ""))) : h("span", { class: "muted" }, "Brak zdarzeń w okresie."));
       const top = h("section", { class: "card" }, h("h2", {}, "Najczęstsze źródła nieudanych logowań"),
-        table(["Adres IP", "Liczba 4625"], evTop.map((t) => h("tr", {}, h("td", { class: "mono" }, t.ip), h("td", {}, String(t.count)))), "Brak nieudanych logowań."));
+        table(["Adres IP", "Liczba 4625"], evTop.map((t) => h("tr", {}, h("td", { class: "mono" }, t.ip), h("td", {}, String(t.count)))), "Brak nieudanych logowań.", true));
       const alertTabs = h("div", { class: "tabs" }, [["", "Aktywne"], ["closed", "Zamknięte"], ["all", "Wszystkie"]].map(([v, l]) =>
         h("a", { href: "#/zdarzenia", class: evState.alerts === v ? "active" : "", onclick: (e) => { e.preventDefault(); evState.alerts = v; render(); } }, l)));
       const alerts = h("section", { class: "card" }, h("h2", {}, "Alerty", alertTabs),
@@ -3904,12 +3926,12 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           h("td", {}, a.title), h("td", { class: "mono" }, a.host), h("td", {}, h("span", { class: "badge " + (a.status === "open" ? "hot" : a.status === "ack" ? "warn" : "") }, { open: "otwarty", ack: "potwierdzony", closed: "zamknięty" }[a.status])),
           h("td", { class: "muted" }, a.ack_by || "—"),
           h("td", {}, can("operator") && a.status !== "closed" ? h("span", {}, a.status === "open" ? h("button", { class: "btn sm", onclick: () => act(() => api("POST", "/alerts/" + a.id + "/ack", {})) }, "Potwierdź") : null, " ",
-            h("button", { class: "btn sm", onclick: () => act(() => api("POST", "/alerts/" + a.id + "/close", {})) }, "Zamknij")) : null))), "Brak alertów."));
+            h("button", { class: "btn sm", onclick: () => act(() => api("POST", "/alerts/" + a.id + "/close", {})) }, "Zamknij")) : null))), "Brak alertów.", true));
       const evTable = h("section", { class: "card" }, h("h2", {}, `Zdarzenia bezpieczeństwa (${ev.total || 0}${(ev.total || 0) > evItems.length ? ", pokazano " + evItems.length : ""})`), filt, chips,
         h("div", { class: "scroll" }, table(["Czas", "Klient", "Host", "Zdarzenie", "Konto", "Źródło", "Typ logowania"], evItems.map((e) => h("tr", {}, h("td", {}, fmtDate(e.time_created)), h("td", {}, e.client), h("td", { class: "mono" }, e.host),
           h("td", {}, h("span", { class: "badge " + ([1102].includes(e.event_id) ? "critical" : [4740, 4720, 4732].includes(e.event_id) ? "high" : e.event_id === 4625 ? "warn" : "info") }, String(e.event_id)), " ", EVENT_NAMES[e.event_id] || ""),
           h("td", { class: "mono" }, e.account || "—"), h("td", { class: "mono" }, e.source_ip || "—"), h("td", {}, e.logon_type ? (LOGON_TYPES[e.logon_type] || e.logon_type) + " (" + e.logon_type + ")" : "—"))),
-          "Brak zdarzeń dla wybranych filtrów. Telemetria Event Log pochodzi z agentów Windows (F2/F3).")));
+          "Brak zdarzeń dla wybranych filtrów. Telemetria Event Log pochodzi z agentów Windows (F2/F3).", true)));
       const sysItems = sysErr.items || [];
       const sysTable = h("section", { class: "card" }, h("h2", {}, `System / Application Error (${sysItems.length})`),
         h("p", { class: "muted" }, "Event Log Error+Critical z agentów (jak Axence — poza Security)."),
@@ -3917,7 +3939,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           h("td", {}, fmtDate(e.time_created)), h("td", {}, e.client || "—"), h("td", { class: "mono" }, e.host),
           h("td", {}, e.log_name), h("td", { class: "mono" }, e.provider), h("td", { class: "mono" }, String(e.event_id)),
           h("td", {}, h("span", { class: "badge " + (/crit/i.test(e.level) ? "critical" : "high") }, e.level || "Error")),
-          h("td", {}, e.message || "—"))), "Brak błędów System/Application w okresie.")));
+          h("td", {}, e.message || "—"))), "Brak błędów System/Application w okresie.", true)));
       shell(h("div", { class: "stack" },
         moduleBanner("Alarmowanie · Zdarzenia",
           "Security Event Log (4624/4625/4740/4672/4720/4732/1102) + System/Application Error/Critical oraz otwarte alerty. Reguły event→e-mail w Powiadomieniach.",
