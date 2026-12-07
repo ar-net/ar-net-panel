@@ -483,6 +483,8 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/network/alerts/{id}/ack", s.handleNetworkAlertAck)
 						r.Post("/network/sites/{id}/probe", s.handleNetworkProbeRun)
 						r.Post("/agents/deploy-msi-bulk", s.handleAgentsDeployMSIBulk)
+						r.Post("/msi-distribution-tasks/{batchID}/cancel-queued", s.handleMSIDistributionCancelQueued)
+						r.Post("/msi-distribution-tasks/{batchID}/retry-failed", s.handleMSIDistributionRetryFailed)
 						r.Post("/agents/{id}/inventory-refresh", s.handleAgentInventoryRefresh)
 						r.Post("/agents/{id}/activity-collect", s.handleAgentActivityCollect)
 						r.Post("/agents/{id}/deploy-msi", s.handleAgentDeployMSI)

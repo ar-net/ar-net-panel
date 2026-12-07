@@ -8,14 +8,18 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/ar-net/ar-net-panel/server/internal/audit"
 	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
 
@@ -400,25 +404,29 @@ func (s *Server) handleNetworkMapGet(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleMSIDistributionTasks aggregates deploy_msi commands into distribution tasks
-// (progress %, state) for the Inventory distribution UI.
+// handleMSIDistributionTasks aggregates deploy_msi (+ winget_upgrade with batch_id)
+// commands into distribution tasks (progress %, state) for the Inventory UI.
 func (s *Server) handleMSIDistributionTasks(w http.ResponseWriter, r *http.Request) {
 	tid, bid := requestScope(r)
 	limit := 80
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT c.id::text,
 		       COALESCE(NULLIF(c.payload->>'batch_id',''), c.id::text) AS batch_id,
-		       COALESCE(c.payload->>'package','') AS package,
+		       COALESCE(NULLIF(c.payload->>'task_name',''), COALESCE(c.payload->>'package', c.payload->>'package_id'),'') AS task_name,
+		       COALESCE(c.payload->>'package', c.payload->>'package_id','') AS package,
+		       COALESCE(c.payload->>'args','') AS args,
+		       c.type::text,
 		       c.status::text,
 		       c.created_at,
 		       c.finished_at,
 		       a.id::text, a.hostname, COALESCE(host(a.last_ip),'')
 		FROM commands c
 		JOIN agents a ON a.id = c.agent_id
-		WHERE c.type = 'deploy_msi'
+		WHERE c.type IN ('deploy_msi', 'winget_upgrade')
 		  AND ($1 = '' OR a.tenant_id = $1::uuid)
 		  AND ($2 = '' OR a.branch_id = $2::uuid)
 		  AND c.created_at > now() - interval '90 days'
+		  AND (c.type = 'deploy_msi' OR NULLIF(c.payload->>'batch_id','') IS NOT NULL)
 		ORDER BY c.created_at DESC
 		LIMIT 4000`, tid, bid)
 	if err != nil {
@@ -437,23 +445,27 @@ func (s *Server) handleMSIDistributionTasks(w http.ResponseWriter, r *http.Reque
 	}
 	type taskAcc struct {
 		BatchID   string
+		TaskName  string
 		Package   string
+		Args      string
+		Kind      string
 		Created   time.Time
 		Hosts     []hostRow
 		Queued    int
 		Running   int
 		Succeeded int
 		Failed    int
+		Cancelled int
 		Other     int
 	}
 	order := []string{}
 	byBatch := map[string]*taskAcc{}
 
 	for rows.Next() {
-		var cmdID, batchID, pkg, status, agentID, hostname, ip string
+		var cmdID, batchID, taskName, pkg, args, cmdType, status, agentID, hostname, ip string
 		var created time.Time
 		var finished *time.Time
-		if err := rows.Scan(&cmdID, &batchID, &pkg, &status, &created, &finished, &agentID, &hostname, &ip); err != nil {
+		if err := rows.Scan(&cmdID, &batchID, &taskName, &pkg, &args, &cmdType, &status, &created, &finished, &agentID, &hostname, &ip); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
@@ -462,7 +474,11 @@ func (s *Server) handleMSIDistributionTasks(w http.ResponseWriter, r *http.Reque
 			if len(order) >= limit {
 				continue
 			}
-			acc = &taskAcc{BatchID: batchID, Package: pkg, Created: created, Hosts: []hostRow{}}
+			kind := "msi"
+			if cmdType == "winget_upgrade" {
+				kind = "winget"
+			}
+			acc = &taskAcc{BatchID: batchID, TaskName: taskName, Package: pkg, Args: args, Kind: kind, Created: created, Hosts: []hostRow{}}
 			byBatch[batchID] = acc
 			order = append(order, batchID)
 		}
@@ -471,6 +487,12 @@ func (s *Server) handleMSIDistributionTasks(w http.ResponseWriter, r *http.Reque
 		}
 		if pkg != "" {
 			acc.Package = pkg
+		}
+		if taskName != "" {
+			acc.TaskName = taskName
+		}
+		if args != "" {
+			acc.Args = args
 		}
 		acc.Hosts = append(acc.Hosts, hostRow{
 			CommandID: cmdID, AgentID: agentID, Hostname: hostname, IP: ip, Status: status, Finished: finished,
@@ -482,7 +504,9 @@ func (s *Server) handleMSIDistributionTasks(w http.ResponseWriter, r *http.Reque
 			acc.Running++
 		case "succeeded":
 			acc.Succeeded++
-		case "failed", "expired", "cancelled":
+		case "cancelled":
+			acc.Cancelled++
+		case "failed", "expired":
 			acc.Failed++
 		default:
 			acc.Other++
@@ -493,7 +517,7 @@ func (s *Server) handleMSIDistributionTasks(w http.ResponseWriter, r *http.Reque
 	for _, bidKey := range order {
 		acc := byBatch[bidKey]
 		total := len(acc.Hosts)
-		done := acc.Succeeded + acc.Failed
+		done := acc.Succeeded + acc.Failed + acc.Cancelled
 		progress := 0
 		if total > 0 {
 			progress = (done * 100) / total
@@ -516,15 +540,21 @@ func (s *Server) handleMSIDistributionTasks(w http.ResponseWriter, r *http.Reque
 		} else if acc.Failed > 0 {
 			state = "partial"
 			stateLabel = "Częściowo"
+		} else if acc.Cancelled > 0 && acc.Succeeded == 0 {
+			state = "cancelled"
+			stateLabel = "Anulowane"
 		}
-		name := acc.Package
+		name := acc.TaskName
 		if name == "" {
-			name = "Paczka"
+			name = acc.Package
+		}
+		if name == "" {
+			name = "Zadanie"
 		}
 		tasks = append(tasks, map[string]any{
-			"id": acc.BatchID, "name": name, "package": acc.Package,
+			"id": acc.BatchID, "name": name, "package": acc.Package, "args": acc.Args, "kind": acc.Kind,
 			"created_at": acc.Created, "progress": progress, "state": state, "state_label": stateLabel,
-			"total": total, "succeeded": acc.Succeeded, "failed": acc.Failed,
+			"total": total, "succeeded": acc.Succeeded, "failed": acc.Failed, "cancelled": acc.Cancelled,
 			"queued": acc.Queued, "running": acc.Running,
 			"hosts": acc.Hosts,
 		})
@@ -533,6 +563,125 @@ func (s *Server) handleMSIDistributionTasks(w http.ResponseWriter, r *http.Reque
 		tasks = []map[string]any{}
 	}
 	writeJSON(w, 200, map[string]any{"tasks": tasks, "count": len(tasks)})
+}
+
+// handleMSIDistributionCancelQueued cancels queued/delivered deploy_msi commands in a batch.
+func (s *Server) handleMSIDistributionCancelQueued(w http.ResponseWriter, r *http.Request) {
+	batchID := strings.TrimSpace(chi.URLParam(r, "batchID"))
+	if batchID == "" || len(batchID) > 64 {
+		writeErr(w, 400, "bad_batch", "Nieprawidłowy batch_id.")
+		return
+	}
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	_ = decode(w, r, &req)
+	if !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	tid, _ := requestScope(r)
+	var n int64
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		tag, e := tx.Exec(r.Context(), `
+			UPDATE commands c SET status='cancelled', finished_at=now()
+			FROM agents a
+			WHERE c.agent_id=a.id
+			  AND c.type IN ('deploy_msi','winget_upgrade')
+			  AND c.payload->>'batch_id'=$1
+			  AND c.status IN ('queued','delivered')
+			  AND ($2='' OR a.tenant_id=$2::uuid)`, batchID, tid)
+		if e != nil {
+			return audit.Entry{}, e
+		}
+		n = tag.RowsAffected()
+		return audit.Entry{Action: "distribution.cancel_queued", ObjectType: "deploy_batch", ObjectID: batchID,
+			Details: map[string]any{"cancelled": n}}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "cancelled": n, "batch_id": batchID})
+}
+
+// handleMSIDistributionRetryFailed re-enqueues failed/expired hosts of a deploy_msi batch.
+func (s *Server) handleMSIDistributionRetryFailed(w http.ResponseWriter, r *http.Request) {
+	batchID := strings.TrimSpace(chi.URLParam(r, "batchID"))
+	if batchID == "" || len(batchID) > 64 {
+		writeErr(w, 400, "bad_batch", "Nieprawidłowy batch_id.")
+		return
+	}
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+		NewBatch bool   `json:"new_batch"`
+	}
+	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	tid, _ := requestScope(r)
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT DISTINCT ON (c.agent_id)
+		       c.agent_id::text,
+		       COALESCE(c.payload->>'package',''),
+		       COALESCE(c.payload->>'args',''),
+		       COALESCE(c.payload->>'task_name','')
+		FROM commands c
+		JOIN agents a ON a.id=c.agent_id
+		WHERE c.type='deploy_msi'
+		  AND c.payload->>'batch_id'=$1
+		  AND c.status IN ('failed','expired')
+		  AND ($2='' OR a.tenant_id=$2::uuid)
+		ORDER BY c.agent_id, c.created_at DESC`, batchID, tid)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	type row struct{ agentID, pkg, args, taskName string }
+	var list []row
+	for rows.Next() {
+		var rr row
+		if rows.Scan(&rr.agentID, &rr.pkg, &rr.args, &rr.taskName) != nil {
+			continue
+		}
+		if rr.pkg == "" {
+			continue
+		}
+		list = append(list, rr)
+	}
+	if len(list) == 0 {
+		writeErr(w, 404, "not_found", "Brak hostów failed/expired w tym zadaniu (tylko deploy_msi).")
+		return
+	}
+	newBatch := batchID
+	if req.NewBatch {
+		newBatch = newDeployBatchID()
+	}
+	queued := []map[string]string{}
+	skipped := []map[string]string{}
+	for _, rr := range list {
+		full := filepath.Join(s.deployDistDir(), rr.pkg)
+		st, err := os.Stat(full)
+		if err != nil || st.IsDir() {
+			skipped = append(skipped, map[string]string{"agent_id": rr.agentID, "reason": "package_missing"})
+			continue
+		}
+		taskName := rr.taskName
+		if taskName == "" {
+			taskName = rr.pkg
+		}
+		cmdID, err := s.enqueueDeployMSIBatch(r, rr.agentID, rr.pkg, rr.args, st.Size(), newBatch, taskName+" (retry)")
+		if err != nil {
+			skipped = append(skipped, map[string]string{"agent_id": rr.agentID, "reason": err.Error()})
+			continue
+		}
+		queued = append(queued, map[string]string{"agent_id": rr.agentID, "command_id": cmdID})
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok": true, "batch_id": newBatch, "source_batch_id": batchID,
+		"queued": queued, "skipped": skipped,
+		"note": fmt.Sprintf("Ponowiono %d, pominięto %d", len(queued), len(skipped)),
+	})
 }
 
 // newDeployBatchID returns a fresh batch id for bulk / single deploy grouping.

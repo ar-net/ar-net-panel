@@ -330,6 +330,8 @@ func (s *Server) handleReportHistory(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAgentWingetUpgrade(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		PackageID string `json:"package_id"`
+		BatchID   string `json:"batch_id"`
+		TaskName  string `json:"task_name"`
 		TOTPCode  string `json:"totp_code"`
 	}
 	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
@@ -344,23 +346,34 @@ func (s *Server) handleAgentWingetUpgrade(w http.ResponseWriter, r *http.Request
 		writeErr(w, 400, "bad_package", "package_id wymagane (np. Microsoft.VisualStudioCode).")
 		return
 	}
+	batchID := strings.TrimSpace(req.BatchID)
+	taskName := cleanText(req.TaskName, 120)
 	uid := current(r).User.ID
 	var cmdID string
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
-		cid, e := store.EnqueueCommand(r.Context(), tx, s.CmdSigner, id, "winget_upgrade", map[string]any{
-			"package_id": pkg, "silent": true,
-		}, 2*time.Hour, &uid, &uid)
+		payload := map[string]any{"package_id": pkg, "silent": true}
+		if batchID != "" {
+			payload["batch_id"] = trunc(batchID, 64)
+		}
+		if taskName != "" {
+			payload["task_name"] = taskName
+		}
+		cid, e := store.EnqueueCommand(r.Context(), tx, s.CmdSigner, id, "winget_upgrade", payload, 2*time.Hour, &uid, &uid)
 		cmdID = cid
 		return audit.Entry{
 			Action: "agent.winget_upgrade", ObjectType: "agent", ObjectID: id,
-			Details: map[string]any{"package_id": pkg, "command_id": cid},
+			Details: map[string]any{"package_id": pkg, "command_id": cid, "batch_id": batchID},
 		}, e
 	})
 	if err != nil {
 		s.txErr(w, r, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "command_id": cmdID, "package_id": pkg})
+	out := map[string]any{"ok": true, "command_id": cmdID, "package_id": pkg}
+	if batchID != "" {
+		out["batch_id"] = batchID
+	}
+	writeJSON(w, 200, out)
 }
 
 // ---------- Android / mobile inventory barcode ----------

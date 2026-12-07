@@ -148,7 +148,7 @@ func (h *Handler) promoteDeferredDeploys(ctx context.Context, agentID string) in
 		return 0
 	}
 	rows, err := h.DB.Query(ctx, `
-		SELECT id::text, package, args, batch_id
+		SELECT id::text, package, args, batch_id, COALESCE(task_name,'')
 		FROM deploy_deferred
 		WHERE agent_id=$1::uuid AND status='waiting' AND expires_at>now()
 		ORDER BY created_at ASC LIMIT 20`, agentID)
@@ -156,11 +156,11 @@ func (h *Handler) promoteDeferredDeploys(ctx context.Context, agentID string) in
 		return 0
 	}
 	defer rows.Close()
-	type item struct{ id, pkg, args, batch string }
+	type item struct{ id, pkg, args, batch, taskName string }
 	var items []item
 	for rows.Next() {
 		var it item
-		if rows.Scan(&it.id, &it.pkg, &it.args, &it.batch) != nil {
+		if rows.Scan(&it.id, &it.pkg, &it.args, &it.batch, &it.taskName) != nil {
 			continue
 		}
 		items = append(items, it)
@@ -173,9 +173,13 @@ func (h *Handler) promoteDeferredDeploys(ctx context.Context, agentID string) in
 			size = st.Size()
 		}
 		err := pgx.BeginFunc(ctx, h.DB, func(tx pgx.Tx) error {
-			cmdID, e := store.EnqueueCommand(ctx, tx, h.CmdSigner, agentID, "deploy_msi", map[string]any{
+			payload := map[string]any{
 				"package": it.pkg, "args": it.args, "size": size, "batch_id": it.batch,
-			}, 2*time.Hour, nil, nil)
+			}
+			if it.taskName != "" {
+				payload["task_name"] = it.taskName
+			}
+			cmdID, e := store.EnqueueCommand(ctx, tx, h.CmdSigner, agentID, "deploy_msi", payload, 2*time.Hour, nil, nil)
 			if e != nil {
 				return e
 			}

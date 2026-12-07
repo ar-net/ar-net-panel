@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-08 · **Panel:** ≥ 0.15.16 · **Agent:** ≥ 0.13.5  
+**Data:** 2026-12-08 · **Panel:** ≥ 0.15.17 · **Agent:** ≥ 0.13.5  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.15.x).
 
@@ -17,7 +17,7 @@ Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Invent
 | Moduł | Checklist API | Głębokość SPA/ops | Uwagi |
 |---|---|---|---|
 | Network | ~95% | mocna | Out: MIB RFC compiler, netTools |
-| Inventory / CMDB | ~96% | mocna | WinGet fleet hub **0.15.16** |
+| Inventory / CMDB | ~98% | mocna | WinGet fleet + dystrybucja depth **0.15.17** |
 | Users / SmartTime | ~90% | mocna | WWW block = PAC; MITM Out |
 | DataGuard | ~95% | mocna | policy/ACL PATCH SPA **0.15.16** |
 | HelpDesk | ~99% API | **mocna 0.15.16** | SLA business-hours + skrypt z ticketa |
@@ -379,6 +379,13 @@ Po 0.15.16 głębokość MSP ≈ **~98–99%** checklisty (SLA BH + WinGet fleet
 3. WinGet fleet hub + bulk upgrade. → **done**.  
 4. DataGuard policy PATCH + ACL edit + USB event temp unblock. → **done**.
 
+### Fala 19 — Software distribution depth (0.15.17) — **done 2026-12-08**
+
+1. Named tasks + host picker + EXE/MSI args. → **done**.  
+2. Bulk defer offline + deferred panel. → **done**.  
+3. Retry failed / cancel queued. → **done**.  
+4. WinGet fleet → shared batch in distribution tasks. → **done**.
+
 ---
 
 ## 8. Mapy / Agenty / Dystrybucja (analiza vs UI nVision)
@@ -404,10 +411,15 @@ Porównanie z zrzutami ekranu (mapa urządzeń · mapa „Podłączone agenty”
 
 ### 8.3 Zadania dystrybucji (MSI/EXE)
 
-| Element nVision | Ar-Net przed luką | Gap | Pri |
+| Element nVision | Ar-Net | Gap | Pri |
 |---|---|---|---|
-| Lista zadań z postępem % i stanem | `#/inventory/dystrybucja`: paczki + bulk `deploy_msi`; brak listy zadań | Agregacja komend `deploy_msi` (batch) + UI postępu | P0 |
-| Grupy „W trakcie” / „Ukończone” | Status per command w DB (`queued`…`succeeded`) | Widok zadań z progress barem | P0 |
+| Lista zadań z postępem % i stanem | OK — `GET /msi-distribution-tasks` + progress | — | — |
+| Grupy „W trakcie” / „Ukończone” | OK | — | — |
+| Retry failed / cancel queued | OK **0.15.17** | — | — |
+| Defer offline + panel odłożonych | OK **0.15.17** | — | — |
+| Nazwa zadania + wybór hostów | OK **0.15.17** | — | — |
+| EXE vs MSI args UX | OK **0.15.17** (presets + catalog default_args) | — | — |
+| WinGet w liście zadań | OK **0.15.17** (batch_id z fleet) | — | — |
 | OTA canary/staged | `#/aktualizacje/ota` + `agent-rollouts` | Osobny tor (nie mieszać z MSI) | — |
 
 ### 8.4 Status wdrożenia (ta fala Network polish)
@@ -418,7 +430,8 @@ Porównanie z zrzutami ekranu (mapa urządzeń · mapa „Podłączone agenty”
 | `display_name` + hostname preference na mapie/liście | done (ta fala) |
 | svc-chips + latency na węzłach mapy lokalizacji | done (ta fala) |
 | Smart map detail: agenci + grupowanie OS / device_type | done (ta fala) |
-| UI „Zadania dystrybucji” + API batch `deploy_msi` | done (ta fala) |
+| UI „Zadania dystrybucji” + API batch `deploy_msi` | done |
+| Retry / cancel / defer / naming / EXE UX / WinGet batch | done **0.15.17** |
 | Packet-loss % / custom tools na mapie | done (Wave 5) |
 | Toolbar mapy align/center/compact | done (0.15.8) |
 | CMDB attribute schema SPA + asset detail edit | done (0.15.8) |

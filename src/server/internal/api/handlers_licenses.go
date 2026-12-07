@@ -472,10 +472,10 @@ func (s *Server) handleMSIPackageDelete(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) enqueueDeployMSI(r *http.Request, agentID, pkg, args string, size int64) (string, error) {
-	return s.enqueueDeployMSIBatch(r, agentID, pkg, args, size, "")
+	return s.enqueueDeployMSIBatch(r, agentID, pkg, args, size, "", "")
 }
 
-func (s *Server) enqueueDeployMSIBatch(r *http.Request, agentID, pkg, args string, size int64, batchID string) (string, error) {
+func (s *Server) enqueueDeployMSIBatch(r *http.Request, agentID, pkg, args string, size int64, batchID, taskName string) (string, error) {
 	d, err := s.Store.GetAgentDetail(r.Context(), agentID)
 	if err != nil {
 		return "", err
@@ -486,18 +486,23 @@ func (s *Server) enqueueDeployMSIBatch(r *http.Request, agentID, pkg, args strin
 	if strings.TrimSpace(batchID) == "" {
 		batchID = newDeployBatchID()
 	}
+	taskName = cleanText(taskName, 120)
 	uid := current(r).User.ID
 	var cmdID string
 	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
-		var e error
-		cmdID, e = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, agentID, "deploy_msi", map[string]any{
+		payload := map[string]any{
 			"package":  pkg,
 			"args":     cleanText(args, 400),
 			"size":     size,
 			"batch_id": batchID,
-		}, 2*time.Hour, &uid, &uid)
+		}
+		if taskName != "" {
+			payload["task_name"] = taskName
+		}
+		var e error
+		cmdID, e = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, agentID, "deploy_msi", payload, 2*time.Hour, &uid, &uid)
 		return audit.Entry{Action: "agent.deploy_msi", ObjectType: "agent", ObjectID: agentID,
-			Details: map[string]any{"package": pkg, "hostname": d.Hostname, "batch_id": batchID}}, e
+			Details: map[string]any{"package": pkg, "hostname": d.Hostname, "batch_id": batchID, "task_name": taskName}}, e
 	})
 	return cmdID, err
 }
@@ -511,6 +516,7 @@ func (s *Server) handleAgentDeployMSI(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Package          string `json:"package"`
 		Args             string `json:"args"`
+		TaskName         string `json:"task_name"`
 		TOTPCode         string `json:"totp_code"`
 		DeferUntilOnline bool   `json:"defer_until_online"`
 		DeferHours       int    `json:"defer_hours"`
@@ -538,6 +544,10 @@ func (s *Server) handleAgentDeployMSI(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
 		return
 	}
+	taskName := cleanText(req.TaskName, 120)
+	if taskName == "" {
+		taskName = pkg
+	}
 	var agentStatus, tenantID string
 	_ = s.Store.DB.QueryRow(r.Context(), `
 		SELECT status::text, COALESCE(tenant_id::text,'') FROM agents WHERE id=$1::uuid`, id).
@@ -557,12 +567,12 @@ func (s *Server) handleAgentDeployMSI(w http.ResponseWriter, r *http.Request) {
 		var defID string
 		err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 			e := tx.QueryRow(r.Context(), `
-				INSERT INTO deploy_deferred (tenant_id, agent_id, package, args, batch_id, created_by, expires_at)
-				VALUES (NULLIF($1,'')::uuid,$2::uuid,$3,$4,$5,$6::uuid,$7) RETURNING id::text`,
-				tenantID, id, pkg, cleanText(req.Args, 400), batchID, uid, expires).Scan(&defID)
+				INSERT INTO deploy_deferred (tenant_id, agent_id, package, args, batch_id, task_name, created_by, expires_at)
+				VALUES (NULLIF($1,'')::uuid,$2::uuid,$3,$4,$5,$6,$7::uuid,$8) RETURNING id::text`,
+				tenantID, id, pkg, cleanText(req.Args, 400), batchID, taskName, uid, expires).Scan(&defID)
 			return audit.Entry{
 				Action: "agent.deploy_msi_deferred", ObjectType: "deploy_deferred", ObjectID: defID,
-				Details: map[string]any{"package": pkg, "agent_id": id, "batch_id": batchID},
+				Details: map[string]any{"package": pkg, "agent_id": id, "batch_id": batchID, "task_name": taskName},
 			}, e
 		})
 		if err != nil {
@@ -570,25 +580,29 @@ func (s *Server) handleAgentDeployMSI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{
-			"ok": true, "deferred_id": defID, "deferred": true,
+			"ok": true, "deferred_id": defID, "deferred": true, "batch_id": batchID, "task_name": taskName,
 			"expires_at": expires, "note": "Deploy odłożony do online: " + pkg,
 		})
 		return
 	}
-	cmdID, err := s.enqueueDeployMSI(r, id, pkg, req.Args, st.Size())
+	cmdID, err := s.enqueueDeployMSIBatch(r, id, pkg, req.Args, st.Size(), "", taskName)
 	if err != nil {
 		s.txErr(w, r, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "command_id": cmdID, "note": "Zlecono instalację " + pkg})
+	writeJSON(w, 200, map[string]any{"ok": true, "command_id": cmdID, "task_name": taskName, "note": "Zlecono instalację " + pkg})
 }
 
 func (s *Server) handleAgentsDeployMSIBulk(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Package  string   `json:"package"`
-		Args     string   `json:"args"`
-		AgentIDs []string `json:"agent_ids"`
-		TOTPCode string   `json:"totp_code"`
+		Package          string   `json:"package"`
+		Args             string   `json:"args"`
+		TaskName         string   `json:"task_name"`
+		AgentIDs         []string `json:"agent_ids"`
+		DeferUntilOnline bool     `json:"defer_until_online"`
+		DeferOffline     bool     `json:"defer_offline"` // auto-defer hosts currently offline
+		DeferHours       int      `json:"defer_hours"`
+		TOTPCode         string   `json:"totp_code"`
 	}
 	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
 		return
@@ -609,7 +623,21 @@ func (s *Server) handleAgentsDeployMSIBulk(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	batchID := newDeployBatchID()
+	taskName := cleanText(req.TaskName, 120)
+	if taskName == "" {
+		taskName = pkg
+	}
+	hours := req.DeferHours
+	if hours <= 0 {
+		hours = 72
+	}
+	if hours > 30*24 {
+		hours = 30 * 24
+	}
+	expires := time.Now().Add(time.Duration(hours) * time.Hour)
+	uid := current(r).User.ID
 	queued := []map[string]string{}
+	deferred := []map[string]string{}
 	skipped := []map[string]string{}
 	for _, id := range req.AgentIDs {
 		id = strings.TrimSpace(id)
@@ -626,7 +654,31 @@ func (s *Server) handleAgentsDeployMSIBulk(w http.ResponseWriter, r *http.Reques
 			skipped = append(skipped, map[string]string{"agent_id": id, "reason": "not_found"})
 			continue
 		}
-		cmdID, err := s.enqueueDeployMSIBatch(r, id, pkg, req.Args, st.Size(), batchID)
+		var agentStatus, tenantID string
+		_ = s.Store.DB.QueryRow(r.Context(), `
+			SELECT status::text, COALESCE(tenant_id::text,'') FROM agents WHERE id=$1::uuid`, id).
+			Scan(&agentStatus, &tenantID)
+		doDefer := req.DeferUntilOnline || (req.DeferOffline && agentStatus == "offline")
+		if doDefer {
+			var defID string
+			err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+				e := tx.QueryRow(r.Context(), `
+					INSERT INTO deploy_deferred (tenant_id, agent_id, package, args, batch_id, task_name, created_by, expires_at)
+					VALUES (NULLIF($1,'')::uuid,$2::uuid,$3,$4,$5,$6,$7::uuid,$8) RETURNING id::text`,
+					tenantID, id, pkg, cleanText(req.Args, 400), batchID, taskName, uid, expires).Scan(&defID)
+				return audit.Entry{
+					Action: "agent.deploy_msi_deferred", ObjectType: "deploy_deferred", ObjectID: defID,
+					Details: map[string]any{"package": pkg, "agent_id": id, "batch_id": batchID, "task_name": taskName},
+				}, e
+			})
+			if err != nil {
+				skipped = append(skipped, map[string]string{"agent_id": id, "reason": err.Error()})
+				continue
+			}
+			deferred = append(deferred, map[string]string{"agent_id": id, "deferred_id": defID})
+			continue
+		}
+		cmdID, err := s.enqueueDeployMSIBatch(r, id, pkg, req.Args, st.Size(), batchID, taskName)
 		if err != nil {
 			skipped = append(skipped, map[string]string{"agent_id": id, "reason": err.Error()})
 			continue
@@ -634,8 +686,9 @@ func (s *Server) handleAgentsDeployMSIBulk(w http.ResponseWriter, r *http.Reques
 		queued = append(queued, map[string]string{"agent_id": id, "command_id": cmdID})
 	}
 	writeJSON(w, 200, map[string]any{
-		"ok": true, "package": pkg, "batch_id": batchID, "queued": queued, "skipped": skipped,
-		"note": fmt.Sprintf("Zlecono %d, pominięto %d", len(queued), len(skipped)),
+		"ok": true, "package": pkg, "batch_id": batchID, "task_name": taskName,
+		"queued": queued, "deferred": deferred, "skipped": skipped,
+		"note": fmt.Sprintf("Zlecono %d, odłożono %d, pominięto %d", len(queued), len(deferred), len(skipped)),
 	})
 }
 

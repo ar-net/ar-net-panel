@@ -270,7 +270,7 @@
       ["inventory", "Inventory", "Moduł · KPI · przejścia"],
       ["computers", "Computers", "HW · SW · SMART · remote"],
       ["licencje", "Licencje", "Seats · compliance"],
-      ["inventory/dystrybucja", "Dystrybucja MSI", "Paczki · kiosk · bulk deploy"],
+      ["inventory/dystrybucja", "Dystrybucja", "Zadania MSI/EXE · defer · retry"],
       ["inventory/winget", "WinGet fleet", "Upgrade dostępne · bulk"],
       ["aktualizacje", "Aktualizacje", "WU bulk · plany · OTA"],
       ["assets", "Zasoby (Assets)", "Rejestr zasobów IT"],
@@ -6644,16 +6644,19 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         });
         if (!rows.length) { info("WinGet", h("p", {}, "Zaznacz pakiety do upgrade.")); return; }
         const a = await ask("Bulk WinGet upgrade", [
-          { text: "Kolejkowanie winget_upgrade na " + rows.length + " pozycji (agent ≥ 0.13.4)." },
+          { text: "Kolejkowanie winget_upgrade na " + rows.length + " pozycji — wspólny batch widoczny w Dystrybucji." },
+          { name: "task_name", label: "Nazwa zadania", value: "WinGet upgrade · " + rows.length + " pkg" },
           totpField,
         ], "Upgrade");
         if (!a) return;
+        const batchId = (crypto.randomUUID ? crypto.randomUUID() : ("wg" + Date.now())).replace(/-/g, "");
         let ok = 0, fail = 0;
         const lines = [];
         for (const u of rows) {
           try {
             const r = await api("POST", "/agents/" + encodeURIComponent(u.agent_id) + "/winget-upgrade", {
-              package_id: u.package_id, totp_code: a.totp_code || "",
+              package_id: u.package_id, batch_id: batchId, task_name: a.task_name || "WinGet upgrade",
+              totp_code: a.totp_code || "",
             });
             ok++;
             lines.push((u.hostname || u.agent_id) + " · " + u.package_id + " → " + (r.command_id || "ok"));
@@ -6662,8 +6665,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             lines.push((u.hostname || u.agent_id) + " · " + u.package_id + " → ERR " + e.message);
           }
         }
-        info("WinGet fleet", h("pre", { class: "mono", style: "white-space:pre-wrap" },
-          "OK=" + ok + " FAIL=" + fail + "\n" + lines.join("\n")));
+        info("WinGet fleet",
+          h("p", {}, "OK=" + ok + " FAIL=" + fail + " · batch " + batchId.slice(0, 12)),
+          h("p", {}, h("a", { href: "#/inventory/dystrybucja" }, "Zobacz w Zadaniach dystrybucji")),
+          h("pre", { class: "mono", style: "white-space:pre-wrap" }, lines.join("\n")));
       } }, "Upgrade zaznaczone") : null;
       shell(h("div", { class: "stack" },
         moduleBanner("Inventory · WinGet fleet",
@@ -6709,15 +6714,21 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       ]);
     }
     return loadInto(async () => {
-      const [pkgs, catalog, tasksRes] = await Promise.all([
+      const [pkgs, catalog, tasksRes, deferredRes] = await Promise.all([
         api("GET", "/msi-packages").catch(() => ({ packages: [] })),
         api("GET", "/msi-catalog").catch(() => ({ catalog: [] })),
         api("GET", "/msi-distribution-tasks").catch(() => ({ tasks: [] })),
+        api("GET", "/deploy/deferred").catch(() => ({ deferred: [] })),
       ]);
       let agents = { agents: [] };
       try { agents = await api("GET", "/agents?limit=500"); } catch (_) { /* ignore */ }
       const alive = agentsForContextTenant(agents.agents || []);
       const ctxLabel = effectiveTenantId() ? (alive.length + " hostów w kontekście") : alive.length + " hostów";
+      const defaultArgsFor = (pkgName) => {
+        const cat = (catalog.catalog || []).find((c) => c.pkg_name === pkgName);
+        if (cat && cat.default_args) return cat.default_args;
+        return /\.msi$/i.test(pkgName || "") ? "/qn /norestart" : "/S";
+      };
       const uploadBtn = can("admin") ? h("button", { class: "btn sm primary", onclick: () => {
         const input = h("input", { type: "file", accept: ".msi,.exe,application/octet-stream", style: "display:none" });
         input.onchange = async () => {
@@ -6731,52 +6742,99 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         };
         document.body.appendChild(input); input.click(); input.remove();
       } }, "Dodaj") : null;
-      const bulkBtn = can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+      const bulkBtn = can("operator") ? h("button", { class: "btn sm primary", onclick: async () => {
         const list = pkgs.packages || [];
         if (!list.length) { info("Brak paczek", h("p", {}, "Najpierw wgraj .msi/.exe.")); return; }
         if (!alive.length) { info("Brak agentów", h("p", {}, "Brak hostów w kontekście klienta.")); return; }
+        const first = list[0].name;
         const a = await ask("Nowe zadanie dystrybucji", [
-          { name: "package", label: "Paczka", options: list.map((p) => [p.name, p.name]) },
-          { name: "args", label: "Argumenty", placeholder: "/qn /norestart" },
-          { text: "Zostanie zlecone na " + alive.length + " host(ów) w kontekście Atlas." },
+          { name: "task_name", label: "Nazwa zadania", placeholder: "Wdrożenie " + first, value: "Wdrożenie " + first },
+          { name: "package", label: "Paczka", options: list.map((p) => [p.name, p.name + (/\.exe$/i.test(p.name) ? " (EXE)" : " (MSI)")]) },
+          { name: "args", label: "Argumenty (MSI: /qn · EXE: /S /quiet /VERYSILENT)", value: defaultArgsFor(first) },
+          { name: "host_scope", label: "Hosty", options: [
+            ["all", "Wszystkie w kontekście (" + alive.length + ")"],
+            ["pick", "Wybór ręczny (lista poniżej)"],
+          ], value: "all" },
+          { name: "agent_ids", label: "ID hostów (przecinki, gdy wybór ręczny)", placeholder: alive.slice(0, 3).map((x) => x.id).join(",") },
+          { name: "defer_offline", label: "Odłóż offline do online", options: [["yes", "Tak"], ["no", "Nie — tylko online"]], value: "yes" },
+          { name: "defer_hours", label: "TTL odłożenia (godziny)", value: "72" },
+          totpField,
         ], "Zleć");
         if (!a) return;
+        let ids = alive.map((x) => x.id);
+        if (a.host_scope === "pick") {
+          ids = String(a.agent_ids || "").split(",").map((x) => x.trim()).filter(Boolean);
+          if (!ids.length) { info("Hosty", h("p", { class: "err" }, "Podaj ID hostów albo wybierz „Wszystkie”.")); return; }
+        }
+        const args = (a.args || "").trim() || defaultArgsFor(a.package);
         try {
           const res = await api("POST", "/agents/deploy-msi-bulk", {
-            package: a.package, args: a.args || "", agent_ids: alive.map((x) => x.id), totp_code: "",
+            package: a.package, args, task_name: a.task_name || a.package,
+            agent_ids: ids, defer_offline: a.defer_offline === "yes",
+            defer_hours: parseInt(a.defer_hours, 10) || 72, totp_code: a.totp_code || "",
           });
-          info("Zadanie dystrybucji", h("p", {}, res.note || "OK"));
+          info("Zadanie dystrybucji", h("p", {}, res.note || "OK"),
+            h("p", { class: "muted mono" }, "batch " + (res.batch_id || "—")));
           setTimeout(render, 800);
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-      } }, "Deploy bulk (kontekst)") : null;
+      } }, "Nowe zadanie") : null;
+      const refreshBtn = h("button", { class: "btn sm", type: "button", onclick: () => render() }, "Odśwież");
       const tasks = tasksRes.tasks || [];
+      const deferred = (deferredRes.deferred || []).filter((d) => d.status === "waiting");
       const inProgress = tasks.filter((t) => t.state === "in_progress");
       const done = tasks.filter((t) => t.state !== "in_progress");
       const taskRows = (list) => list.map((t) => h("tr", {},
-        h("td", {}, t.name || t.package || "—"),
+        h("td", {},
+          h("div", {}, t.name || t.package || "—"),
+          h("div", { class: "mono muted small" }, (t.kind === "winget" ? "WinGet · " : "") + (t.package || "") + (t.args ? " · " + t.args : ""))),
         h("td", {}, distProgressBar(t.progress, t.state)),
         h("td", {}, fmtDate(t.created_at)),
         h("td", {}, h("span", {
-          class: "badge " + (t.state === "in_progress" ? "warn" : t.state === "failed" ? "hot" : "ok"),
-          title: (t.succeeded || 0) + " OK · " + (t.failed || 0) + " fail · " + (t.queued || 0) + " kolejka",
+          class: "badge " + (t.state === "in_progress" ? "warn" : (t.state === "failed" || t.state === "partial") ? "hot" : "ok"),
+          title: (t.succeeded || 0) + " OK · " + (t.failed || 0) + " fail · " + (t.queued || 0) + " kolejka · " + (t.cancelled || 0) + " anul.",
         }, t.state_label || t.state)),
-        h("td", {}, h("button", { class: "btn sm", type: "button", onclick: () => {
-          info("Status · " + (t.name || ""),
-            h("p", { class: "muted" }, (t.succeeded || 0) + " / " + (t.total || 0) + " hostów · batch " + (t.id || "").slice(0, 8)),
-            table(["Host", "IP", "Status"], (t.hosts || []).map((x) => h("tr", {},
-              h("td", {}, x.hostname || "—"),
-              h("td", { class: "mono" }, x.ip || "—"),
-              h("td", {}, x.status || "—"))), "Brak hostów."));
-        } }, "Status"))));
+        h("td", { class: "row-actions" },
+          h("button", { class: "btn sm", type: "button", onclick: () => {
+            info("Status · " + (t.name || ""),
+              h("p", { class: "muted" }, (t.succeeded || 0) + " / " + (t.total || 0) + " hostów · batch " + (t.id || "").slice(0, 8)),
+              table(["Host", "IP", "Status"], (t.hosts || []).map((x) => h("tr", {},
+                h("td", {}, x.hostname || "—"),
+                h("td", { class: "mono" }, x.ip || "—"),
+                h("td", {}, x.status || "—"))), "Brak hostów."));
+          } }, "Status"),
+          (can("operator") && (t.queued || 0) > 0) ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+            if (!confirm("Anulować kolejkę w zadaniu „" + (t.name || "") + "”?")) return;
+            try {
+              const r = await api("POST", "/msi-distribution-tasks/" + encodeURIComponent(t.id) + "/cancel-queued", { totp_code: "" });
+              info("Anulowano", h("p", {}, "cancelled=" + (r.cancelled || 0)));
+              render();
+            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+          } }, "Anuluj kolejkę") : null,
+          (can("operator") && t.kind !== "winget" && (t.failed || 0) > 0) ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+            const a = await ask("Ponów nieudane hosty", [
+              { text: "Re-enqueue failed/expired z batch " + (t.id || "").slice(0, 8) },
+              { name: "new_batch", label: "Nowy batch?", options: [["yes", "Tak — osobne zadanie"], ["no", "Nie — ten sam batch"]], value: "yes" },
+              totpField,
+            ], "Ponów");
+            if (!a) return;
+            try {
+              const r = await api("POST", "/msi-distribution-tasks/" + encodeURIComponent(t.id) + "/retry-failed", {
+                new_batch: a.new_batch === "yes", totp_code: a.totp_code || "",
+              });
+              info("Retry", h("p", {}, r.note || "OK"), h("p", { class: "muted mono" }, "batch " + (r.batch_id || "—")));
+              render();
+            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+          } }, "Ponów failed") : null)));
       shell(h("div", { class: "stack" },
         moduleBanner("Inventory · Dystrybucja",
-          "Zadania dystrybucji paczek MSI/EXE, katalog kiosk i deploy na hosty klienta.",
-          ["Zadania", "MSI", "kiosk"],
-          [h("a", { class: "btn sm", href: "#/licencje" }, "Licencje"),
+          "Zadania MSI/EXE (+ WinGet z batch), defer offline, retry/cancel, katalog kiosk.",
+          ["Zadania", "MSI", "EXE", "defer", "kiosk"],
+          [h("a", { class: "btn sm", href: "#/inventory/winget" }, "WinGet fleet"),
+           h("a", { class: "btn sm", href: "#/licencje" }, "Licencje"),
            h("a", { class: "btn sm", href: "#/computers" }, "Computers")]),
-        pageHead("Zadania dystrybucji", ctxLabel, h("span", { class: "row-actions" }, uploadBtn, bulkBtn)),
+        pageHead("Zadania dystrybucji", ctxLabel, h("span", { class: "row-actions" }, refreshBtn, uploadBtn, bulkBtn)),
         h("section", { class: "card dense" },
-          h("p", { class: "note" }, "Postęp = zakończone hosty / wszystkie w zadaniu (batch deploy_msi). Odśwież widok, by zobaczyć aktualny stan."),
+          h("p", { class: "note" }, "Postęp = zakończone / wszystkie. MSI: silent /qn; EXE: /S lub /quiet. Offline → deploy_deferred (TTL)."),
           inProgress.length
             ? h("div", {},
                 h("h3", { class: "dist-group-title" }, "W trakcie"),
@@ -6784,10 +6842,21 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             : null,
           h("h3", { class: "dist-group-title done" }, "Ukończone"),
           table(["Nazwa", "Postęp", "Utworzono", "Stan", ""], taskRows(done),
-            tasks.length ? "Brak ukończonych zadań." : "Brak zadań dystrybucji — wgraj paczkę i użyj Deploy bulk.")),
+            tasks.length ? "Brak ukończonych zadań." : "Brak zadań — wgraj paczkę i utwórz zadanie.")),
+        h("section", { class: "card" }, h("h2", {}, "Odłożone do online (" + deferred.length + ")"),
+          table(["Zadanie", "Host", "Paczka", "Wygasa", ""], deferred.map((d) => h("tr", {},
+            h("td", {}, d.task_name || d.package || "—"),
+            h("td", {}, d.hostname || d.agent_id),
+            h("td", { class: "mono" }, d.package),
+            h("td", {}, fmtDate(d.expires_at)),
+            h("td", {}, can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+              try { await api("POST", "/deploy/deferred/" + encodeURIComponent(d.id) + "/cancel", {}); render(); }
+              catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Anuluj") : null))),
+            "Brak odłożonych deployów.")),
         h("section", { class: "card" },
           h("h2", {}, "Paczki"),
-          h("p", { class: "note" }, "Bulk deploy obejmuje tylko agentów przypisanych do aktywnego kontekstu Atlas."),
+          h("p", { class: "note" }, "Wybór hostów w zadaniu — kontekst Atlas. Kiosk = self-service katalog."),
           table(["Nazwa", "Rozmiar", "Zmodyfikowano", ""], (pkgs.packages || []).map((p) => {
             const inCatalog = (catalog.catalog || []).some((c) => c.pkg_name === p.name);
             return h("tr", {},
@@ -6798,12 +6867,13 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                 const a = await ask("Dodaj do katalogu kiosk: " + p.name, [
                   { name: "display_name", label: "Nazwa", placeholder: p.name },
                   { name: "description", label: "Opis", placeholder: "" },
+                  { name: "default_args", label: "Domyślne argumenty", value: defaultArgsFor(p.name) },
                 ], "Dodaj");
                 if (!a) return;
                 try {
                   await api("POST", "/msi-catalog", {
                     pkg_name: p.name, display_name: a.display_name || p.name,
-                    description: a.description || "", version: "", default_args: "", totp_code: "",
+                    description: a.description || "", version: "", default_args: a.default_args || "", totp_code: "",
                   });
                   render();
                 } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
@@ -6811,9 +6881,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           }), "Brak pakietów — wgraj .msi/.exe.")),
         (catalog.catalog || []).length
           ? h("section", { class: "card" }, h("h2", {}, "Katalog kiosk"),
-              table(["Nazwa", "Wersja", "Opis"], (catalog.catalog || []).map((c) => h("tr", {},
+              table(["Nazwa", "Wersja", "Args", "Opis"], (catalog.catalog || []).map((c) => h("tr", {},
                 h("td", {}, c.display_name || c.pkg_name),
                 h("td", { class: "mono muted" }, c.version || "—"),
+                h("td", { class: "mono muted" }, c.default_args || "—"),
                 h("td", { class: "muted" }, c.description || ""))),
                 "Brak pozycji w katalogu."))
           : null));

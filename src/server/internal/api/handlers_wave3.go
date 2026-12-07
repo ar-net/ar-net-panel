@@ -589,7 +589,7 @@ func (s *Server) handleDeployDeferredList(w http.ResponseWriter, r *http.Request
 	tid, _ := requestScope(r)
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT d.id::text, d.agent_id::text, COALESCE(a.hostname,''), d.package, d.args, d.batch_id,
-			d.status, COALESCE(d.command_id::text,''), d.created_at, d.expires_at, d.last_error
+			COALESCE(d.task_name,''), d.status, COALESCE(d.command_id::text,''), d.created_at, d.expires_at, d.last_error
 		FROM deploy_deferred d
 		LEFT JOIN agents a ON a.id=d.agent_id
 		WHERE ($1='' OR d.tenant_id=$1::uuid)
@@ -601,15 +601,15 @@ func (s *Server) handleDeployDeferredList(w http.ResponseWriter, r *http.Request
 	defer rows.Close()
 	var list []map[string]any
 	for rows.Next() {
-		var id, ag, host, pkg, args, batch, status, cmdID, lastErr string
+		var id, ag, host, pkg, args, batch, taskName, status, cmdID, lastErr string
 		var created, expires time.Time
-		if err := rows.Scan(&id, &ag, &host, &pkg, &args, &batch, &status, &cmdID, &created, &expires, &lastErr); err != nil {
+		if err := rows.Scan(&id, &ag, &host, &pkg, &args, &batch, &taskName, &status, &cmdID, &created, &expires, &lastErr); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
 		list = append(list, map[string]any{
 			"id": id, "agent_id": ag, "hostname": host, "package": pkg, "args": args,
-			"batch_id": batch, "status": status, "command_id": cmdID,
+			"batch_id": batch, "task_name": taskName, "status": status, "command_id": cmdID,
 			"created_at": created, "expires_at": expires, "last_error": lastErr,
 		})
 	}

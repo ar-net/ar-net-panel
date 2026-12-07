@@ -1,5 +1,12 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.17 — Software distribution depth (2026-12-08)
+
+- Distribution tasks: named batches, host picker, EXE/MSI args presets, defer offline in bulk.
+- Retry failed / cancel queued for MSI batches; deferred panel with cancel in `#/inventory/dystrybucja`.
+- WinGet fleet bulk shares `batch_id`/`task_name` and appears in distribution task list.
+- `deploy_deferred.task_name` (migration 00096); promote on online preserves task name.
+
 ## 0.15.16 — Depth residual: SLA BH · ticket scripts · WinGet fleet · DataGuard edit (2026-12-08)
 
 - HelpDesk SLA due dates use business-hours minutes (`AddWorkingMinutes`, Europe/Warsaw); create/PATCH accept `business_hours`; SPA editor.
