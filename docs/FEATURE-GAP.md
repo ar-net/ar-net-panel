@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-07 · **Panel:** ≥ 0.14.9 · **Agent:** ≥ 0.13.3  
+**Data:** 2026-12-07 · **Panel:** ≥ 0.14.10 · **Agent:** ≥ 0.13.3  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.14.x).
 
@@ -114,7 +114,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 
 | Feature | Status | Effort | Pri | Uwagi |
 |---|---|---|---|---|
-| ~20 report kinds + schedules CSV/PDF | OK / partial | — | — | Wave 12: ~66 kinds; vs ~130 templates (Out as literal count) |
+| ~20 report kinds + schedules CSV/PDF | OK / partial | — | — | Wave 13: ~73 kinds; vs ~130 templates (Out as literal count) |
 | Custom report wizard / spaces / favorites / history | OK | — | — | Wave 4 favorites/history + Wave 5 wizard + `report_spaces` |
 | Time-window / after-hours alert conditions | OK | — | — | Wave 2: `alert_rules.quiet_hours` |
 | Agent protect / OTA / Mobile MDM light / Relay | OK | — | — | Play listing = Out |
@@ -242,6 +242,14 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 3. Full Android scanner app. → **deferred**.  
 4. Literal ~130 templates / kernel MITM / MIB compiler. → **Out**.
 
+### Fala 13 — Residual depth reports — **done 2026-12-07** (migracja `00080`)
+
+1. Print cost / productivity rules / MDM commands / quiet hours / map tools / local policy / alert catalog. → **done**.  
+2. Full Android scanner app. → **deferred**.  
+3. Literal ~130 templates / kernel MITM / MIB compiler. → **Out**.
+
+**Coverage stop:** remaining items are deferred Out (Android app store, kernel MITM, MIB compiler, literal template count). Machine-wide USB ACL remains thin per-SID (by design vs full nVision ACL engine).
+
 ---
 
 ## 6. Out of scope (krótko)
@@ -264,7 +272,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Warstwa | Ocena |
 |---|---|
 | Checklist modułowa (czy „jest pozycja”) | **~90%+** OK względem tabeli publicznej |
-| Głębia UX / CMDB / HD 17–18 | **~55–70%** — tu Top 15 |
+| Głębia UX / CMDB / HD 17–18 | **~85%+** po Falach 2–13 (Out/deferred wyłączone) |
 | Świadome Out | Udokumentowane; nie liczyć jako dług |
 
 Po Falach 2–5 głębokość MSP (ticket context, assets NIS2, whistleblower, RD/IM, DataGuard, report wizard, process manager) ≈ **~85%+**; pozostałe L to custom fields/approval i pełny Android scanner.
