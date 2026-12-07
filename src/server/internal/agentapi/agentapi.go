@@ -731,15 +731,15 @@ func loadUSBPolicyForAgent(ctx context.Context, db interface {
 	var branchID string
 	_ = db.QueryRow(ctx, `SELECT COALESCE(branch_id::text,'') FROM agents WHERE id=$1::uuid`, agentID).Scan(&branchID)
 	var id, name, mode string
-	var enabled bool
+	var enabled, allowEnc bool
 	var allow []byte
 	err := db.QueryRow(ctx, `
-		SELECT id::text, name, mode, enabled, allow_list
+		SELECT id::text, name, mode, enabled, allow_list, COALESCE(allow_encrypted_removable,false)
 		FROM usb_policies
 		WHERE tenant_id=$1::uuid AND enabled
 		  AND (branch_id IS NULL OR branch_id=NULLIF($2,'')::uuid)
 		ORDER BY CASE WHEN branch_id IS NOT NULL THEN 0 ELSE 1 END
-		LIMIT 1`, tenantID, branchID).Scan(&id, &name, &mode, &enabled, &allow)
+		LIMIT 1`, tenantID, branchID).Scan(&id, &name, &mode, &enabled, &allow, &allowEnc)
 	if err != nil {
 		return nil
 	}
@@ -747,6 +747,7 @@ func loadUSBPolicyForAgent(ctx context.Context, db interface {
 	_ = json.Unmarshal(allow, &allowList)
 	return map[string]any{
 		"id": id, "name": name, "mode": mode, "enabled": enabled, "allow_list": allowList,
+		"allow_encrypted_removable": allowEnc,
 	}
 }
 
@@ -1011,6 +1012,10 @@ func (h *Handler) handleCommandResult(w http.ResponseWriter, r *http.Request) {
 			case "collect_gpresult":
 				if err := applyGpResultSnapshot(r.Context(), tx, a.ID, id, req.Details); err != nil {
 					slog.Warn("collect_gpresult persist", "agent", a.ID, "err", err)
+				}
+			case "file_scan":
+				if err := applyFileScanResult(r.Context(), tx, a.ID, a.TenantID, id, req.Details); err != nil {
+					slog.Warn("file_scan persist", "agent", a.ID, "err", err)
 				}
 			}
 		} else if req.Status == "failed" && (typ == "wu_install" || typ == "wu_scan") {

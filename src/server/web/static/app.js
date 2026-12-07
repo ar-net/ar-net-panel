@@ -3065,15 +3065,20 @@ Get-Service ArNetAgent
     if (!viewOnly) {
       fields.push({ name: "block_input", label: "Zablokuj mysz/klawiaturę użytkownika (BlockInput)", options: [["no", "Nie"], ["yes", "Tak — użytkownik nie steruje podczas sesji"]], value: "no" });
     }
+    fields.push({ name: "monitor_index", label: "Monitor (0 = cały pulpit wirtualny)", placeholder: "0", value: "0" });
+    fields.push({ name: "multi_admin", label: "Multi-admin (nie kończ poprzedniej sesji)", options: [["no", "Nie"], ["yes", "Tak"]], value: "no" });
     const a = await ask(viewOnly ? "Podgląd pulpitu — " + hostname : "Pulpit zdalny — " + hostname, fields, "Połącz");
     if (!a) return;
     const requireConsent = a.require_consent === "yes";
     const blockInput = !viewOnly && a.block_input === "yes";
+    const monitorIndex = parseInt(a.monitor_index, 10) || 0;
+    const multiAdmin = a.multi_admin === "yes";
     let sessionId;
     let startRes;
     try {
       startRes = await api("POST", "/agents/" + encodeURIComponent(agentId) + "/remote/start", {
         totp_code: a.totp_code, view_only: !!viewOnly, require_consent: requireConsent, block_input: blockInput,
+        monitor_index: monitorIndex, multi_admin: multiAdmin,
       });
       sessionId = startRes.session_id;
     } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); return; }
@@ -3175,7 +3180,7 @@ Get-Service ArNetAgent
       const up = d.uptime_sec ? `${Math.floor(d.uptime_sec / 86400)} d ${Math.floor((d.uptime_sec % 86400) / 3600)} h` : "—";
       const online = d.status === "active" && d.last_heartbeat && (Date.now() - new Date(d.last_heartbeat).getTime() < 3 * 60 * 1000);
       const memMb = inv.memory_mb != null ? Number(inv.memory_mb) : null;
-      const tabs = ["podstawowe", "sprzet", "oprogramowanie", "uslugi", "autostart", "logi", "historia", "patches", "users", "admini", "certyfikaty", "skrypty", "komendy"];
+      const tabs = ["podstawowe", "sprzet", "oprogramowanie", "uslugi", "autostart", "filescan", "logi", "historia", "patches", "users", "admini", "certyfikaty", "skrypty", "komendy"];
       let tab = tabName || "podstawowe";
       if (!tabs.includes(tab)) tab = "podstawowe";
       const setTab = (t) => { location.hash = "#/" + base + "/" + encodeURIComponent(id) + "/" + t; };
@@ -3372,7 +3377,7 @@ Get-Service ArNetAgent
         onclick: (ev) => { ev.preventDefault(); setTab(t); },
       }, ({
         podstawowe: "Podstawowe", sprzet: "Sprzęt", oprogramowanie: "Oprogramowanie", uslugi: "Usługi / SMART",
-        autostart: "Autostart", logi: "Logi Error", historia: "Historia zmian",
+        autostart: "Autostart", filescan: "Pliki", logi: "Logi Error", historia: "Historia zmian",
         patches: "Aktualizacje", users: "Users", admini: "Administratorzy", certyfikaty: "Certyfikaty",
         skrypty: "Skrypty", komendy: "Komendy",
       })[t])));
@@ -3506,6 +3511,63 @@ Get-Service ArNetAgent
                 h("td", {}, disk.smart_power_on_hours != null ? String(disk.smart_power_on_hours) : "—"),
                 h("td", {}, disk.size_gb != null ? disk.size_gb + " GB" : "—"));
             }), "Brak danych SMART.")));
+      } else if (tab === "filescan") {
+        body = h("section", { class: "card" }, h("p", { class: "muted" }, "Ładowanie wyników skanu plików…"));
+        try {
+          const scanBtn = can("operator") && d.status !== "revoked" ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+            const a = await ask("Skan plików — " + d.hostname, [
+              { text: "Multimedia / archiwa / dokumenty. Agent ≥ 0.12.7 zwraca mtime, sha256, listing ZIP i preview tekstu." },
+              totpField,
+            ], "Uruchom");
+            if (!a) return;
+            try {
+              const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/file-scan", { totp_code: a.totp_code || "" });
+              info("Skan", h("p", {}, "command_id=" + (r.command_id || "")));
+              setTimeout(() => setTab("filescan"), 8000);
+            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+          } }, "Uruchom skan") : null;
+          const wingetBtn = can("operator") && d.status !== "revoked" ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+            const a = await ask("WinGet upgrade — " + d.hostname, [
+              { name: "package_id", label: "Package ID", placeholder: "Microsoft.VisualStudioCode" },
+              totpField,
+            ], "Upgrade");
+            if (!a || !(a.package_id || "").trim()) return;
+            try {
+              const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/winget-upgrade", {
+                package_id: a.package_id, totp_code: a.totp_code || "",
+              });
+              info("WinGet", h("p", {}, "command_id=" + (r.command_id || "")));
+            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+          } }, "WinGet…") : null;
+          const fs = await api("GET", "/agents/" + encodeURIComponent(id) + "/file-scan-results").catch(() => ({ results: [] }));
+          const results = fs.results || [];
+          body = h("div", { class: "stack" },
+            h("section", { class: "card" },
+              h("h2", {}, "Skan plików (" + results.length + ")", h("span", { class: "row-actions" }, scanBtn, wingetBtn)),
+              h("p", { class: "note" }, "Kliknij wiersz archiwum, aby zobaczyć listing ZIP / podgląd tekstu."),
+              table(["Ścieżka", "Typ", "Rozmiar", "MIME", "mtime", "SHA256"],
+                results.map((row) => h("tr", { style: "cursor:pointer", onclick: () => {
+                  const zip = Array.isArray(row.zip_entries) ? row.zip_entries : [];
+                  info(row.path || "Plik",
+                    h("p", { class: "mono muted" }, (row.mime || "") + " · " + (row.size_bytes || 0) + " B"),
+                    zip.length ? h("div", {},
+                      h("h3", {}, "ZIP (" + zip.length + ")"),
+                      table(["Nazwa", "Size", "Compressed"], zip.map((z) => h("tr", {},
+                        h("td", { class: "mono" }, z.name || "—"),
+                        h("td", {}, String(z.size_bytes || 0)),
+                        h("td", {}, String(z.compressed_bytes || 0)))), "—")) : null,
+                    row.preview_text ? h("pre", { class: "mono", style: "max-height:240px;overflow:auto;white-space:pre-wrap" }, row.preview_text) : null);
+                } },
+                  h("td", { class: "mono small" }, (row.path || "").slice(-80)),
+                  h("td", {}, row.kind || "file"),
+                  h("td", {}, String(row.size_bytes || 0)),
+                  h("td", { class: "muted" }, row.mime || "—"),
+                  h("td", {}, row.mtime ? fmtDate(row.mtime) : "—"),
+                  h("td", { class: "mono muted small" }, (row.sha256 || "").slice(0, 12) || "—")),
+                "Brak wyników — uruchom skan.")));
+        } catch (e) {
+          body = h("section", { class: "card" }, h("p", { class: "err" }, e.message || String(e)));
+        }
       } else if (tab === "autostart") {
         body = h("section", { class: "card" }, h("p", { class: "muted" }, "Ładowanie autostartu…"));
         try {
@@ -3513,13 +3575,13 @@ Get-Service ArNetAgent
           if (can("operator") && d.status !== "revoked") {
             const fileScanBtn = h("button", { class: "btn sm primary", type: "button", onclick: async () => {
               const a = await ask("Skan plików (multimedia/zip)", [
-                { text: "Podpisana komenda file_scan (agent ≥ 0.12). Wynik w zakładce Komendy." },
+                { text: "Podpisana komenda file_scan (agent ≥ 0.12.7). Wynik w zakładce Pliki (metadane + ZIP)." },
                 totpField,
               ], "Uruchom skan");
               if (!a) return;
               try {
                 const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/file-scan", { totp_code: a.totp_code || "" });
-                info("file_scan", h("p", {}, "command_id=" + (r.command_id || "")));
+                info("file_scan", h("p", {}, "command_id=" + (r.command_id || "") + " · odśwież zakładkę Pliki za ~1–2 min."));
               } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
             } }, "Skan plików");
             const uninstBtn = h("button", { class: "btn sm danger", type: "button", onclick: async () => {
@@ -5323,17 +5385,13 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   function viewReports() {
     return loadInto(async () => {
       const filters = await reportFiltersCard();
-      const rows = REPORT_KINDS.map(([kind, label, hint]) => h("tr", {},
-        h("td", {}, h("strong", {}, label), h("div", { class: "muted", style: "font-size:12px" }, hint)),
-        h("td", { class: "mono muted" }, kind),
-        h("td", {}, h("div", { class: "row-actions" },
-          can("operator") ? h("button", { class: "btn primary sm", onclick: () => openReportPreview(kind, label) }, "Podgląd") : null,
-          can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport(kind, "csv") }, "CSV") : null,
-          can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport(kind, "pdf") }, "PDF") : null))));
+      let favorites = { favorites: [] }, history = { history: [] };
+      try { favorites = await api("GET", "/reports/favorites"); } catch (_) { /* ignore */ }
+      try { history = await api("GET", "/reports/history"); } catch (_) { /* ignore */ }
       shell(h("div", { class: "stack" },
         moduleBanner("Alarmowanie · Raporty",
-          "Szablony raportów — podgląd dokumentu, eksport CSV/PDF oraz harmonogramy cykliczne.",
-          ["Podgląd", "CSV", "PDF", "Cron"],
+          "Szablony raportów — podgląd, CSV/PDF, ulubione i historia generacji (Wave 4).",
+          ["Podgląd", "CSV", "PDF", "Ulubione"],
           [h("a", { class: "btn sm", href: "#/alarmowanie" }, "Centrum modułu"),
            h("a", { class: "btn sm", href: "#/ustawienia/raporty" }, "Harmonogramy"),
            h("a", { class: "btn sm", href: "#/powiadomienia" }, "Kanały e-mail"),
@@ -5343,8 +5401,41 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         filters,
         h("p", { class: "note" }, "Kliknij Podgląd, ustaw parametry i pobierz dane — potem eksportuj CSV/PDF z tego samego zestawu. Activity wymaga agenta ≥ 0.10.0."),
         h("section", { class: "card" },
+          h("h2", {}, "Ulubione"),
+          table(["Etykieta", "Typ", ""], (favorites.favorites || []).map((f) => h("tr", {},
+            h("td", {}, f.label || f.title || f.kind),
+            h("td", { class: "mono muted" }, f.kind),
+            h("td", {}, h("div", { class: "row-actions" },
+              can("operator") ? h("button", { class: "btn sm primary", onclick: () => openReportPreview(f.kind, f.label || f.title) }, "Podgląd") : null,
+              can("operator") ? h("button", { class: "btn sm danger", onclick: async () => {
+                try { await api("DELETE", "/reports/favorites/" + encodeURIComponent(f.id)); render(); }
+                catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Usuń") : null))), "Brak ulubionych — dodaj z wiersza szablonu.")),
+        h("section", { class: "card" },
+          h("h2", {}, "Historia generacji"),
+          table(["Czas", "Raport", "Format", "Status"], (history.history || []).map((j) => h("tr", {},
+            h("td", {}, fmtDate(j.created_at)),
+            h("td", {}, j.title || j.kind),
+            h("td", {}, j.format),
+            h("td", {}, j.status))), "Brak historii.")),
+        h("section", { class: "card" },
           h("h2", {}, "Lista szablonów"),
-          table(["Raport", "Identyfikator", ""], rows, "Brak szablonów."))));
+          table(["Raport", "Identyfikator", ""],
+            REPORT_KINDS.map(([kind, label, hint]) => h("tr", {},
+              h("td", {}, h("strong", {}, label), h("div", { class: "muted", style: "font-size:12px" }, hint)),
+              h("td", { class: "mono muted" }, kind),
+              h("td", {}, h("div", { class: "row-actions" },
+                can("operator") ? h("button", { class: "btn primary sm", onclick: () => openReportPreview(kind, label) }, "Podgląd") : null,
+                can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport(kind, "csv") }, "CSV") : null,
+                can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport(kind, "pdf") }, "PDF") : null,
+                can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+                  try {
+                    await api("POST", "/reports/favorites", { kind, label });
+                    info("Ulubione", h("p", {}, "Dodano " + label));
+                    render();
+                  } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+                } }, "★") : null)))),
+            "Brak szablonów."))));
     });
   }
 
@@ -5393,6 +5484,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           { name: "branch_id", label: "Oddział / lokalizacja (mapa)", options: branchOpts },
           { name: "ad_group_id", label: "Grupa AD (opcjonalnie — push tylko na hosty z sesją)", options: usbGroupOpts },
           { name: "mode", label: "Tryb", options: [["audit", "Tylko audyt"], ["block", "Blokuj zapis removable"]], value: "audit" },
+          { name: "allow_encrypted", label: "Zezwól na zaszyfrowane USB (org)", options: [["no", "Nie"], ["yes", "Tak — BitLocker To Go / encrypted"]], value: "no" },
           { name: "name", label: "Nazwa", placeholder: "USB biuro", value: "USB policy" },
           { name: "allow_list", label: "Allow-list Hardware ID (przecinki)", placeholder: "USB\\VID_0781&PID_5567" },
         ], "Zapisz");
@@ -5402,7 +5494,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           await api("POST", "/dataguard/policies", {
             tenant_id: a.tenant_id, branch_id: a.branch_id || "", ad_group_id: a.ad_group_id || "",
             name: a.name || "USB policy", mode: a.mode || "audit",
-            allow_list: allow, totp_code: "",
+            allow_list: allow, allow_encrypted_removable: a.allow_encrypted === "yes", totp_code: "",
           });
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
@@ -5418,12 +5510,13 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         pageHead("Polityki i zdarzenia", "Agent ≥ 0.10.0 (file-audit) · USB policy od 0.8.0 · oddział = mapa sieci · temp unblock ≥ 0.12.6"),
         h("section", { class: "card" }, h("h2", {}, `Polityki USB (${(policies.policies || []).length})`, addPol),
           h("p", { class: "note" }, "Heartbeat usb_policy (branch nadpisuje tenant). Block bez allow-list → Deny_Write Removable/WPD/CD. Block z allow-list → DeviceInstall AllowDeviceIDs (≥ 0.10.4). Oddział wiąże politykę z lokalizacją mapy (network_sites.branch_id)."),
-          table(["Klient", "Oddział / mapa", "Grupa AD", "Nazwa", "Tryb", "Allow-list", "Status", ""], (policies.policies || []).map((p) => h("tr", {},
+          table(["Klient", "Oddział / mapa", "Grupa AD", "Nazwa", "Tryb", "Encrypted USB", "Allow-list", "Status", ""], (policies.policies || []).map((p) => h("tr", {},
             h("td", {}, p.tenant || "—"),
             h("td", {}, p.branch || (p.branch_id ? p.branch_id.slice(0, 8) : "cały klient")),
             h("td", { class: "muted" }, p.ad_group_name || "—"),
             h("td", {}, p.name),
             h("td", {}, p.mode),
+            h("td", {}, p.allow_encrypted_removable ? h("span", { class: "badge ok" }, "tak") : "nie"),
             h("td", { class: "mono muted" }, Array.isArray(p.allow_list) && p.allow_list.length ? p.allow_list.join(", ") : "—"),
             h("td", {}, p.enabled ? h("span", { class: "badge ok" }, "on") : "off"),
             h("td", {}, can("admin") ? h("button", { class: "btn sm", onclick: async () => {
@@ -8383,9 +8476,32 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     return loadInto(async () => {
       const res = await api("GET", "/inventory/offline-scans").catch(() => ({ sessions: [] }));
       const sessions = res.sessions || [];
+      let mobileScans = { scans: [] };
+      try { mobileScans = await api("GET", "/inventory/mobile-scans"); } catch (_) { /* ignore */ }
+      const addBarcode = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+        const a = await ask("Skan kodu kreskowego (mobile inventory)", [
+          { text: "Dopasowanie do assets po tag/serial. API gotowe pod agent-android." },
+          { name: "barcode", label: "Barcode / tag / serial", placeholder: "INV-001" },
+        ], "Zapisz");
+        if (!a || !(a.barcode || "").trim()) return;
+        try {
+          const r = await api("POST", "/inventory/mobile-scans", { barcode: a.barcode });
+          info("Skan", h("p", {}, "status=" + (r.match_status || "") + " · asset=" + (r.matched_asset_id || "—")));
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "+ Barcode") : null;
       shell(h("div", { class: "stack" },
-        moduleBanner("Inventory · Skaner offline", "Skanuj hosty bez sieci. Pobierz skrypt PowerShell, uruchom na hoście, importuj wynik.", [], []),
+        moduleBanner("Inventory · Skaner offline", "Skanuj hosty bez sieci. Pobierz skrypt PowerShell, uruchom na hoście, importuj wynik. + mobile barcode.", [], []),
         pageHead("Offline Inventory Scanner", `${sessions.length} zaimportowanych`, null),
+        h("section", { class: "card" },
+          h("h2", {}, `Mobile barcode (${(mobileScans.scans || []).length})`, addBarcode),
+          table(["Czas", "Barcode", "Status", "Asset"],
+            (mobileScans.scans || []).map((s) => h("tr", {},
+              h("td", {}, fmtDate(s.created_at)),
+              h("td", { class: "mono" }, s.barcode),
+              h("td", {}, s.match_status),
+              h("td", {}, s.asset_name || s.asset_tag || s.matched_asset_id || "—"))),
+            "Brak skanów.")),
         h("section", { class: "card" },
           h("div", { class: "row-actions", style: "gap:1rem;padding:.5rem 0" },
             h("a", { class: "btn primary", href: "/api/v1/inventory/offline-scans/generate", download: "ArNet-OfflineScanner.ps1" }, "⬇ Pobierz skrypt PS1"),

@@ -22,10 +22,48 @@ public static class RemoteControl
         {
             "block_input" => SetBlockInput(true, log),
             "unblock_input" => SetBlockInput(false, log),
+            "set_monitor" => SetMonitor(payload, log),
+            "set_mask" => SetMask(payload, clear: false, log),
+            "clear_mask" => SetMask(payload, clear: true, log),
             "fetch_file" => await FetchFileAsync(client, payload, log, ct).ConfigureAwait(false),
             "push_file" => await PushFileAsync(client, payload, log, ct).ConfigureAwait(false),
             _ => (false, "unknown remote_control action: " + action),
         };
+    }
+
+    /// <summary>Selected monitor index (0 = virtual desktop / all). Consumed by DesktopSession / helper.</summary>
+    public static int PreferredMonitorIndex { get; private set; }
+
+    public static void SetMonitorIndexBootstrap(int idx) => PreferredMonitorIndex = Math.Clamp(idx, 0, 15);
+
+    /// <summary>Normalized screen mask rectangle (0..1) or null when cleared.</summary>
+    public static (double x, double y, double w, double h)? ScreenMask { get; private set; }
+
+    private static (bool ok, string log) SetMonitor(JsonElement payload, ILogger log)
+    {
+        var idx = payload.TryGetProperty("monitor_index", out var m) && m.TryGetInt32(out var i) ? Math.Clamp(i, 0, 15) : 0;
+        PreferredMonitorIndex = idx;
+        log.LogInformation("Remote: preferred monitor_index={Idx}", idx);
+        return (true, "monitor_index=" + idx);
+    }
+
+    private static (bool ok, string log) SetMask(JsonElement payload, bool clear, ILogger log)
+    {
+        if (clear)
+        {
+            ScreenMask = null;
+            log.LogInformation("Remote: screen mask cleared");
+            return (true, "mask cleared");
+        }
+        if (!payload.TryGetProperty("mask", out var mask) || mask.ValueKind != JsonValueKind.Object)
+            return (false, "mask object required");
+        double X(string k) => mask.TryGetProperty(k, out var v) && v.TryGetDouble(out var d) ? Math.Clamp(d, 0, 1) : 0;
+        var rect = (X("x"), X("y"), X("w"), X("h"));
+        if (rect.Item3 <= 0 || rect.Item4 <= 0)
+            return (false, "mask w/h must be > 0");
+        ScreenMask = rect;
+        log.LogInformation("Remote: screen mask set {X},{Y} {W}x{H}", rect.Item1, rect.Item2, rect.Item3, rect.Item4);
+        return (true, "mask set");
     }
 
     public static (bool ok, string log) SetBlockInput(bool block, ILogger log)
