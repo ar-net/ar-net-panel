@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-08 · **Panel:** ≥ 0.15.13 · **Agent:** ≥ 0.13.5  
+**Data:** 2026-12-08 · **Panel:** ≥ 0.15.16 · **Agent:** ≥ 0.13.5  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.15.x).
 
@@ -12,24 +12,24 @@
 
 Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Inventory · Users · SmartTime · DataGuard · HelpDesk · Alarmowanie): większość pozycji z publicznej tabeli „Functionality of modules” jest **OK** albo świadomie **Out** z produktowym odpowiednikiem (PAC/proxy zamiast kernel MITM, LGPO zamiast GPO DC, UIA zamiast DPI, SMIv2 zamiast pełnego MIB, Relay dial-out, `agent-android/`).
 
-### Pokrycie per moduł (2026-12-08, po 0.15.12)
+### Pokrycie per moduł (2026-12-08, po 0.15.16)
 
 | Moduł | Checklist API | Głębokość SPA/ops | Uwagi |
 |---|---|---|---|
 | Network | ~95% | mocna | Out: MIB RFC compiler, netTools |
-| Inventory / CMDB | ~95% | mocna | 0.15.8 attrs UI |
+| Inventory / CMDB | ~96% | mocna | WinGet fleet hub **0.15.16** |
 | Users / SmartTime | ~90% | mocna | WWW block = PAC; MITM Out |
-| DataGuard | ~90% | dobra | per-SID ACL agent ≥ 0.13.5 |
-| HelpDesk | ~98% API | **mocna 0.15.12** | IMAP/watchers/KB/approver/multi-step; Out poza zakresem |
+| DataGuard | ~95% | mocna | policy/ACL PATCH SPA **0.15.16** |
+| HelpDesk | ~99% API | **mocna 0.15.16** | SLA business-hours + skrypt z ticketa |
 | Alarmowanie / Raporty | ~95% | mocna | ~130 kinds; speech/XML Out |
 | Platforma / Mobile | ~85% | dobra | Play listing Out |
 | Nakivo (extra) | n/a | read-only | restore później |
 
-**FEATURE-AUDIT (Missing: 0)** dotyczy **własnej** zadeklarowanej macierzy — nie oznacza „parytetu głębokości z nVision 17/18”. Po Package 3 + 0.15.11 realne luki to głównie:
+**FEATURE-AUDIT (Missing: 0)** dotyczy **własnej** zadeklarowanej macierzy — nie oznacza „parytetu głębokości z nVision 17/18”. Po 0.15.16 realne luki to głównie:
 
 1. **Out** — kernel MITM / MIB RFC compiler / netTools / Play listing (świadomie).  
 2. **Nakivo (extra)** — read-only podgląd ostatnich kopii z API; restore/testy później.  
-3. **HelpDesk depth** — pełne multi-step approval workflows (łańcuch kroków) nadal thin; reszta residual domknięta w 0.15.11.
+3. **Ops polish residual** — named approval workflow templates, KB categories/ratings, CSAT/escalation, CMDB relation graph (P2).
 
 **Już nie proponować ponownie (wdrożone 0.12–0.14.x):** licencja AR-…, mapy user/smart, profile agentów, smart groups/merge, compliance/Regulacje, productivity per-user + account picker, installer MSI/ZIP per client, docs operatorskie, RD cursor 0.12.4 / soft-KVM, tray + ACK, report account select, usunięcie Axence z UI, IPFIX/sFlow, Cloud Relay dial-out, PAC/deny-default, RSoP/LGPO, UIA, mega patterns, SNMP v3 GET, itd.
 
@@ -124,7 +124,10 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Whistleblower (anonimowa strona + polityka) | OK | — | — | Theme docs-public **0.15.13**; publikacja `#/sygnalista` |
 | Public KB portal theme + seed | OK | — | — | `/baza-wiedzy` theme + 4 artykuły startowe **0.15.13** |
 | Custom ticket fields / approvals / substitutions | OK | — | — | SPA pól + zastępstw + DELETE **0.15.11**; multi-step **0.15.12** |
-| PowerShell library w HD (multi-host + historia) | OK / partial | — | — | Hub `#/skrypty` + skrót z ticketa **0.15.9** |
+| PowerShell library w HD (multi-host + historia) | OK | — | — | Hub `#/skrypty` + run z ticketa (`ticket_id`) **0.15.16** |
+| SLA business-hours (due dates) | OK | — | — | `AddWorkingMinutes` + SPA BH **0.15.16** |
+| WinGet fleet hub (bulk upgrade) | OK | — | — | `#/inventory/winget` **0.15.16** |
+| DataGuard policy/ACL edit SPA | OK | — | — | PATCH policy + ACL edit + unblock z eventu **0.15.16** |
 | Ticket screenshots (paste image) | OK | — | — | Wave 5 |
 | Business cards użytkowników (tel/email/przełożony) | OK | — | — | Wave 6 |
 | Watchers / public KB search | OK | — | — | **0.15.11** (było residual) |
@@ -367,7 +370,14 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Alarmowanie / powiadomienia (sekcja 3.7) | **~97%** baseline MSP; OAuth2/szablony/delay/map-inherit = done (0.15.1) |
 | Świadome Out | Udokumentowane; nie liczyć jako dług |
 
-Po Package 3 + 0.15.12 głębokość MSP ≈ **~97–98%** checklisty; HelpDesk residual + multi-step approvals domknięte. Świadome Out: MITM / MIB / netTools / Play listing / speech / built-in SMTP / XML. Nakivo = extra monitoring (read-only).
+Po 0.15.16 głębokość MSP ≈ **~98–99%** checklisty (SLA BH + WinGet fleet + DG edit + ticket scripts). Świadome Out: MITM / MIB / netTools / Play listing / speech / built-in SMTP / XML. Nakivo = extra monitoring (read-only). Runner-upy P2: approval workflow templates, KB categories/ratings, CSAT/escalation, CMDB relation graph.
+
+### Fala 18 — Depth residual ops (0.15.16) — **done 2026-12-08**
+
+1. SLA business-hours due dates + SPA. → **done**.  
+2. PowerShell/library run from ticket + ticket event. → **done**.  
+3. WinGet fleet hub + bulk upgrade. → **done**.  
+4. DataGuard policy PATCH + ACL edit + USB event temp unblock. → **done**.
 
 ---
 

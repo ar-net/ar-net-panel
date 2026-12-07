@@ -1,5 +1,12 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.16 — Depth residual: SLA BH · ticket scripts · WinGet fleet · DataGuard edit (2026-12-08)
+
+- HelpDesk SLA due dates use business-hours minutes (`AddWorkingMinutes`, Europe/Warsaw); create/PATCH accept `business_hours`; SPA editor.
+- Run PowerShell/library script from ticket detail (`ticket_id` + system event on ticket).
+- WinGet fleet hub `#/inventory/winget` + `GET /inventory/winget-upgrades` + bulk upgrade.
+- DataGuard: PATCH USB policy (mode/certs/allow-list); ACL edit in SPA; temp unblock from USB event row (`agent_id` in events API).
+
 ## 0.15.15 — HelpDesk KB sample articles (2026-12-08)
 
 - Add 16 published global KB articles (ticket FAQ, printers, network, USB, remote, SLA, whistleblower vs HD).

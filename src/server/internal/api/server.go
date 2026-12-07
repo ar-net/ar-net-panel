@@ -291,6 +291,7 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/inventory/mobile-scans", s.handleMobileInventoryScanList)
 					r.Get("/inventory/mobile-scans/compare", s.handleMobileInventoryCompare)
 					r.Get("/inventory/mobile-audits", s.handleMobileInventoryAuditsList)
+					r.Get("/inventory/winget-upgrades", s.handleInventoryWingetUpgrades)
 					r.Get("/helpdesk/tickets", s.handleHDTicketList)
 					r.Get("/helpdesk/tickets/{id}", s.handleHDTicketGet)
 					r.Get("/helpdesk/sla", s.handleHDSLAList)
@@ -373,6 +374,7 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/inventory/mobile-scans", s.handleMobileInventoryScanCreate)
 						r.Post("/inventory/mobile-audits", s.handleMobileInventoryAuditCreate)
 						r.Post("/helpdesk/sla", s.handleHDSLACreate)
+						r.Patch("/helpdesk/sla/{id}", s.handleHDSLAPatch)
 						r.Post("/helpdesk/kb", s.handleHDKBCreate)
 						r.Patch("/helpdesk/kb/{id}", s.handleHDKBPatch)
 						r.Delete("/helpdesk/kb/{id}", s.handleHDKBDelete)
@@ -548,6 +550,7 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/notifications/channels/{id}/test", s.handleNotificationChannelTest)
 						r.Delete("/notifications/channels/{id}", s.handleNotificationChannelDelete)
 						r.Post("/dataguard/policies", s.handleDataGuardPolicyCreate)
+						r.Patch("/dataguard/policies/{id}", s.handleDataGuardPolicyPatch)
 						r.Delete("/dataguard/policies/{id}", s.handleDataGuardPolicyDelete)
 						// ---------- AD connectors (admin write) ----------
 						r.Post("/ad/connectors", s.handleADConnectorCreate)

@@ -271,6 +271,7 @@
       ["computers", "Computers", "HW · SW · SMART · remote"],
       ["licencje", "Licencje", "Seats · compliance"],
       ["inventory/dystrybucja", "Dystrybucja MSI", "Paczki · kiosk · bulk deploy"],
+      ["inventory/winget", "WinGet fleet", "Upgrade dostępne · bulk"],
       ["aktualizacje", "Aktualizacje", "WU bulk · plany · OTA"],
       ["assets", "Zasoby (Assets)", "Rejestr zasobów IT"],
     ], more: [
@@ -394,6 +395,7 @@
     computers: ["Inventory", "Computers"],
     licencje: ["Inventory", "Licencje"],
     "inventory/dystrybucja": ["Inventory", "Dystrybucja MSI"],
+    "inventory/winget": ["Inventory", "WinGet fleet"],
     aktualizacje: ["Inventory", "Aktualizacje"],
     assets: ["Inventory", "Zasoby"],
     "inventory/offline": ["Inventory", "Skaner offline"],
@@ -829,6 +831,7 @@
     }
     if (r === "inventory") {
       if (parts[1] === "dystrybucja") { viewInventoryDystrybucja(); return; }
+      if (parts[1] === "winget") { viewInventoryWinget(); return; }
       if (parts[1] === "offline") { viewOfflineScanner(); return; }
       if (!parts[1]) { viewInventoryLanding(); return; }
     }
@@ -893,6 +896,7 @@
       sygnalista: viewSygnalista,
       "inventory/offline": viewOfflineScanner,
       "inventory/dystrybucja": viewInventoryDystrybucja,
+      "inventory/winget": viewInventoryWinget,
       skrypty: viewSkryptyHub,
       helpdesk: viewHelpdeskLanding,
       "dataguard/device-policy": viewDGDevicePolicy,
@@ -6324,10 +6328,39 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             h("td", { class: "mono muted" }, thumbs.length ? thumbs.length + " thumb" : "—"),
             h("td", { class: "mono muted" }, Array.isArray(p.allow_list) && p.allow_list.length ? p.allow_list.join(", ") : "—"),
             h("td", {}, p.enabled ? h("span", { class: "badge ok" }, "on") : "off"),
-            h("td", {}, can("admin") ? h("button", { class: "btn sm", onclick: async () => {
-              try { await api("DELETE", "/dataguard/policies/" + encodeURIComponent(p.id), { totp_code: "" }); render(); }
-              catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-            } }, "Usuń") : null));
+            h("td", { class: "row-actions" },
+              can("admin") ? h("button", { class: "btn sm", onclick: async () => {
+                const thumbs = Array.isArray(p.encrypted_cert_thumbprints) ? p.encrypted_cert_thumbprints.join(", ") : "";
+                const allow = Array.isArray(p.allow_list) ? p.allow_list.join(", ") : "";
+                const a = await ask("Edytuj politykę USB", [
+                  { name: "name", label: "Nazwa", value: p.name || "USB policy" },
+                  { name: "mode", label: "Tryb", options: [["audit", "Tylko audyt"], ["block", "Blokuj zapis removable"]], value: p.mode || "audit" },
+                  { name: "enabled", label: "Włączona", options: [["yes", "Tak"], ["no", "Nie"]], value: p.enabled ? "yes" : "no" },
+                  { name: "allow_encrypted", label: "Zezwól zaszyfrowane USB", options: [["no", "Nie"], ["yes", "Tak"]], value: p.allow_encrypted_removable ? "yes" : "no" },
+                  { name: "block_unencrypted", label: "Blokuj nieszyfrowane", options: [["no", "Nie"], ["yes", "Tak"]], value: p.block_unencrypted ? "yes" : "no" },
+                  { name: "exclude_printers", label: "Wyklucz drukarki", options: [["no", "Nie"], ["yes", "Tak"]], value: p.exclude_printers ? "yes" : "no" },
+                  { name: "cert_thumbs", label: "Cert thumbprints (przecinki)", value: thumbs },
+                  { name: "allow_list", label: "Allow-list Hardware ID", value: allow },
+                  totpField,
+                ], "Zapisz");
+                if (!a) return;
+                try {
+                  await api("PATCH", "/dataguard/policies/" + encodeURIComponent(p.id), {
+                    name: a.name, mode: a.mode, enabled: a.enabled === "yes",
+                    allow_encrypted_removable: a.allow_encrypted === "yes",
+                    block_unencrypted: a.block_unencrypted === "yes",
+                    exclude_printers: a.exclude_printers === "yes",
+                    encrypted_cert_thumbprints: (a.cert_thumbs || "").split(",").map((x) => x.trim()).filter(Boolean),
+                    allow_list: (a.allow_list || "").split(",").map((x) => x.trim()).filter(Boolean),
+                    totp_code: a.totp_code || "",
+                  });
+                  render();
+                } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Edytuj") : null,
+              can("admin") ? h("button", { class: "btn sm", onclick: async () => {
+                try { await api("DELETE", "/dataguard/policies/" + encodeURIComponent(p.id), { totp_code: "" }); render(); }
+                catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Usuń") : null));
           }), "Brak polityk — bez reguły USB alert nie powstaje; włącz politykę audit/block.")),
         h("section", { class: "card" }, h("h2", {}, `Tymczasowe odblokowanie USB (${(tempUnblocks.unblocks || []).length})`,
           can("operator") ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
@@ -6361,10 +6394,28 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
             } }, "Odwołaj") : null))), "Brak aktywnych odblokowań.")),
         h("section", { class: "card" }, h("h2", {}, `Zdarzenia USB (${(events.events || []).length})`),
-          table(["Czas", "Host", "Urządzenie", "Klasa", ""], (events.events || []).map((e) => h("tr", {},
+          table(["Czas", "Host", "Urządzenie", "Klasa", "Akcja", ""], (events.events || []).map((e) => h("tr", {},
             h("td", {}, fmtDate(e.observed_at)), h("td", { class: "mono" }, e.hostname || "—"),
             h("td", {}, e.device_name || e.device_id || "—"), h("td", {}, e.device_class || "—"),
-            h("td", {}, e.action || "connect"))), "Brak zdarzeń USB.")),
+            h("td", {}, e.action || "connect"),
+            h("td", {}, (can("operator") && e.agent_id) ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+              const a = await ask("Tymczasowe odblokowanie USB", [
+                { text: "Host: " + (e.hostname || e.agent_id) },
+                { name: "device_id", label: "Hardware ID", value: e.device_id || "" },
+                { name: "minutes", label: "Czas (minuty)", value: "60" },
+                { name: "reason", label: "Powód", value: "Zdarzenie USB · " + (e.device_name || e.device_id || "") },
+                totpField,
+              ], "Odblokuj 60 min");
+              if (!a) return;
+              try {
+                await api("POST", "/dataguard/usb-temp-unblocks", {
+                  agent_id: e.agent_id, device_id: a.device_id || "", reason: a.reason || "",
+                  minutes: parseInt(a.minutes, 10) || 60, totp_code: a.totp_code || "",
+                });
+                info("OK", h("p", {}, "Tymczasowe odblokowanie aktywne."));
+                render();
+              } catch (err) { info("Błąd", h("p", { class: "err" }, err.message)); }
+            } }, "Odblokuj 60 min") : null))), "Brak zdarzeń USB.")),
         h("section", { class: "card" }, h("h2", {}, `File-audit na nośnikach (${(fileEv.events || []).length})` +
             (dgFilePathPrefix ? " · filtr: " + dgFilePathPrefix : ""),
             can("operator") ? h("span", { class: "row-actions" },
@@ -6569,6 +6620,85 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             )
           : null
       ));
+    });
+  }
+
+  function viewInventoryWinget() {
+    return loadInto(async () => {
+      const data = await api("GET", "/inventory/winget-upgrades").catch(() => ({ upgrades: [] }));
+      const upgrades = data.upgrades || [];
+      const selected = new Set();
+      const checkAll = h("input", { type: "checkbox", title: "Zaznacz wszystkie", onchange: () => {
+        const on = checkAll.checked;
+        upgrades.forEach((u, i) => {
+          const box = document.getElementById("wg-up-" + i);
+          if (box) box.checked = on;
+          const key = u.agent_id + "|" + u.package_id;
+          if (on) selected.add(key); else selected.delete(key);
+        });
+      } });
+      const bulkBtn = can("operator") ? h("button", { class: "btn primary", type: "button", onclick: async () => {
+        const rows = upgrades.filter((u, i) => {
+          const box = document.getElementById("wg-up-" + i);
+          return box && box.checked;
+        });
+        if (!rows.length) { info("WinGet", h("p", {}, "Zaznacz pakiety do upgrade.")); return; }
+        const a = await ask("Bulk WinGet upgrade", [
+          { text: "Kolejkowanie winget_upgrade na " + rows.length + " pozycji (agent ≥ 0.13.4)." },
+          totpField,
+        ], "Upgrade");
+        if (!a) return;
+        let ok = 0, fail = 0;
+        const lines = [];
+        for (const u of rows) {
+          try {
+            const r = await api("POST", "/agents/" + encodeURIComponent(u.agent_id) + "/winget-upgrade", {
+              package_id: u.package_id, totp_code: a.totp_code || "",
+            });
+            ok++;
+            lines.push((u.hostname || u.agent_id) + " · " + u.package_id + " → " + (r.command_id || "ok"));
+          } catch (e) {
+            fail++;
+            lines.push((u.hostname || u.agent_id) + " · " + u.package_id + " → ERR " + e.message);
+          }
+        }
+        info("WinGet fleet", h("pre", { class: "mono", style: "white-space:pre-wrap" },
+          "OK=" + ok + " FAIL=" + fail + "\n" + lines.join("\n")));
+      } }, "Upgrade zaznaczone") : null;
+      shell(h("div", { class: "stack" },
+        moduleBanner("Inventory · WinGet fleet",
+          "Pakiety z dostępnym upgrade (collect_winget). Bulk jak dystrybucja MSI.",
+          ["winget", "upgrade", "fleet"],
+          [h("a", { class: "btn sm", href: "#/inventory/dystrybucja" }, "Dystrybucja MSI"),
+           h("a", { class: "btn sm", href: "#/raporty" }, "Raport winget_upgrades_due")]),
+        pageHead("WinGet — dostępne upgrade", String(upgrades.length), h("span", { class: "row-actions" }, bulkBtn)),
+        h("section", { class: "card" },
+          h("p", { class: "note" }, "Dane z inventory_winget_packages (upgrade_available). Najpierw Zbierz WinGet na hoście (#/computers/…/winget)."),
+          table(
+            [checkAll, "Host", "Klient", "Pakiet", "Wersja", "Dostępna", "Źródło", "Skan", ""],
+            upgrades.map((u, i) => h("tr", {},
+              h("td", {}, h("input", { type: "checkbox", id: "wg-up-" + i })),
+              h("td", {}, h("a", { href: "#/computers/" + encodeURIComponent(u.agent_id) + "/winget" }, u.hostname || u.agent_id)),
+              h("td", { class: "muted" }, u.client || "—"),
+              h("td", {}, h("span", {}, u.name || "—"), h("div", { class: "mono muted small" }, u.package_id)),
+              h("td", { class: "mono" }, u.version || "—"),
+              h("td", { class: "mono" }, u.available_version || "—"),
+              h("td", { class: "muted" }, u.source || "—"),
+              h("td", { class: "muted" }, fmtDate(u.scanned_at)),
+              h("td", {}, can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+                const a = await ask("WinGet upgrade — " + (u.hostname || ""), [
+                  { text: u.package_id + " · " + (u.version || "?") + " → " + (u.available_version || "?") },
+                  totpField,
+                ], "Upgrade");
+                if (!a) return;
+                try {
+                  const r = await api("POST", "/agents/" + encodeURIComponent(u.agent_id) + "/winget-upgrade", {
+                    package_id: u.package_id, totp_code: a.totp_code || "",
+                  });
+                  info("OK", h("p", {}, "command_id=" + (r.command_id || "")));
+                } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Upgrade") : null))),
+            "Brak dostępnych upgrade — zbierz WinGet na agentach ≥ 0.13.4."))));
     });
   }
 
@@ -8460,7 +8590,27 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
         } }, "IM tray"),
         h("button", { class: "btn sm primary", type: "button", onclick: () => openRemoteDesktop(agentId, t.agent_hostname || agentId, false) }, "Pulpit"),
-        h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(agentId) + "/skrypty" }, "Skrypty"),
+        h("button", { class: "btn sm", type: "button", onclick: async () => {
+          let lib = { scripts: [] };
+          try { lib = await api("GET", "/scripts"); } catch (_) { /* ignore */ }
+          const scripts = lib.scripts || [];
+          const opts = scripts.map((s) => [s.slug, (s.builtin ? "★ " : "") + s.name + " (" + (s.engine || "") + ")"]);
+          if (!opts.length) { info("Skrypty", h("p", {}, "Brak skryptów w bibliotece — dodaj w #/skrypty.")); return; }
+          const a = await ask("Uruchom skrypt na hoście ticketa", [
+            { text: "Host: " + (t.agent_hostname || agentId) + " · run zapisze się w historii ticketa." },
+            { name: "slug", label: "Skrypt z biblioteki", options: opts },
+            totpField,
+          ], "Uruchom");
+          if (!a || !a.slug) return;
+          try {
+            const r = await api("POST", "/scripts/run", {
+              agent_id: agentId, slug: a.slug, ticket_id: ticketId, totp_code: a.totp_code || "",
+            });
+            info("Skrypt", h("p", {}, "command_id=" + (r.command_id || "") + (r.batch_id ? " · batch=" + r.batch_id : "")));
+            viewHDTicketDetail(ticketId);
+          } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+        } }, "Skrypt"),
+        h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(agentId) + "/skrypty" }, "Skrypty hosta"),
         h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(agentId) + "/procesy" }, "Procesy"),
         h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(agentId) + "/rejestr" }, "Rejestr"),
         h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(agentId) }, "Host"),
@@ -8689,40 +8839,90 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     return loadInto(async () => {
       const data = await api("GET", "/helpdesk/sla").catch(() => ({ sla_policies: [] }));
       const policies = data.sla_policies || [];
+      const fmtMin = (m) => {
+        const n = Number(m);
+        if (!Number.isFinite(n)) return "08:00";
+        return String(Math.floor(n / 60)).padStart(2, "0") + ":" + String(n % 60).padStart(2, "0");
+      };
+      const parseHM = (s) => {
+        const m = String(s || "").trim().match(/^(\d{1,2}):(\d{2})$/);
+        if (!m) return null;
+        return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+      };
+      const parseBH = (raw) => {
+        let bh = { days: [1, 2, 3, 4, 5], start_min: 480, end_min: 1020 };
+        try {
+          const o = typeof raw === "string" ? JSON.parse(raw || "{}") : (raw || {});
+          if (o && typeof o === "object") bh = Object.assign(bh, o);
+        } catch (_) { /* ignore */ }
+        return bh;
+      };
+      const bhLabel = (raw) => {
+        const bh = parseBH(raw);
+        const days = Array.isArray(bh.days) ? bh.days.join(",") : "1-5";
+        return fmtMin(bh.start_min) + "–" + fmtMin(bh.end_min) + " · d:" + days;
+      };
+      const askSLA = async (title, p) => {
+        const bh = parseBH(p && p.business_hours);
+        return ask(title, [
+          { name: "name", label: "Nazwa", value: (p && p.name) || "", placeholder: "Standard 8h/48h" },
+          { name: "priority", label: "Priorytet (low/normal/high/critical)", value: (p && p.priority) || "normal" },
+          { name: "respond_minutes", label: "Czas odpowiedzi (minuty robocze)", value: String((p && p.respond_minutes) || 60) },
+          { name: "resolve_minutes", label: "Czas rozwiązania (minuty robocze)", value: String((p && p.resolve_minutes) || 480) },
+          { text: "Godziny pracy SLA (Europe/Warsaw) — due dates liczone w minutach roboczych." },
+          { name: "bh_start", label: "Od (HH:MM)", value: fmtMin(bh.start_min) },
+          { name: "bh_end", label: "Do (HH:MM)", value: fmtMin(bh.end_min) },
+          { name: "bh_days", label: "Dni ISO 1=Pn…7=Nd (przecinki)", value: (Array.isArray(bh.days) ? bh.days : [1, 2, 3, 4, 5]).join(",") },
+        ], p ? "Zapisz" : "Utwórz");
+      };
+      const payloadFromAsk = (a) => {
+        const start = parseHM(a.bh_start); const end = parseHM(a.bh_end);
+        const days = String(a.bh_days || "1,2,3,4,5").split(",").map((x) => parseInt(x.trim(), 10)).filter((n) => n >= 1 && n <= 7);
+        return {
+          name: a.name, priority: a.priority,
+          respond_minutes: parseInt(a.respond_minutes, 10) || 60,
+          resolve_minutes: parseInt(a.resolve_minutes, 10) || 480,
+          business_hours: {
+            days: days.length ? days : [1, 2, 3, 4, 5],
+            start_min: start != null ? start : 480,
+            end_min: end != null ? end : 1020,
+          },
+        };
+      };
 
       const addBtn = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
-        const a = await ask("Nowa polityka SLA", [
-          { name: "name", label: "Nazwa", placeholder: "Standard 8h/48h" },
-          { name: "priority", label: "Priorytet (low/normal/high/critical)", value: "normal" },
-          { name: "respond_minutes", label: "Czas odpowiedzi (minuty)", value: "60" },
-          { name: "resolve_minutes", label: "Czas rozwiązania (minuty)", value: "480" },
-        ], "Utwórz");
+        const a = await askSLA("Nowa polityka SLA", null);
         if (!a) return;
         try {
-          await api("POST", "/helpdesk/sla", {
-            name: a.name, priority: a.priority,
-            respond_minutes: parseInt(a.respond_minutes, 10) || 60,
-            resolve_minutes: parseInt(a.resolve_minutes, 10) || 480,
-          });
+          await api("POST", "/helpdesk/sla", payloadFromAsk(a));
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Dodaj politykę SLA") : null;
 
       shell(h("div", { class: "stack" },
         moduleBanner("HelpDesk · SLA",
-          "Polityki czasu odpowiedzi i rozwiązania — przypisane do zgłoszeń.",
+          "Polityki czasu odpowiedzi/rozwiązania w minutach roboczych (business hours).",
           ["respond_minutes", "resolve_minutes", "business_hours"],
           [h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Tickety")]),
         pageHead("Polityki SLA", `Łącznie: ${policies.length}`, h("span", { class: "row-actions" }, addBtn, hdSeedDefaultsBtn())),
         h("section", { class: "card" },
           table(
-            ["Nazwa", "Priorytet", "Odpowiedź (min)", "Rozwiązanie (min)", "Utworzona"],
+            ["Nazwa", "Priorytet", "Odpowiedź (min)", "Rozwiązanie (min)", "Godziny pracy", "Utworzona", ""],
             policies.map((p) => h("tr", {},
               h("td", {}, p.name),
               h("td", {}, hdPriorityBadge(p.priority)),
               h("td", {}, String(p.respond_minutes)),
               h("td", {}, String(p.resolve_minutes)),
-              h("td", { class: "muted" }, fmtDate(p.created_at)))),
+              h("td", { class: "mono muted" }, bhLabel(p.business_hours)),
+              h("td", { class: "muted" }, fmtDate(p.created_at)),
+              h("td", {}, can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+                const a = await askSLA("Edytuj politykę SLA", p);
+                if (!a) return;
+                try {
+                  await api("PATCH", "/helpdesk/sla/" + encodeURIComponent(p.id), payloadFromAsk(a));
+                  render();
+                } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Edytuj") : null))),
             "Brak polityk SLA."))));
     });
   }
@@ -10458,9 +10658,26 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               h("td", {}, a.can_write ? "✓" : "—"),
               h("td", {}, a.can_execute ? "✓" : "—"),
               h("td", {}, a.apply_on_logon ? h("span", { class: "badge ok" }, "tak") : "—"),
-              h("td", {}, can("operator") ? h("button", { class: "btn sm danger", onclick: async () => {
-                try { await api("DELETE", "/dataguard/acls/" + a.id); render(); } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-              } }, "Usuń") : null))),
+              h("td", { class: "row-actions" },
+                can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+                  const f = await ask("Edytuj ACL", [
+                    { name: "can_read", label: "Read", options: [["yes", "Tak"], ["no", "Nie"]], value: a.can_read ? "yes" : "no" },
+                    { name: "can_write", label: "Write", options: [["yes", "Tak"], ["no", "Nie"]], value: a.can_write ? "yes" : "no" },
+                    { name: "can_execute", label: "Execute", options: [["yes", "Tak"], ["no", "Nie"]], value: a.can_execute ? "yes" : "no" },
+                    { name: "apply_on_logon", label: "Stosuj przy logowaniu", options: [["no", "Nie"], ["yes", "Tak"]], value: a.apply_on_logon ? "yes" : "no" },
+                  ], "Zapisz");
+                  if (!f) return;
+                  try {
+                    await api("PATCH", "/dataguard/acls/" + encodeURIComponent(a.id), {
+                      can_read: f.can_read === "yes", can_write: f.can_write === "yes",
+                      can_execute: f.can_execute === "yes", apply_on_logon: f.apply_on_logon === "yes",
+                    });
+                    render();
+                  } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+                } }, "Edytuj") : null,
+                can("operator") ? h("button", { class: "btn sm danger", onclick: async () => {
+                  try { await api("DELETE", "/dataguard/acls/" + a.id); render(); } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+                } }, "Usuń") : null))),
             "Brak ACL."))));
     });
   }

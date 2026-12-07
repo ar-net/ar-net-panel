@@ -6,6 +6,7 @@ package api
 // handlers_ops.go, handlers_clients.go etc.
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -519,11 +520,12 @@ func (s *Server) handleHDSLAList(w http.ResponseWriter, r *http.Request) {
 // handleHDSLACreate creates a new SLA policy.
 func (s *Server) handleHDSLACreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TenantID       string `json:"tenant_id"`
-		Name           string `json:"name"`
-		Priority       string `json:"priority"`
-		RespondMinutes int    `json:"respond_minutes"`
-		ResolveMinutes int    `json:"resolve_minutes"`
+		TenantID       string          `json:"tenant_id"`
+		Name           string          `json:"name"`
+		Priority       string          `json:"priority"`
+		RespondMinutes int             `json:"respond_minutes"`
+		ResolveMinutes int             `json:"resolve_minutes"`
+		BusinessHours  json.RawMessage `json:"business_hours"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -551,6 +553,7 @@ func (s *Server) handleHDSLACreate(w http.ResponseWriter, r *http.Request) {
 	if res <= 0 {
 		res = 480
 	}
+	bhJSON := BusinessHoursJSON(req.BusinessHours)
 
 	var id string
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
@@ -559,9 +562,9 @@ func (s *Server) handleHDSLACreate(w http.ResponseWriter, r *http.Request) {
 			tenIDPtr = &tid
 		}
 		e := tx.QueryRow(r.Context(), `
-			INSERT INTO hd_sla_policies (tenant_id, name, priority, respond_minutes, resolve_minutes)
-			VALUES ($1, $2, $3, $4, $5) RETURNING id::text`,
-			tenIDPtr, name, prio, resp, res,
+			INSERT INTO hd_sla_policies (tenant_id, name, priority, respond_minutes, resolve_minutes, business_hours)
+			VALUES ($1, $2, $3, $4, $5, $6::jsonb) RETURNING id::text`,
+			tenIDPtr, name, prio, resp, res, bhJSON,
 		).Scan(&id)
 		return audit.Entry{
 			Action: "helpdesk.sla.create", ObjectType: "hd_sla_policy", ObjectID: id,
@@ -573,6 +576,84 @@ func (s *Server) handleHDSLACreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 201, map[string]any{"id": id})
+}
+
+// handleHDSLAPatch updates an SLA policy (minutes, priority, business hours).
+func (s *Server) handleHDSLAPatch(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono polityki SLA.")
+		return
+	}
+	var req struct {
+		Name           *string         `json:"name"`
+		Priority       *string         `json:"priority"`
+		RespondMinutes *int            `json:"respond_minutes"`
+		ResolveMinutes *int            `json:"resolve_minutes"`
+		BusinessHours  json.RawMessage `json:"business_hours"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	tid, _ := requestScope(r)
+	var exists bool
+	_ = s.Store.DB.QueryRow(r.Context(), `
+		SELECT EXISTS(SELECT 1 FROM hd_sla_policies WHERE id=$1::uuid
+			AND ($2='' OR tenant_id IS NULL OR tenant_id=$2::uuid))`, id, tid).Scan(&exists)
+	if !exists {
+		writeErr(w, 404, "not_found", "Nie znaleziono polityki SLA.")
+		return
+	}
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		if req.Name != nil {
+			n := cleanText(*req.Name, 120)
+			if n == "" {
+				return audit.Entry{}, userErr{400, "bad_name", "Nazwa polityki SLA jest wymagana."}
+			}
+			if _, e := tx.Exec(r.Context(), `UPDATE hd_sla_policies SET name=$2 WHERE id=$1::uuid`, id, n); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.Priority != nil {
+			p := strings.TrimSpace(*req.Priority)
+			if p == "" {
+				p = "normal"
+			}
+			if _, e := tx.Exec(r.Context(), `UPDATE hd_sla_policies SET priority=$2 WHERE id=$1::uuid`, id, p); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.RespondMinutes != nil {
+			v := *req.RespondMinutes
+			if v <= 0 {
+				v = 60
+			}
+			if _, e := tx.Exec(r.Context(), `UPDATE hd_sla_policies SET respond_minutes=$2 WHERE id=$1::uuid`, id, v); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.ResolveMinutes != nil {
+			v := *req.ResolveMinutes
+			if v <= 0 {
+				v = 480
+			}
+			if _, e := tx.Exec(r.Context(), `UPDATE hd_sla_policies SET resolve_minutes=$2 WHERE id=$1::uuid`, id, v); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if len(req.BusinessHours) > 0 && string(req.BusinessHours) != "null" {
+			bh := BusinessHoursJSON(req.BusinessHours)
+			if _, e := tx.Exec(r.Context(), `UPDATE hd_sla_policies SET business_hours=$2::jsonb WHERE id=$1::uuid`, id, bh); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		return audit.Entry{Action: "helpdesk.sla.patch", ObjectType: "hd_sla_policy", ObjectID: id}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "id": id})
 }
 
 // ---------- Knowledge Base articles ----------

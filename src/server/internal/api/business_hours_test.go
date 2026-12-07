@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestNormalizeBusinessHoursDefaults(t *testing.T) {
@@ -33,5 +34,30 @@ func TestNormalizeBusinessHoursValid(t *testing.T) {
 	bh := NormalizeBusinessHours(raw)
 	if bh.StartMin != 540 || bh.EndMin != 1080 || len(bh.Days) != 5 {
 		t.Fatalf("unexpected %#v", bh)
+	}
+}
+
+func TestAddWorkingMinutesSkipsWeekend(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/Warsaw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Friday 16:00 — 120 working minutes → Monday 09:00 (Mon–Fri 08–17).
+	start := time.Date(2026, 12, 4, 16, 0, 0, 0, loc) // Friday
+	bh := DefaultBusinessHours()
+	got := AddWorkingMinutes(start, 120, bh)
+	want := time.Date(2026, 12, 7, 9, 0, 0, 0, loc) // Monday
+	if !got.Equal(want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+}
+
+func TestAddWorkingMinutesSameDay(t *testing.T) {
+	loc, _ := time.LoadLocation("Europe/Warsaw")
+	start := time.Date(2026, 12, 8, 9, 0, 0, 0, loc) // Tuesday
+	got := AddWorkingMinutes(start, 60, DefaultBusinessHours())
+	want := time.Date(2026, 12, 8, 10, 0, 0, 0, loc)
+	if !got.Equal(want) {
+		t.Fatalf("got %v want %v", got, want)
 	}
 }

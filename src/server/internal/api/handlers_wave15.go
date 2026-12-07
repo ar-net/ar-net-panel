@@ -86,3 +86,40 @@ func (s *Server) handleAgentWingetInventory(w http.ResponseWriter, r *http.Reque
 	}
 	writeJSON(w, 200, map[string]any{"packages": nz(list), "count": len(list)})
 }
+
+// handleInventoryWingetUpgrades lists packages with available upgrades across agents (fleet hub).
+func (s *Server) handleInventoryWingetUpgrades(w http.ResponseWriter, r *http.Request) {
+	tid, _ := requestScope(r)
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT a.id::text, COALESCE(a.hostname,''), COALESCE(t.name,''),
+		       p.package_id, COALESCE(p.name,''), COALESCE(p.version,''),
+		       COALESCE(p.available_version,''), COALESCE(p.source,''), p.scanned_at
+		FROM inventory_winget_packages p
+		JOIN agents a ON a.id = p.agent_id
+		LEFT JOIN tenants t ON t.id = a.tenant_id
+		WHERE p.upgrade_available
+		  AND a.status <> 'revoked'
+		  AND ($1='' OR a.tenant_id=$1::uuid)
+		ORDER BY p.name, a.hostname
+		LIMIT 2000`, tid)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var agentID, host, client, pkgID, name, ver, avail, source string
+		var scanned time.Time
+		if err := rows.Scan(&agentID, &host, &client, &pkgID, &name, &ver, &avail, &source, &scanned); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		list = append(list, map[string]any{
+			"agent_id": agentID, "hostname": host, "client": client,
+			"package_id": pkgID, "name": name, "version": ver,
+			"available_version": avail, "source": source, "scanned_at": scanned,
+		})
+	}
+	writeJSON(w, 200, map[string]any{"upgrades": nz(list), "count": len(list)})
+}

@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"sort"
+	"time"
 )
 
 // BusinessHours describes tenant working days/hours (Europe/Warsaw interpretation in reports).
@@ -63,6 +64,60 @@ func BusinessHoursJSON(raw json.RawMessage) []byte {
 	b, err := json.Marshal(bh)
 	if err != nil {
 		b, _ = json.Marshal(DefaultBusinessHours())
+	}
+	return b
+}
+
+// AddWorkingMinutes advances start by minutes counted only inside business hours
+// (Europe/Warsaw). Used by HelpDesk SLA due dates.
+func AddWorkingMinutes(start time.Time, minutes int, bh BusinessHours) time.Time {
+	if minutes <= 0 {
+		return start
+	}
+	bh = NormalizeBusinessHours(mustBHJSON(bh))
+	loc, err := time.LoadLocation("Europe/Warsaw")
+	if err != nil {
+		loc = time.Local
+	}
+	t := start.In(loc)
+	dayOK := map[int]bool{}
+	for _, d := range bh.Days {
+		dayOK[d] = true
+	}
+	remaining := minutes
+	for guard := 0; guard < 366*24*60 && remaining > 0; guard++ {
+		iso := weekdayISO(t)
+		minsFromMidnight := t.Hour()*60 + t.Minute() + t.Second()/60
+		if !dayOK[iso] || minsFromMidnight >= bh.EndMin {
+			t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc)
+			continue
+		}
+		if minsFromMidnight < bh.StartMin {
+			t = time.Date(t.Year(), t.Month(), t.Day(), bh.StartMin/60, bh.StartMin%60, 0, 0, loc)
+			continue
+		}
+		available := bh.EndMin - minsFromMidnight
+		if remaining <= available {
+			return t.Add(time.Duration(remaining) * time.Minute)
+		}
+		remaining -= available
+		t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc)
+	}
+	return t
+}
+
+func weekdayISO(t time.Time) int {
+	wd := int(t.Weekday()) // Sunday=0
+	if wd == 0 {
+		return 7
+	}
+	return wd
+}
+
+func mustBHJSON(bh BusinessHours) json.RawMessage {
+	b, err := json.Marshal(bh)
+	if err != nil {
+		return nil
 	}
 	return b
 }

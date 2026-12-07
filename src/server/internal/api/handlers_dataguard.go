@@ -204,6 +204,100 @@ func (s *Server) handleDataGuardPolicyDelete(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, 200, map[string]any{"ok": true, "commands_queued": queued})
 }
 
+// handleDataGuardPolicyPatch updates mode / allow-list / encrypted USB flags on an existing policy.
+func (s *Server) handleDataGuardPolicyPatch(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono polityki.")
+		return
+	}
+	var req struct {
+		Name                     *string  `json:"name"`
+		Mode                     *string  `json:"mode"`
+		Enabled                  *bool    `json:"enabled"`
+		AllowList                []string `json:"allow_list"`
+		AllowEncryptedRemovable  *bool    `json:"allow_encrypted_removable"`
+		BlockUnencrypted         *bool    `json:"block_unencrypted"`
+		ExcludePrinters          *bool    `json:"exclude_printers"`
+		EncryptedCertThumbprints []string `json:"encrypted_cert_thumbprints"`
+		TOTPCode                 string   `json:"totp_code"`
+	}
+	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	tid, _ := requestScope(r)
+	var tenantID, branchID, adGroupID string
+	err := s.Store.DB.QueryRow(r.Context(), `
+		SELECT tenant_id::text, COALESCE(branch_id::text,''), COALESCE(ad_group_id::text,'')
+		FROM usb_policies WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)`, id, tid).
+		Scan(&tenantID, &branchID, &adGroupID)
+	if err != nil {
+		writeErr(w, 404, "not_found", "Nie znaleziono polityki.")
+		return
+	}
+	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		if req.Name != nil {
+			n := strings.TrimSpace(*req.Name)
+			if n == "" {
+				n = "USB policy"
+			}
+			if _, e := tx.Exec(r.Context(), `UPDATE usb_policies SET name=$2 WHERE id=$1::uuid`, id, n); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.Mode != nil {
+			mode := "audit"
+			if strings.TrimSpace(*req.Mode) == "block" {
+				mode = "block"
+			}
+			if _, e := tx.Exec(r.Context(), `UPDATE usb_policies SET mode=$2 WHERE id=$1::uuid`, id, mode); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.Enabled != nil {
+			if _, e := tx.Exec(r.Context(), `UPDATE usb_policies SET enabled=$2 WHERE id=$1::uuid`, id, *req.Enabled); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.AllowList != nil {
+			allowJSON, _ := json.Marshal(req.AllowList)
+			if _, e := tx.Exec(r.Context(), `UPDATE usb_policies SET allow_list=$2::jsonb WHERE id=$1::uuid`, id, allowJSON); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.AllowEncryptedRemovable != nil {
+			if _, e := tx.Exec(r.Context(), `UPDATE usb_policies SET allow_encrypted_removable=$2 WHERE id=$1::uuid`, id, *req.AllowEncryptedRemovable); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.BlockUnencrypted != nil {
+			if _, e := tx.Exec(r.Context(), `UPDATE usb_policies SET block_unencrypted=$2 WHERE id=$1::uuid`, id, *req.BlockUnencrypted); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.ExcludePrinters != nil {
+			if _, e := tx.Exec(r.Context(), `UPDATE usb_policies SET exclude_printers=$2 WHERE id=$1::uuid`, id, *req.ExcludePrinters); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.EncryptedCertThumbprints != nil {
+			thumbs := normalizeCertThumbprints(req.EncryptedCertThumbprints)
+			thumbsJSON, _ := json.Marshal(thumbs)
+			if _, e := tx.Exec(r.Context(), `UPDATE usb_policies SET encrypted_cert_thumbprints=$2::jsonb WHERE id=$1::uuid`, id, thumbsJSON); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		return audit.Entry{Action: "dataguard.policy_patch", ObjectType: "usb_policy", ObjectID: id,
+			Details: map[string]any{"tenant_id": tenantID}}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	queued := s.enqueueDataGuardApply(r, tenantID, branchID, adGroupID, map[string]any{})
+	writeJSON(w, 200, map[string]any{"ok": true, "id": id, "commands_queued": queued})
+}
+
 func nzEmptyUSB(s string) any {
 	if s == "" {
 		return nil
@@ -238,7 +332,8 @@ func normalizeCertThumbprints(in []string) []string {
 func (s *Server) handleDataGuardUSBEvents(w http.ResponseWriter, r *http.Request) {
 	tid, bid := requestScope(r)
 	rows, err := s.Store.DB.Query(r.Context(), `
-		SELECT e.id, e.observed_at, COALESCE(a.hostname,''), e.device_id, e.device_name, e.device_class, e.action
+		SELECT e.id, e.observed_at, COALESCE(e.agent_id::text,''), COALESCE(a.hostname,''),
+		       e.device_id, e.device_name, e.device_class, e.action
 		FROM usb_events e
 		LEFT JOIN agents a ON a.id=e.agent_id
 		WHERE ($1='' OR e.tenant_id=$1::uuid OR a.tenant_id=$1::uuid)
@@ -253,13 +348,13 @@ func (s *Server) handleDataGuardUSBEvents(w http.ResponseWriter, r *http.Request
 	for rows.Next() {
 		var id int64
 		var at time.Time
-		var host, did, dname, dclass, action string
-		if err := rows.Scan(&id, &at, &host, &did, &dname, &dclass, &action); err != nil {
+		var agentID, host, did, dname, dclass, action string
+		if err := rows.Scan(&id, &at, &agentID, &host, &did, &dname, &dclass, &action); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
 		list = append(list, map[string]any{
-			"id": id, "observed_at": at, "hostname": host,
+			"id": id, "observed_at": at, "agent_id": agentID, "hostname": host,
 			"device_id": did, "device_name": dname, "device_class": dclass, "action": action,
 		})
 	}

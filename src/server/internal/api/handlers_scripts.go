@@ -234,15 +234,33 @@ func (s *Server) handleScriptRun(w http.ResponseWriter, r *http.Request) {
 			if batchID != "" {
 				payload["batch_id"] = batchID
 			}
+			if ticketID != nil {
+				payload["ticket_id"] = req.TicketID
+			}
 			cmdID, e := store.EnqueueCommand(r.Context(), tx, s.CmdSigner, agentID, "run_script", payload, 2*time.Hour, &uid, &uid)
 			if e != nil {
 				return audit.Entry{}, e
 			}
 			results = append(results, map[string]any{"agent_id": agentID, "command_id": cmdID})
 		}
+		if ticketID != nil {
+			label := slug
+			if label == "" {
+				label = eng
+			}
+			note := "Uruchomiono skrypt " + label + " na " + itoa(len(agentIDs)) + " host(ów)"
+			if batchID != "" {
+				note += " · batch " + batchID
+			}
+			if _, e := tx.Exec(r.Context(), `
+				INSERT INTO hd_ticket_events (ticket_id, author_user_id, kind, body)
+				VALUES ($1::uuid, $2::uuid, 'system', $3)`, ticketID, uid, note); e != nil {
+				return audit.Entry{}, e
+			}
+		}
 		return audit.Entry{
 			Action: "script.run", ObjectType: "script_run_batch", ObjectID: batchID,
-			Details: map[string]any{"slug": slug, "engine": eng, "agents": len(agentIDs), "batch_id": batchID},
+			Details: map[string]any{"slug": slug, "engine": eng, "agents": len(agentIDs), "batch_id": batchID, "ticket_id": req.TicketID},
 		}, nil
 	})
 	if err != nil {
