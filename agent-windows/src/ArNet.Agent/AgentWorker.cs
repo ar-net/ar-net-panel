@@ -378,6 +378,13 @@ public sealed class AgentWorker : BackgroundService
                     await _client.ResultAsync(c.Id, new CommandResult(wgOk ? "succeeded" : "failed", wgOk ? 0 : 1, wgMsg, null), ct);
                     break;
                 }
+                case "collect_winget":
+                {
+                    await _client.AckAsync(c.Id, ct);
+                    var (wiOk, wiMsg, wiDet) = Commands.WingetInventory.Run(c.Payload);
+                    await _client.ResultAsync(c.Id, new CommandResult(wiOk ? "succeeded" : "failed", wiOk ? 0 : 1, wiMsg, wiDet), ct);
+                    break;
+                }
                 case "process_list":
                 {
                     await _client.AckAsync(c.Id, ct);
@@ -491,8 +498,8 @@ public sealed class AgentWorker : BackgroundService
                 case "remote_control":
                 {
                     await _client.AckAsync(c.Id, ct);
-                    var (rcOk, rcMsg) = await Remote.RemoteControl.RunAsync(_client, c.Payload, _log, ct);
-                    await _client.ResultAsync(c.Id, new CommandResult(rcOk ? "succeeded" : "failed", rcOk ? 0 : 1, rcMsg, null), ct);
+                    var (remOk, remMsg) = await Remote.RemoteControl.RunAsync(_client, c.Payload, _log, ct);
+                    await _client.ResultAsync(c.Id, new CommandResult(remOk ? "succeeded" : "failed", remOk ? 0 : 1, remMsg, null), ct);
                     break;
                 }
                 case "wake_on_lan":

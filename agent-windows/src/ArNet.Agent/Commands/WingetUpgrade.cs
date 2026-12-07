@@ -60,7 +60,10 @@ internal static class WingetUpgrade
         }
     }
 
-    private static string? ResolveWinget()
+    private static string? ResolveWinget() => ResolveWingetPath();
+
+    /// <summary>Shared WinGet path resolution for upgrade + inventory.</summary>
+    internal static string? ResolveWingetPath()
     {
         var candidates = new[]
         {

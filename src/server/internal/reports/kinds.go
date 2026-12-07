@@ -29,6 +29,7 @@ var AllowedKinds = []string{
 	"hd_substitutions", "asset_by_type", "mobile_barcode_scans", "system_errors_summary",
 	"commands_ops_summary", "bandwidth_by_process", "alert_action_log", "ad_sync_health",
 	"dataguard_device_policy", "mib_oid_catalog", "audit_log_export",
+	"winget_inventory", "dataguard_ntfs_paths",
 }
 
 var allowedKindSet map[string]struct{}
@@ -229,6 +230,10 @@ func KindTitle(kind string) string {
 		return "MIB — katalog OID"
 	case "audit_log_export":
 		return "Audit log — export"
+	case "winget_inventory":
+		return "WinGet — inventory / upgrades"
+	case "dataguard_ntfs_paths":
+		return "DataGuard — NTFS path ACL"
 	default:
 		return kind
 	}

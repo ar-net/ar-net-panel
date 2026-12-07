@@ -1,8 +1,8 @@
 # Ar-Net Control Panel — macierz funkcji
 
 **Zakres produktu:** Network · Inventory · Users · DataGuard · SmartTime · Alarmowanie · HelpDesk · OTA · Mobile.
-**Agent docelowy:** ≥ **0.12.1** (tray **0.12.1**) · Panel ≥ **0.14.2** · Migracje goose: **00016–00067**.  
-**Ostatnia fala:** full coverage 0.14.x — licencje per klient, ribbon, user/smart maps, check_summary chips, agent profiles, smart groups/merge, AD OU, QR/Code128/protokół, Regulacje.
+**Agent docelowy:** ≥ **0.13.4** (tray **0.13.4**) · Panel ≥ **0.14.12** · Migracje goose: **00016–00082**.  
+**Ostatnia fala:** Wave 15 polish — WinGet inventory + NTFS path ACL; Waves 2–14 depth already shipped.
 
 Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie; nie w monorepo)
 

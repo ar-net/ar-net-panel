@@ -3188,7 +3188,7 @@ Get-Service ArNetAgent
       const up = d.uptime_sec ? `${Math.floor(d.uptime_sec / 86400)} d ${Math.floor((d.uptime_sec % 86400) / 3600)} h` : "—";
       const online = d.status === "active" && d.last_heartbeat && (Date.now() - new Date(d.last_heartbeat).getTime() < 3 * 60 * 1000);
       const memMb = inv.memory_mb != null ? Number(inv.memory_mb) : null;
-      const tabs = ["podstawowe", "sprzet", "oprogramowanie", "uslugi", "procesy", "rejestr", "exereg", "autostart", "filescan", "logi", "historia", "patches", "users", "admini", "certyfikaty", "skrypty", "komendy"];
+      const tabs = ["podstawowe", "sprzet", "oprogramowanie", "uslugi", "procesy", "rejestr", "exereg", "winget", "autostart", "filescan", "logi", "historia", "patches", "users", "admini", "certyfikaty", "skrypty", "komendy"];
       let tab = tabName || "podstawowe";
       if (!tabs.includes(tab)) tab = "podstawowe";
       const setTab = (t) => { location.hash = "#/" + base + "/" + encodeURIComponent(id) + "/" + t; };
@@ -3385,7 +3385,7 @@ Get-Service ArNetAgent
         onclick: (ev) => { ev.preventDefault(); setTab(t); },
       }, ({
         podstawowe: "Podstawowe", sprzet: "Sprzęt", oprogramowanie: "Oprogramowanie", uslugi: "Usługi / SMART",
-        procesy: "Procesy", rejestr: "Rejestr", exereg: "EXE / Run", autostart: "Autostart", filescan: "Pliki", logi: "Logi Error", historia: "Historia zmian",
+        procesy: "Procesy", rejestr: "Rejestr", exereg: "EXE / Run", winget: "WinGet", autostart: "Autostart", filescan: "Pliki", logi: "Logi Error", historia: "Historia zmian",
         patches: "Aktualizacje", users: "Users", admini: "Administratorzy", certyfikaty: "Certyfikaty",
         skrypty: "Skrypty", komendy: "Komendy",
       })[t])));
@@ -3658,7 +3658,7 @@ Get-Service ArNetAgent
                   h("td", {}, row.company || "—"),
                   h("td", { class: "mono" }, row.file_version || row.product_version || "—"),
                   h("td", {}, row.size_bytes ? Math.round(Number(row.size_bytes) / 1e6) + " MB" : "—"),
-                  h("td", { class: "mono small" }, (row.path || "").slice(-90))),
+                  h("td", { class: "mono small" }, (row.path || "").slice(-90)))),
                 "Brak — uruchom Zbierz.")),
             h("section", { class: "card" },
               h("h2", {}, "Run keys (" + (rg.registry_entries || []).length + ")"),
@@ -3667,8 +3667,57 @@ Get-Service ArNetAgent
                   h("td", { class: "mono" }, row.hive || "—"),
                   h("td", {}, row.name || "—"),
                   h("td", { class: "mono small" }, (row.value_text || "").slice(0, 80)),
-                  h("td", { class: "muted small" }, row.path || "—")),
+                  h("td", { class: "muted small" }, row.path || "—"))),
                 "Brak wpisów Run.")));
+        } catch (e) {
+          body = h("section", { class: "card" }, h("p", { class: "err" }, e.message || String(e)));
+        }
+      } else if (tab === "winget") {
+        body = h("section", { class: "card" }, h("p", { class: "muted" }, "Ładowanie WinGet…"));
+        try {
+          const collectBtn = can("operator") && d.status !== "revoked" ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+            const a = await ask("WinGet inventory — " + d.hostname, [
+              { text: "Agent ≥ 0.13.4: winget list + dostępne upgrade (collect_winget)." },
+              { name: "max", label: "Max pakietów", placeholder: "2000", value: "2000" },
+              totpField,
+            ], "Zbierz");
+            if (!a) return;
+            try {
+              const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/winget/collect", {
+                max: parseInt(a.max || "2000", 10) || 2000,
+                totp_code: a.totp_code || "",
+              });
+              info("collect_winget", h("p", {}, "command_id=" + (r.command_id || "") + " · odśwież za ~1–2 min."));
+              setTimeout(() => setTab("winget"), 12000);
+            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+          } }, "Zbierz") : null;
+          const upgradeBtn = can("operator") && d.status !== "revoked" ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+            const a = await ask("WinGet upgrade — " + d.hostname, [
+              { name: "package_id", label: "Package ID", placeholder: "Microsoft.VisualStudioCode" },
+              totpField,
+            ], "Upgrade");
+            if (!a || !(a.package_id || "").trim()) return;
+            try {
+              const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/winget-upgrade", {
+                package_id: a.package_id, totp_code: a.totp_code || "",
+              });
+              info("WinGet", h("p", {}, "command_id=" + (r.command_id || "")));
+            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+          } }, "Upgrade…") : null;
+          const wg = await api("GET", "/agents/" + encodeURIComponent(id) + "/winget-inventory").catch(() => ({ packages: [] }));
+          const pkgs = wg.packages || [];
+          body = h("section", { class: "card" },
+            h("h2", {}, "WinGet (" + pkgs.length + ")", h("span", { class: "row-actions" }, collectBtn, upgradeBtn)),
+            h("p", { class: "note" }, "Inventory pakietów WinGet (Wave 15). Kolumna Upgrade = dostępna nowsza wersja."),
+            table(["Nazwa", "Id", "Wersja", "Dostępna", "Źródło", "Upgrade"],
+              pkgs.map((row) => h("tr", {},
+                h("td", {}, row.name || "—"),
+                h("td", { class: "mono small" }, row.package_id || "—"),
+                h("td", { class: "mono" }, row.version || "—"),
+                h("td", { class: "mono" }, row.available_version || "—"),
+                h("td", { class: "muted" }, row.source || "—"),
+                h("td", {}, row.upgrade_available ? h("span", { class: "badge warn" }, "tak") : "—"))),
+              "Brak — uruchom Zbierz (wymaga winget / App Installer)."));
         } catch (e) {
           body = h("section", { class: "card" }, h("p", { class: "err" }, e.message || String(e)));
         }
@@ -3724,7 +3773,7 @@ Get-Service ArNetAgent
                   h("td", {}, String(row.size_bytes || 0)),
                   h("td", { class: "muted" }, row.mime || "—"),
                   h("td", {}, row.mtime ? fmtDate(row.mtime) : "—"),
-                  h("td", { class: "mono muted small" }, (row.sha256 || "").slice(0, 12) || "—")),
+                  h("td", { class: "mono muted small" }, (row.sha256 || "").slice(0, 12) || "—"))),
                 "Brak wyników — uruchom skan.")));
         } catch (e) {
           body = h("section", { class: "card" }, h("p", { class: "err" }, e.message || String(e)));
@@ -5356,6 +5405,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     ["dataguard_device_policy", "DG device policy", "Klasy urządzeń"],
     ["mib_oid_catalog", "MIB OID catalog", "Spłaszczone OID"],
     ["audit_log_export", "Audit export", "Audit log CSV"],
+    ["winget_inventory", "WinGet inventory", "Pakiety + dostępne upgrade"],
+    ["dataguard_ntfs_paths", "DG NTFS paths", "ACL z path_prefix / deny_paths"],
   ];
 
   function reportRangeDefaults() {
@@ -5773,10 +5824,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       try { spaces = await api("GET", "/reports/spaces"); } catch (_) { /* ignore */ }
 
       const categories = [
-        ["inventory", "Inventory / CMDB", ["patch_compliance", "inventory_snapshot", "inventory_changes", "asset_relations", "asset_ops", "license_compliance", "software_seats", "exe_inventory", "mobile_inventory_audit", "startup_items", "registry_inventory", "msi_catalog", "offline_scans", "mobile_mdm_summary", "asset_attributes", "asset_types_catalog", "software_patterns", "license_keys", "asset_by_type", "mobile_barcode_scans"]],
+        ["inventory", "Inventory / CMDB", ["patch_compliance", "inventory_snapshot", "inventory_changes", "asset_relations", "asset_ops", "license_compliance", "software_seats", "exe_inventory", "mobile_inventory_audit", "startup_items", "registry_inventory", "msi_catalog", "offline_scans", "mobile_mdm_summary", "asset_attributes", "asset_types_catalog", "software_patterns", "license_keys", "asset_by_type", "mobile_barcode_scans", "winget_inventory"]],
         ["users", "Users / Activity", ["login_audit", "security_summary", "work_time", "app_usage", "visited_websites", "print_audit", "print_cost_summary", "email_headers", "productivity_summary", "productivity_rules", "bandwidth_summary", "bandwidth_by_process", "block_violations", "smarttime_top_users", "screenshot_summary", "compliance_acks", "whistleblower_inbox", "after_hours_apps", "ad_group_members"]],
         ["network", "Network", ["network_uptime", "network_map_uptime", "alerts_summary", "alert_rules_catalog", "alert_action_log", "quiet_hours_rules", "snmp_oid_status", "port_map_summary", "port_traffic", "traps_summary", "syslog_summary", "netflow_summary", "check_failures", "map_devices_by_group", "trap_oid_detail", "network_sites_summary", "map_context_tools", "mib_oid_catalog"]],
-        ["dataguard", "DataGuard", ["usb_events", "usb_file_audit", "dataguard_acl_summary", "usb_temp_history", "dataguard_device_policy"]],
+        ["dataguard", "DataGuard", ["usb_events", "usb_file_audit", "dataguard_acl_summary", "usb_temp_history", "dataguard_device_policy", "dataguard_ntfs_paths"]],
         ["ops", "Ops / HelpDesk", ["agent_outdated", "agent_online_summary", "agent_rollouts", "backup_rpo", "helpdesk_sla", "helpdesk_aging", "hd_approvals_pending", "hd_broadcasts", "hd_broadcast_gaps", "hd_chat_summary", "hd_custom_fields", "hd_time_log", "hd_category_backlog", "hd_substitutions", "deploy_msi_status", "deferred_deploys", "script_runs_summary", "file_scan_summary", "remote_sessions", "remote_file_transfers", "im_messages", "winget_commands", "mobile_mdm_commands", "local_policy_apply", "commands_ops_summary", "system_errors_summary", "ad_sync_health", "audit_log_export"]],
       ];
       const kindMeta = Object.fromEntries(REPORT_KINDS.map(([k, l, h]) => [k, { label: l, hint: h }]));
@@ -5854,25 +5905,25 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         h("section", { class: "card" }, h("h2", {}, "Wizard raportu"), wizHost),
         h("section", { class: "card" },
           h("h2", {}, "Przestrzenie", addSpaceBtn),
-          table(["Nazwa", "Opis", ""], (spaces.spaces || []).map((sp) => h("tr", {},
-            h("td", {}, sp.name),
-            h("td", { class: "muted" }, sp.description || "—"),
-            h("td", {}, can("admin") ? h("button", { class: "btn sm danger", onclick: async () => {
+          table(["Nazwa", "Opis", ""], (spaces.spaces || []).map((sp) => {
+            const del = can("admin") ? h("button", { class: "btn sm danger", onclick: async () => {
               if (!confirm("Usunąć przestrzeń " + sp.name + "?")) return;
               try { await api("DELETE", "/reports/spaces/" + encodeURIComponent(sp.id), { totp_code: "" }); render(); }
               catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-            } }, "Usuń") : null))), "Brak przestrzeni — utwórz grupę szablonów.")),
+            } }, "Usuń") : null;
+            return h("tr", {}, h("td", {}, sp.name), h("td", { class: "muted" }, sp.description || "—"), h("td", {}, del));
+          }), "Brak przestrzeni — utwórz grupę szablonów.")),
         h("section", { class: "card" },
           h("h2", {}, "Ulubione"),
-          table(["Etykieta", "Typ", ""], (favorites.favorites || []).map((f) => h("tr", {},
-            h("td", {}, f.label || f.title || f.kind),
-            h("td", { class: "mono muted" }, f.kind),
-            h("td", {}, h("div", { class: "row-actions" },
+          table(["Etykieta", "Typ", ""], (favorites.favorites || []).map((f) => {
+            const actions = h("div", { class: "row-actions" },
               can("operator") ? h("button", { class: "btn sm primary", onclick: () => openReportPreview(f.kind, f.label || f.title) }, "Podgląd") : null,
               can("operator") ? h("button", { class: "btn sm danger", onclick: async () => {
                 try { await api("DELETE", "/reports/favorites/" + encodeURIComponent(f.id)); render(); }
                 catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-              } }, "Usuń") : null))), "Brak ulubionych.")),
+              } }, "Usuń") : null);
+            return h("tr", {}, h("td", {}, f.label || f.title || f.kind), h("td", { class: "mono muted" }, f.kind), h("td", {}, actions));
+          }), "Brak ulubionych.")),
         h("section", { class: "card" },
           h("h2", {}, "Historia generacji"),
           table(["Czas", "Raport", "Format", "Status"], (history.history || []).map((j) => h("tr", {},
@@ -5883,10 +5934,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         h("section", { class: "card" },
           h("h2", {}, "Wszystkie szablony"),
           table(["Raport", "Identyfikator", ""],
-            REPORT_KINDS.map(([kind, label, hint]) => h("tr", {},
-              h("td", {}, h("strong", {}, label), h("div", { class: "muted", style: "font-size:12px" }, hint)),
-              h("td", { class: "mono muted" }, kind),
-              h("td", {}, h("div", { class: "row-actions" },
+            REPORT_KINDS.map(([kind, label, hint]) => {
+              const actions = h("div", { class: "row-actions" },
                 can("operator") ? h("button", { class: "btn primary sm", onclick: () => openReportPreview(kind, label) }, "Podgląd") : null,
                 can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport(kind, "csv") }, "CSV") : null,
                 can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport(kind, "pdf") }, "PDF") : null,
@@ -5896,7 +5945,12 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                     info("Ulubione", h("p", {}, "Dodano " + label));
                     render();
                   } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-                } }, "★") : null)))),
+                } }, "★") : null);
+              return h("tr", {},
+                h("td", {}, h("strong", {}, label), h("div", { class: "muted", style: "font-size:12px" }, hint)),
+                h("td", { class: "mono muted" }, kind),
+                h("td", {}, actions));
+            }),
             "Brak szablonów."))));
     });
   }
@@ -6948,13 +7002,75 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   }
 
   async function tabOptionsActions(body) {
+    const smtpCard = await renderServerSMTPCard(() => tabOptionsActions(body));
     body.replaceChildren(
-      h("section", { class: "card" }, h("h2", {}, "Akcje"),
-        h("p", { class: "note" }, "E-mail / webhook przy alercie oraz zdalne skrypty (Remote PowerShell). Biblioteka: Computers → Skrypty."),
+      smtpCard,
+      h("section", { class: "card" }, h("h2", {}, "Kanały i reguły"),
+        h("p", { class: "note" }, "Po zapisaniu SMTP serwera powstaje kanał „Serwer SMTP (domyślny)” — przypisz go do reguł alertów. Webhook / Teams / SMS: osobne kanały."),
         h("div", { class: "row-actions" },
-          h("a", { class: "btn primary", href: "#/powiadomienia" }, "SMTP / webhooki / reguły"),
+          h("a", { class: "btn primary", href: "#/powiadomienia" }, "Kanały i reguły alertów"),
           h("a", { class: "btn sm", href: "#/computers" }, "Skrypty na hostach"),
           h("a", { class: "btn sm", href: "/dokumentacja" }, "Dokumentacja"))));
+  }
+
+  async function renderServerSMTPCard(onReload) {
+    const data = await api("GET", "/settings/smtp").catch(() => ({ smtp: {} }));
+    const s = data.smtp || {};
+    const enabled = h("input", { type: "checkbox", checked: s.enabled ? true : null });
+    const host = inp({ value: s.host || "", placeholder: "smtp.firma.pl" });
+    const port = inp({ type: "number", min: "1", max: "65535", value: String(s.port || 587) });
+    const user = inp({ value: s.username || "", placeholder: "panel@firma.pl" });
+    const pass = inp({ type: "password", placeholder: s.has_password ? "•••••••• (zostaw puste = bez zmiany)" : "hasło SMTP" });
+    const from = inp({ value: s.from || "", placeholder: "panel@firma.pl (Return address)" });
+    const fromName = inp({ value: s.from_name || "Ar-Net Control Panel" });
+    const to = inp({ value: Array.isArray(s.default_to) ? s.default_to.join(", ") : "", placeholder: "soc@firma.pl, noc@firma.pl" });
+    const tls = h("input", { type: "checkbox", checked: s.tls !== false ? true : null });
+    const saveBtn = can("admin") ? h("button", { class: "btn primary", type: "button", onclick: async () => {
+      const a = await ask("Zapisz SMTP serwera", [totpField], "Zapisz");
+      if (!a) return;
+      const payload = {
+        enabled: !!enabled.checked,
+        host: host.value.trim(),
+        port: parseInt(port.value, 10) || 587,
+        username: user.value.trim(),
+        from: from.value.trim(),
+        from_name: fromName.value.trim() || "Ar-Net Control Panel",
+        default_to: String(to.value || "").split(",").map((x) => x.trim()).filter(Boolean),
+        tls: !!tls.checked,
+        totp_code: a.totp_code || "",
+      };
+      if (pass.value) payload.password = pass.value;
+      try {
+        await api("PUT", "/settings/smtp", payload);
+        info("SMTP zapisany", h("p", {}, "Kanał „Serwer SMTP (domyślny)” zsynchronizowany. Przypisz go do reguł w Powiadomieniach."));
+        if (onReload) onReload();
+      } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+    } }, "Zapisz SMTP") : null;
+    const testBtn = can("admin") ? h("button", { class: "btn", type: "button", onclick: async () => {
+      const a = await ask("Test SMTP serwera", [
+        { name: "to", label: "Odbiorca testu", placeholder: "ty@firma.pl", value: Array.isArray(s.default_to) && s.default_to[0] ? s.default_to[0] : "" },
+        totpField,
+      ], "Wyślij");
+      if (!a) return;
+      try {
+        const r = await api("POST", "/settings/smtp/test", { to: a.to || "", totp_code: a.totp_code || "" });
+        info("Test OK", h("p", {}, "Wysłano do: " + (Array.isArray(r.sent_to) ? r.sent_to.join(", ") : a.to)));
+      } catch (e) { info("Test nieudany", h("p", { class: "err" }, e.message)); }
+    } }, "Test wysyłki") : null;
+    return h("section", { class: "card" },
+      h("h2", {}, "E-mail serwera (SMTP)", h("span", { class: "row-actions" }, saveBtn, testBtn)),
+      h("p", { class: "note" }, "Jak Options → Actions → Email: Return address + zewnętrzny SMTP. Hasło szyfrowane (AES-GCM), write-only.",
+        s.default_channel_id ? h("span", {}, " · kanał ", h("code", {}, s.default_channel_id.slice(0, 8) + "…")) : null),
+      h("div", { class: "form-row", style: "flex-wrap:wrap;gap:12px" },
+        h("label", { class: "chip" }, enabled, " Włącz wysyłkę"),
+        h("label", { class: "chip" }, tls, " STARTTLS (port 465 = TLS implicit)")),
+      field("smtp-host", "Serwer SMTP", host),
+      field("smtp-port", "Port", port),
+      field("smtp-user", "Login (opcjonalnie)", user),
+      field("smtp-pass", "Hasło", pass),
+      field("smtp-from", "Return address (From)", from),
+      field("smtp-from-name", "Nazwa nadawcy", fromName),
+      field("smtp-to", "Domyślni odbiorcy (przecinki)", to));
   }
 
   async function tabOptionsMaintenance(body) {
@@ -7111,6 +7227,9 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       api("GET", "/notifications/channels"),
       api("GET", "/alert-rules").catch(() => ({ rules: [], event_types: [] })),
     ]);
+    const smtpCard = can("admin")
+      ? await renderServerSMTPCard(() => tabNotify(body)).catch(() => h("section", { class: "card" }, h("p", { class: "err" }, "Nie udało się wczytać SMTP serwera (migracja 00083?).")))
+      : null;
     const add = can("admin") ? h("button", { class: "btn primary", onclick: async () => {
       const a = await ask("Nowy kanał powiadomień", [
         { name: "kind", label: "Typ", options: [
@@ -7206,6 +7325,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       return m.url || m.host || "—";
     };
     body.replaceChildren(
+      smtpCard,
       h("section", { class: "card" }, h("h2", {}, "Kanały powiadomień", add),
         h("p", { class: "note" }, "SMTP / webhook / Teams / SMS gateway / SNMP trap. Sekrety szyfrowane (AES-GCM). Akcje reguł: desktop_notify, sms, write_to_file, send_snmp_trap, service_control, reboot_host…"),
         table(["Nazwa", "Typ", "Meta", "Status", ""], (r.channels || []).map((c) => h("tr", {},
@@ -8013,7 +8133,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           (fieldVals.values || []).length
             ? h("div", { class: "stack" }, ...(fieldVals.values || []).map((f) => h("label", {},
                 f.label + (f.required ? " *" : ""),
-                h("input", { id: "tf-" + f.field_id, value: f.value || "", placeholder: f.field_type || "text" })))
+                h("input", { id: "tf-" + f.field_id, value: f.value || "", placeholder: f.field_type || "text" }))))
             : h("p", { class: "muted" }, "Brak zdefiniowanych pól — dodaj w HelpDesk → Kategorie / API ticket-fields.")),
         h("section", { class: "card" }, h("h2", {}, "Zatwierdzenia"),
           table(["Status", "Kto prosił", "Decyzja", "Notatka", ""], (approvals.approvals || []).map((a) => h("tr", {},
@@ -9078,14 +9198,14 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             h("h2", {}, "Top aplikacje"),
             table(["Aplikacja", "Czas"], apps.map((a) => h("tr", {},
               h("td", {}, a.display_name || a.exe_name || "—"),
-              h("td", {}, fmtH(Math.round((a.active_ms || 0) / 1000)))),
+              h("td", {}, fmtH(Math.round((a.active_ms || 0) / 1000))))),
               "Brak danych.")),
           h("section", { class: "card" },
             h("h2", {}, "Top WWW"),
             table(["Host", "Wizyty", "Czas"], sites.map((s) => h("tr", {},
               h("td", { class: "mono" }, s.host || "—"),
               h("td", {}, String(s.visits || 0)),
-              h("td", {}, fmtH(s.active_seconds || 0))),
+              h("td", {}, fmtH(s.active_seconds || 0)))),
               "Brak danych.")));
       };
       fromEl.onchange = toEl.onchange = () => { renderPortal(); };
@@ -9628,7 +9748,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           { name: "tenant_id", label: "Klient", options: tenantOpts },
           { name: "ad_group_id", label: "Grupa AD (opcjonalnie)", options: groupOpts },
           { name: "agent_id", label: "Host (opcjonalnie)", options: agentOpts },
-          { name: "path_prefix", label: "Path prefix (audyt)", placeholder: "E:\\USB\\" },
+          { name: "path_prefix", label: "Path prefix (audyt + NTFS)", placeholder: "E:\\USB\\" },
           { name: "deny_paths", label: "Deny paths (przecinki)", placeholder: "\\\\share\\secret, D:\\Private" },
           { name: "principal_type", label: "Typ", options: [["user", "user"], ["group", "group"], ["sid", "sid"], ["ad_group", "ad_group"]], value: "user" },
           { name: "principal", label: "Principal (user/SID/grupa)", placeholder: "DOMAIN\\user — puste gdy wybrano grupę AD" },
@@ -9655,20 +9775,20 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "+ ACL") : null;
       shell(h("div", { class: "stack" },
-        moduleBanner("DataGuard · ACL", "R/W/X per principal/grupa AD/host. apply_on_logon + host bind (Wave 10).", ["ACL", "USB", "AD", "host"], [h("a", { class: "btn sm", href: "#/dataguard" }, "DataGuard")]),
+        moduleBanner("DataGuard · ACL", "R/W/X per principal/grupa AD/host. path_prefix → audyt + NTFS (icacls, agent ≥ 0.13.4).", ["ACL", "USB", "AD", "NTFS"], [h("a", { class: "btn sm", href: "#/dataguard" }, "DataGuard")]),
         pageHead("ACL R/W/X", String(acls.length), addBtn),
         h("section", { class: "card" },
-          table(["Principal", "Typ", "Host", "Grupa AD", "R", "W", "X", "Logon", "Klient", ""],
+          table(["Principal", "Typ", "Host", "Path", "Deny", "R", "W", "X", "Logon", ""],
             acls.map((a) => h("tr", {},
               h("td", { class: "mono" }, a.principal),
               h("td", {}, a.principal_type),
               h("td", { class: "muted" }, a.agent_hostname || "—"),
-              h("td", { class: "muted" }, a.ad_group_name || "—"),
+              h("td", { class: "mono small" }, a.path_prefix || "—"),
+              h("td", { class: "mono small" }, Array.isArray(a.deny_paths) && a.deny_paths.length ? a.deny_paths.join(", ") : "—"),
               h("td", {}, a.can_read ? "✓" : "—"),
               h("td", {}, a.can_write ? "✓" : "—"),
               h("td", {}, a.can_execute ? "✓" : "—"),
               h("td", {}, a.apply_on_logon ? h("span", { class: "badge ok" }, "tak") : "—"),
-              h("td", { class: "muted" }, a.tenant_id || "—"),
               h("td", {}, can("operator") ? h("button", { class: "btn sm danger", onclick: async () => {
                 try { await api("DELETE", "/dataguard/acls/" + a.id); render(); } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
               } }, "Usuń") : null))),

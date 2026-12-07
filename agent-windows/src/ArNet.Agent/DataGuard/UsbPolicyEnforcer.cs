@@ -261,7 +261,8 @@ public static class UsbPolicyEnforcer
                     string[]? protectors = null;
                     try
                     {
-                        var kp = vol.InvokeMethod("GetKeyProtectors", new object[] { 0u /* All */ }, null);
+                        // object[] overload (no observer) — returns ManagementBaseObject for WMI out params.
+                        var kp = vol.InvokeMethod("GetKeyProtectors", new object[] { 0u /* All */ }) as ManagementBaseObject;
                         protectors = kp?["VolumeKeyProtectorID"] as string[];
                     }
                     catch
@@ -276,7 +277,7 @@ public static class UsbPolicyEnforcer
                     {
                         try
                         {
-                            var cert = vol.InvokeMethod("GetKeyProtectorCertificate", new object[] { pid }, null);
+                            var cert = vol.InvokeMethod("GetKeyProtectorCertificate", new object[] { pid }) as ManagementBaseObject;
                             var thumb = NormalizeThumb(cert?["CertThumbprint"] as string);
                             if (thumb is null) continue;
                             if (allowThumbs.Contains(thumb, StringComparer.OrdinalIgnoreCase))

@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Text;
 using Microsoft.Win32;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -70,9 +72,140 @@ internal static class DeviceClassBlocker
         var denyWrite = ResolveDenyWriteRemovable(payload);
         ApplyRemovableDenyWrite(denyWrite);
         ApplyPathFilters(payload);
+        var ntfs = ApplyNtfsPathAcls(payload);
 
-        var msg = $"blocked={string.Join(",", blocked)}; unblocked={string.Join(",", unblocked)}; deny_write_removable={denyWrite}; path_filters={UsbFileAuditor.PathPrefixes.Length}/{UsbFileAuditor.DenyPathPrefixes.Length}";
+        var msg = $"blocked={string.Join(",", blocked)}; unblocked={string.Join(",", unblocked)}; deny_write_removable={denyWrite}; path_filters={UsbFileAuditor.PathPrefixes.Length}/{UsbFileAuditor.DenyPathPrefixes.Length}; ntfs={ntfs}";
         return (true, msg);
+    }
+
+    /// <summary>
+    /// Wave 15: apply NTFS ACL via icacls for ACL rows with path_prefix / deny_paths (best-effort).
+    /// </summary>
+    private static string ApplyNtfsPathAcls(JsonElement payload)
+    {
+        if (!payload.TryGetProperty("acls", out var acls) || acls.ValueKind != JsonValueKind.Array)
+            return "0/0";
+
+        var applied = 0;
+        var skipped = 0;
+        foreach (var a in acls.EnumerateArray())
+        {
+            var principal = a.TryGetProperty("principal", out var pr) ? (pr.GetString() ?? "").Trim() : "";
+            if (string.IsNullOrWhiteSpace(principal))
+            {
+                skipped++;
+                continue;
+            }
+            // Avoid shell metacharacters in principal for icacls.
+            if (principal.IndexOfAny(new[] { '"', '\n', '\r', '|', '&', '>', '<' }) >= 0)
+            {
+                skipped++;
+                continue;
+            }
+
+            var canRead = !a.TryGetProperty("can_read", out var cr) || cr.ValueKind != JsonValueKind.False;
+            var canWrite = a.TryGetProperty("can_write", out var cw) && cw.ValueKind == JsonValueKind.True;
+            var canExec = a.TryGetProperty("can_execute", out var cx) && cx.ValueKind == JsonValueKind.True;
+
+            var pathPrefix = a.TryGetProperty("path_prefix", out var pp) ? (pp.GetString() ?? "").Trim() : "";
+            if (!string.IsNullOrEmpty(pathPrefix) && IsSafeFsPath(pathPrefix) && Directory.Exists(pathPrefix))
+            {
+                var rights = BuildIcaclsRights(canRead, canWrite, canExec);
+                if (RunIcacls($"\"{pathPrefix}\" /grant \"{principal}\":{rights}"))
+                    applied++;
+                else
+                    skipped++;
+            }
+            else if (!string.IsNullOrEmpty(pathPrefix))
+            {
+                skipped++;
+            }
+
+            if (a.TryGetProperty("deny_paths", out var dp) && dp.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in dp.EnumerateArray())
+                {
+                    var denyPath = item.GetString()?.Trim() ?? "";
+                    if (string.IsNullOrEmpty(denyPath) || !IsSafeFsPath(denyPath))
+                    {
+                        skipped++;
+                        continue;
+                    }
+                    if (!Directory.Exists(denyPath) && !File.Exists(denyPath))
+                    {
+                        skipped++;
+                        continue;
+                    }
+                    // Deny write (+ modify) for principal on listed paths.
+                    if (RunIcacls($"\"{denyPath}\" /deny \"{principal}\":(OI)(CI)W"))
+                        applied++;
+                    else
+                        skipped++;
+                }
+            }
+        }
+        return $"{applied}/{applied + skipped}";
+    }
+
+    private static string BuildIcaclsRights(bool canRead, bool canWrite, bool canExec)
+    {
+        // Inheritance for folders; map R/W/X to common NTFS masks.
+        if (canRead && canWrite && canExec) return "(OI)(CI)M";
+        if (canRead && canWrite) return "(OI)(CI)M";
+        if (canRead && canExec) return "(OI)(CI)RX";
+        if (canRead) return "(OI)(CI)R";
+        if (canWrite) return "(OI)(CI)W";
+        if (canExec) return "(OI)(CI)X";
+        return "(OI)(CI)R";
+    }
+
+    private static bool IsSafeFsPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        if (path.Contains("..", StringComparison.Ordinal)) return false;
+        if (path.IndexOfAny(new[] { '"', '|', '<', '>', '\n', '\r' }) >= 0) return false;
+        // Require rooted Windows path (drive or UNC).
+        try
+        {
+            if (!Path.IsPathRooted(path)) return false;
+            var full = Path.GetFullPath(path);
+            return full.Length >= 3;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool RunIcacls(string args)
+    {
+        try
+        {
+            using var proc = Process.Start(new ProcessStartInfo
+            {
+                FileName = "icacls.exe",
+                Arguments = args,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+            });
+            if (proc == null) return false;
+            _ = proc.StandardOutput.ReadToEnd();
+            _ = proc.StandardError.ReadToEnd();
+            if (!proc.WaitForExit(60_000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
+                return false;
+            }
+            return proc.ExitCode == 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"DeviceClassBlocker icacls: {ex.Message}");
+            return false;
+        }
     }
 
     private static void ApplyPathFilters(JsonElement payload)

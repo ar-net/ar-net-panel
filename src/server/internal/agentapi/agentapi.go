@@ -1058,6 +1058,10 @@ func (h *Handler) handleCommandResult(w http.ResponseWriter, r *http.Request) {
 				if err := applyExeRegistryResult(r.Context(), tx, a.ID, a.TenantID, req.Details); err != nil {
 					slog.Warn("collect_exe_registry persist", "agent", a.ID, "err", err)
 				}
+			case "collect_winget":
+				if err := applyWingetInventoryResult(r.Context(), tx, a.ID, a.TenantID, req.Details); err != nil {
+					slog.Warn("collect_winget persist", "agent", a.ID, "err", err)
+				}
 			}
 		} else if req.Status == "failed" && (typ == "wu_install" || typ == "wu_scan") {
 			_, _ = tx.Exec(r.Context(), `INSERT INTO alerts (tenant_id, agent_id, kind, severity, title, details)

@@ -667,8 +667,10 @@ func (s *Server) handleNotificationChannelCreate(w http.ResponseWriter, r *http.
 	if !decode(w, r, &req) {
 		return
 	}
-	if req.Kind != "email" && req.Kind != "webhook" && req.Kind != "teams" {
-		writeErr(w, 400, "bad_kind", "kind: email|webhook|teams")
+	switch req.Kind {
+	case "email", "webhook", "teams", "sms_gateway", "snmp_trap":
+	default:
+		writeErr(w, 400, "bad_kind", "kind: email|webhook|teams|sms_gateway|snmp_trap")
 		return
 	}
 	if !s.reauth(w, r, req.TOTPCode) {
@@ -683,7 +685,8 @@ func (s *Server) handleNotificationChannelCreate(w http.ResponseWriter, r *http.
 		return
 	}
 	meta := map[string]any{"kind": req.Kind}
-	if req.Kind == "email" {
+	switch req.Kind {
+	case "email":
 		var cfg struct {
 			Host     string   `json:"host"`
 			Port     int      `json:"port"`
@@ -699,7 +702,17 @@ func (s *Server) handleNotificationChannelCreate(w http.ResponseWriter, r *http.
 		meta["to_count"] = len(cfg.To)
 		meta["tls"] = cfg.TLS
 		meta["auth"] = cfg.Username != ""
-	} else {
+	case "snmp_trap":
+		var cfg struct {
+			Host      string `json:"host"`
+			Port      int    `json:"port"`
+			Community string `json:"community"`
+		}
+		_ = json.Unmarshal(req.Config, &cfg)
+		meta["host"] = cfg.Host
+		meta["port"] = cfg.Port
+		meta["community"] = cfg.Community
+	default:
 		var cfg struct {
 			URL string `json:"url"`
 		}

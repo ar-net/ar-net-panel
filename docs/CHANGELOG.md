@@ -2,6 +2,26 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.14.12 — 2026-12-07 (Wave 15 polish + server SMTP)
+
+### Inventory / Agent 0.13.4
+- `collect_winget` — inventory WinGet (`winget list` + available upgrades) → `inventory_winget_packages`.
+- SPA host tab **WinGet** + `GET /agents/{id}/winget-inventory` / `POST …/winget/collect`.
+- Upgrade z listy nadal przez istniejące `winget_upgrade`.
+
+### DataGuard
+- NTFS path ACL: `apply_dataguard_acls` stosuje `icacls` dla `path_prefix` (grant R/W/X) i `deny_paths` (deny write) per principal (agent ≥ 0.13.4).
+- ACL UI pokazuje Path / Deny; raport `dataguard_ntfs_paths`.
+
+### Notifications (server SMTP)
+- Global SMTP: `GET|PUT /settings/smtp` + `POST /settings/smtp/test` (migracja `00083`).
+- UI: Ustawienia → Akcje oraz `#/powiadomienia` — Return address, host/port/auth/TLS, test wysyłki.
+- Zapis synchronizuje kanał „Serwer SMTP (domyślny)” dla reguł alertów.
+- Channel create accepts `sms_gateway` / `snmp_trap` (API parity with SPA).
+
+### Reports
+- New kinds (+2): `winget_inventory`, `dataguard_ntfs_paths` (migration `00082`).
+
 ## 0.14.11 — 2026-12-07 (Wave 14 depth)
 
 ### Reports / Network / DataGuard

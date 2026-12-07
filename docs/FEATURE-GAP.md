@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-07 · **Panel:** ≥ 0.14.11 · **Agent:** ≥ 0.13.3  
+**Data:** 2026-12-07 · **Panel:** ≥ 0.14.12 · **Agent:** ≥ 0.13.4  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.14.x).
 
@@ -68,7 +68,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | EXE + registry entries inventory | OK | — | — | Wave 7: `collect_exe_registry` + `inventory_exe_files` / Run keys UI |
 | Offline scanner | OK | — | — | PS1 |
 | Android barcode inventory + porównanie audytów | OK / partial | — | — | Wave 4 scans + Wave 8 compare/audit_label (pełna app deferred) |
-| WinGet remote software updates | OK | — | — | Wave 4: `winget_upgrade` (agent ≥ 0.12.7) |
+| WinGet remote software updates | OK | — | — | Wave 4 upgrade + Wave 15 `collect_winget` inventory |
 | Defer deploy gdy host offline → po online | OK | — | — | Wave 3: `deploy_deferred` |
 
 ### 3.3 Users / SmartTime
@@ -86,7 +86,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Feature | Status | Effort | Pri | Uwagi |
 |---|---|---|---|---|
 | USB events / file-audit / Deny_Write / AllowDeviceIDs / device classes / AD group bind | OK / partial | — | — | Machine-wide |
-| ACL R/W/X per user (logon SID) | OK / partial | — | — | Wave 8–12: logon + host/map/path + agent path filters |
+| ACL R/W/X per user (logon SID) | OK / partial | — | — | Wave 8–12 filters + Wave 15 NTFS `icacls` on path_prefix/deny_paths |
 | Encrypted org USB allow / private block | OK | — | — | Wave 9 cert thumbs + Wave 11 `block_unencrypted` |
 | Temporary unblock nośników | OK | — | — | Wave 3: `usb_temp_unblocks` |
 | Exclude printers from audit | OK | — | — | Wave 5: `exclude_printers` |
@@ -114,7 +114,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 
 | Feature | Status | Effort | Pri | Uwagi |
 |---|---|---|---|---|
-| ~20 report kinds + schedules CSV/PDF | OK / partial | — | — | Wave 14: 90 kinds; vs ~130 templates (Out as literal count) |
+| ~20 report kinds + schedules CSV/PDF | OK / partial | — | — | Wave 15: 92 kinds; vs ~130 templates (Out as literal count) |
 | Custom report wizard / spaces / favorites / history | OK | — | — | Wave 4 favorites/history + Wave 5 wizard + `report_spaces` |
 | Time-window / after-hours alert conditions | OK | — | — | Wave 2: `alert_rules.quiet_hours` |
 | Agent protect / OTA / Mobile MDM light / Relay | OK | — | — | Play listing = Out |
@@ -255,7 +255,19 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 3. Site → smart map (device_type groups). → **done**.  
 4. Full Android / kernel MITM / MIB compiler / literal ~130. → **Out/deferred**.
 
-**Coverage stop:** remaining items are deferred Out. Machine-wide USB ACL remains thin per-SID (by design). Full NTFS path ACL and WinGet inventory list stay optional polish.
+### Fala 15 — Optional polish (WinGet list / NTFS ACL) — **done 2026-12-07** (migracja `00082`, agent **0.13.4**)
+
+1. WinGet inventory list. → **done** (`collect_winget`, `inventory_winget_packages`, SPA tab).  
+2. NTFS path ACL via `icacls` on `path_prefix` / `deny_paths`. → **done** (best-effort in `apply_dataguard_acls`).  
+3. Report pack +2 (`winget_inventory`, `dataguard_ntfs_paths`). → **done**.  
+4. Server SMTP (Options → Actions → Email). → **done** (`server_smtp_settings`, migracja `00083`, `#/ustawienia/akcje` + `#/powiadomienia`).  
+5. Full Android / kernel MITM / MIB compiler / literal ~130. → **Out/deferred**.
+
+**Coverage stop / remaining (świadomie):**
+- Full Android inventory scanner app (panel barcode + audits already OK).
+- Literal ~130 report templates / kernel MITM / MIB RFC compiler / netTools product.
+- MS OAuth2 for SMTP (Axence option) — deferred; password SMTP + STARTTLS/465 covers MSP baseline.
+- Machine-wide USB device-class ACL remains thin per-SID (by design).
 
 ---
 

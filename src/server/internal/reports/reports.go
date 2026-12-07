@@ -203,6 +203,10 @@ func CollectRows(ctx context.Context, db *pgxpool.Pool, kind, tenantID string, p
 		return mibOidCatalogRows(ctx, db, tenantID, params)
 	case "audit_log_export":
 		return auditLogExportRows(ctx, db, tenantID, params)
+	case "winget_inventory":
+		return wingetInventoryRows(ctx, db, tenantID, params)
+	case "dataguard_ntfs_paths":
+		return dataguardNtfsPathsRows(ctx, db, tenantID, params)
 	default:
 		return nil, fmt.Errorf("unknown report kind %q", kind)
 	}
