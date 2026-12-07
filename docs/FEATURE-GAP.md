@@ -52,7 +52,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | File distribution via WMI | OK / partial | — | — | Wave 7: `file_distribute` (URL/UNC → dest); klasyczny WMI remoting Out |
 | MIB full RFC 2578 compiler | Out | — | — | SMIv2 importer OK |
 | Custom tools w menu mapy | OK | — | — | Wave 5: `map_context_tools` + PPM menu |
-| Raport Atlas / mapa / grupa urządzeń | OK / partial | — | — | Wave 5: map/branch pickers + `network_map_uptime` % |
+| Raport Atlas / mapa / grupa urządzeń | OK | — | — | Wave 5 uptime + Wave 11 `map_devices_by_group` |
 
 ### 3.2 Inventory
 
@@ -87,7 +87,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 |---|---|---|---|---|
 | USB events / file-audit / Deny_Write / AllowDeviceIDs / device classes / AD group bind | OK / partial | — | — | Machine-wide |
 | ACL R/W/X per user (logon SID) | OK / partial | — | — | Wave 8 logon + Wave 10 host bind (`agent_id`) |
-| Encrypted org USB allow / private block | OK / partial | — | — | Wave 4: `allow_encrypted_removable` (best-effort) |
+| Encrypted org USB allow / private block | OK | — | — | Wave 9 cert thumbs + Wave 11 `block_unencrypted` |
 | Temporary unblock nośników | OK | — | — | Wave 3: `usb_temp_unblocks` |
 | Exclude printers from audit | OK | — | — | Wave 5: `exclude_printers` |
 | Central policy Atlas → mapa → AD → host | OK | — | — | Wave 8: host > mapa > oddział > tenant (+ AD enqueue) |
