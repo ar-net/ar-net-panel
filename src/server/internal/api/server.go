@@ -213,6 +213,7 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/network/mibs", s.handleNetworkMIBs)
 					r.Get("/network/port-maps", s.handleNetworkPortMaps)
 					r.Get("/network/port-maps/correlate", s.handleNetworkPortMapCorrelate)
+					r.Get("/network/port-maps/traffic", s.handleNetworkPortMapTraffic)
 					r.Get("/network/syslog", s.handleSyslogEvents)
 					r.Get("/network/snmpv3-credentials", s.handleSNMPv3CredList)
 					r.Get("/network/uptime-report", s.handleNetworkUptimeReport)

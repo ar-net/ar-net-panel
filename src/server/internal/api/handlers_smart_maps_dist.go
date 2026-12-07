@@ -164,6 +164,78 @@ func (s *Server) enrichDeviceDisplay(r *http.Request, devices []map[string]any) 
 	s.attachDeviceLatencies(r, devices)
 }
 
+// attachAgentLatenciesFromLinkedDevices copies device ICMP latency onto agent nodes
+// when Wave 9 correlate stored meta.linked_agent_id (or hostname/IP match in-memory).
+func (s *Server) attachAgentLatenciesFromLinkedDevices(r *http.Request, agents, devices []map[string]any) {
+	if len(agents) == 0 {
+		return
+	}
+	byAgent := map[string]float64{}
+	// Prefer explicit correlate link on device meta.
+	ids := make([]string, 0, len(devices))
+	for _, d := range devices {
+		if id, _ := d["id"].(string); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) > 0 {
+		rows, err := s.Store.DB.Query(r.Context(), `
+			SELECT COALESCE(d.meta->>'linked_agent_id',''),
+			       (SELECT c.last_latency_ms FROM network_checks c
+			         WHERE c.device_id=d.id AND c.enabled AND c.last_latency_ms IS NOT NULL
+			         ORDER BY CASE WHEN lower(c.kind) IN ('icmp','ping') THEN 0 ELSE 1 END,
+			                  c.last_run_at DESC NULLS LAST
+			         LIMIT 1)
+			FROM network_devices d
+			WHERE d.id = ANY($1::uuid[])
+			  AND COALESCE(d.meta->>'linked_agent_id','') <> ''`, ids)
+		if err == nil {
+			for rows.Next() {
+				var aid string
+				var lat *float64
+				if rows.Scan(&aid, &lat) == nil && aid != "" && lat != nil {
+					byAgent[aid] = *lat
+				}
+			}
+			rows.Close()
+		}
+	}
+	// Fallback: match agent hostname/IP to device already enriched with last_latency_ms.
+	for _, d := range devices {
+		lat, ok := d["last_latency_ms"].(float64)
+		if !ok {
+			continue
+		}
+		if linked, _ := d["agent_id"].(string); linked != "" {
+			if _, exists := byAgent[linked]; !exists {
+				byAgent[linked] = lat
+			}
+		}
+		dhost, _ := d["hostname"].(string)
+		dip, _ := d["ip"].(string)
+		for _, a := range agents {
+			aid, _ := a["id"].(string)
+			if aid == "" {
+				continue
+			}
+			if _, exists := byAgent[aid]; exists {
+				continue
+			}
+			ahost, _ := a["hostname"].(string)
+			aip, _ := a["ip"].(string)
+			if (dhost != "" && strings.EqualFold(dhost, ahost)) || (dip != "" && dip == aip && aip != "") {
+				byAgent[aid] = lat
+			}
+		}
+	}
+	for _, a := range agents {
+		aid, _ := a["id"].(string)
+		if lat, ok := byAgent[aid]; ok {
+			a["last_latency_ms"] = lat
+		}
+	}
+}
+
 // handleNetworkMapGet returns one user/smart map with members and optional agents.
 // Smart maps with filter.source=agents (or include_agents) get connected-agent nodes
 // grouped by OS (Windows 10/11…).
@@ -275,6 +347,7 @@ func (s *Server) handleNetworkMapGet(w http.ResponseWriter, r *http.Request) {
 	if agents == nil {
 		agents = []map[string]any{}
 	}
+	s.attachAgentLatenciesFromLinkedDevices(r, agents, devices)
 
 	// Build groups for UI smart boxes.
 	groups := map[string][]map[string]any{}

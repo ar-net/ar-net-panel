@@ -360,7 +360,8 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 		return
 	}
 	rows, err := s.Store.DB.Query(ctx, `
-		SELECT id::text, actions, COALESCE(channel_id::text,''), threshold, COALESCE(quiet_hours, '{}'::jsonb)
+		SELECT id::text, actions, COALESCE(channel_id::text,''), threshold, COALESCE(quiet_hours, '{}'::jsonb),
+		       COALESCE(match_oid_prefix,'')
 		FROM alert_rules
 		WHERE enabled AND event_type=$1
 		  AND (tenant_id IS NULL OR ($2<>'' AND tenant_id=$2::uuid))`, eventType, tenantID)
@@ -368,12 +369,25 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 		return
 	}
 	defer rows.Close()
+	trapOID := ""
+	if details != nil {
+		if v, ok := details["oid"].(string); ok {
+			trapOID = v
+		}
+	}
 	for rows.Next() {
-		var id, channelID string
+		var id, channelID, oidPrefix string
 		var actionsRaw, quietRaw []byte
 		var threshold int
-		if err := rows.Scan(&id, &actionsRaw, &channelID, &threshold, &quietRaw); err != nil {
+		if err := rows.Scan(&id, &actionsRaw, &channelID, &threshold, &quietRaw, &oidPrefix); err != nil {
 			continue
+		}
+		if eventType == "snmp_trap" {
+			oidPrefix = strings.TrimSpace(oidPrefix)
+			if oidPrefix != "" && trapOID != "" &&
+				!strings.HasPrefix(trapOID, oidPrefix) && !strings.Contains(trapOID, oidPrefix) {
+				continue
+			}
 		}
 		inQuiet := quietHoursActive(quietRaw, time.Now())
 		if threshold > 0 {

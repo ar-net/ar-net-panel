@@ -7,6 +7,7 @@ package api
 // as write-only (never echoed back to the client on GET).
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -304,11 +305,16 @@ func (s *Server) handleDataGuardACLList(w http.ResponseWriter, r *http.Request) 
 		       a.can_read, a.can_write, a.can_execute, a.scope,
 		       COALESCE(a.ad_group_id::text,''), COALESCE(g.name,''),
 		       COALESCE(a.apply_on_logon,false),
+		       COALESCE(a.agent_id::text,''), COALESCE(ag.hostname,''),
+		       COALESCE(a.network_map_id::text,''), COALESCE(m.name,''),
+		       COALESCE(a.path_prefix,''), COALESCE(a.deny_paths,'[]'::jsonb),
 		       a.created_at
 		FROM dataguard_acls a
 		JOIN tenants t ON t.id=a.tenant_id
 		LEFT JOIN branches b ON b.id=a.branch_id
 		LEFT JOIN ad_groups g ON g.id=a.ad_group_id
+		LEFT JOIN agents ag ON ag.id=a.agent_id
+		LEFT JOIN network_maps m ON m.id=a.network_map_id
 		WHERE ($1='' OR a.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
 		ORDER BY t.name, a.principal`, tid, bid)
 	if err != nil {
@@ -319,14 +325,19 @@ func (s *Server) handleDataGuardACLList(w http.ResponseWriter, r *http.Request) 
 	var list []map[string]any
 	for rows.Next() {
 		var id, tenantID, tenant, branchID, branch, principalType, principal, scope, adGroupID, adGroupName string
+		var agentID, agentHost, mapID, mapName, pathPrefix string
+		var denyPaths []byte
 		var canRead, canWrite, canExec, applyOnLogon bool
 		var createdAt time.Time
 		if err := rows.Scan(&id, &tenantID, &tenant, &branchID, &branch,
 			&principalType, &principal, &canRead, &canWrite, &canExec, &scope,
-			&adGroupID, &adGroupName, &applyOnLogon, &createdAt); err != nil {
+			&adGroupID, &adGroupName, &applyOnLogon, &agentID, &agentHost,
+			&mapID, &mapName, &pathPrefix, &denyPaths, &createdAt); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
+		var deny any = []any{}
+		_ = json.Unmarshal(denyPaths, &deny)
 		list = append(list, map[string]any{
 			"id": id, "tenant_id": tenantID, "tenant": tenant,
 			"branch_id": branchID, "branch": branch,
@@ -334,6 +345,9 @@ func (s *Server) handleDataGuardACLList(w http.ResponseWriter, r *http.Request) 
 			"can_read": canRead, "can_write": canWrite, "can_execute": canExec,
 			"scope": scope, "apply_on_logon": applyOnLogon,
 			"ad_group_id": nzEmpty(adGroupID), "ad_group_name": adGroupName,
+			"agent_id": nzEmpty(agentID), "agent_hostname": agentHost,
+			"network_map_id": nzEmpty(mapID), "network_map_name": mapName,
+			"path_prefix": pathPrefix, "deny_paths": deny,
 			"created_at": createdAt,
 		})
 	}
@@ -352,11 +366,15 @@ func (s *Server) handleDataGuardACLCreate(w http.ResponseWriter, r *http.Request
 		PrincipalType string `json:"principal_type"` // sid|user|group|ad_group
 		Principal     string `json:"principal"`
 		ADGroupID     string `json:"ad_group_id"`
-		CanRead       bool   `json:"can_read"`
-		CanWrite      bool   `json:"can_write"`
-		CanExecute    bool   `json:"can_execute"`
-		Scope         string `json:"scope"` // removable|shares|all
-		ApplyOnLogon  bool   `json:"apply_on_logon"`
+		AgentID       string   `json:"agent_id"`
+		NetworkMapID  string   `json:"network_map_id"`
+		PathPrefix    string   `json:"path_prefix"`
+		DenyPaths     []string `json:"deny_paths"`
+		CanRead       bool     `json:"can_read"`
+		CanWrite      bool     `json:"can_write"`
+		CanExecute    bool     `json:"can_execute"`
+		Scope         string   `json:"scope"` // removable|shares|all
+		ApplyOnLogon  bool     `json:"apply_on_logon"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -404,14 +422,32 @@ func (s *Server) handleDataGuardACLCreate(w http.ResponseWriter, r *http.Request
 		principalType = "sid"
 	}
 
+	agentID := strings.TrimSpace(req.AgentID)
+	if agentID != "" && !reUUID.MatchString(agentID) {
+		writeErr(w, 400, "bad_agent", "agent_id nieprawidłowe.")
+		return
+	}
+	mapID := strings.TrimSpace(req.NetworkMapID)
+	if mapID != "" && !reUUID.MatchString(mapID) {
+		writeErr(w, 400, "bad_map", "network_map_id nieprawidłowe.")
+		return
+	}
+	if req.DenyPaths == nil {
+		req.DenyPaths = []string{}
+	}
+	denyJSON, _ := json.Marshal(req.DenyPaths)
+	pathPrefix := cleanText(req.PathPrefix, 260)
 	var id string
 	err := s.Store.DB.QueryRow(r.Context(), `
 		INSERT INTO dataguard_acls (tenant_id, branch_id, principal_type, principal,
-		                            can_read, can_write, can_execute, scope, ad_group_id, apply_on_logon)
-		VALUES ($1::uuid, NULLIF($2,'')::uuid, $3, $4, $5, $6, $7, $8, NULLIF($9,'')::uuid, $10)
+		                            can_read, can_write, can_execute, scope, ad_group_id, apply_on_logon,
+		                            agent_id, network_map_id, path_prefix, deny_paths)
+		VALUES ($1::uuid, NULLIF($2,'')::uuid, $3, $4, $5, $6, $7, $8, NULLIF($9,'')::uuid, $10,
+		        NULLIF($11,'')::uuid, NULLIF($12,'')::uuid, $13, $14::jsonb)
 		RETURNING id::text`,
 		tenantID, branchID, principalType, principal,
 		req.CanRead, req.CanWrite, req.CanExecute, scope, adGroupID, req.ApplyOnLogon,
+		agentID, mapID, pathPrefix, denyJSON,
 	).Scan(&id)
 	if err != nil {
 		s.internalErr(w, r, err)
@@ -422,8 +458,8 @@ func (s *Server) handleDataGuardACLCreate(w http.ResponseWriter, r *http.Request
 		uid = sc.User.ID
 	}
 	s.audit(r, uid, "dataguard_acl.create", "dataguard_acl", id, "ok",
-		map[string]any{"principal": principal, "scope": scope})
-	queued := s.enqueueDataGuardApply(r, tenantID, branchID, adGroupID, map[string]any{})
+		map[string]any{"principal": principal, "scope": scope, "agent_id": agentID})
+	queued := s.enqueueDataGuardApply(r, tenantID, branchID, adGroupID, map[string]any{"agent_id": agentID})
 	writeJSON(w, 201, map[string]any{"id": id, "commands_queued": queued})
 }
 

@@ -19,7 +19,7 @@ func (s *Server) handleAlertRules(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT r.id::text, COALESCE(r.tenant_id::text,''), COALESCE(t.name,''), r.name, r.event_type,
 		       r.actions, COALESCE(r.channel_id::text,''), r.threshold, r.enabled, r.created_at,
-		       COALESCE(r.quiet_hours, '{}'::jsonb)
+		       COALESCE(r.quiet_hours, '{}'::jsonb), COALESCE(r.match_oid_prefix,'')
 		FROM alert_rules r
 		LEFT JOIN tenants t ON t.id=r.tenant_id
 		WHERE ($1='' OR r.tenant_id IS NULL OR r.tenant_id=$1::uuid)
@@ -31,12 +31,12 @@ func (s *Server) handleAlertRules(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	var list []map[string]any
 	for rows.Next() {
-		var id, tenantID, tenant, name, evType, channelID string
+		var id, tenantID, tenant, name, evType, channelID, oidPrefix string
 		var actions, quietRaw []byte
 		var threshold int
 		var enabled bool
 		var created time.Time
-		if err := rows.Scan(&id, &tenantID, &tenant, &name, &evType, &actions, &channelID, &threshold, &enabled, &created, &quietRaw); err != nil {
+		if err := rows.Scan(&id, &tenantID, &tenant, &name, &evType, &actions, &channelID, &threshold, &enabled, &created, &quietRaw, &oidPrefix); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
@@ -48,7 +48,7 @@ func (s *Server) handleAlertRules(w http.ResponseWriter, r *http.Request) {
 			"id": id, "tenant_id": tenantID, "tenant": tenant, "name": name,
 			"event_type": evType, "actions": acts, "channel_id": channelID,
 			"threshold": threshold, "enabled": enabled, "created_at": created,
-			"quiet_hours": quiet,
+			"quiet_hours": quiet, "match_oid_prefix": oidPrefix,
 		})
 	}
 	if list == nil {
@@ -59,14 +59,15 @@ func (s *Server) handleAlertRules(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAlertRuleCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TenantID   string         `json:"tenant_id"`
-		Name       string         `json:"name"`
-		EventType  string         `json:"event_type"`
-		Actions    []string       `json:"actions"`
-		ChannelID  string         `json:"channel_id"`
-		Threshold  int            `json:"threshold"`
-		QuietHours map[string]any `json:"quiet_hours"`
-		TOTPCode   string         `json:"totp_code"`
+		TenantID        string         `json:"tenant_id"`
+		Name            string         `json:"name"`
+		EventType       string         `json:"event_type"`
+		Actions         []string       `json:"actions"`
+		ChannelID       string         `json:"channel_id"`
+		Threshold       int            `json:"threshold"`
+		QuietHours      map[string]any `json:"quiet_hours"`
+		MatchOIDPrefix  string         `json:"match_oid_prefix"`
+		TOTPCode        string         `json:"totp_code"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -87,7 +88,7 @@ func (s *Server) handleAlertRuleCreate(w http.ResponseWriter, r *http.Request) {
 		"usb_connect": true, "wu_failed": true, "network_down": true, "patch_critical": true,
 		"backup_rpo": true, "productivity_daily": true, "report_ready": true,
 		"live_cpu_high": true, "live_mem_high": true, "live_disk_high": true,
-		"block_violation": true,
+		"block_violation": true, "snmp_trap": true,
 	}
 	if !allowed[req.EventType] {
 		writeErr(w, 400, "bad_event_type", "Nieobsługiwany typ zdarzenia.")
@@ -107,15 +108,16 @@ func (s *Server) handleAlertRuleCreate(w http.ResponseWriter, r *http.Request) {
 			quiet = b
 		}
 	}
+	oidPrefix := cleanText(req.MatchOIDPrefix, 256)
 	var id string
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		err := tx.QueryRow(r.Context(), `
-			INSERT INTO alert_rules (tenant_id, name, event_type, actions, channel_id, threshold, quiet_hours)
-			VALUES (NULLIF($1,'')::uuid, $2, $3, $4::jsonb, NULLIF($5,'')::uuid, $6, $7::jsonb)
+			INSERT INTO alert_rules (tenant_id, name, event_type, actions, channel_id, threshold, quiet_hours, match_oid_prefix)
+			VALUES (NULLIF($1,'')::uuid, $2, $3, $4::jsonb, NULLIF($5,'')::uuid, $6, $7::jsonb, $8)
 			RETURNING id::text`,
-			req.TenantID, req.Name, req.EventType, acts, req.ChannelID, req.Threshold, quiet).Scan(&id)
+			req.TenantID, req.Name, req.EventType, acts, req.ChannelID, req.Threshold, quiet, oidPrefix).Scan(&id)
 		return audit.Entry{Action: "alert_rule.create", ObjectType: "alert_rule", ObjectID: id,
-			Details: map[string]any{"event_type": req.EventType, "name": req.Name}}, err
+			Details: map[string]any{"event_type": req.EventType, "name": req.Name, "match_oid_prefix": oidPrefix}}, err
 	})
 	if err != nil {
 		s.txErr(w, r, err)

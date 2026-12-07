@@ -499,3 +499,277 @@ func smarttimeTopUsersRows(ctx context.Context, db *pgxpool.Pool, tenantID strin
 	}
 	return rows, q.Err()
 }
+
+func portTrafficRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	from, to := p.Window(7)
+	rows := [][]string{{"device", "ip", "if_index", "if_name", "in_octets", "out_octets", "sampled_at"}}
+	q, err := db.Query(ctx, `
+		SELECT COALESCE(NULLIF(d.hostname,''), host(d.ip)), host(d.ip),
+		       c.if_index::text, COALESCE(c.if_name,''),
+		       c.in_octets::text, c.out_octets::text, c.sampled_at::text
+		FROM snmp_interface_counters c
+		JOIN network_devices d ON d.id=c.device_id
+		JOIN network_sites s ON s.id=d.site_id
+		WHERE c.sampled_at >= $2 AND c.sampled_at <= $3
+		  AND ($1='' OR s.tenant_id=$1::uuid)
+		  AND ($4='' OR s.branch_id=$4::uuid)
+		  AND EXISTS (
+		    SELECT 1 FROM network_port_maps p
+		    WHERE p.device_id=c.device_id AND p.if_index=c.if_index
+		  )
+		ORDER BY c.sampled_at DESC
+		LIMIT 10000`, tenantID, from, to, strings.TrimSpace(p.BranchID))
+	if err != nil {
+		return rows, nil
+	}
+	defer q.Close()
+	for q.Next() {
+		var dev, ip, idx, ifn, inO, outO, at string
+		if err := q.Scan(&dev, &ip, &idx, &ifn, &inO, &outO, &at); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{dev, ip, idx, ifn, inO, outO, at})
+	}
+	return rows, q.Err()
+}
+
+func deployMSIStatusRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	from, to := p.Window(30)
+	rows := [][]string{{"created_at", "hostname", "status", "package", "error"}}
+	q, err := db.Query(ctx, `
+		SELECT c.created_at::text, COALESCE(a.hostname,'—'), c.status,
+		       COALESCE(c.payload->>'package_id', c.payload->>'name', c.payload->>'package', ''),
+		       COALESCE(c.result->>'error', c.result->>'message', '')
+		FROM commands c
+		JOIN agents a ON a.id=c.agent_id
+		WHERE c.type='deploy_msi'
+		  AND c.created_at >= $2 AND c.created_at <= $3
+		  AND ($1='' OR a.tenant_id=$1::uuid)
+		  AND ($4='' OR a.branch_id=$4::uuid)
+		ORDER BY c.created_at DESC
+		LIMIT 5000`, tenantID, from, to, strings.TrimSpace(p.BranchID))
+	if err != nil {
+		return nil, err
+	}
+	defer q.Close()
+	for q.Next() {
+		var at, host, st, pkg, errMsg string
+		if err := q.Scan(&at, &host, &st, &pkg, &errMsg); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{at, host, st, pkg, errMsg})
+	}
+	return rows, q.Err()
+}
+
+func usbTempHistoryRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	from, to := p.Window(90)
+	rows := [][]string{{"created_at", "hostname", "device_id", "reason", "expires_at", "revoked_at"}}
+	q, err := db.Query(ctx, `
+		SELECT u.created_at::text, COALESCE(a.hostname,'—'), COALESCE(u.device_id,''),
+		       COALESCE(u.reason,''), u.expires_at::text, COALESCE(u.revoked_at::text,'')
+		FROM usb_temp_unblocks u
+		JOIN agents a ON a.id=u.agent_id
+		WHERE u.created_at >= $2 AND u.created_at <= $3
+		  AND ($1='' OR a.tenant_id=$1::uuid)
+		  AND ($4='' OR a.branch_id=$4::uuid)
+		ORDER BY u.created_at DESC
+		LIMIT 5000`, tenantID, from, to, strings.TrimSpace(p.BranchID))
+	if err != nil {
+		return rows, nil
+	}
+	defer q.Close()
+	for q.Next() {
+		var at, host, device, reason, exp, rev string
+		if err := q.Scan(&at, &host, &device, &reason, &exp, &rev); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{at, host, device, reason, exp, rev})
+	}
+	return rows, q.Err()
+}
+
+func deferredDeploysRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	rows := [][]string{{"created_at", "hostname", "status", "package", "expires_at", "last_error"}}
+	q, err := db.Query(ctx, `
+		SELECT d.created_at::text, COALESCE(a.hostname,'—'), d.status,
+		       COALESCE(d.package,''),
+		       COALESCE(d.expires_at::text,''), COALESCE(d.last_error,'')
+		FROM deploy_deferred d
+		JOIN agents a ON a.id=d.agent_id
+		WHERE ($1='' OR a.tenant_id=$1::uuid)
+		  AND ($2='' OR a.branch_id=$2::uuid)
+		ORDER BY d.created_at DESC
+		LIMIT 5000`, tenantID, strings.TrimSpace(p.BranchID))
+	if err != nil {
+		return rows, nil
+	}
+	defer q.Close()
+	for q.Next() {
+		var at, host, st, pkg, exp, errMsg string
+		if err := q.Scan(&at, &host, &st, &pkg, &exp, &errMsg); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{at, host, st, pkg, exp, errMsg})
+	}
+	return rows, q.Err()
+}
+
+func agentOnlineSummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	rows := [][]string{{"tenant", "branch", "hostname", "status", "online", "last_heartbeat", "agent_version", "last_ip"}}
+	q, err := db.Query(ctx, `
+		SELECT COALESCE(t.name,'—'), COALESCE(b.name,'—'), a.hostname, a.status,
+		       (a.last_heartbeat_at IS NOT NULL AND a.last_heartbeat_at > now() - interval '3 minutes')::text,
+		       COALESCE(a.last_heartbeat_at::text,''), COALESCE(a.agent_version,''),
+		       COALESCE(host(a.last_ip),'')
+		FROM agents a
+		LEFT JOIN tenants t ON t.id=a.tenant_id
+		LEFT JOIN branches b ON b.id=a.branch_id
+		WHERE a.status <> 'revoked'
+		  AND ($1='' OR a.tenant_id=$1::uuid)
+		  AND ($2='' OR a.branch_id=$2::uuid)
+		ORDER BY t.name, a.hostname
+		LIMIT 10000`, tenantID, strings.TrimSpace(p.BranchID))
+	if err != nil {
+		return nil, err
+	}
+	defer q.Close()
+	for q.Next() {
+		var tenant, branch, host, st, online, hb, ver, ip string
+		if err := q.Scan(&tenant, &branch, &host, &st, &online, &hb, &ver, &ip); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{tenant, branch, host, st, online, hb, ver, ip})
+	}
+	return rows, q.Err()
+}
+
+func syslogSummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	from, to := p.Window(7)
+	rows := [][]string{{"day", "severity", "facility", "hostname", "app", "count"}}
+	q, err := db.Query(ctx, `
+		SELECT date_trunc('day', received_at)::date::text, severity::text, facility::text,
+		       COALESCE(NULLIF(hostname,''),'—'), COALESCE(NULLIF(app_name,''),'—'), COUNT(*)::text
+		FROM syslog_events
+		WHERE received_at >= $2 AND received_at <= $3
+		  AND ($1='' OR tenant_id=$1::uuid OR tenant_id IS NULL)
+		GROUP BY 1, 2, 3, 4, 5
+		ORDER BY 1 DESC, 6 DESC
+		LIMIT 5000`, tenantID, from, to)
+	if err != nil {
+		return rows, nil
+	}
+	defer q.Close()
+	for q.Next() {
+		var day, sev, fac, host, app, cnt string
+		if err := q.Scan(&day, &sev, &fac, &host, &app, &cnt); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{day, sev, fac, host, app, cnt})
+	}
+	return rows, q.Err()
+}
+
+func netflowSummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	from, to := p.Window(30)
+	rows := [][]string{{"day", "src_ip", "dst_ip", "proto", "bytes_in", "bytes_out", "flows"}}
+	q, err := db.Query(ctx, `
+		SELECT day::text, COALESCE(host(src_ip),''), COALESCE(host(dst_ip),''), proto::text,
+		       bytes_in::text, bytes_out::text, flows::text
+		FROM network_netflow_agg
+		WHERE day >= $2::date AND day <= $3::date
+		  AND ($1='' OR tenant_id=$1::uuid OR tenant_id IS NULL)
+		ORDER BY day DESC, bytes_in+bytes_out DESC
+		LIMIT 10000`, tenantID, from, to)
+	if err != nil {
+		return rows, nil
+	}
+	defer q.Close()
+	for q.Next() {
+		var day, src, dst, proto, bi, bo, flows string
+		if err := q.Scan(&day, &src, &dst, &proto, &bi, &bo, &flows); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{day, src, dst, proto, bi, bo, flows})
+	}
+	return rows, q.Err()
+}
+
+func fileScanSummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	from, to := p.Window(30)
+	rows := [][]string{{"scanned_at", "hostname", "path", "kind", "size_bytes", "mime"}}
+	q, err := db.Query(ctx, `
+		SELECT f.scanned_at::text, COALESCE(a.hostname,'—'), f.path, f.kind, f.size_bytes::text,
+		       COALESCE(f.mime,'')
+		FROM file_scan_results f
+		JOIN agents a ON a.id=f.agent_id
+		WHERE f.scanned_at >= $2 AND f.scanned_at <= $3
+		  AND ($1='' OR f.tenant_id=$1::uuid OR a.tenant_id=$1::uuid)
+		  AND ($4='' OR a.branch_id=$4::uuid)
+		ORDER BY f.scanned_at DESC
+		LIMIT 10000`, tenantID, from, to, strings.TrimSpace(p.BranchID))
+	if err != nil {
+		return rows, nil
+	}
+	defer q.Close()
+	for q.Next() {
+		var at, host, path, kind, size, mime string
+		if err := q.Scan(&at, &host, &path, &kind, &size, &mime); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{at, host, path, kind, size, mime})
+	}
+	return rows, q.Err()
+}
+
+func hdApprovalsPendingRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	rows := [][]string{{"created_at", "ticket_id", "subject", "status", "note", "requested_by"}}
+	q, err := db.Query(ctx, `
+		SELECT a.created_at::text, t.id::text, t.subject, a.status, COALESCE(a.note,''),
+		       COALESCE(u.email,'')
+		FROM hd_ticket_approvals a
+		JOIN hd_tickets t ON t.id=a.ticket_id
+		LEFT JOIN users u ON u.id=a.requested_by
+		WHERE a.status='pending'
+		  AND ($1='' OR t.tenant_id=$1::uuid)
+		ORDER BY a.created_at ASC
+		LIMIT 5000`, tenantID)
+	if err != nil {
+		return rows, nil
+	}
+	defer q.Close()
+	for q.Next() {
+		var at, tid, subj, st, note, by string
+		if err := q.Scan(&at, &tid, &subj, &st, &note, &by); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{at, tid, subj, st, note, by})
+	}
+	return rows, q.Err()
+}
+
+func scriptRunsSummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	from, to := p.Window(30)
+	rows := [][]string{{"created_at", "slug", "engine", "ticket_id", "created_by"}}
+	q, err := db.Query(ctx, `
+		SELECT b.created_at::text, COALESCE(b.slug,''), COALESCE(b.engine,''),
+		       COALESCE(b.ticket_id::text,''), COALESCE(u.email,'')
+		FROM script_run_batches b
+		LEFT JOIN users u ON u.id=b.created_by
+		WHERE b.created_at >= $2 AND b.created_at <= $3
+		  AND ($1='' OR b.tenant_id=$1::uuid OR b.tenant_id IS NULL)
+		ORDER BY b.created_at DESC
+		LIMIT 5000`, tenantID, from, to)
+	if err != nil {
+		return rows, nil
+	}
+	defer q.Close()
+	for q.Next() {
+		var at, slug, eng, ticket, by string
+		if err := q.Scan(&at, &slug, &eng, &ticket, &by); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{at, slug, eng, ticket, by})
+	}
+	return rows, q.Err()
+}

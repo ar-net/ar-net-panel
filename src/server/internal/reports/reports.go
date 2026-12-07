@@ -89,6 +89,26 @@ func CollectRows(ctx context.Context, db *pgxpool.Pool, kind, tenantID string, p
 		return dataguardACLSummaryRows(ctx, db, tenantID, params)
 	case "smarttime_top_users":
 		return smarttimeTopUsersRows(ctx, db, tenantID, params, accounts)
+	case "port_traffic":
+		return portTrafficRows(ctx, db, tenantID, params)
+	case "deploy_msi_status":
+		return deployMSIStatusRows(ctx, db, tenantID, params)
+	case "usb_temp_history":
+		return usbTempHistoryRows(ctx, db, tenantID, params)
+	case "deferred_deploys":
+		return deferredDeploysRows(ctx, db, tenantID, params)
+	case "agent_online_summary":
+		return agentOnlineSummaryRows(ctx, db, tenantID, params)
+	case "syslog_summary":
+		return syslogSummaryRows(ctx, db, tenantID, params)
+	case "netflow_summary":
+		return netflowSummaryRows(ctx, db, tenantID, params)
+	case "file_scan_summary":
+		return fileScanSummaryRows(ctx, db, tenantID, params)
+	case "hd_approvals_pending":
+		return hdApprovalsPendingRows(ctx, db, tenantID, params)
+	case "script_runs_summary":
+		return scriptRunsSummaryRows(ctx, db, tenantID, params)
 	default:
 		return nil, fmt.Errorf("unknown report kind %q", kind)
 	}

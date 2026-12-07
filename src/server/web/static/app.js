@@ -5274,6 +5274,16 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     ["traps_summary", "SNMP traps", "Agregat trapów per dzień"],
     ["dataguard_acl_summary", "DataGuard ACL", "ACL R/W/X + apply-on-logon"],
     ["smarttime_top_users", "SmartTime top users", "Najbardziej aktywni użytkownicy"],
+    ["port_traffic", "Port traffic", "SNMP if counters na zmapowanych portach"],
+    ["deploy_msi_status", "Dystrybucja MSI", "Status komend deploy_msi"],
+    ["usb_temp_history", "USB temp unblock", "Historia tymczasowych odblokowań"],
+    ["deferred_deploys", "Defer deploy", "Kolejka offline → online"],
+    ["agent_online_summary", "Agenci online", "Heartbeat / online summary"],
+    ["syslog_summary", "Syslog summary", "Facility/severity aggregates"],
+    ["netflow_summary", "NetFlow summary", "Agregaty day-level"],
+    ["file_scan_summary", "File scan", "Wyniki skanu plików"],
+    ["hd_approvals_pending", "HD approvals", "Oczekujące akceptacje"],
+    ["script_runs_summary", "Script runs", "Batchy PowerShell"],
   ];
 
   function reportRangeDefaults() {
@@ -5693,9 +5703,9 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       const categories = [
         ["inventory", "Inventory / CMDB", ["patch_compliance", "inventory_snapshot", "inventory_changes", "asset_relations", "asset_ops", "license_compliance", "software_seats", "exe_inventory", "mobile_inventory_audit"]],
         ["users", "Users / Activity", ["login_audit", "security_summary", "work_time", "app_usage", "visited_websites", "print_audit", "email_headers", "productivity_summary", "bandwidth_summary", "block_violations", "smarttime_top_users"]],
-        ["network", "Network", ["network_uptime", "network_map_uptime", "alerts_summary", "snmp_oid_status", "port_map_summary", "traps_summary"]],
-        ["dataguard", "DataGuard", ["usb_events", "usb_file_audit", "dataguard_acl_summary"]],
-        ["ops", "Ops / HelpDesk", ["agent_outdated", "backup_rpo", "helpdesk_sla", "helpdesk_aging"]],
+        ["network", "Network", ["network_uptime", "network_map_uptime", "alerts_summary", "snmp_oid_status", "port_map_summary", "port_traffic", "traps_summary", "syslog_summary", "netflow_summary"]],
+        ["dataguard", "DataGuard", ["usb_events", "usb_file_audit", "dataguard_acl_summary", "usb_temp_history"]],
+        ["ops", "Ops / HelpDesk", ["agent_outdated", "agent_online_summary", "backup_rpo", "helpdesk_sla", "helpdesk_aging", "hd_approvals_pending", "deploy_msi_status", "deferred_deploys", "script_runs_summary", "file_scan_summary"]],
       ];
       const kindMeta = Object.fromEntries(REPORT_KINDS.map(([k, l, h]) => [k, { label: l, hint: h }]));
       let wizStep = 1, wizCat = null, wizKind = null;
@@ -7069,6 +7079,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         { name: "quiet_start", label: "Cicha godzina od (HH:MM, puste = brak)", placeholder: "22:00" },
         { name: "quiet_end", label: "Cicha godzina do (HH:MM)", placeholder: "06:00" },
         { name: "quiet_days", label: "Dni ciche (0=Nd…6=Sb, przecinki)", placeholder: "0,1,2,3,4,5,6", value: "0,1,2,3,4,5,6" },
+        { name: "match_oid_prefix", label: "OID prefix (tylko snmp_trap)", placeholder: "1.3.6.1.4.1…" },
         totpField,
       ], "Utwórz");
       if (!a) return;
@@ -7090,7 +7101,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         await api("POST", "/alert-rules", {
           name: a.name, event_type: a.event_type, tenant_id: a.tenant_id || "",
           channel_id: a.channel_id || "", actions: actions.length ? actions : ["create_alert", "email"],
-          threshold: parseInt(a.threshold, 10) || 0, quiet_hours, totp_code: a.totp_code || "",
+          threshold: parseInt(a.threshold, 10) || 0, quiet_hours,
+          match_oid_prefix: a.match_oid_prefix || "", totp_code: a.totp_code || "",
         });
         tabNotify(body);
       } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
@@ -9521,10 +9533,15 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       const acls = data.acls || [];
       const addBtn = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
         const clients = await api("GET", "/clients").catch(() => ({ clients: [] }));
+        const agents = await api("GET", "/agents?limit=500").catch(() => ({ agents: [] }));
         const tenantOpts = [["", "— klient —"], ...(clients.clients || []).map((c) => [c.id, c.name])];
+        const agentOpts = [["", "— cały zakres (bez hosta) —"], ...(agents.agents || []).filter((x) => x.status !== "revoked").map((x) => [x.id, x.hostname + (x.client ? " · " + x.client : "")])];
         const a = await ask("Nowe ACL DataGuard", [
           { name: "tenant_id", label: "Klient", options: tenantOpts },
           { name: "ad_group_id", label: "Grupa AD (opcjonalnie)", options: groupOpts },
+          { name: "agent_id", label: "Host (opcjonalnie)", options: agentOpts },
+          { name: "path_prefix", label: "Path prefix (audyt)", placeholder: "E:\\USB\\" },
+          { name: "deny_paths", label: "Deny paths (przecinki)", placeholder: "\\\\share\\secret, D:\\Private" },
           { name: "principal_type", label: "Typ", options: [["user", "user"], ["group", "group"], ["sid", "sid"], ["ad_group", "ad_group"]], value: "user" },
           { name: "principal", label: "Principal (user/SID/grupa)", placeholder: "DOMAIN\\user — puste gdy wybrano grupę AD" },
           { name: "can_read", label: "Read (tak/nie)", value: "tak" },
@@ -9536,9 +9553,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         if (!a) return;
         const yn = (v) => /^(t|y|1|tak|true)/i.test(v || "");
         try {
+          const deny = (a.deny_paths || "").split(",").map((x) => x.trim()).filter(Boolean);
           await api("POST", "/dataguard/acls", {
             tenant_id: a.tenant_id || state.contextTenant || "",
-            ad_group_id: a.ad_group_id || "",
+            ad_group_id: a.ad_group_id || "", agent_id: a.agent_id || "",
+            path_prefix: a.path_prefix || "", deny_paths: deny,
             principal_type: a.principal_type, principal: a.principal,
             can_read: yn(a.can_read), can_write: yn(a.can_write), can_execute: yn(a.can_execute),
             apply_on_logon: a.apply_on_logon === "yes",
@@ -9548,13 +9567,14 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "+ ACL") : null;
       shell(h("div", { class: "stack" },
-        moduleBanner("DataGuard · ACL", "R/W/X per principal/grupa AD. Wave 8: apply_on_logon — ponowny push ACL przy raporcie sesji Activity dla tego konta.", ["ACL", "USB", "AD", "logon"], [h("a", { class: "btn sm", href: "#/dataguard" }, "DataGuard")]),
+        moduleBanner("DataGuard · ACL", "R/W/X per principal/grupa AD/host. apply_on_logon + host bind (Wave 10).", ["ACL", "USB", "AD", "host"], [h("a", { class: "btn sm", href: "#/dataguard" }, "DataGuard")]),
         pageHead("ACL R/W/X", String(acls.length), addBtn),
         h("section", { class: "card" },
-          table(["Principal", "Typ", "Grupa AD", "R", "W", "X", "Logon", "Klient", ""],
+          table(["Principal", "Typ", "Host", "Grupa AD", "R", "W", "X", "Logon", "Klient", ""],
             acls.map((a) => h("tr", {},
               h("td", { class: "mono" }, a.principal),
               h("td", {}, a.principal_type),
+              h("td", { class: "muted" }, a.agent_hostname || "—"),
               h("td", { class: "muted" }, a.ad_group_name || "—"),
               h("td", {}, a.can_read ? "✓" : "—"),
               h("td", {}, a.can_write ? "✓" : "—"),
@@ -9874,12 +9894,18 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                 render();
               } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
             } }, "Zapisz")))) : null;
-      const rows = list.map((p) => h("tr", {},
-        h("td", {}, p.device_name || p.device_id || "—"),
-        h("td", { class: "mono" }, p.if_name || (p.if_index != null ? "ifIndex " + p.if_index : "—")),
-        h("td", {}, p.peer_device_name || (p.peer_device_id ? p.peer_device_id.slice(0, 8) + "…" : "—")),
-        h("td", { class: "mono" }, p.peer_if_name || "—"),
-        h("td", { class: "muted" }, p.notes || "—")));
+      const fmtMbps = (v) => (v == null || Number.isNaN(Number(v))) ? "—" : (Number(v).toFixed(2) + " Mb/s");
+      const rows = list.map((p) => {
+        const tr = p.traffic || {};
+        return h("tr", {},
+          h("td", {}, p.device_name || p.device_id || "—"),
+          h("td", { class: "mono" }, p.if_name || (p.if_index != null ? "ifIndex " + p.if_index : "—")),
+          h("td", {}, p.peer_device_name || (p.peer_device_id ? p.peer_device_id.slice(0, 8) + "…" : "—")),
+          h("td", { class: "mono" }, p.peer_if_name || "—"),
+          h("td", { class: "mono muted" }, fmtMbps(tr.in_mbps)),
+          h("td", { class: "mono muted" }, fmtMbps(tr.out_mbps)),
+          h("td", { class: "muted" }, p.notes || "—"));
+      });
       const corrBtn = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
         try {
           const preview = await api("GET", "/network/port-maps/correlate");
@@ -9905,10 +9931,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Koreluj hosty…") : null;
       shell(h("div", { class: "stack" },
-        moduleBanner("Network · Port mapping", "Mapowanie portu switch ↔ peer (UPSERT) + auto-korelacja agentów.", ["Switch", "Port"], [h("a", { class: "btn sm", href: "#/siec" }, "Sieć")]),
+        moduleBanner("Network · Port mapping", "Mapowanie portu switch ↔ peer + SNMP traffic (Wave 10) + korelacja hostów.", ["Switch", "Port", "Traffic"], [h("a", { class: "btn sm", href: "#/siec" }, "Sieć")]),
         pageHead("Port mapping", list.length + " wpisów", corrBtn),
         saveForm,
-        h("section", { class: "card" }, table(["Urządzenie", "Port", "Peer urządzenie", "Peer port", "Uwagi"], rows, "Brak wpisów — użyj formularza powyżej."))));
+        h("section", { class: "card" }, table(["Urządzenie", "Port", "Peer urządzenie", "Peer port", "In", "Out", "Uwagi"], rows, "Brak wpisów — użyj formularza powyżej."))));
     });
   }
 

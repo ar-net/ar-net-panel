@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-07 · **Panel:** ≥ 0.14.6 · **Agent:** ≥ 0.13.1  
+**Data:** 2026-12-07 · **Panel:** ≥ 0.14.7 · **Agent:** ≥ 0.13.1  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.14.x).
 
@@ -48,7 +48,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Check summary chips / duplikaty / user+smart maps | OK | — | — | 0.14.2 |
 | Packet loss / packet stats (PING…) | OK | — | — | Wave 5: 4-sample ICMP + `packet_loss_pct` / `last_packet_loss_pct` |
 | SNMP środowiskowe (toner/temp/wilgotność) | OK | — | — | Wave 7: `snmp_oid_profiles` (printer/UPS/environment) + apply → checki |
-| Port mapping + traffic | OK / partial | M | P2 | CRUD OK; korelacja port↔host deep partial |
+| Port mapping + traffic | OK | — | — | Wave 9 correlate + Wave 10 SNMP rates on port maps |
 | File distribution via WMI | OK / partial | — | — | Wave 7: `file_distribute` (URL/UNC → dest); klasyczny WMI remoting Out |
 | MIB full RFC 2578 compiler | Out | — | — | SMIv2 importer OK |
 | Custom tools w menu mapy | OK | — | — | Wave 5: `map_context_tools` + PPM menu |
@@ -86,7 +86,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Feature | Status | Effort | Pri | Uwagi |
 |---|---|---|---|---|
 | USB events / file-audit / Deny_Write / AllowDeviceIDs / device classes / AD group bind | OK / partial | — | — | Machine-wide |
-| ACL R/W/X per user (logon SID) | OK / partial | — | — | Wave 8: `apply_on_logon` + push ACL przy sesji Activity |
+| ACL R/W/X per user (logon SID) | OK / partial | — | — | Wave 8 logon + Wave 10 host bind (`agent_id`) |
 | Encrypted org USB allow / private block | OK / partial | — | — | Wave 4: `allow_encrypted_removable` (best-effort) |
 | Temporary unblock nośników | OK | — | — | Wave 3: `usb_temp_unblocks` |
 | Exclude printers from audit | OK | — | — | Wave 5: `exclude_printers` |
@@ -217,6 +217,15 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 3. Report pack +5. → **done** (`helpdesk_aging`, `software_seats`, `traps_summary`, `dataguard_acl_summary`, `smarttime_top_users`).  
 4. Mobile inventory audit sessions (panel). → **done** (`mobile_inventory_audits`).  
 5. Full Android scanner app. → **deferred** (panel barcode + audit sessions).
+
+### Fala 10 — Depth (port traffic / ACL host / trap alerts / reports) — **done 2026-12-07** (migracja `00077`)
+
+1. Port map + SNMP traffic rates. → **done** (`attachPortTrafficRates`, `/network/port-maps/traffic`).  
+2. DataGuard ACL host/map/path scope. → **done** (`agent_id`, `network_map_id`, `path_prefix`, `deny_paths`).  
+3. SNMP trap → alert rules. → **done** (`event_type=snmp_trap`, `match_oid_prefix`).  
+4. Report pack +10. → **done** (ops/network kinds incl. syslog/netflow/file_scan/approvals/scripts).  
+5. Smart-map agent latency from linked devices. → **done**.  
+6. Full Android scanner app. → **deferred**.
 
 ---
 

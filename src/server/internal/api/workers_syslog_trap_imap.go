@@ -203,7 +203,11 @@ func (s *Server) decodeSNMPTrap(ctx context.Context, srcIP string, pkt []byte) {
 		srcIP, oid, payloadJSON)
 	if err != nil {
 		slog.Debug("snmp trap store", "err", err)
+		return
 	}
+	var pl map[string]any
+	_ = json.Unmarshal(payloadJSON, &pl)
+	s.matchSNMPTrapAlerts(ctx, "", srcIP, oid, pl)
 }
 
 // snmpTrapDecode is a minimal SNMPv2c BER decoder for traps.
