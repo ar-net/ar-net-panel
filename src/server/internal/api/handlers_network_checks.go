@@ -27,7 +27,7 @@ func (s *Server) handleDeviceChecks(w http.ResponseWriter, r *http.Request) {
 			COALESCE(c.snmp_v3_cred_id::text,''),
 			c.interval_sec, c.enabled,
 			c.threshold_ms, c.fail_threshold, c.consecutive_fails, c.last_run_at, c.last_ok,
-			c.last_latency_ms, c.last_message, c.created_at
+			c.last_latency_ms, c.last_packet_loss_pct, c.last_message, c.created_at
 		FROM network_checks c WHERE c.device_id=$1::uuid
 		ORDER BY c.kind, c.name, c.created_at`, deviceID)
 	if err != nil {
@@ -41,11 +41,11 @@ func (s *Server) handleDeviceChecks(w http.ResponseWriter, r *http.Request) {
 		var params []byte
 		var interval, failTh, consec int
 		var enabled bool
-		var thr, lastLat *float64
+		var thr, lastLat, lastLoss *float64
 		var lastOK *bool
 		var lastRun, created *time.Time
 		if err := rows.Scan(&id, &did, &kind, &name, &params, &snmpV3CredID, &interval, &enabled,
-			&thr, &failTh, &consec, &lastRun, &lastOK, &lastLat, &lastMsg, &created); err != nil {
+			&thr, &failTh, &consec, &lastRun, &lastOK, &lastLat, &lastLoss, &lastMsg, &created); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
@@ -57,6 +57,7 @@ func (s *Server) handleDeviceChecks(w http.ResponseWriter, r *http.Request) {
 			"interval_sec": interval, "enabled": enabled, "threshold_ms": thr,
 			"fail_threshold": failTh, "consecutive_fails": consec,
 			"last_run_at": lastRun, "last_ok": lastOK, "last_latency_ms": lastLat,
+			"last_packet_loss_pct": lastLoss,
 			"last_message": lastMsg, "created_at": created,
 		})
 	}
@@ -259,7 +260,7 @@ func (s *Server) handleCheckResults(w http.ResponseWriter, r *http.Request) {
 	}
 	limit := 50
 	rows, err := s.Store.DB.Query(r.Context(), `
-		SELECT id, observed_at, ok, latency_ms, message
+		SELECT id, observed_at, ok, latency_ms, message, details
 		FROM network_check_results WHERE check_id=$1::uuid
 		ORDER BY observed_at DESC LIMIT $2`, id, limit)
 	if err != nil {
@@ -274,11 +275,21 @@ func (s *Server) handleCheckResults(w http.ResponseWriter, r *http.Request) {
 		var ok bool
 		var lat *float64
 		var msg string
-		if err := rows.Scan(&rid, &at, &ok, &lat, &msg); err != nil {
+		var details []byte
+		if err := rows.Scan(&rid, &at, &ok, &lat, &msg, &details); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
-		list = append(list, map[string]any{"id": rid, "observed_at": at, "ok": ok, "latency_ms": lat, "message": msg})
+		var det map[string]any
+		_ = json.Unmarshal(details, &det)
+		var loss any
+		if det != nil {
+			loss = det["packet_loss_pct"]
+		}
+		list = append(list, map[string]any{
+			"id": rid, "observed_at": at, "ok": ok, "latency_ms": lat,
+			"packet_loss_pct": loss, "message": msg, "details": det,
+		})
 	}
 	if list == nil {
 		list = []map[string]any{}

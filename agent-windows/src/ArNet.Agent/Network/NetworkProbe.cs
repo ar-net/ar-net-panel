@@ -70,20 +70,48 @@ public static class NetworkProbe
 
     private static async Task<Dictionary<string, object?>> PingAsync(string host, CancellationToken ct)
     {
+        const int samples = 4;
         try
         {
             using var ping = new Ping();
-            var reply = await ping.SendPingAsync(host, 1200).WaitAsync(ct).ConfigureAwait(false);
+            var latencies = new List<double>(samples);
+            var lastStatus = IPStatus.Unknown;
+            for (var i = 0; i < samples; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var reply = await ping.SendPingAsync(host, 1200).WaitAsync(ct).ConfigureAwait(false);
+                lastStatus = reply.Status;
+                if (reply.Status == IPStatus.Success)
+                    latencies.Add(reply.RoundtripTime);
+                if (i + 1 < samples)
+                    await Task.Delay(40, ct).ConfigureAwait(false);
+            }
+            var lost = samples - latencies.Count;
+            var lossPct = samples > 0 ? (100.0 * lost / samples) : 100.0;
+            var ok = latencies.Count > 0;
+            double? avg = ok ? latencies.Average() : null;
             return new Dictionary<string, object?>
             {
-                ["ok"] = reply.Status == IPStatus.Success,
-                ["latency_ms"] = reply.Status == IPStatus.Success ? (double)reply.RoundtripTime : null,
-                ["message"] = reply.Status.ToString(),
+                ["ok"] = ok,
+                ["latency_ms"] = avg,
+                ["packet_loss_pct"] = lossPct,
+                ["packets_sent"] = samples,
+                ["packets_lost"] = lost,
+                ["message"] = ok
+                    ? $"avg {avg:0}ms · loss {lossPct:0}%"
+                    : lastStatus.ToString(),
             };
         }
         catch (Exception ex)
         {
-            return new Dictionary<string, object?> { ["ok"] = false, ["message"] = ex.Message };
+            return new Dictionary<string, object?>
+            {
+                ["ok"] = false,
+                ["packet_loss_pct"] = 100.0,
+                ["packets_sent"] = samples,
+                ["packets_lost"] = samples,
+                ["message"] = ex.Message,
+            };
         }
     }
 
