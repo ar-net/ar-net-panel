@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — opis funkcji (katalog produktowy)
 
-**Wersja:** panel ≥ **0.14.3** · agent Windows ≥ 0.12.1 · data: 2026-12-07  
+**Wersja:** panel ≥ **0.14.4** · agent Windows ≥ 0.13.0 · data: 2026-12-07  
 **Forma:** katalog funkcji Ar-Net — moduły, krótkie wprowadzenie, lista funkcji z sensem biznesowym.  
 **Źródło prawdy technicznej:** [FEATURE-MATRIX.md](FEATURE-MATRIX.md) · parytet: [FEATURE-AUDIT.md](FEATURE-AUDIT.md)
 

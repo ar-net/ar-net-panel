@@ -2,6 +2,21 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.14.4 — 2026-12-07 (Wave 7 depth)
+
+### Network
+- SNMP environmental OID profiles (`snmp_oid_profiles`): printer toner, UPS battery, environment sensors.
+- `GET /network/snmp-oid-profiles` + `POST …/{id}/apply` creates `snmp_oid` checks on a device.
+- SPA: device checks → „Profil OID…”.
+
+### Users / SmartTime
+- Self-service portal `#/moja-aktywnosc` + `GET /my-activity` (windows_accounts scope).
+
+### Inventory / Agent 0.13.0
+- `collect_exe_registry` → `inventory_exe_files` + `inventory_registry_entries` (Program Files EXE + Run keys).
+- Host tab **EXE / Run**; `file_distribute` (URL or UNC/local → dest_path) as WMI-copy thin slice.
+- Migration `00074_wave7_depth`.
+
 ## 0.14.3 — 2026-12-07 (SmartTime + per-client agent packages)
 
 ### SmartTime / Users

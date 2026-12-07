@@ -411,6 +411,30 @@ public sealed class AgentWorker : BackgroundService
                     await _client.ResultAsync(c.Id, new CommandResult(rwOk ? "succeeded" : "failed", rwOk ? 0 : 1, rwMsg, null), ct);
                     break;
                 }
+                case "collect_exe_registry":
+                {
+                    await _client.AckAsync(c.Id, ct);
+                    if (!OperatingSystem.IsWindows())
+                    {
+                        await _client.ResultAsync(c.Id, new CommandResult("failed", 1, "collect_exe_registry is Windows-only", null), ct);
+                        break;
+                    }
+                    var (erOk, erMsg, erDet) = Commands.ExeRegistryInventory.Run(c.Payload);
+                    await _client.ResultAsync(c.Id, new CommandResult(erOk ? "succeeded" : "failed", erOk ? 0 : 1, erMsg, erDet), ct);
+                    break;
+                }
+                case "file_distribute":
+                {
+                    await _client.AckAsync(c.Id, ct);
+                    if (!OperatingSystem.IsWindows())
+                    {
+                        await _client.ResultAsync(c.Id, new CommandResult("failed", 1, "file_distribute is Windows-only", null), ct);
+                        break;
+                    }
+                    var (fdOk, fdMsg) = await Commands.FileDistribute.RunAsync(c.Payload, ct);
+                    await _client.ResultAsync(c.Id, new CommandResult(fdOk ? "succeeded" : "failed", fdOk ? 0 : 1, fdMsg, null), ct);
+                    break;
+                }
                 case "desktop_notify":
                 {
                     // Show a tray balloon notification on behalf of the panel.
