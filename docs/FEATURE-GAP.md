@@ -65,7 +65,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Assets CRUD + CSV + załączniki + QR/Code128/protokół | OK | — | — | 0.14.2 |
 | Typy assetów + własne atrybuty (schema) | OK | — | — | Wave 3: `asset_types` + attributes |
 | Relacje asset↔asset / user / license (NIS2) | OK / partial | — | — | Wave 2: relations CRUD + report |
-| Bulk create / duplicate assets | OK | — | — | Wave 2: `/assets/{id}/duplicate` |
+| Bulk create / duplicate assets | OK | — | — | Wave 2 single + Wave 5 `duplicate-bulk` |
 | Ticket ↔ asset linking | OK | — | — | Wave 2: `hd_ticket_assets` |
 | File scan media/zip | OK | — | — | Wave 4: mtime/sha256/ZIP/preview |
 | EXE + registry entries inventory | partial | M | P2 | file_scan EXE + scripts; brak pełnego katalogu exe/registry jak nVision |
@@ -133,7 +133,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | 2 | **Asset relations** (asset–asset/user/license) + raport | missing | M | P0 | NIS2 / risk; nVision 17–18 |
 | 3 | **Whistleblower** — publiczna strona zgłoszeń + szablon polityki | missing | M | P0 | Compliance PL/EU; nVision 17 |
 | 4 | **Custom asset types + atrybuty** | OK | — | — | Wave 3: `asset_types` + attributes + SPA |
-| 5 | **Bulk duplicate assets** | missing | S | P1 | Szybki win z 17.0 |
+| 5 | **Bulk duplicate assets** | OK | — | — | Wave 5: `/assets/duplicate-bulk` + checkboxes |
 | 6 | **RD: BlockInput lokalny** (opcjonalna blokada myszy/klawiatury użytkownika) | OK | — | — | Wave 3 done |
 | 7 | **RD: file transfer** dwukierunkowy w sesji | OK | — | — | Wave 3 done |
 | 8 | **Tray IM** (dwukierunkowy chat operator↔użytkownik) | OK | — | — | Wave 3 done |
@@ -185,7 +185,10 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 3. Report wizard + spaces. → **done** (SPA 3-step wizard + `report_spaces`).  
 4. HD process manager. → **done** (`process_list` / `process_kill` + zakładka Procesy).  
 5. Ticket paste screenshot. → **done** (clipboard image → attachment).  
-6. Exclude printers from USB audit. → **done** (`exclude_printers`).
+6. Exclude printers from USB audit. → **done** (`exclude_printers`).  
+7. Report map/branch scope + login_audit depth + map uptime %. → **done**.  
+8. Alert quiet-hours PATCH/edit + tests. → **done**.  
+9. Bulk asset duplicate. → **done** (`/assets/duplicate-bulk`).
 
 ---
 
