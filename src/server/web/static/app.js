@@ -4,6 +4,34 @@
   const app = document.getElementById("app");
   const state = { me: null, csrf: "", route: "", demo: false, contextTenant: localStorage.getItem("arnet_ctx_tenant") || "" };
   let shellRoot = null; // persistent console layout (nav reuse across routes)
+  let statusClockTimer = null;
+
+  function clearStatusClock() {
+    if (statusClockTimer) { clearInterval(statusClockTimer); statusClockTimer = null; }
+  }
+
+  function statusClockText() {
+    return new Date().toLocaleString("pl-PL", {
+      timeZone: "Europe/Warsaw",
+      day: "2-digit", month: "2-digit", year: "numeric",
+      hour: "2-digit", minute: "2-digit", second: "2-digit",
+    });
+  }
+
+  function refreshStatusClock(el) {
+    if (!el) return;
+    const tick = () => { el.textContent = statusClockText(); };
+    tick();
+    clearStatusClock();
+    statusClockTimer = setInterval(tick, 1000);
+  }
+
+  function mountAuth(...nodes) {
+    shellRoot = null;
+    clearStatusClock();
+    document.body.classList.remove("console-mode", "nav-open");
+    mount(...nodes);
+  }
 
   // ---------- DOM helpers (textContent only — no HTML injection) ----------
   function h(tag, attrs, ...kids) {
@@ -116,8 +144,6 @@
   function brand() { return h("div", { class: "brand" }, h("img", { src: "/favicon.svg", alt: "" }), "Ar-Net", h("small", {}, "Control Panel")); }
 
   function showLogin(msg) {
-    shellRoot = null;
-    document.body.classList.remove("nav-open");
     const err = h("p", { class: "err", role: "alert" }, msg || "");
     const email = h("input", { id: "email", type: "email", autocomplete: "username", required: true });
     const pass = h("input", { id: "password", type: "password", autocomplete: "current-password", required: true });
@@ -137,7 +163,7 @@
         h("span", { class: "auth-docs-sep", "aria-hidden": "true" }, "·"),
         h("a", { href: "/changelog" }, "Changelog")),
       h("p", { class: "muted mono" }, " · Ar-Net"));
-    mount(h("main", { class: "auth" }, form));
+    mountAuth(h("main", { class: "auth" }, form));
     email.focus();
   }
 
@@ -157,7 +183,7 @@
       } catch (e) { err.textContent = e.message; } finally { btn.disabled = false; }
     } }, brand(), h("h1", {}, "Weryfikacja dwuetapowa"), h("p", { class: "muted" }, "Wpisz 6-cyfrowy kod z aplikacji uwierzytelniającej."),
       h("label", { for: "code" }, "Kod TOTP"), code, recWrap, err, btn, h("p", {}, toggle));
-    mount(h("main", { class: "auth" }, form)); code.focus();
+    mountAuth(h("main", { class: "auth" }, form)); code.focus();
   }
 
   async function showMFASetup() {
@@ -177,7 +203,7 @@
       h("img", { class: "qr", src: setup.qr_url + "?t=" + Date.now(), alt: "Kod QR konfiguracji TOTP" }),
       h("label", {}, "Lub wpisz sekret ręcznie"), h("div", { class: "secret mono" }, setup.secret),
       h("label", { for: "code" }, "Kod z aplikacji"), code, err, btn);
-    mount(h("main", { class: "auth" }, form)); code.focus();
+    mountAuth(h("main", { class: "auth" }, form)); code.focus();
   }
 
   function showRecoveryCodes(codes) {
@@ -185,7 +211,7 @@
       h("p", { class: "muted" }, "Zapisz je w bezpiecznym miejscu (sejf haseł / wydruk w sejfie). Każdy działa jeden raz. Nie zostaną pokazane ponownie."),
       h("div", { class: "codes mono" }, codes.map((c) => h("span", {}, c))),
       h("button", { class: "btn primary", type: "button", onclick: () => afterLogin() }, "Zapisałem kody — dalej"));
-    mount(h("main", { class: "auth" }, card));
+    mountAuth(h("main", { class: "auth" }, card));
   }
 
   function showPasswordChange(forced) {
@@ -204,7 +230,7 @@
       h("p", { class: "muted" }, "Min. 12 znaków i 3 z 4 grup: małe, wielkie litery, cyfry, znaki specjalne."),
       h("label", { for: "cur" }, forced ? "Hasło jednorazowe" : "Obecne hasło"), cur,
       h("label", { for: "n1" }, "Nowe hasło"), n1, h("label", { for: "n2" }, "Powtórz nowe hasło"), n2, err, btn);
-    mount(h("main", { class: "auth" }, form)); cur.focus();
+    mountAuth(h("main", { class: "auth" }, form)); cur.focus();
   }
 
   async function afterLogin() {
@@ -473,6 +499,55 @@
     return h("nav", { class: "nav axence-nav", "aria-label": "Moduły" }, ...nodes);
   }
 
+  const MENUBAR_MODULES = [
+    ["przeglad", "Przegląd"],
+    ["network", "Network"],
+    ["inventory", "Inventory"],
+    ["users", "Users"],
+    ["dataguard", "DataGuard"],
+    ["helpdesk", "HelpDesk"],
+    ["alarmowanie", "Alarmowanie"],
+    ["nakivo", "Backup"],
+  ];
+
+  function menubarMatch(routeFull, id) {
+    if (id === "nakivo" && (routeFull === "nakivo" || routeFull === "przywracanie")) return true;
+    return !!navMatch(routeFull, id);
+  }
+
+  function buildMenubar(routeFull) {
+    const links = MENUBAR_MODULES.map(([id, label]) => h("a", {
+      href: "#/" + id,
+      class: menubarMatch(routeFull, id) ? "active" : "",
+      role: "menuitem",
+      onclick: () => { document.body.classList.remove("nav-open"); },
+    }, label));
+    return h("div", { class: "menubar", role: "menubar", "aria-label": "Skróty modułów" }, ...links);
+  }
+
+  function statusContextLabel(me) {
+    if (me.tenant_name) {
+      return me.tenant_name + (me.branch_name ? " · " + me.branch_name : "");
+    }
+    if (state.contextTenant && state._clientsCache) {
+      const c = state._clientsCache.find((x) => x.id === state.contextTenant);
+      if (c) return "klient: " + c.name;
+    }
+    if (!isClient() && !me.tenant_id) return "Atlas · wszyscy klienci";
+    return "—";
+  }
+
+  function buildStatusbar(me) {
+    return h("footer", { class: "statusbar", id: "shell-statusbar" },
+      h("span", { class: "statusbar-item mono" }, "panel v" + me.version),
+      h("span", { class: "statusbar-sep", "aria-hidden": "true" }, "·"),
+      h("span", { class: "statusbar-item" }, roleLabel()),
+      h("span", { class: "statusbar-sep", "aria-hidden": "true" }, "·"),
+      h("span", { class: "statusbar-item statusbar-ctx" }, statusContextLabel(me)),
+      h("span", { class: "statusbar-spacer" }),
+      h("span", { class: "statusbar-clock mono", id: "shell-clock" }, statusClockText()));
+  }
+
   function crumbs(routeFull) {
     const base = routeFull.split("/").slice(0, 2).join("/");
     const meta = ROUTE_META[routeFull] || ROUTE_META[base] || ROUTE_META[routeFull.split("/")[0]] || ["Panel", routeFull];
@@ -494,9 +569,12 @@
   }
 
   function shell(content) {
+    document.body.classList.add("console-mode");
     const me = state.me;
     const routeFull = (state.route || "przeglad").split("?")[0];
     const nav = buildNav(routeFull);
+    const menubar = buildMenubar(routeFull);
+    const statusbar = buildStatusbar(me);
     const clientLabel = me.tenant_name
       ? h("div", { class: "side-foot", id: "shell-foot" },
           h("div", { class: "side-foot-title" }, me.tenant_name),
@@ -559,9 +637,18 @@
       if (oldFoot) oldFoot.replaceWith(clientLabel);
       else if (side) side.append(clientLabel);
       if (tag) tag.textContent = isClient() ? "Panel admina klienta" : "Konsola MSP · SaaS";
+      const oldMenu = shellRoot.querySelector(".menubar");
+      if (oldMenu) oldMenu.replaceWith(menubar);
+      const oldStatus = shellRoot.querySelector(".statusbar");
+      if (oldStatus) oldStatus.replaceWith(statusbar);
       const main = shellRoot.querySelector("#main");
       if (main) main.replaceChildren(...mainKids);
-      else shellRoot.append(h("main", { class: "main", id: "main" }, ...mainKids));
+      else {
+        const workspace = shellRoot.querySelector(".workspace");
+        if (workspace) workspace.append(h("main", { class: "main", id: "main" }, ...mainKids));
+        else shellRoot.append(h("main", { class: "main", id: "main" }, ...mainKids));
+      }
+      refreshStatusClock(shellRoot.querySelector("#shell-clock"));
     } else {
       const backdrop = h("div", {
         class: "nav-backdrop",
@@ -572,9 +659,14 @@
         brand(),
         h("p", { class: "side-tagline muted" }, isClient() ? "Panel admina klienta" : "Konsola MSP · SaaS"),
         nav, clientLabel);
+      const workspace = h("div", { class: "workspace" },
+        menubar,
+        h("main", { class: "main", id: "main" }, ...mainKids),
+        statusbar);
       shellRoot = h("div", { class: "shell", id: "shell-root" },
-        backdrop, side, h("main", { class: "main", id: "main" }, ...mainKids));
+        backdrop, side, workspace);
       mount(shellRoot);
+      refreshStatusClock(shellRoot.querySelector("#shell-clock"));
     }
 
     if (!isClient() && !me.tenant_id && state._clientsCache === undefined && !state._clientsLoading) {
@@ -7913,7 +8005,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       const me = await fetch("/api/v1/me", { credentials: "same-origin" });
       if (me.status === 403) {
         const d = await me.json().catch(() => ({}));
-        mount(h("main", { class: "auth" }, h("div", { class: "auth-card" }, brand(), h("h1", {}, "Brak dostępu"), h("p", { class: "err" }, (d.error && d.error.message) || "Dostęp zablokowany."))));
+        mountAuth(h("main", { class: "auth" }, h("div", { class: "auth-card" }, brand(), h("h1", {}, "Brak dostępu"), h("p", { class: "err" }, (d.error && d.error.message) || "Dostęp zablokowany."))));
         if (!(d.error && d.error.code === "password_change_required")) return;
       }
       if (me.ok || me.status === 403) { await afterLogin(); return; }

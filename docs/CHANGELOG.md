@@ -2,6 +2,12 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.13.4 — 2026-12-07 (Axence console UI)
+
+### UX
+- Desktop-console chrome: menubar, statusbar, flat module tree, classic tabs, dense tables.
+- `body.console-mode` hides marketing background FX; Ar-Net cyan accent retained.
+
 ## 0.13.3 — 2026-12-07 (HelpDesk + agent tray)
 
 ### HelpDesk
