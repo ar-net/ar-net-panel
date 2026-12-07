@@ -87,10 +87,13 @@ input:focus, select:focus { border-color: var(--accent); outline: none; }
 .side {
   border-right: 1px solid var(--line); background: rgba(7, 9, 26, .96);
   padding: 12px 10px 14px; display: flex; flex-direction: column; gap: 8px;
-  position: sticky; top: 0; height: 100vh; overflow-y: auto; z-index: 40;
-  scrollbar-width: thin;
+  position: sticky; top: 0; height: 100vh; overflow: hidden; z-index: 40;
 }
 .side-tagline { margin: -2px 8px 4px; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; }
+.nav.axence-nav {
+  display: flex; flex-direction: column; gap: 0; flex: 1; min-height: 0;
+  overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+}
 .nav { display: flex; flex-direction: column; gap: 0; flex: 1; }
 .nav a {
   display: flex; align-items: center; justify-content: space-between; gap: 6px;
@@ -346,7 +349,9 @@ input.narrow { width: 110px; }
 .cols > .card { min-width: 0; }
 .sm-gap { margin-left: 6px; padding: 1px 6px; }
 .scroll { max-height: 620px; overflow: auto; border-radius: 10px; }
-.scroll thead th { position: sticky; top: 0; background: var(--panel, #0b0f1f); z-index: 1; }
+.scroll thead th { position: sticky; top: 0; background: var(--surface); z-index: 1; }
+table.dense th { padding: 5px 8px; font-size: 10.5px; }
+table.dense td { padding: 5px 8px; font-size: 12.5px; }
 /* F2: agent detail */
 table.kv{width:100%;border-collapse:collapse;margin:.25rem 0 .75rem}
 table.kv th{text-align:left;font-weight:600;color:var(--muted,#8aa0b8);padding:.2rem .75rem .2rem 0;white-space:nowrap;width:1%;vertical-align:top}

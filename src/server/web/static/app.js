@@ -500,11 +500,10 @@
           state.demo ? h("span", { class: "badge demo", title: "ARNET_DEMO_DATA=true" }, "TRYB DEMO") : null,
           ctxBadge, saasHint, mspSwitch)),
       h("div", { class: "who" }, roleBadge, h("span", { class: "who-name" }, me.display_name || me.email), logout));
-    const tenantStrip = (!isClient() && !me.tenant_id)
-      ? h("div", { class: "tenant-strip" + (state.contextTenant ? " on" : "") },
-          state.contextTenant
-            ? h("span", {}, "Kontekst: ", h("b", {}, ctxName), " — dane izolowane per klient.")
-            : h("span", {}, "SaaS: wybierz klienta (Atlas), aby izolować Sieć / Users / HelpDesk."))
+    // Avoid duplicating Atlas badge: strip only when MSP has no tenant selected, or for fixed client admins.
+    const tenantStrip = (!isClient() && !me.tenant_id && !state.contextTenant)
+      ? h("div", { class: "tenant-strip" },
+          h("span", {}, "SaaS: wybierz klienta (Atlas), aby izolować Sieć / Users / HelpDesk."))
       : (isClient() && me.tenant_name
         ? h("div", { class: "tenant-strip on" },
             h("span", {}, "Admin klienta ", h("b", {}, me.tenant_name),
@@ -685,7 +684,7 @@
 
   function hostsTable(hosts) {
     if (!hosts.length) return h("div", { class: "empty" }, "Brak zarejestrowanych agentów. Wygeneruj token rejestracji w zakładce Agenci i zainstaluj agenta Windows (Install-ArNetAgent.ps1 / MSI).");
-    return h("div", { class: "table-wrap" }, h("table", {},
+    return h("div", { class: "table-wrap dense" }, h("table", { class: "dense" },
       h("thead", {}, h("tr", {}, ["Klient", "Host", "System", "Agent", "Heartbeat", "Status"].map((x) => h("th", {}, x)))),
       h("tbody", {}, hosts.map((x) => h("tr", {}, h("td", {}, x.client), h("td", { class: "mono" }, x.hostname), h("td", {}, x.os || "—"),
         h("td", { class: "mono" }, x.agent_version || "—", x.outdated ? h("span", { class: "badge warn sm-gap" }, "↑") : null), h("td", {}, ago(x.last_heartbeat)), h("td", {}, statusBadge(x.status, x.online)))))));
@@ -826,9 +825,13 @@
     startEl.value = timeWarsaw(now);
     endEl.value = timeWarsaw(new Date(now.getTime() + hours * 3600 * 1000));
   }
-  function table(headers, rows, emptyText) {
+  function table(headers, rows, emptyText, opts) {
     if (!rows.length) return h("div", { class: "empty" }, emptyText || "Brak danych.");
-    return h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, headers.map((x) => h("th", {}, x)))), h("tbody", {}, rows)));
+    const dense = opts === true || (opts && opts.dense);
+    return h("div", { class: "table-wrap" + (dense ? " dense" : "") },
+      h("table", { class: dense ? "dense" : null },
+        h("thead", {}, h("tr", {}, headers.map((x) => h("th", {}, x)))),
+        h("tbody", {}, rows)));
   }
   function pageHead(title, sub, ...right) {
     return h("div", { class: "page-head" },
@@ -2368,7 +2371,7 @@
             }
             return actions.length ? h("span", { class: "row-actions" }, ...actions) : null;
           })()))),
-          "Brak agentów spełniających kryteria."));
+          "Brak agentów spełniających kryteria.", true));
       };
       q.addEventListener("input", draw); st.addEventListener("change", draw); draw();
       const counts = { all: agents.length, on: agents.filter((a) => a.online).length, out: agents.filter((a) => a.outdated).length };
@@ -5737,7 +5740,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               h("td", { class: "muted" }, fmtDate(t.created_at)),
               h("td", { class: "muted" }, t.assignee_email || "—"),
               h("td", { class: "muted" }, t.sla_name || "—"))),
-            "Brak zgłoszeń.")));
+            "Brak zgłoszeń.", true)));
     });
   }
 
