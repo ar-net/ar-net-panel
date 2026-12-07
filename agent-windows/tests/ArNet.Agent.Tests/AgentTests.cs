@@ -42,8 +42,8 @@ public class AgentTests
     [Fact]
     public void EnrollRequestUsesServerFieldNames()
     {
-        var json = JsonSerializer.Serialize(new EnrollRequest("arnet-enr-x", "csr", "h", "g", "os", "0.2.0"), ApiJson.Options);
-        foreach (var f in new[] { "enrollment_token", "csr_pem", "hostname", "machine_guid", "os_version", "agent_version" })
+        var json = JsonSerializer.Serialize(new EnrollRequest("arnet-enr-x", "AR-ABCDE-FGHIJ-KLMNO-PQRST", "csr", "h", "g", "os", "0.2.0"), ApiJson.Options);
+        foreach (var f in new[] { "enrollment_token", "license_key", "csr_pem", "hostname", "machine_guid", "os_version", "agent_version" })
             Assert.Contains($"\"{f}\"", json);
     }
 

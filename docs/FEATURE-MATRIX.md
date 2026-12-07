@@ -1,8 +1,8 @@
 # Ar-Net Control Panel — macierz funkcji
 
 **Zakres produktu:** Network · Inventory · Users · DataGuard · SmartTime · Alarmowanie · HelpDesk · OTA · Mobile.
-**Agent docelowy:** ≥ **0.12.1** (tray **0.12.1**) · Panel ≥ **0.13.3** · Migracje goose: **00016–00057**.  
-**Ostatnia fala:** HelpDesk SLA dues/assignee/category + client portal; agent tray ACK `windows_account` + build.ps1 tray.
+**Agent docelowy:** ≥ **0.12.1** (tray **0.12.1**) · Panel ≥ **0.14.2** · Migracje goose: **00016–00067**.  
+**Ostatnia fala:** Axence full coverage — licencje per klient, ribbon, user/smart maps, check_summary chips, agent profiles, smart groups/merge, AD OU, QR/Code128/protokół, Regulacje.
 
 Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie; marketing Axence ≠ odpowiednik produktowy)
 
@@ -13,7 +13,9 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Funkcja | Status | Implementacja |
 |---|---|---|
 | Skanowanie / discovery urządzeń i TCP/IP | OK | Discovery CIDR + probe agent / panel |
-| Mapy sieci (interaktywne) | OK | Mapa lokalizacji, drag-drop, status |
+| Mapy sieci (interaktywne) | OK | Mapa lokalizacji + **user/smart maps** (`network_maps`, `#/siec/mapy`), drzewo private/public |
+| Check summary / chipy usług | OK | `include=check_summary` → PING/DNS/HTTP/SNMP/RDP/SSH/SMB |
+| Duplikaty urządzeń | OK | `GET /network/devices/duplicates` + `#/siec/duplikaty` |
 | Oddziały / lokalizacje | OK | `network_sites` + CIDR + MSP branches |
 | Wielu administratorów, RBAC, audyt | OK | Role admin/operator/client + audit chain |
 | PING / TCP / HTTP | OK | Checki + scheduler |
@@ -40,6 +42,11 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Konta lokalne | OK | Users / admins |
 | Historia zmian HW/SW | OK | SW add/remove/**zmiana wersji** + MB/CPU/RAM/dyski + SMART status/predict_failure |
 | Licencje / seats | OK | Seats vs substring **lub regex** z `software_patterns` (`pattern_id`, 00051); opcjonalny `license_key` |
+| Licencja produktu per klient | OK | `tenant_licenses` AR-… · enroll `license_key` · `#/o-programie` · reveal |
+| Profile agentów | OK | `agent_profiles` + bindings · `#/platforma/profile-agentow` |
+| Smart groups / merge Users | OK | `user_smart_groups` · `activity_user_identities` · `#/users/smart-groups` · `#/users/merge` |
+| Etykiety QR / Code128 / protokół | OK | `/assets/{id}/qr` PNG · `/barcode` · `/protocol.pdf` · druk etykiet |
+| Regulacje prawne | OK | `compliance_notices` + ACK + PDF · `#/regulacje` |
 | Dystrybucja MSI/EXE | OK | `deploy_msi` + upload/bulk + kiosk; UI `#/inventory/dystrybucja`; deploy wymaga widoczności agenta (tenant); Atlas gate |
 | Baza wzorców oprogramowania | OK | Seed globalny 00040/00046/00048 + **mega seed 00054** (setki wzorców Office/Adobe/CAD/ERP/PL-EU) + CRUD per tenant; katalog nadal rosnący |
 | Assets (ewidencja majątku, CSV, załączniki) | OK | `assets` tbl + CRUD API + UI detail + załączniki upload/download/delete (`asset_attachments`) + kod QR SVG (`arnet://asset/{uuid}`) |

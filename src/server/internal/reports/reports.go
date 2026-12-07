@@ -708,6 +708,21 @@ func compareVer(a, b string) int {
 	return 0
 }
 
+// WriteTempPDF writes a minimal PDF table to a temp file and returns its path.
+func WriteTempPDF(title string, rows [][]string) (string, error) {
+	f, err := os.CreateTemp("", "arnet-pdf-*.pdf")
+	if err != nil {
+		return "", err
+	}
+	path := f.Name()
+	_ = f.Close()
+	if err := writeSimplePDF(path, title, rows); err != nil {
+		_ = os.Remove(path)
+		return "", err
+	}
+	return path, nil
+}
+
 func writeSimplePDF(path, title string, rows [][]string) error {
 	var b strings.Builder
 	b.WriteString(title + "\n")

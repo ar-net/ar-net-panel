@@ -6,8 +6,6 @@ package api
 // IMAP poller state, desktop notify queue, SMS gateway channels.
 
 import (
-	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -528,79 +526,6 @@ func (s *Server) attachmentDir() string {
 	return filepath.Join(os.TempDir(), "arnet-attachments")
 }
 
-// ─── Asset QR Code ────────────────────────────────────────────────────────────
-
-// handleAssetQR generates an SVG QR code for an asset tag.
-// Uses a pure-Go path: encodes the tag URL as a base64 data URI placeholder.
-// For a full QR library integration, replace the body with a real QR generator.
-func (s *Server) handleAssetQR(w http.ResponseWriter, r *http.Request) {
-	assetID := chi.URLParam(r, "id")
-	if !reUUID.MatchString(assetID) {
-		writeErr(w, 404, "not_found", "Nie znaleziono zasobu.")
-		return
-	}
-	tid, _ := requestScope(r)
-	var tag, name string
-	err := s.Store.DB.QueryRow(r.Context(), `SELECT tag, name FROM assets WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)`, assetID, tid).Scan(&tag, &name)
-	if err != nil {
-		writeErr(w, 404, "not_found", "Nie znaleziono zasobu.")
-		return
-	}
-	if tag == "" {
-		tag = assetID
-	}
-	qrData := "arnet://asset/" + assetID + "?tag=" + tag
-	svg := buildQRSVGPlaceholder(qrData, name, tag)
-
-	// Cache QR metadata.
-	_, _ = s.Store.DB.Exec(r.Context(), `
-		INSERT INTO asset_qr_codes (asset_id, qr_data, qr_format, generated_at)
-		VALUES ($1::uuid, $2, 'svg', now())
-		ON CONFLICT (asset_id) DO UPDATE SET qr_data=EXCLUDED.qr_data, generated_at=now()`,
-		assetID, qrData)
-
-	w.Header().Set("Content-Type", "image/svg+xml")
-	w.Header().Set("Cache-Control", "max-age=3600")
-	w.Write([]byte(svg))
-}
-
-// buildQRSVGPlaceholder produces an SVG with the QR data as a human-readable label.
-// A full implementation would use a QR matrix library; this ensures the endpoint works
-// and returns valid SVG that clients can extend with a real QR renderer.
-func buildQRSVGPlaceholder(data, name, tag string) string {
-	// Encode data as base64 for display inside the SVG.
-	encoded := base64.StdEncoding.EncodeToString([]byte(data))
-	if len(encoded) > 48 {
-		encoded = encoded[:48] + "..."
-	}
-	label := tag
-	if name != "" && name != tag {
-		label = tag + " — " + name
-	}
-	if len(label) > 40 {
-		label = label[:40]
-	}
-	var buf bytes.Buffer
-	fmt.Fprintf(&buf, `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="220" viewBox="0 0 200 220">`)
-	fmt.Fprintf(&buf, `<rect width="200" height="220" rx="8" fill="#ffffff" stroke="#cccccc"/>`)
-	// QR placeholder grid (5×5 finder pattern approximation for visual clarity).
-	for row := 0; row < 7; row++ {
-		for col := 0; col < 7; col++ {
-			fill := "#ffffff"
-			if row == 0 || row == 6 || col == 0 || col == 6 || (row >= 2 && row <= 4 && col >= 2 && col <= 4) {
-				fill = "#000000"
-			}
-			fmt.Fprintf(&buf, `<rect x="%d" y="%d" width="10" height="10" fill="%s"/>`,
-				20+col*12, 20+row*12, fill)
-		}
-	}
-	fmt.Fprintf(&buf, `<text x="100" y="130" font-family="monospace" font-size="8" text-anchor="middle" fill="#333333">%s</text>`, escapeXML(encoded))
-	fmt.Fprintf(&buf, `<text x="100" y="150" font-family="sans-serif" font-size="10" font-weight="bold" text-anchor="middle" fill="#000000">%s</text>`, escapeXML(label))
-	fmt.Fprintf(&buf, `<text x="100" y="168" font-family="sans-serif" font-size="8" text-anchor="middle" fill="#666666">Ar-Net Asset</text>`)
-	fmt.Fprintf(&buf, `</svg>`)
-	return buf.String()
-}
-
 func escapeXML(s string) string {
 	s = strings.ReplaceAll(s, "&", "&amp;")
 	s = strings.ReplaceAll(s, "<", "&lt;")
@@ -858,6 +783,7 @@ func (s *Server) handleDGDevicePolicyPut(w http.ResponseWriter, r *http.Request)
 // handleADTree returns a hierarchical tree of AD groups with their member users.
 func (s *Server) handleADTree(w http.ResponseWriter, r *http.Request) {
 	tid, _ := requestScope(r)
+	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
 	// Load all groups.
 	gRows, err := s.Store.DB.Query(r.Context(), `
 		SELECT g.id::text, g.name, g.dn, c.name AS connector_name
@@ -911,18 +837,91 @@ func (s *Server) handleADTree(w http.ResponseWriter, r *http.Request) {
 
 	// Build result tree sorted by DN depth then name.
 	sort.Slice(groups, func(i, j int) bool {
-		return strings.Count(groups[i].DN, ",") < strings.Count(groups[j].DN, ",") || groups[i].Name < groups[j].Name
+		di, dj := strings.Count(groups[i].DN, ","), strings.Count(groups[j].DN, ",")
+		if di != dj {
+			return di < dj
+		}
+		return groups[i].Name < groups[j].Name
 	})
 	tree := make([]map[string]any, 0, len(groups))
 	for _, g := range groups {
+		parentDN := ""
+		if i := strings.Index(g.DN, ","); i > 0 && i+1 < len(g.DN) {
+			parentDN = g.DN[i+1:]
+		}
 		node := map[string]any{
-			"id": g.ID, "name": g.Name, "dn": g.DN,
+			"id": g.ID, "name": g.Name, "dn": g.DN, "parent_dn": parentDN,
 			"connector": g.ConnectorName,
 			"members":   nz(g.Members),
 		}
 		tree = append(tree, node)
 	}
-	writeJSON(w, 200, map[string]any{"groups": tree})
+
+	if mode == "ou" {
+		// Derive OU nodes from DN components (OU=…), attach groups under nearest OU.
+		ouIndex := map[string]map[string]any{}
+		var ous []map[string]any
+		for _, g := range groups {
+			parts := strings.Split(g.DN, ",")
+			var ouPath []string
+			for _, p := range parts {
+				p = strings.TrimSpace(p)
+				if strings.HasPrefix(strings.ToUpper(p), "OU=") {
+					ouPath = append(ouPath, p)
+				}
+			}
+			// Build nested OU chain from rootward order (reverse path).
+			for i := len(ouPath) - 1; i >= 0; i-- {
+				rest := []string{}
+				for _, p := range parts {
+					up := strings.ToUpper(strings.TrimSpace(p))
+					if strings.HasPrefix(up, "DC=") {
+						rest = append(rest, strings.TrimSpace(p))
+					}
+				}
+				ouDN := strings.Join(append(append([]string{}, ouPath[i:]...), rest...), ",")
+				if _, exists := ouIndex[ouDN]; !exists {
+					parent := ""
+					if i+1 < len(ouPath) {
+						parent = strings.Join(append(append([]string{}, ouPath[i+1:]...), rest...), ",")
+					}
+					node := map[string]any{
+						"dn": ouDN, "name": strings.TrimPrefix(ouPath[i], "OU="),
+						"parent_dn": parent, "kind": "ou", "groups": []any{},
+					}
+					ouIndex[ouDN] = node
+					ous = append(ous, node)
+				}
+			}
+			if len(ouPath) > 0 {
+				rest := []string{}
+				for _, p := range parts {
+					if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(p)), "DC=") {
+						rest = append(rest, strings.TrimSpace(p))
+					}
+				}
+				leafDN := strings.Join(append(ouPath, rest...), ",")
+				if n, ok := ouIndex[leafDN]; ok {
+					gs, _ := n["groups"].([]any)
+					gs = append(gs, map[string]any{
+						"id": g.ID, "name": g.Name, "dn": g.DN, "members": nz(g.Members),
+					})
+					n["groups"] = gs
+				}
+			}
+		}
+		sort.Slice(ous, func(i, j int) bool {
+			di := strings.Count(ous[i]["dn"].(string), ",")
+			dj := strings.Count(ous[j]["dn"].(string), ",")
+			if di != dj {
+				return di > dj
+			}
+			return ous[i]["name"].(string) < ous[j]["name"].(string)
+		})
+		writeJSON(w, 200, map[string]any{"mode": "ou", "ous": ous, "groups": tree})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"mode": "groups", "groups": tree})
 }
 
 // ─── SmartTime Productivity Trend ─────────────────────────────────────────────

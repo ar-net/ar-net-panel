@@ -3,7 +3,42 @@ using System.Text.Json.Serialization;
 
 namespace ArNet.Agent.Api;
 
-public sealed record EnrollRequest(string EnrollmentToken, string CsrPem, string Hostname, string MachineGuid, string OsVersion, string AgentVersion);
+public sealed class EnrollRequest
+{
+    [JsonPropertyName("enrollment_token")]
+    public string? EnrollmentToken { get; set; }
+
+    [JsonPropertyName("license_key")]
+    public string? LicenseKey { get; set; }
+
+    [JsonPropertyName("csr_pem")]
+    public string CsrPem { get; set; } = "";
+
+    [JsonPropertyName("hostname")]
+    public string Hostname { get; set; } = "";
+
+    [JsonPropertyName("machine_guid")]
+    public string MachineGuid { get; set; } = "";
+
+    [JsonPropertyName("os_version")]
+    public string OsVersion { get; set; } = "";
+
+    [JsonPropertyName("agent_version")]
+    public string AgentVersion { get; set; } = "";
+
+    public EnrollRequest() { }
+
+    public EnrollRequest(string? enrollmentToken, string? licenseKey, string csrPem, string hostname, string machineGuid, string osVersion, string agentVersion)
+    {
+        EnrollmentToken = enrollmentToken;
+        LicenseKey = licenseKey;
+        CsrPem = csrPem;
+        Hostname = hostname;
+        MachineGuid = machineGuid;
+        OsVersion = osVersion;
+        AgentVersion = agentVersion;
+    }
+}
 
 public sealed record EnrollResponse(string AgentId, string TenantId, string CertPem, string CaChainPem, string CertSerial, DateTimeOffset CertNotAfter, int HeartbeatIntervalSec, string? ServerVersion, string? ServerSignPubkey);
 

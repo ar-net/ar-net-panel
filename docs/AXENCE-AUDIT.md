@@ -1,6 +1,6 @@
 # Axence nVision — Feature Parity Audit: Ar-Net Control Panel
 
-**Audit date:** 2026-12-07 · **Panel target:** 0.12.1 · **Agent target:** 0.12.1  
+**Audit date:** 2026-12-07 · **Panel target:** 0.14.2 · **Agent target:** 0.12.1  
 **Method:** Code review + API smoke test + UI marker scan + migration analysis.
 
 > **Honesty note:** 0.13.1: Full Out Wave + reports parity (alerts/HD SLA/inventory snapshot…) + SPA module landings (Network/Inventory/HelpDesk/Alarmowanie) + per-tenant gates (broadcast/MSI/skrypty). Still out of marketing scope: DC GPO write, Play listing, kernel MITM/DPI sniffer, full RFC 2578 MIB.
@@ -58,7 +58,7 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 | 36 | Asset register (ewidencja) | Zasoby IT | OK | assets table CRUD + UI |
 | 37 | Asset attachments | Załączniki | OK | asset_attachments + upload/download |
 | 38 | Offline inventory scanner | Skaner offline | OK | PowerShell export + import API |
-| 39 | Barcode / QR for asset tags | Kody QR | OK | QR SVG generation + scan field |
+| 39 | Barcode / QR for asset tags | Kody QR | OK | Real QR PNG (`rsc.io/qr`) + Code128 SVG + print sheet + protocol PDF |
 | 40 | Mobile device inventory / MDM light | Mobile | OK | API + enroll + lock/wipe + **`agent-android/`** Kotlin companion (Play listing out) |
 | 41 | Software pattern base | Baza wzorców | OK | CRUD + seeds 00046/00048 + **mega 00054** |
 | 42 | Inventory alerts (sw_added / hw_changed) | Alerty inv. | OK | inventory_sw_added / inventory_hw_changed events |
@@ -83,7 +83,7 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 | 54 | Productivity categories | Produktywność | OK | CRUD + score per user |
 | 55 | Daily productivity digest | Digest | OK | productivity_digest |
 | 56 | AD LDAP connector sync | Sync AD | OK | `adldap.Fetch` + upsert users/groups/members; SPA konektory AD |
-| 57 | AD tree in Users UI | Drzewo AD | OK | `GET /ad/tree` + SPA `#/users/ad-tree` (cache po sync LDAP) |
+| 57 | AD tree in Users UI | Drzewo AD | OK | `GET /ad/tree` (+ `?mode=ou` parent_dn/OU) + SPA `#/users/ad-tree` |
 | 58 | SmartTime productivity charts | Wykresy SmartTime | OK | /activity/productivity-trend endpoint + chart UI |
 
 ---

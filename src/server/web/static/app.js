@@ -253,6 +253,8 @@
       ["network", "Network", "Moduł · KPI · kolektory"],
     ], tree: [
       ["siec", "Sieć", "Mapa · discovery · checki · SNMP · alerty"],
+      ["siec/mapy", "Mapy użytkownika", "User / smart maps"],
+      ["siec/duplikaty", "Duplikaty", "MAC / hostname cross-site"],
       ["siec/syslog", "Syslog", "Komunikaty syslog UDP/TCP"],
       ["siec/traps", "SNMP traps", "Pułapki SNMP (UDP)"],
       ["siec/port-maps", "Port mapping", "Mapowanie portów switchy"],
@@ -275,8 +277,10 @@
     { title: "Users", items: [
       ["users", "Users", "Activity: WWW · app · czas · druk · polityka"],
     ], more: [
+      ["users/smart-groups", "Smart groups", "Reguły członkostwa"],
+      ["users/merge", "Scal tożsamości", "HOST\\user → kanoniczna"],
       ["users/ad-connectors", "Konektory AD", "LDAP/LDAPS · synchronizacja"],
-      ["users/ad-tree", "Drzewo AD", "Grupy i użytkownicy AD"],
+      ["users/ad-tree", "Drzewo AD / OU", "Grupy · OU z DN"],
       ["users/ad-rsop", "RSoP / polityka lokalna", "gpresult · LGPO na hoście"],
       ["users/productywnosc-trend", "Trend produktywności", "SmartTime — wykres"],
     ]},
@@ -312,9 +316,12 @@
       ["przywracanie", "Przywracanie", "Restore · 2× admin"],
     ]},
     { title: "Platforma", items: [
-      ["agenci", "Agenci", "Tokeny · OTA · revoke"],
+      ["agenci", "Agenci", "Licencje · OTA · revoke"],
       ["skrypty", "Skrypty", "Biblioteka centralna · run"],
+      ["platforma/profile-agentow", "Profile agentów", "Activity / DataGuard bindings"],
+      ["regulacje", "Regulacje", "RODO · monitoring · ACK"],
       ["mobile", "Mobile", "Android / MDM light"],
+      ["o-programie", "O programie", "Licencja · seats · wersja"],
       ["produkt", "O produkcie", "Zakres produktu"],
     ]},
   ];
@@ -508,21 +515,55 @@
     ["helpdesk", "HelpDesk"],
     ["alarmowanie", "Alarmowanie"],
     ["nakivo", "Backup"],
+    ["o-programie", "Licencja"],
   ];
 
   function menubarMatch(routeFull, id) {
     if (id === "nakivo" && (routeFull === "nakivo" || routeFull === "przywracanie")) return true;
+    if (id === "o-programie" && (routeFull === "o-programie" || routeFull === "produkt")) return true;
     return !!navMatch(routeFull, id);
   }
 
   function buildMenubar(routeFull) {
-    const links = MENUBAR_MODULES.map(([id, label]) => h("a", {
+    const main = MENUBAR_MODULES.map(([id, label]) => h("a", {
       href: "#/" + id,
       class: menubarMatch(routeFull, id) ? "active" : "",
       role: "menuitem",
       onclick: () => { document.body.classList.remove("nav-open"); },
     }, label));
-    return h("div", { class: "menubar", role: "menubar", "aria-label": "Skróty modułów" }, ...links);
+    const tools = [
+      ["agenci", "Agenci"],
+      ["skrypty", "Skrypty"],
+      ["helpdesk/komunikaty", "Komunikaty"],
+      ["inventory/dystrybucja", "Dystrybucja"],
+      ["siec/duplikaty", "Duplikaty"],
+      ["platforma/profile-agentow", "Profile"],
+      ["regulacje", "Regulacje"],
+      ["raporty", "Raporty"],
+      ["ustawienia", "Opcje"],
+    ].map(([id, label]) => h("a", {
+      href: "#/" + id,
+      class: menubarMatch(routeFull, id) ? "active" : "",
+      role: "menuitem",
+      onclick: () => { document.body.classList.remove("nav-open"); },
+    }, label));
+    return h("div", { class: "ribbon", "aria-label": "Konsola" },
+      h("div", { class: "ribbon-row" },
+        h("span", { class: "ribbon-label" }, "Główne"),
+        h("div", { class: "menubar", role: "menubar" }, ...main)),
+      h("div", { class: "ribbon-row tools" },
+        h("span", { class: "ribbon-label" }, "Narzędzia"),
+        h("div", { class: "menubar", role: "menubar" }, ...tools)));
+  }
+
+  function svcChip(key, status) {
+    const st = status || "na";
+    return h("span", { class: "svc-chip " + st, title: key.toUpperCase() + ": " + st }, key.toUpperCase());
+  }
+  function svcChipRow(services) {
+    const s = services || {};
+    return h("span", { class: "svc-chip-row" },
+      ["ping", "dns", "http", "snmp", "rdp", "ssh", "smb"].map((k) => svcChip(k, s[k])));
   }
 
   function statusContextLabel(me) {
@@ -637,8 +678,13 @@
       if (oldFoot) oldFoot.replaceWith(clientLabel);
       else if (side) side.append(clientLabel);
       if (tag) tag.textContent = isClient() ? "Panel admina klienta" : "Konsola MSP · SaaS";
-      const oldMenu = shellRoot.querySelector(".menubar");
-      if (oldMenu) oldMenu.replaceWith(menubar);
+      // Ribbon must replace the outer chrome node — never nest another .ribbon inside .menubar.
+      shellRoot.querySelectorAll(".ribbon .ribbon").forEach((n) => n.remove());
+      const ws = shellRoot.querySelector(".workspace");
+      const oldRibbon = (ws && ws.querySelector(":scope > .ribbon")) || shellRoot.querySelector(".ribbon")
+        || (ws && ws.querySelector(":scope > .menubar")) || shellRoot.querySelector(".menubar");
+      if (oldRibbon) oldRibbon.replaceWith(menubar);
+      else if (ws) ws.insertBefore(menubar, ws.firstChild);
       const oldStatus = shellRoot.querySelector(".statusbar");
       if (oldStatus) oldStatus.replaceWith(statusbar);
       const main = shellRoot.querySelector("#main");
@@ -732,9 +778,13 @@
         "mib-browser": viewMIBBrowser,
         "snmpv3": viewSNMPv3Creds,
         "uptime-report": viewNetworkUptimeReport,
+        "mapy": viewNetworkMaps,
+        "duplikaty": viewNetworkDuplicates,
       };
       if (siecSubRoutes[parts[1]]) { siecSubRoutes[parts[1]](); return; }
     }
+    if (r === "platforma" && parts[1] === "profile-agentow") { viewAgentProfiles(); return; }
+    if (r === "regulacje") { viewRegulacje(parts[1]); return; }
     // Handle assets sub-routes.
     if (r === "assets" && parts[1] && parts[1] !== "new") {
       viewAssetDetail(parts[1]); return;
@@ -746,6 +796,8 @@
         "ad-tree": viewADTree,
         "ad-rsop": viewADRsop,
         "productywnosc-trend": viewProductivityTrend,
+        "smart-groups": viewSmartGroups,
+        "merge": viewUserMerge,
       };
       if (usersSubRoutes[parts[1]]) { usersSubRoutes[parts[1]](); return; }
     }
@@ -753,6 +805,7 @@
       przeglad: viewOverview, computers: viewComputers, agenci: viewAgents, users: viewHostUsers, siec: viewNetwork,
       zdarzenia: viewEvents, powiadomienia: viewNotifications, nakivo: viewNakivo, aktualizacje: viewUpdates, licencje: viewLicenses,
       dataguard: viewDataGuard, raporty: viewReports, przywracanie: viewRestore, produkt: viewProduct,
+      "o-programie": viewAbout,
       klienci: viewClientsAdmin, uzytkownicy: viewUsersAdmin, audyt: viewAuditAdmin, bezpieczenstwo: viewSecurityAdmin,
       ustawienia: viewSettings,
       inventory: viewInventoryLanding,
@@ -2671,24 +2724,28 @@
       const parts = [moduleBanner("Platforma · Agenci",
           `${counts.all} hostów · ${counts.on} online · ${counts.out} do aktualizacji` + (r.latest_package ? ` · paczka ${r.latest_package}` : "") +
           ". Odpowiednik widoku „Agenty” w nVision: enroll, status, OTA, revoke.",
-          ["Token enroll", "Heartbeat", "OTA", "Revoke"],
+          ["Licencja klienta", "Heartbeat", "OTA", "Revoke"],
           [h("a", { class: "btn sm", href: "#/computers" }, "Computers"),
+           h("a", { class: "btn sm", href: "#/o-programie" }, "O programie"),
            h("a", { class: "btn sm", href: "#/aktualizacje/ota" }, "OTA / Aktualizacje"),
            ...(can("admin") ? [
              updateOutdated,
              h("a", { class: "btn sm", href: "/api/v1/agent-packages/latest", download: true }, "ZIP"),
              h("a", { class: "btn sm", href: "/api/v1/agent-packages/latest.msi", download: true }, "MSI"),
            ] : [])]),
-        pageHead("Lista agentów", "Filtruj status, generuj token enroll, aktualizuj wymagających")];
+        pageHead("Lista agentów", "Filtruj status, instaluj po LICENSE_KEY klienta, aktualizuj wymagających")];
       if (dlCard) parts.push(dlCard);
       parts.push(h("section", { class: "card" }, h("div", { class: "filters" }, q, st), box));
-      if (can("admin")) parts.push(tokenCard(r));
+      if (can("admin")) {
+        parts.push(productLicenseCard());
+        parts.push(tokenCard(r));
+      }
       if (!isClient()) {
         parts.push(h("p", { class: "note" }, r.enrollment_enabled
-          ? "Agent Windows (.NET 8, usługa ArNetAgent): pobierz MSI (zalecane) lub ZIP — obie paczki zawierają CA panelu. Instalacja do C:\\Program Files\\ArNet\\Agent. Potem wyłącznie mTLS :8443 — heartbeat co 60 s."
-          : "Rejestracja agentów jest wyłączona — serwer nie ma skonfigurowanego CA agentów (ARNET_AGENT_CA_*). Uruchom ponownie install.sh."));
+          ? "Rejestracja: LICENSE_KEY klienta (AR-…) wiąże host z tenantem i zjada seat z puli. Legacy ENROLL_TOKEN nadal działa. Agent: mTLS :8443."
+          : "Rejestracja agentów jest wyłączona — serwer nie ma skonfigurowanego CA agentów (ARNET_AGENT_CA_*)."));
       } else {
-        parts.push(h("p", { class: "note" }, "Podgląd agentów Twojej organizacji. Zmiany (odwołanie, OTA, tokeny) wykonuje administrator MSP."));
+        parts.push(h("p", { class: "note" }, "Podgląd agentów Twojej organizacji. Licencję i instalatory zarządza administrator MSP."));
       }
       shell(h("div", { class: "stack" }, parts));
     });
@@ -3532,6 +3589,147 @@ Get-Service ArNetAgent
       shell(h("div", { class: "stack device-page" }, header, metrics, invBanner, tabBar, body));
     });
   }
+  function productLicenseCard() {
+    const wrap = h("div", { class: "muted" }, "Ładowanie licencji…");
+    (async () => {
+      try {
+        const r = await api("GET", "/product-licenses");
+        const items = r.items || [];
+        wrap.replaceChildren(
+          h("p", { class: "note" }, "Jeden klucz produktu (AR-…) na klienta — pula agentów jak w Axence. Instalator z LICENSE_KEY przypina host do tenanta."),
+          table(["Klient", "Klucz", "Agenty", "Moduły", "Status", ""], items.map((l) => h("tr", {},
+            h("td", {}, l.tenant_name || l.organization || "—"),
+            h("td", { class: "mono" }, l.license_key_masked || "—"),
+            h("td", {}, String(l.agents_used || 0) + " / " + (l.agent_seats ? String(l.agent_seats) : "∞")),
+            h("td", {}, (l.modules || []).join(", ") || "—"),
+            h("td", {}, h("span", { class: "badge " + (l.status === "active" ? "ok" : "warn") }, l.status || "—")),
+            h("td", {}, h("span", { class: "row-actions" },
+              h("button", { class: "btn sm", type: "button", onclick: async () => {
+                try {
+                  if (!l.key_revealable) {
+                    info("Podgląd klucza",
+                      h("p", {}, "Klucz „" + (l.license_key_masked || "—") + "” nie ma zapisanej kopii do podglądu (wydany wcześniej)."),
+                      h("p", { class: "muted" }, "W Edytuj wybierz „Wygeneruj nowy klucz”, żeby zapisać kopię i móc ją podglądać."));
+                    return;
+                  }
+                  const a = await ask("Podgląd klucza · " + (l.tenant_name || ""), [
+                    { text: "Pełny klucz AR-… zostanie pokazany w oknie. Nie udostępniaj go poza instalacją agenta." },
+                    totpField,
+                  ], "Pokaż klucz");
+                  if (!a) return;
+                  const res = await api("POST", "/clients/" + encodeURIComponent(l.tenant_id) + "/product-license/reveal", { totp_code: a.totp_code || "" });
+                  info("Klucz licencji · " + (l.tenant_name || ""),
+                    h("p", { class: "muted" }, "Skopiuj i wklej jako LICENSE_KEY przy instalacji agenta."),
+                    h("div", { class: "secret mono", id: "lic-key-reveal" }, res.license_key || "—"),
+                    h("p", { class: "row-actions" },
+                      h("button", { class: "btn sm", type: "button", onclick: async () => {
+                        try {
+                          await navigator.clipboard.writeText(res.license_key || "");
+                          info("Skopiowano", h("p", {}, "Klucz jest w schowku."));
+                        } catch (_) {
+                          info("Kopiowanie", h("p", {}, "Zaznacz klucz i skopiuj ręcznie (Ctrl+C)."));
+                        }
+                      } }, "Kopiuj")));
+                } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Podgląd klucza"),
+              h("button", { class: "btn sm", type: "button", onclick: async () => {
+                try {
+                  const b = await api("GET", "/clients/" + encodeURIComponent(l.tenant_id) + "/agent-installer");
+                  const keyShown = (b.license && b.license.license_key) || (b.key_fresh && b.agent_json && b.agent_json.license_key);
+                  info("Instalator klienta · " + (l.tenant_name || ""),
+                    h("p", {}, "Agenty: " + l.agents_used + " / " + (l.agent_seats || "∞") + " · klucz: " + (b.license && b.license.license_key_masked)),
+                    keyShown
+                      ? h("div", {}, h("p", { class: "muted" }, "LICENSE_KEY:"), h("div", { class: "secret mono" }, keyShown))
+                      : h("p", { class: "muted" }, b.note || "Użyj „Podgląd klucza” albo rotate."),
+                    h("p", { class: "muted" }, "Silent MSI:"),
+                    h("div", { class: "secret mono" }, b.msi_command || ""),
+                    h("p", { class: "muted" }, "PowerShell:"),
+                    h("div", { class: "secret mono" }, b.powershell || ""),
+                    h("p", {}, h("a", { class: "btn sm", href: b.download_msi || "/api/v1/agent-packages/latest.msi", download: true }, "Pobierz MSI"),
+                      " ", h("a", { class: "btn sm", href: b.download_zip || "/api/v1/agent-packages/latest", download: true }, "Pobierz ZIP")));
+                } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Instalator"),
+              h("button", { class: "btn sm", type: "button", onclick: async () => {
+                const a = await ask("Edytuj licencję · " + (l.tenant_name || ""), [
+                  { name: "issued_to_name", label: "Wystawiona dla (osoba)", value: l.issued_to_name || "" },
+                  { name: "issued_to_email", label: "E-mail", value: l.issued_to_email || "" },
+                  { name: "organization", label: "Organizacja", value: l.organization || l.tenant_name || "" },
+                  { name: "agent_seats", label: "Limit agentów (0=∞)", value: String(l.agent_seats || 0) },
+                  { name: "support_until", label: "Wsparcie do (YYYY-MM-DD)", value: l.support_until || "" },
+                  { name: "rotate_key", label: "Wygeneruj nowy klucz (rotate)", options: [["", "Nie"], ["1", "Tak — unieważnia stary"]] },
+                  totpField,
+                ], "Zapisz");
+                if (!a) return;
+                try {
+                  const body = {
+                    tenant_id: l.tenant_id,
+                    issued_to_name: a.issued_to_name || "",
+                    issued_to_email: a.issued_to_email || "",
+                    organization: a.organization || "",
+                    agent_seats: parseInt(a.agent_seats || "0", 10) || 0,
+                    support_until: a.support_until || null,
+                    rotate_key: a.rotate_key === "1",
+                    totp_code: a.totp_code,
+                  };
+                  const res = await api("PUT", "/clients/" + encodeURIComponent(l.tenant_id) + "/product-license", body);
+                  if (res.license_key) {
+                    info("Nowy klucz licencji", h("p", {}, "Klucz zapisany — możesz go też później otworzyć przez „Podgląd klucza”."), h("div", { class: "secret mono" }, res.license_key));
+                  }
+                  render();
+                } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Edytuj")))),
+          ), "Brak klientów."));
+      } catch (e) {
+        wrap.replaceChildren(h("p", { class: "err" }, e.message));
+      }
+    })();
+    return h("section", { class: "card" }, h("h2", {}, "Licencje produktu (per klient)"), wrap);
+  }
+
+  async function viewAbout() {
+    return loadInto(async () => {
+      const about = await api("GET", "/about" + (state.contextTenant ? ("?tenant_id=" + encodeURIComponent(state.contextTenant)) : ""));
+      const lic = about.license;
+      const seatsLine = lic
+        ? (lic.agents_used + " / " + (lic.agent_seats ? lic.agent_seats : "∞"))
+        : ((about.agents_used != null) ? (about.agents_used + " / " + (about.agent_seats_total || "∞")) : "—");
+      shell(h("div", { class: "stack" },
+        moduleBanner("O programie",
+          about.product + " · panel v" + (about.server_version || (state.me && state.me.version) || "—"),
+          ["Licencja", "Agenty", "Moduły"],
+          [h("a", { class: "btn sm", href: "#/agenci" }, "Agenci"),
+           h("a", { class: "btn sm", href: "#/produkt" }, "O produkcie")]),
+        h("section", { class: "card about-license" },
+          h("h2", {}, "Licencja"),
+          lic ? h("table", { class: "kv" }, h("tbody", {},
+            h("tr", {}, h("th", {}, "Wystawiona dla"), h("td", {}, (lic.issued_to_name || "—") + (lic.issued_to_email ? " · " + lic.issued_to_email : ""))),
+            h("tr", {}, h("th", {}, "Organizacja"), h("td", {}, lic.organization || lic.tenant_name || "—")),
+            h("tr", {}, h("th", {}, "Klucz licencji"), h("td", { class: "mono" }, lic.license_key_masked || "—")),
+            h("tr", {}, h("th", {}, "Moduły"), h("td", {}, (lic.modules || []).map((m) => m.charAt(0).toUpperCase() + m.slice(1)).join(", ") || "—")),
+            h("tr", {}, h("th", {}, "Agenty"), h("td", {}, seatsLine)),
+            h("tr", {}, h("th", {}, "Wsparcie do"), h("td", {}, lic.support_until || "—")),
+            h("tr", {}, h("th", {}, "Status"), h("td", {}, h("span", { class: "badge " + (lic.status === "active" ? "ok" : "warn") }, lic.status || "—")))))
+            : h("p", { class: "note" }, "Wybierz klienta w przełączniku kontekstu (MSP), aby zobaczyć licencję tenanta. Agenty łącznie: " + seatsLine),
+          can("admin") ? h("p", { class: "row-actions" },
+            lic && lic.tenant_id ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+              try {
+                if (!lic.key_revealable) {
+                  info("Podgląd klucza", h("p", {}, "Brak zapisanej kopii klucza. Na stronie Agenci → Edytuj wygeneruj nowy klucz."));
+                  return;
+                }
+                const a = await ask("Podgląd klucza", [{ text: "Pełny klucz AR-… zostanie pokazany." }, totpField], "Pokaż klucz");
+                if (!a) return;
+                const res = await api("POST", "/clients/" + encodeURIComponent(lic.tenant_id) + "/product-license/reveal", { totp_code: a.totp_code || "" });
+                info("Klucz licencji", h("div", { class: "secret mono" }, res.license_key || "—"));
+              } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Podgląd klucza") : null,
+            h("a", { class: "btn sm", href: "#/agenci" }, "Zarządzaj licencjami / instalatorami")) : null),
+        h("section", { class: "card" },
+          h("h2", {}, "Zalogowany użytkownik"),
+          h("p", {}, roleLabel() + " · " + ((state.me && (state.me.display_name || state.me.email)) || "—")))));
+    });
+  }
+
   function tokenCard(r) {
     const tenant = sel(r.tenants.map((t) => [t.id, t.name]), r.tenants[0] && r.tenants[0].id);
     const desc = inp({ placeholder: "np. KANC-WS015 — nowy komputer" });
@@ -3604,8 +3802,8 @@ Get-Service ArNetAgent
       }
       return btns.length ? h("span", { class: "row-actions" }, ...btns) : null;
     };
-    return h("section", { class: "card" }, h("h2", {}, "Tokeny rejestracji agentów"), form,
-      h("p", { class: "note" }, "Użyte tokeny — podgląd (host, data). Wygasłe / unieważnione — można usunąć z listy. Aktywne — tylko unieważnienie."),
+    return h("section", { class: "card" }, h("h2", {}, "Legacy: tokeny jednorazowe (enroll)"), form,
+      h("p", { class: "note" }, "Zastąpione kluczem produktu per klient. Tokeny nadal działają (compat). Preferuj LICENSE_KEY z karty licencji powyżej."),
       table(["Utworzono", "Klient", "Opis", "Wygasa", "Użyty przez", "Utworzył", "Status", ""], (r.tokens || []).map((t) => h("tr", {},
         h("td", {}, fmtDate(t.created_at)),
         h("td", {}, t.tenant),
@@ -3681,12 +3879,13 @@ Get-Service ArNetAgent
   // ---------- Sieć ----------
   function viewNetwork() {
     return loadInto(async () => {
-      const [sites, devices, alerts, agentsRes, discovery] = await Promise.all([
+      const [sites, devices, alerts, agentsRes, discovery, netTree] = await Promise.all([
         api("GET", "/network/sites"),
-        api("GET", "/network/devices"),
+        api("GET", "/network/devices?include=check_summary"),
         api("GET", "/network/alerts"),
         api("GET", "/agents").catch(() => ({ agents: [] })),
         api("GET", "/network/discovery").catch(() => ({ agents_with_agent: [], hosts_without_agent: [] })),
+        api("GET", "/network/tree").catch(() => ({ sites: [], maps_private: [], maps_public: [] })),
       ]);
       const siteList = sites.sites || [];
       const selected = state.route.split("/")[1] || (siteList[0] && siteList[0].id) || "";
@@ -4045,10 +4244,28 @@ Get-Service ArNetAgent
           h("div", { class: "secret mono" },
 `# Przyklad instalacji na hoscie bez agenta (Administrator):
 msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr-XXXX`)),
-        h("section", { class: "card mt" }, h("h2", {}, "Urządzenia"),
-          h("p", { class: "note" }, "Raport network_uptime liczy % uptime 7 dni z historii statusu."),
-          table(["IP", "Host", "Typ", "Agent", "Status", "Ostatnio", ""], (devices.devices || []).filter((d) => !selected || d.site_id === selected).map((d) => h("tr", {},
-            h("td", { class: "mono" }, d.ip), h("td", {}, d.hostname || "—"), h("td", {}, d.device_type),
+        h("section", { class: "card mt dense" },
+          h("h2", {}, "Urządzenia",
+            h("a", { class: "btn sm", href: "#/siec/mapy" }, "Mapy"),
+            h("a", { class: "btn sm", href: "#/siec/duplikaty" }, "Duplikaty")),
+          (() => {
+            const scoped = (devices.devices || []).filter((d) => !selected || d.site_id === selected);
+            const up = scoped.filter((d) => d.status === "up").length;
+            const down = scoped.filter((d) => d.status === "down").length;
+            const stale = scoped.filter((d) => {
+              if (!d.last_seen_at) return true;
+              return (Date.now() - new Date(d.last_seen_at).getTime()) > 14 * 864e5;
+            }).length;
+            return h("div", { class: "summary-strip" },
+              h("span", { class: "badge ok" }, "Połączony " + up),
+              h("span", { class: "badge hot" }, "Rozłączony " + down),
+              h("span", { class: "badge warn" }, "Nieaktywny >14d " + stale),
+              h("span", { class: "muted" }, "Drzewo: " + ((netTree.sites || []).length) + " lokalizacji · " +
+                ((netTree.maps_private || []).length + (netTree.maps_public || []).length) + " map"));
+          })(),
+          table(["IP", "Host", "Usługi", "Agent", "Status", "Ostatnio", ""], (devices.devices || []).filter((d) => !selected || d.site_id === selected).map((d) => h("tr", {},
+            h("td", { class: "mono" }, d.ip), h("td", {}, d.hostname || "—"),
+            h("td", {}, svcChipRow(d.services)),
             h("td", {}, d.has_agent ? h("span", { class: "badge ok" }, "tak") : h("span", { class: "badge warn" }, "nie")),
             h("td", {}, h("span", { class: "badge " + (d.status === "up" ? "ok" : d.status === "down" ? "hot" : "warn") }, d.status)),
             h("td", {}, fmtDate(d.last_seen_at)),
@@ -7248,10 +7465,19 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             viewAssetDetail(assetId);
           } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
         } })) : null;
-      const qrBtn = h("a", { class: "btn sm", href: "/api/v1/assets/" + assetId + "/qr", target: "_blank" }, "QR kod");
+      const qrBtn = h("a", { class: "btn sm", href: "/api/v1/assets/" + assetId + "/qr", target: "_blank" }, "QR");
+      const barcodeBtn = h("a", { class: "btn sm", href: "/api/v1/assets/" + assetId + "/barcode", target: "_blank" }, "Code128");
+      const protoBtn = h("a", { class: "btn sm", href: "/api/v1/assets/" + assetId + "/protocol.pdf", target: "_blank" }, "Protokół PDF");
+      const printLabels = h("button", { class: "btn sm", type: "button", onclick: () => {
+        const w = window.open("", "_blank");
+        if (!w) return;
+        w.document.write("<!doctype html><html><head><title>Etykiety</title><style>@media print{body{margin:0}}.sheet{display:flex;flex-wrap:wrap;gap:12px;padding:12px}.lbl{width:220px;border:1px solid #333;padding:8px;text-align:center}img{max-width:100%}</style></head><body><div class=\"sheet\"><div class=\"lbl\"><img src=\"/api/v1/assets/" + assetId + "/qr?format=svg\"/><div>" + (asset.tag || assetId) + "</div></div><div class=\"lbl\"><img src=\"/api/v1/assets/" + assetId + "/barcode\"/><div>" + (asset.name || "") + "</div></div></div><script>setTimeout(function(){print()},400)</script></body></html>");
+        w.document.close();
+      } }, "Drukuj etykiety");
       shell(h("div", { class: "stack" },
         h("div", { class: "row-actions" }, h("a", { class: "btn sm", href: "#/assets" }, "← Zasoby")),
-        pageHead(asset.name, `Tag: ${asset.tag || "—"} · Kat: ${asset.category || "—"}`, h("span", {}, uploadBtn, " ", qrBtn)),
+        pageHead(asset.name, `Tag: ${asset.tag || "—"} · Kat: ${asset.category || "—"}`,
+          h("span", { class: "row-actions" }, uploadBtn, qrBtn, barcodeBtn, protoBtn, printLabels)),
         h("section", { class: "card" },
           h("dl", { class: "dl-grid" },
             h("dt", {}, "Seryjny"), h("dd", { class: "mono" }, asset.serial || "—"),
@@ -7466,29 +7692,45 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   function viewADTree() {
     return loadInto(async () => {
       const treeRev = sessionStorage.getItem("arnet_ad_tree_rev");
-      const res = await api("GET", "/ad/tree").catch(() => ({ groups: [] }));
+      const ouMode = (location.hash || "").includes("mode=ou") || sessionStorage.getItem("arnet_ad_ou") === "1";
+      const res = await api("GET", "/ad/tree" + (ouMode ? "?mode=ou" : "")).catch(() => ({ groups: [], ous: [] }));
       if (treeRev) sessionStorage.removeItem("arnet_ad_tree_rev");
       const groups = res.groups || [];
+      const ous = res.ous || [];
       const headActions = h("span", { class: "row-actions" },
+        h("button", { class: "btn sm" + (ouMode ? " active" : ""), type: "button", onclick: () => {
+          sessionStorage.setItem("arnet_ad_ou", ouMode ? "0" : "1");
+          render();
+        } }, ouMode ? "Widok: grupy" : "Widok: OU"),
         h("button", { class: "btn sm primary", type: "button", onclick: () => render(), title: "Ponowne GET /ad/tree" }, "Odśwież drzewo"),
         h("a", { class: "btn sm", href: "#/users/ad-connectors" }, "Konektory AD"));
+      const ouCards = ouMode && ous.length ? h("div", { class: "stack" }, ...ous.map((o) => h("section", { class: "card dense" },
+        h("h3", {}, "OU · " + (o.name || "—")),
+        h("div", { class: "mono muted small" }, o.dn || ""),
+        h("p", { class: "muted" }, "Parent: " + (o.parent_dn || "—")),
+        table(["Grupa", "Członków"], (o.groups || []).map((g) => h("tr", {},
+          h("td", {}, g.name || "—"),
+          h("td", {}, String((g.members || []).length)))), "Brak grup w OU.")))) : null;
       shell(h("div", { class: "stack" },
-        moduleBanner("Users · Drzewo AD", "Grupy i użytkownicy Active Directory zsynchronizowani przez konektory LDAP.", [], [
+        moduleBanner("Users · Drzewo AD", "Grupy i OU z DN (parent_dn) — synchronizacja LDAP.", ["OU", "Groups"], [
           h("a", { class: "btn sm", href: "#/users/ad-connectors" }, "Konektory AD"),
           h("a", { class: "btn sm", href: "#/users/ad-rsop" }, "RSoP"),
         ]),
-        pageHead("Active Directory — drzewo grup", `${groups.length} grup`, headActions),
+        pageHead(ouMode ? "Active Directory — drzewo OU" : "Active Directory — drzewo grup",
+          ouMode ? (ous.length + " OU") : (groups.length + " grup"), headActions),
         treeRev ? h("p", { class: "note" }, "Właśnie zakończono synchronizację LDAP — poniżej aktualna pamięć podręczna z bazy panelu.") : null,
-        groups.length === 0 ? h("section", { class: "card" }, h("p", { class: "muted" }, "Brak danych. Skonfiguruj konektor AD i wykonaj synchronizację.")) :
-          h("div", { class: "stack" }, ...groups.map((g) => h("section", { class: "card" },
-            h("h3", {}, g.name, h("span", { class: "muted", style: "font-weight:normal;font-size:.85em;margin-left:.5rem" }, "(" + g.connector + ")")),
-            h("div", { class: "mono muted", style: "font-size:.8em;margin-bottom:.5rem" }, g.dn),
-            (g.members || []).length > 0 ? table(["SAM", "UPN", "Wyświetlana nazwa", "Włączony"],
-              (g.members || []).map((u) => h("tr", {},
-                h("td", { class: "mono" }, u.sam), h("td", { class: "muted" }, u.upn),
-                h("td", {}, u.display_name),
-                h("td", {}, u.enabled ? h("span", { class: "badge ok" }, "tak") : h("span", { class: "badge" }, "nie")))),
-              "Brak członków.") : h("p", { class: "muted" }, "Brak członków w tej grupie."))))));
+        ouCards,
+        (!ouMode && groups.length === 0) ? h("section", { class: "card" }, h("p", { class: "muted" }, "Brak danych. Skonfiguruj konektor AD i wykonaj synchronizację.")) : null,
+        !ouMode ? h("div", { class: "stack" }, ...groups.map((g) => h("section", { class: "card" },
+          h("h3", {}, g.name, h("span", { class: "muted", style: "font-weight:normal;font-size:.85em;margin-left:.5rem" }, "(" + g.connector + ")")),
+          h("div", { class: "mono muted", style: "font-size:.8em;margin-bottom:.5rem" }, g.dn),
+          g.parent_dn ? h("p", { class: "muted small" }, "parent_dn: " + g.parent_dn) : null,
+          (g.members || []).length > 0 ? table(["SAM", "UPN", "Wyświetlana nazwa", "Włączony"],
+            (g.members || []).map((u) => h("tr", {},
+              h("td", { class: "mono" }, u.sam), h("td", { class: "muted" }, u.upn),
+              h("td", {}, u.display_name),
+              h("td", {}, u.enabled ? h("span", { class: "badge ok" }, "tak") : h("span", { class: "badge" }, "nie")))),
+            "Brak członków.") : h("p", { class: "muted" }, "Brak członków w tej grupie.")))) : null));
     });
   }
 
@@ -7996,6 +8238,268 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         ingestNote,
         noteEl,
         h("section", { class: "card" }, table(["Dzień", "Źródło", "Cel", "Bajty wej.", "Bajty wyj.", "Przepływy", "Protokół"], rows, "Brak agregatów — włącz ARNET_NETFLOW_LISTEN / ARNET_IPFIX_LISTEN / ARNET_SFLOW_LISTEN lub POST ingest."))));
+    });
+  }
+
+  function viewNetworkMaps() {
+    return loadInto(async () => {
+      const [maps, devices, tree] = await Promise.all([
+        api("GET", "/network/maps"),
+        api("GET", "/network/devices").catch(() => ({ devices: [] })),
+        api("GET", "/network/tree").catch(() => ({})),
+      ]);
+      const create = can("operator") ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+        const a = await ask("Nowa mapa", [
+          { name: "name", label: "Nazwa", value: "" },
+          { name: "kind", label: "Typ", options: [["user", "Użytkownika"], ["smart", "Smart"]] },
+          { name: "visibility", label: "Widoczność", options: [["private", "Prywatna"], ["public", "Publiczna"]] },
+          { name: "description", label: "Opis", value: "" },
+          totpField,
+        ], "Utwórz");
+        if (!a) return;
+        try {
+          await api("POST", "/network/maps", {
+            name: a.name, kind: a.kind || "user", visibility: a.visibility || "private",
+            description: a.description || "", totp_code: a.totp_code || "",
+            tenant_id: state.contextTenant || undefined,
+          });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Nowa mapa") : null;
+      const rows = (maps.maps || []).map((m) => h("tr", {},
+        h("td", {}, m.name),
+        h("td", {}, m.kind),
+        h("td", {}, m.visibility),
+        h("td", {}, String(m.members || 0)),
+        h("td", {}, m.description || "—"),
+        h("td", {}, can("operator") ? h("span", { class: "row-actions" },
+          h("button", { class: "btn sm", type: "button", onclick: async () => {
+            const ids = (devices.devices || []).slice(0, 50).map((d) => d.id);
+            const a = await ask("Członkostwo mapy · " + m.name, [
+              { text: "Przypisz pierwsze 50 urządzeń z listy (lub zostaw puste = wyczyść)." },
+              { name: "assign", label: "Przypisz urządzenia", options: [["", "Wyczyść"], ["1", "Tak — pierwsze 50"]] },
+              totpField,
+            ], "Zapisz");
+            if (!a) return;
+            try {
+              await api("PUT", "/network/maps/" + m.id, {
+                device_ids: a.assign === "1" ? ids : [],
+                totp_code: a.totp_code || "",
+              });
+              render();
+            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+          } }, "Członkowie"),
+          h("button", { class: "btn sm danger", type: "button", onclick: async () => {
+            const a = await ask("Usuń mapę " + m.name, [totpField], "Usuń");
+            if (!a) return;
+            try { await api("DELETE", "/network/maps/" + m.id, { totp_code: a.totp_code || "" }); render(); }
+            catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+          } }, "Usuń")) : null)));
+      shell(h("div", { class: "stack" },
+        moduleBanner("Mapy sieci", "User / smart maps · prywatne / publiczne", ["User", "Smart"],
+          [create, h("a", { class: "btn sm", href: "#/siec" }, "Sieć")].filter(Boolean)),
+        h("p", { class: "note" }, "Drzewo: prywatne " + ((tree.maps_private || []).length) + " · publiczne " + ((tree.maps_public || []).length)),
+        h("section", { class: "card dense" },
+          table(["Nazwa", "Typ", "Widoczność", "Członków", "Opis", ""], rows, "Brak map — utwórz pierwszą."))));
+    });
+  }
+
+  function viewNetworkDuplicates() {
+    return loadInto(async () => {
+      const r = await api("GET", "/network/devices/duplicates");
+      const groups = r.duplicates || [];
+      shell(h("div", { class: "stack" },
+        moduleBanner("Duplikaty urządzeń", "MAC i hostname w wielu lokalizacjach", ["MAC", "Hostname"],
+          [h("a", { class: "btn sm", href: "#/siec" }, "Sieć")]),
+        h("section", { class: "card dense" },
+          groups.length ? groups.map((g) => h("div", { class: "mt" },
+            h("h3", {}, (g.reason || "").toUpperCase() + " · " + (g.key || "—")),
+            table(["IP", "Host", "Lokalizacja", "Status", "MAC"], (g.devices || []).map((d) => h("tr", {},
+              h("td", { class: "mono" }, d.ip || "—"),
+              h("td", {}, d.hostname || "—"),
+              h("td", {}, d.site || "—"),
+              h("td", {}, d.status || "—"),
+              h("td", { class: "mono" }, d.mac || "—"))), "—")))
+            : h("p", { class: "muted" }, "Brak duplikatów."))));
+    });
+  }
+
+  function viewAgentProfiles() {
+    return loadInto(async () => {
+      const r = await api("GET", "/agent-profiles" + (state.contextTenant ? ("?tenant_id=" + encodeURIComponent(state.contextTenant)) : ""));
+      const create = can("operator") ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+        const a = await ask("Nowy profil agenta", [
+          { name: "name", label: "Nazwa" },
+          { name: "description", label: "Opis" },
+          { name: "is_default", label: "Domyślny", options: [["", "Nie"], ["1", "Tak"]] },
+          { name: "payload", label: "Payload JSON", value: "{\"activity\":{},\"dataguard\":{},\"agent_ui\":{}}" },
+          totpField,
+        ], "Utwórz");
+        if (!a) return;
+        let payload = {};
+        try { payload = JSON.parse(a.payload || "{}"); } catch (_) { info("Błąd", h("p", { class: "err" }, "Nieprawidłowy JSON")); return; }
+        try {
+          await api("POST", "/agent-profiles", {
+            tenant_id: state.contextTenant || undefined,
+            name: a.name, description: a.description || "", is_default: a.is_default === "1",
+            payload, totp_code: a.totp_code || "",
+          });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Nowy profil") : null;
+      shell(h("div", { class: "stack" },
+        moduleBanner("Profile agentów", "Bindings: agent · oddział · grupa AD", ["Default", "Bindings"],
+          [create, h("a", { class: "btn sm", href: "#/agenci" }, "Agenci")].filter(Boolean)),
+        h("section", { class: "card dense" },
+          table(["Nazwa", "Domyślny", "Bindings", "Opis", ""], (r.profiles || []).map((p) => h("tr", {},
+            h("td", {}, p.name),
+            h("td", {}, p.is_default ? h("span", { class: "badge ok" }, "tak") : "—"),
+            h("td", {}, String(p.bindings || 0)),
+            h("td", {}, p.description || "—"),
+            h("td", {}, can("operator") ? h("span", { class: "row-actions" },
+              h("button", { class: "btn sm", type: "button", onclick: async () => {
+                const a = await ask("Przypisz profil · " + p.name, [
+                  { name: "agent_id", label: "Agent ID (uuid)", value: "" },
+                  { name: "branch_id", label: "Branch ID (uuid)", value: "" },
+                  { name: "ad_group_id", label: "AD group ID (uuid)", value: "" },
+                  totpField,
+                ], "Bind");
+                if (!a) return;
+                try {
+                  await api("POST", "/agent-profiles/" + p.id + "/bindings", {
+                    agent_id: a.agent_id || "", branch_id: a.branch_id || "", ad_group_id: a.ad_group_id || "",
+                    totp_code: a.totp_code || "",
+                  });
+                  info("OK", h("p", {}, "Binding zapisany."));
+                  render();
+                } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Bind"),
+              h("button", { class: "btn sm danger", type: "button", onclick: async () => {
+                const a = await ask("Usuń profil", [totpField], "Usuń");
+                if (!a) return;
+                try { await api("DELETE", "/agent-profiles/" + p.id, { totp_code: a.totp_code || "" }); render(); }
+                catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Usuń")) : null))), "Brak profili."))));
+    });
+  }
+
+  function viewSmartGroups() {
+    return loadInto(async () => {
+      const r = await api("GET", "/users/smart-groups" + (state.contextTenant ? ("?tenant_id=" + encodeURIComponent(state.contextTenant)) : ""));
+      const create = can("operator") ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+        const a = await ask("Smart group", [
+          { name: "name", label: "Nazwa" },
+          { name: "domain", label: "Domena (opcjonalnie)" },
+          { name: "has_agent", label: "Ma agenta", options: [["", "Bez filtra"], ["1", "Tak"], ["0", "Nie"]] },
+          { name: "description", label: "Opis" },
+          totpField,
+        ], "Utwórz");
+        if (!a) return;
+        const rules = {};
+        if (a.domain) rules.domain = a.domain;
+        if (a.has_agent === "1") rules.has_agent = true;
+        if (a.has_agent === "0") rules.has_agent = false;
+        try {
+          await api("POST", "/users/smart-groups", {
+            tenant_id: state.contextTenant || undefined,
+            name: a.name, description: a.description || "", rules, totp_code: a.totp_code || "",
+          });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Nowa grupa") : null;
+      shell(h("div", { class: "stack" },
+        moduleBanner("Smart groups", "Reguły członkostwa użytkowników hosta", ["Domain", "Has agent"],
+          [create, h("a", { class: "btn sm", href: "#/users" }, "Users")].filter(Boolean)),
+        h("section", { class: "card dense" },
+          table(["Nazwa", "Reguły", "Opis", ""], (r.groups || []).map((g) => h("tr", {},
+            h("td", {}, g.name),
+            h("td", { class: "mono" }, JSON.stringify(g.rules || {})),
+            h("td", {}, g.description || "—"),
+            h("td", {}, h("span", { class: "row-actions" },
+              h("button", { class: "btn sm", type: "button", onclick: async () => {
+                try {
+                  const m = await api("GET", "/users/smart-groups/" + g.id + "/members");
+                  info("Członkowie · " + g.name,
+                    table(["Konto", "Host", "Admin"], (m.members || []).map((x) => h("tr", {},
+                      h("td", { class: "mono" }, x.windows_account || "—"),
+                      h("td", {}, x.hostname || "—"),
+                      h("td", {}, x.is_admin ? "tak" : "—"))), "Brak."));
+                } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Członkowie"),
+              can("operator") ? h("button", { class: "btn sm danger", type: "button", onclick: async () => {
+                const a = await ask("Usuń grupę", [totpField], "Usuń");
+                if (!a) return;
+                try { await api("DELETE", "/users/smart-groups/" + g.id, { totp_code: a.totp_code || "" }); render(); }
+                catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Usuń") : null)))), "Brak smart groups."))));
+    });
+  }
+
+  function viewUserMerge() {
+    return loadInto(async () => {
+      const ids = await api("GET", "/activity/identities").catch(() => ({ identities: [] }));
+      const form = can("operator") ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+        const a = await ask("Scal tożsamości", [
+          { name: "canonical", label: "Kanoniczna (DOMENA\\user)" },
+          { name: "aliases", label: "Aliasy (przecinki)", value: "" },
+          { name: "display_name", label: "Wyświetlana nazwa" },
+          totpField,
+        ], "Scal");
+        if (!a) return;
+        try {
+          await api("POST", "/activity/users/merge", {
+            tenant_id: state.contextTenant || undefined,
+            canonical: a.canonical,
+            aliases: (a.aliases || "").split(",").map((x) => x.trim()).filter(Boolean),
+            display_name: a.display_name || "",
+            totp_code: a.totp_code || "",
+          });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Scal") : null;
+      shell(h("div", { class: "stack" },
+        moduleBanner("Scalanie tożsamości", "HOST\\user / DOMENA\\user → kanoniczna", ["Merge"],
+          [form, h("a", { class: "btn sm", href: "#/users" }, "Users")].filter(Boolean)),
+        h("section", { class: "card dense" },
+          table(["Kanoniczna", "Nazwa", "Aliasy"], (ids.identities || []).map((i) => h("tr", {},
+            h("td", { class: "mono" }, i.canonical),
+            h("td", {}, i.display_name || "—"),
+            h("td", { class: "mono" }, (i.aliases || []).join(", ") || "—"))), "Brak scalonych tożsamości."))));
+    });
+  }
+
+  function viewRegulacje(noticeId) {
+    return loadInto(async () => {
+      if (noticeId) {
+        const n = await api("GET", "/compliance/notices/" + encodeURIComponent(noticeId));
+        const ackBtn = (!n.acked && can("operator")) ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+          const a = await ask("Potwierdź zapoznanie", [totpField], "ACK");
+          if (!a) return;
+          try {
+            await api("POST", "/compliance/notices/" + n.id + "/ack", { totp_code: a.totp_code || "" });
+            render();
+          } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+        } }, "Potwierdź (ACK)") : null;
+        shell(h("div", { class: "stack" },
+          h("div", { class: "row-actions" }, h("a", { class: "btn sm", href: "#/regulacje" }, "← Regulacje")),
+          pageHead(n.title, n.category + (n.acked ? " · potwierdzono" : ""), h("span", { class: "row-actions" },
+            ackBtn,
+            h("a", { class: "btn sm", href: "/api/v1/compliance/notices/" + n.id + "/pdf", target: "_blank" }, "PDF"))),
+          h("section", { class: "card" }, h("pre", { class: "mono wrap" }, n.body_md || ""))));
+        return;
+      }
+      const r = await api("GET", "/compliance/notices");
+      shell(h("div", { class: "stack" },
+        moduleBanner("Regulacje prawne", "Checklist · zawiadomienia · ACK · PDF", ["RODO", "Monitoring", "NIS2"],
+          [h("a", { class: "btn sm", href: "#/o-programie" }, "Licencja")]),
+        h("section", { class: "card dense" },
+          table(["Tytuł", "Kategoria", "Wymagane", "ACK", ""], (r.notices || []).map((n) => h("tr", {},
+            h("td", {}, h("a", { href: "#/regulacje/" + n.id }, n.title)),
+            h("td", {}, n.category),
+            h("td", {}, n.required ? "tak" : "nie"),
+            h("td", {}, n.acked ? h("span", { class: "badge ok" }, "tak") : h("span", { class: "badge warn" }, "nie")),
+            h("td", {}, h("a", { class: "btn sm", href: "/api/v1/compliance/notices/" + n.id + "/pdf", target: "_blank" }, "PDF")))),
+            "Brak zawiadomień."))));
     });
   }
 

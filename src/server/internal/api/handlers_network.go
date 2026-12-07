@@ -290,6 +290,9 @@ func (s *Server) handleNetworkDevices(w http.ResponseWriter, r *http.Request) {
 		list = []map[string]any{}
 	}
 	s.annotateDevicesWithAgents(r, list)
+	if strings.Contains(r.URL.Query().Get("include"), "check_summary") {
+		s.attachCheckSummaries(r, list)
+	}
 	writeJSON(w, 200, map[string]any{"devices": list})
 }
 

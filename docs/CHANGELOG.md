@@ -2,6 +2,55 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.14.2 — 2026-12-07 (Axence full coverage A–E)
+
+### Wave A — Network maps / lista / duplikaty
+- Migracja `00064_network_user_smart_maps` (`network_maps`, `network_map_members`).
+- API: `GET /network/tree`, CRUD `/network/maps`, `GET /network/devices/duplicates`, `include=check_summary` → chipy PING/DNS/HTTP/SNMP/RDP/SSH/SMB.
+- SPA: `#/siec/mapy`, `#/siec/duplikaty`, dense lista + summary strip.
+
+### Wave B — Profile agentów
+- Migracja `00065_agent_profiles` + bindings (agent/branch/AD).
+- API CRUD `/agent-profiles` + bind/unbind; SPA `#/platforma/profile-agentow`.
+
+### Wave C — Users smart groups / merge / AD OU
+- Migracja `00066_user_smart_groups_merge`.
+- API smart groups + `POST /activity/users/merge` + identities; AD tree `?mode=ou` (parent_dn / OU nodes).
+- SPA: `#/users/smart-groups`, `#/users/merge`, przełącznik OU w drzewie AD.
+
+### Wave D — Etykiety + protokół
+- Prawdziwy QR PNG (`rsc.io/qr`) + Code128 SVG; `GET /assets/{id}/barcode`, `/protocol.pdf`.
+- SPA: QR / Code128 / Protokół PDF / Drukuj etykiety.
+
+### Wave E — Regulacje
+- Migracja `00067_compliance_notices` (seed RODO/monitoring/NIS2) + ACK + PDF.
+- SPA `#/regulacje`.
+
+### Wave UI
+- Ribbon Narzędzia: Komunikaty, Duplikaty, Profile, Regulacje; `.svc-chip` + denser tables.
+
+## 0.14.1 — 2026-12-07 (License key preview + ribbon fix)
+
+### Fix
+- Ribbon: shell reuse no longer nests `.ribbon` inside `.menubar` (staircase cascade).
+- CSS: ribbon overflow / nested-ribbon guard.
+
+### Licensing
+- Encrypted `license_key_enc` (secretbox) + `POST …/product-license/reveal` for admin key preview.
+- Migration `00063_tenant_license_key_enc`. Keys issued before 0.14.1 need one rotate to become revealable.
+
+## 0.14.0 — 2026-12-07 (Product license per client)
+
+### Licensing (Axence-like)
+- One product key (`AR-…`) per tenant with agent seat pool; enroll via `license_key` binds host to client.
+- UI `#/o-programie` + Agenci: licencje, instalator (MSI/PS with `LICENSE_KEY`), rotate key (TOTP).
+- Legacy one-time `enrollment_token` kept for compatibility.
+- Agent/MSI/PS: `LICENSE_KEY` / `LicenseKey` / `license_key` in config.
+- Migration `00062_tenant_product_license`.
+
+### UX
+- Ribbon Główne / Narzędzia; denser console cards.
+
 ## 0.13.4 — 2026-12-07 (Axence console UI)
 
 ### UX

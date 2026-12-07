@@ -16,6 +16,8 @@ public sealed class AgentOptions
 
     public Uri? ServerUrl { get; set; }
     public string? EnrollToken { get; set; }
+    /// <summary>Multi-seat product license key (AR-…) binding the host to a tenant. Preferred over one-time EnrollToken.</summary>
+    public string? LicenseKey { get; set; }
     public string? ServerCaFile { get; set; }
     public IReadOnlyList<string> ServerPins { get; set; } = Array.Empty<string>();
     public string DataDir { get; set; } = DefaultDataDir();
@@ -51,6 +53,7 @@ public sealed class AgentOptions
         var url = pick("ARNET_AGENT_SERVER_URL", "ServerUrl", "server_url");
         if (url != null && Uri.TryCreate(url.TrimEnd('/'), UriKind.Absolute, out var u)) o.ServerUrl = u;
         o.EnrollToken = pick("ARNET_AGENT_ENROLL_TOKEN", "EnrollToken", "enroll_token");
+        o.LicenseKey = pick("ARNET_AGENT_LICENSE_KEY", "LicenseKey", "license_key");
         o.ServerCaFile = pick("ARNET_AGENT_SERVER_CA_FILE", "ServerCaFile", "server_ca_file");
         // Keep a private copy of the server CA in the (ACL-protected) data dir, so the agent keeps
         // working when the original file (e.g. C:\Temp\caddy-local-root.crt) is deleted after install.
@@ -94,14 +97,17 @@ public sealed class AgentOptions
         var errs = new List<string>();
         if (ServerUrl == null) errs.Add("brak ServerUrl (np. https://panel.firma.pl:8443)");
         else if (ServerUrl.Scheme != Uri.UriSchemeHttps) errs.Add("ServerUrl musi używać https://");
-        if (requireToken && string.IsNullOrEmpty(EnrollToken)) errs.Add("brak EnrollToken (arnet-enr-…)");
-        if (EnrollToken != null && !EnrollToken.StartsWith("arnet-enr-", StringComparison.Ordinal)) errs.Add("EnrollToken musi zaczynać się od arnet-enr-");
+        var hasLicense = !string.IsNullOrEmpty(LicenseKey);
+        var hasToken = !string.IsNullOrEmpty(EnrollToken);
+        if (requireToken && !hasLicense && !hasToken) errs.Add("brak LicenseKey (AR-…) lub EnrollToken (arnet-enr-…)");
+        if (hasToken && !EnrollToken!.StartsWith("arnet-enr-", StringComparison.Ordinal)) errs.Add("EnrollToken musi zaczynać się od arnet-enr-");
+        if (hasLicense && !LicenseKey!.StartsWith("AR-", StringComparison.OrdinalIgnoreCase)) errs.Add("LicenseKey musi zaczynać się od AR-");
         if (ServerCaFile != null && !File.Exists(ServerCaFile)) errs.Add($"plik ServerCaFile nie istnieje: {ServerCaFile}");
         return errs;
     }
 
     public string Describe() =>
-        $"server={ServerUrl}, data={DataDir}, ca_file={ServerCaFile ?? "(magazyn systemowy)"}, pins={ServerPins.Count}, tpm={UseTpm}, token={(string.IsNullOrEmpty(EnrollToken) ? "brak" : "ustawiony")}";
+        $"server={ServerUrl}, data={DataDir}, ca_file={ServerCaFile ?? "(magazyn systemowy)"}, pins={ServerPins.Count}, tpm={UseTpm}, license={(string.IsNullOrEmpty(LicenseKey) ? "brak" : "ustawiony")}, token={(string.IsNullOrEmpty(EnrollToken) ? "brak" : "ustawiony")}";
 
     /// <summary>Removes the one-time enrollment token from all persistent sources.</summary>
     public void ForgetEnrollToken()

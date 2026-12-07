@@ -160,27 +160,29 @@ public sealed class AgentWorker : BackgroundService
     private async Task<bool> EnsureEnrolledAsync(CancellationToken ct)
     {
         var sameServer = string.Equals(_state.ServerUrl, _o.ServerUrl!.ToString(), StringComparison.OrdinalIgnoreCase);
-        // A token in the config means the administrator wants a (re-)enrollment; otherwise keep the identity.
-        if (_state.IsEnrolled && !_state.Revoked && sameServer && string.IsNullOrEmpty(_o.EnrollToken)) return true;
-        if (string.IsNullOrEmpty(_o.EnrollToken))
+        var hasLicense = !string.IsNullOrEmpty(_o.LicenseKey);
+        var hasToken = !string.IsNullOrEmpty(_o.EnrollToken);
+        // One-time token forces re-enroll; license key alone keeps identity when already enrolled.
+        if (_state.IsEnrolled && !_state.Revoked && sameServer && !hasToken) return true;
+        if (!hasLicense && !hasToken)
         {
-            if (_state.Revoked) _log.LogWarning("Agent odwołany — oczekuję na reinstalację z nowym tokenem rejestracji.");
-            else _log.LogError("Agent nie jest zarejestrowany i nie ma tokenu rejestracji (ENROLL_TOKEN).");
+            if (_state.Revoked) _log.LogWarning("Agent odwołany — zainstaluj ponownie z LICENSE_KEY klienta.");
+            else _log.LogError("Agent nie jest zarejestrowany — ustaw LICENSE_KEY (AR-…) lub legacy ENROLL_TOKEN.");
             return false;
         }
         var host = InventoryCollector.Hostname();
-        _log.LogInformation("Rejestracja agenta {Host} w {Server}…", host, _o.ServerUrl);
+        _log.LogInformation("Rejestracja agenta {Host} w {Server} ({Via})…", host, _o.ServerUrl, hasLicense ? "license_key" : "enroll_token");
         var pending = _certs.CreateKeyAndCsr(host);
         EnrollResponse r;
         try
         {
             using var anon = _factory.Anonymous();
-            r = await anon.EnrollAsync(new EnrollRequest(_o.EnrollToken!, pending.CsrPem, host, InventoryCollector.MachineGuid(), InventoryCollector.OsVersion(), AgentInfo.Version), ct);
+            r = await anon.EnrollAsync(new EnrollRequest(_o.EnrollToken, _o.LicenseKey, pending.CsrPem, host, InventoryCollector.MachineGuid(), InventoryCollector.OsVersion(), AgentInfo.Version), ct);
         }
-        catch (AgentApiException ex) when (ex.Status is 400 or 401)
+        catch (AgentApiException ex) when (ex.Status is 400 or 401 or 403)
         {
             _certs.Remove(null, pending.KeyName);
-            _log.LogError("Rejestracja odrzucona: {Code} — {Msg}. Wygeneruj nowy token w panelu (Agenci → Tokeny rejestracji).", ex.Code, ex.Message);
+            _log.LogError("Rejestracja odrzucona: {Code} — {Msg}. Sprawdź klucz licencji / limit stanowisk w panelu (O programie).", ex.Code, ex.Message);
             _o.ForgetEnrollToken();
             return false;
         }

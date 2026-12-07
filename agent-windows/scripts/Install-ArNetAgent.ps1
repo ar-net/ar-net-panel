@@ -4,13 +4,14 @@
 .SYNOPSIS
   Instalacja / aktualizacja agenta Ar-Net (usluga Windows "ArNetAgent") bez MSI.
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File .\Install-ArNetAgent.ps1 -ServerUrl https://panel.firma.pl:8443 -EnrollToken arnet-enr-XXXX
+  powershell -ExecutionPolicy Bypass -File .\Install-ArNetAgent.ps1 -ServerUrl https://panel.firma.pl:8443 -LicenseKey AR-XXXXX-XXXXX-XXXXX-XXXXX
 .EXAMPLE
-  .\Install-ArNetAgent.ps1 -ServerUrl https://panel.firma.pl:8443
+  .\Install-ArNetAgent.ps1 -ServerUrl https://panel.firma.pl:8443 -EnrollToken arnet-enr-XXXX
 #>
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true)][string]$ServerUrl,
+  [string]$LicenseKey,
   [string]$EnrollToken,
   # Domyslnie CA z paczki (obok skryptu). Pusta wartosc = TLS publiczny / magazyn systemowy.
   [string]$ServerCaFile,
@@ -42,6 +43,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 if (-not [Environment]::Is64BitOperatingSystem) { Fail 'Wymagany 64-bitowy Windows (win-x64).' }
 $uri = $null
 if (-not [Uri]::TryCreate($ServerUrl.TrimEnd('/'), 'Absolute', [ref]$uri) -or $uri.Scheme -ne 'https') { Fail 'ServerUrl musi miec postac https://HOST:8443' }
+if ($LicenseKey -and -not $LicenseKey.ToUpperInvariant().StartsWith('AR-')) { Fail 'LicenseKey musi zaczynac sie od AR-' }
 if ($EnrollToken -and -not $EnrollToken.StartsWith('arnet-enr-')) { Fail 'EnrollToken musi zaczynac sie od arnet-enr-' }
 if (-not (Test-Path -LiteralPath $SourceExe)) { Fail "Nie znaleziono $SourceExe" }
 if ($PSBoundParameters.ContainsKey('ServerCaFile') -and [string]::IsNullOrWhiteSpace($ServerCaFile)) {
@@ -95,11 +97,14 @@ if ($ServerPin) { $cfg.server_pin = $ServerPin } elseif (Test-Path -LiteralPath 
   if ($old.server_pin) { $cfg.server_pin = $old.server_pin }
 }
 if ($NoTpm) { $cfg.use_tpm = 'false' }
+if ($LicenseKey) { $cfg.license_key = $LicenseKey.Trim().ToUpperInvariant() }
 if ($EnrollToken) { $cfg.enroll_token = $EnrollToken }
 [IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
 
 $state = Join-Path $DataDir 'state.json'
-if (-not $EnrollToken -and -not (Test-Path -LiteralPath $state)) { Fail 'Agent nie jest zarejestrowany - podaj -EnrollToken (panel -> Agenci -> Tokeny rejestracji).' }
+if (-not $LicenseKey -and -not $EnrollToken -and -not (Test-Path -LiteralPath $state)) {
+  Fail 'Agent nie jest zarejestrowany - podaj -LicenseKey (panel -> O programie / Klienci) lub legacy -EnrollToken.'
+}
 
 $agentVer = try { [Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion } catch { '' }
 if (-not $agentVer) { $agentVer = try { [Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion } catch { 'unknown' } }

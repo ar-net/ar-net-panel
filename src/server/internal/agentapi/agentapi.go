@@ -245,6 +245,7 @@ var (
 
 type enrollReq struct {
 	EnrollmentToken string `json:"enrollment_token"`
+	LicenseKey      string `json:"license_key"`
 	CSRPEM          string `json:"csr_pem"`
 	Hostname        string `json:"hostname"`
 	MachineGUID     string `json:"machine_guid"`
@@ -346,10 +347,18 @@ func (h *Handler) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	req.Hostname = strings.TrimSpace(req.Hostname)
 	req.AgentVersion = strings.TrimSpace(req.AgentVersion)
 	req.MachineGUID = strings.TrimSpace(req.MachineGUID)
+	req.LicenseKey = auth.NormalizeLicenseKey(req.LicenseKey)
+	req.EnrollmentToken = strings.TrimSpace(req.EnrollmentToken)
+	useLicense := req.LicenseKey != ""
+	useToken := strings.HasPrefix(req.EnrollmentToken, "arnet-enr-") && len(req.EnrollmentToken) <= 128
 	switch {
-	case !strings.HasPrefix(req.EnrollmentToken, "arnet-enr-") || len(req.EnrollmentToken) > 128:
-		h.audit(audit.Entry{ActorType: "agent", IP: ip, Action: "agent.enroll", ObjectType: "agent", Result: "denied", Details: map[string]any{"reason": "malformed_token", "hostname": trunc(req.Hostname, 64)}})
-		writeErr(w, 401, "invalid_token", "Token rejestracji jest nieprawidłowy, wygasł lub został już użyty.")
+	case !useLicense && !useToken:
+		h.audit(audit.Entry{ActorType: "agent", IP: ip, Action: "agent.enroll", ObjectType: "agent", Result: "denied", Details: map[string]any{"reason": "missing_credential", "hostname": trunc(req.Hostname, 64)}})
+		writeErr(w, 401, "invalid_credential", "Podaj license_key (AR-…) lub legacy enrollment_token.")
+		return
+	case useLicense && !auth.ValidLicenseKeyShape(req.LicenseKey):
+		h.audit(audit.Entry{ActorType: "agent", IP: ip, Action: "agent.enroll", ObjectType: "agent", Result: "denied", Details: map[string]any{"reason": "malformed_license", "hostname": trunc(req.Hostname, 64)}})
+		writeErr(w, 401, "invalid_license", "Klucz licencji produktu jest nieprawidłowy.")
 		return
 	case !reHostname.MatchString(req.Hostname):
 		writeErr(w, 400, "bad_hostname", "Nieprawidłowa nazwa hosta.")
@@ -368,27 +377,65 @@ func (h *Handler) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	osv := cleanText(req.OSVersion, 200)
 	var agentID, tenantID string
+	var licenseID *string
 	var iss *pki.Issued
 	var superseded []string
 	err = pgx.BeginFunc(r.Context(), h.DB, func(tx pgx.Tx) error {
-		var tokID string
-		var exp time.Time
-		var used, revoked *time.Time
-		err := tx.QueryRow(r.Context(), `SELECT id::text, tenant_id::text, expires_at, used_at, revoked_at FROM enrollment_tokens WHERE token_hash=$1 FOR UPDATE`,
-			auth.HashToken(req.EnrollmentToken)).Scan(&tokID, &tenantID, &exp, &used, &revoked)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return apiErr{401, "invalid_token", "unknown"}
-		}
-		if err != nil {
-			return err
-		}
-		switch {
-		case used != nil:
-			return apiErr{401, "invalid_token", "already_used"}
-		case revoked != nil:
-			return apiErr{401, "invalid_token", "revoked"}
-		case !h.Now().Before(exp):
-			return apiErr{401, "invalid_token", "expired"}
+		var tokID *string
+		if useLicense {
+			var licID, status string
+			var seats int
+			var support *time.Time
+			err := tx.QueryRow(r.Context(), `
+				SELECT id::text, tenant_id::text, agent_seats, status, support_until
+				FROM tenant_licenses WHERE license_key_hash=$1 FOR UPDATE`,
+				auth.HashToken(req.LicenseKey)).Scan(&licID, &tenantID, &seats, &status, &support)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return apiErr{401, "invalid_license", "unknown"}
+			}
+			if err != nil {
+				return err
+			}
+			if status != "active" {
+				return apiErr{403, "license_inactive", status}
+			}
+			if support != nil && !h.Now().Before(support.Add(24*time.Hour)) {
+				// support_until is a date; allow through end of that day — soft: still enroll if seats ok
+			}
+			licenseID = &licID
+			// Seat check after supersede accounting: count active excluding same machine_guid.
+			var used int
+			err = tx.QueryRow(r.Context(), `
+				SELECT COUNT(*)::int FROM agents
+				WHERE tenant_id=$1::uuid AND status<>'revoked' AND enrolled_at IS NOT NULL
+				  AND NOT ($2<>'' AND machine_guid=$2)`, tenantID, req.MachineGUID).Scan(&used)
+			if err != nil {
+				return err
+			}
+			if seats > 0 && used >= seats {
+				return apiErr{403, "seats_exhausted", "limit"}
+			}
+		} else {
+			var id string
+			var exp time.Time
+			var used, revoked *time.Time
+			err := tx.QueryRow(r.Context(), `SELECT id::text, tenant_id::text, expires_at, used_at, revoked_at FROM enrollment_tokens WHERE token_hash=$1 FOR UPDATE`,
+				auth.HashToken(req.EnrollmentToken)).Scan(&id, &tenantID, &exp, &used, &revoked)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return apiErr{401, "invalid_token", "unknown"}
+			}
+			if err != nil {
+				return err
+			}
+			switch {
+			case used != nil:
+				return apiErr{401, "invalid_token", "already_used"}
+			case revoked != nil:
+				return apiErr{401, "invalid_token", "revoked"}
+			case !h.Now().Before(exp):
+				return apiErr{401, "invalid_token", "expired"}
+			}
+			tokID = &id
 		}
 		// Re-installation on the same machine: the previous registration is retired.
 		if req.MachineGUID != "" {
@@ -406,9 +453,9 @@ func (h *Handler) handleEnroll(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if err := tx.QueryRow(r.Context(), `INSERT INTO agents (tenant_id, hostname, machine_guid, os_version, agent_version, status, enrolled_at, last_ip, enrollment_token_id)
-			VALUES ($1,$2,$3,$4,$5,'active',now(),$6,$7) RETURNING id::text`,
-			tenantID, req.Hostname, req.MachineGUID, osv, req.AgentVersion, nullIP(ip), tokID).Scan(&agentID); err != nil {
+		if err := tx.QueryRow(r.Context(), `INSERT INTO agents (tenant_id, hostname, machine_guid, os_version, agent_version, status, enrolled_at, last_ip, enrollment_token_id, license_id)
+			VALUES ($1,$2,$3,$4,$5,'active',now(),$6,$7::uuid,$8::uuid) RETURNING id::text`,
+			tenantID, req.Hostname, req.MachineGUID, osv, req.AgentVersion, nullIP(ip), tokID, licenseID).Scan(&agentID); err != nil {
 			return err
 		}
 		if iss, err = h.CA.SignAgentCSR(csr, agentID, h.CertValidity); err != nil {
@@ -421,16 +468,33 @@ func (h *Handler) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(r.Context(), `UPDATE agents SET cert_serial=$2, cert_fingerprint=$3, cert_not_after=$4 WHERE id=$1`, agentID, iss.Serial, iss.Fingerprint, iss.NotAfter); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(r.Context(), `UPDATE enrollment_tokens SET used_at=now(), used_by_agent_id=$2 WHERE id=$1`, tokID, agentID); err != nil {
-			return err
+		if tokID != nil {
+			if _, err := tx.Exec(r.Context(), `UPDATE enrollment_tokens SET used_at=now(), used_by_agent_id=$2 WHERE id=$1`, *tokID, agentID); err != nil {
+				return err
+			}
 		}
-		return audit.RecordTx(r.Context(), tx, audit.Entry{ActorType: "agent", ActorID: agentID, IP: ip, Action: "agent.enroll", ObjectType: "agent", ObjectID: agentID, Result: "ok",
-			Details: map[string]any{"hostname": req.Hostname, "tenant_id": tenantID, "token_id": tokID, "cert_serial": iss.Serial, "cert_not_after": iss.NotAfter.Format(time.RFC3339), "agent_version": req.AgentVersion, "superseded": strings.Join(superseded, ",")}})
+		details := map[string]any{"hostname": req.Hostname, "tenant_id": tenantID, "cert_serial": iss.Serial, "cert_not_after": iss.NotAfter.Format(time.RFC3339), "agent_version": req.AgentVersion, "superseded": strings.Join(superseded, ",")}
+		if licenseID != nil {
+			details["license_id"] = *licenseID
+			details["via"] = "license_key"
+		}
+		if tokID != nil {
+			details["token_id"] = *tokID
+			details["via"] = "enrollment_token"
+		}
+		return audit.RecordTx(r.Context(), tx, audit.Entry{ActorType: "agent", ActorID: agentID, IP: ip, Action: "agent.enroll", ObjectType: "agent", ObjectID: agentID, Result: "ok", Details: details})
 	})
 	var ae apiErr
 	if errors.As(err, &ae) {
-		h.audit(audit.Entry{ActorType: "agent", IP: ip, Action: "agent.enroll", ObjectType: "agent", Result: "denied", Details: map[string]any{"reason": ae.msg, "hostname": trunc(req.Hostname, 64)}})
-		writeErr(w, ae.status, ae.code, "Token rejestracji jest nieprawidłowy, wygasł lub został już użyty.")
+		h.audit(audit.Entry{ActorType: "agent", IP: ip, Action: "agent.enroll", ObjectType: "agent", Result: "denied", Details: map[string]any{"reason": ae.msg, "code": ae.code, "hostname": trunc(req.Hostname, 64)}})
+		msg := "Token rejestracji jest nieprawidłowy, wygasł lub został już użyty."
+		switch ae.code {
+		case "invalid_license", "license_inactive":
+			msg = "Klucz licencji jest nieprawidłowy lub nieaktywny."
+		case "seats_exhausted":
+			msg = "Wykorzystano limit stanowisk (agentów) dla tej licencji."
+		}
+		writeErr(w, ae.status, ae.code, msg)
 		return
 	}
 	if err != nil {

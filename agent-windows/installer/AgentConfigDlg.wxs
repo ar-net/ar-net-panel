@@ -3,46 +3,49 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Fragment>
     <UI Id="AgentConfigUI">
-      <Dialog Id="AgentConfigDlg" Width="370" Height="270" Title="Ar-Net Agent - configuration" KeepModeless="yes">
+      <Dialog Id="AgentConfigDlg" Width="370" Height="290" Title="Ar-Net Agent - configuration" KeepModeless="yes">
         <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner" />
         <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
-        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="254" Width="370" Height="0" />
 
         <Control Id="Title" Type="Text" X="15" Y="6" Width="340" Height="30" Transparent="yes" NoPrefix="yes"
                  Text="{\WixUI_Font_Title}Connect to Ar-Net panel" />
-        <Control Id="Description" Type="Text" X="20" Y="52" Width="330" Height="28" Transparent="yes" NoPrefix="yes"
-                 Text="CA and publisher key are already in this installer. Enter panel URL and enrollment token from Panel - Agents - Generate token." />
+        <Control Id="Description" Type="Text" X="20" Y="52" Width="330" Height="24" Transparent="yes" NoPrefix="yes"
+                 Text="Enter panel URL and client LICENSE_KEY (AR-...) from Panel - About / Clients." />
 
-        <Control Id="ServerUrlLabel" Type="Text" X="20" Y="84" Width="330" Height="12" Text="Panel URL (https://HOST:8443):" />
-        <Control Id="ServerUrlEdit" Type="Edit" X="20" Y="98" Width="330" Height="18" Property="SERVER_URL" />
+        <Control Id="ServerUrlLabel" Type="Text" X="20" Y="78" Width="330" Height="12" Text="Panel URL (https://HOST:8443):" />
+        <Control Id="ServerUrlEdit" Type="Edit" X="20" Y="92" Width="330" Height="18" Property="SERVER_URL" />
 
-        <Control Id="TokenLabel" Type="Text" X="20" Y="122" Width="330" Height="12" Text="Enrollment token (arnet-enr-...); empty = upgrade only:" />
-        <Control Id="TokenEdit" Type="Edit" X="20" Y="136" Width="330" Height="18" Property="ENROLL_TOKEN" Password="yes" />
+        <Control Id="LicenseLabel" Type="Text" X="20" Y="114" Width="330" Height="12" Text="Product license key (AR-XXXXX-...):" />
+        <Control Id="LicenseEdit" Type="Edit" X="20" Y="128" Width="330" Height="18" Property="LICENSE_KEY" Password="yes" />
 
-        <Control Id="PinLabel" Type="Text" X="20" Y="160" Width="330" Height="12" Text="Server pin SHA-256 (optional, usually pre-filled):" />
-        <Control Id="PinEdit" Type="Edit" X="20" Y="174" Width="330" Height="18" Property="SERVER_PIN" />
+        <Control Id="TokenLabel" Type="Text" X="20" Y="150" Width="330" Height="12" Text="Legacy enroll token (optional):" />
+        <Control Id="TokenEdit" Type="Edit" X="20" Y="164" Width="330" Height="18" Property="ENROLL_TOKEN" Password="yes" />
 
-        <Control Id="TpmCheck" Type="CheckBox" X="20" Y="200" Width="330" Height="14" Property="USE_TPM" CheckBoxValue="1"
+        <Control Id="PinLabel" Type="Text" X="20" Y="186" Width="330" Height="12" Text="Server pin SHA-256 (optional):" />
+        <Control Id="PinEdit" Type="Edit" X="20" Y="200" Width="330" Height="18" Property="SERVER_PIN" />
+
+        <Control Id="TpmCheck" Type="CheckBox" X="20" Y="224" Width="330" Height="14" Property="USE_TPM" CheckBoxValue="1"
                  Text="Use TPM / non-exportable key (recommended)" />
 
-        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+        <Control Id="Back" Type="PushButton" X="180" Y="263" Width="56" Height="17" Text="!(loc.WixUIBack)">
           <Publish Event="NewDialog" Value="WelcomeDlg" />
         </Control>
-        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+        <Control Id="Next" Type="PushButton" X="236" Y="263" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
           <Publish Event="SpawnDialog" Value="AgentConfigInvalidDlg"
-                   Condition="NOT SERVER_URL OR (NOT ENROLL_TOKEN AND NOT EXISTING_SERVER_URL)" />
+                   Condition="NOT SERVER_URL OR (NOT LICENSE_KEY AND NOT ENROLL_TOKEN AND NOT EXISTING_SERVER_URL)" />
           <Publish Event="NewDialog" Value="InstallDirDlg"
-                   Condition="SERVER_URL AND (ENROLL_TOKEN OR EXISTING_SERVER_URL)" />
+                   Condition="SERVER_URL AND (LICENSE_KEY OR ENROLL_TOKEN OR EXISTING_SERVER_URL)" />
         </Control>
-        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+        <Control Id="Cancel" Type="PushButton" X="304" Y="263" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
           <Publish Event="SpawnDialog" Value="CancelDlg" />
         </Control>
       </Dialog>
 
-      <Dialog Id="AgentConfigInvalidDlg" Width="280" Height="90" Title="Ar-Net Agent">
-        <Control Id="Text" Type="Text" X="15" Y="12" Width="250" Height="45"
-                 Text="Enter panel URL (https://HOST:8443) and enrollment token arnet-enr-... (token not required for upgrade)." />
-        <Control Id="Ok" Type="PushButton" X="112" Y="60" Width="56" Height="17" Default="yes" Cancel="yes" Text="OK">
+      <Dialog Id="AgentConfigInvalidDlg" Width="280" Height="100" Title="Ar-Net Agent">
+        <Control Id="Text" Type="Text" X="15" Y="12" Width="250" Height="50"
+                 Text="Enter panel URL (https://HOST:8443) and LICENSE_KEY AR-... (or legacy enroll token). Not required for upgrade." />
+        <Control Id="Ok" Type="PushButton" X="112" Y="70" Width="56" Height="17" Default="yes" Cancel="yes" Text="OK">
           <Publish Event="EndDialog" Value="Return" />
         </Control>
       </Dialog>

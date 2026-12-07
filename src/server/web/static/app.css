@@ -94,11 +94,37 @@ input:focus, select:focus { border-color: var(--accent); outline: none; }
   padding: 10px 8px 10px; display: flex; flex-direction: column; gap: 6px;
   position: sticky; top: 0; height: 100vh; overflow: hidden; z-index: 40;
 }
-.menubar {
-  display: flex; align-items: stretch; flex-wrap: wrap; gap: 0;
-  padding: 0 12px; min-height: 28px;
+.ribbon {
+  display: flex; flex-direction: column; gap: 0; flex: 0 0 auto;
   border-bottom: 1px solid var(--line); background: var(--console-elev);
+  position: relative; z-index: 5; overflow: hidden;
 }
+.ribbon-row {
+  display: flex; align-items: center; gap: 6px; min-height: 30px;
+  padding: 0 6px 0 0; border-bottom: 1px solid rgba(183, 189, 214, .08);
+  overflow-x: auto; overflow-y: hidden; flex-wrap: nowrap;
+}
+.ribbon-row.tools { background: rgba(0, 0, 0, .14); }
+.ribbon-label {
+  flex: 0 0 auto; display: inline-flex; align-items: center; align-self: stretch;
+  padding: 0 10px; font: 700 10px/1 var(--font-head); letter-spacing: .06em;
+  text-transform: uppercase; color: var(--faint); border-right: 1px solid var(--line);
+  white-space: nowrap;
+}
+.menubar {
+  display: flex; align-items: stretch; flex-wrap: nowrap; gap: 0;
+  padding: 0 8px; min-height: 30px; flex: 1 1 auto;
+  border-bottom: none; background: transparent;
+}
+.ribbon .menubar a { flex: 0 0 auto; white-space: nowrap; }
+/* Guard against accidental nested ribbons from stale shell reuse */
+.ribbon .ribbon { display: none !important; }
+body.console-mode .card {
+  background: var(--console-panel); border-radius: var(--radius); box-shadow: none;
+}
+body.console-mode .btn { border-radius: var(--radius); }
+body.console-mode .feature-tile { border-radius: var(--radius); }
+.about-license .kv th { width: 160px; }
 .menubar a {
   display: inline-flex; align-items: center; padding: 5px 11px;
   color: var(--muted); font: 600 11.5px/1.2 var(--font-body);
@@ -495,3 +521,22 @@ body.console-mode .scroll thead th { background: var(--console-elev); }
 body.console-mode .nav a.active { border-radius: var(--radius); }
 body.console-mode .side .brand { font-size: 16px; }
 body.console-mode .side .brand img { width: 24px; height: 24px; }
+
+/* Dense service chips (Network device list) */
+.svc-chip-row { display: inline-flex; flex-wrap: wrap; gap: 3px; max-width: 280px; }
+.svc-chip {
+  display: inline-block; font: 700 9px/1.2 var(--font-head); letter-spacing: .04em;
+  padding: 2px 5px; border-radius: 2px; border: 1px solid var(--line); color: var(--faint);
+  background: rgba(0,0,0,.18); text-transform: uppercase;
+}
+.svc-chip.ok { color: var(--ok); border-color: rgba(57, 255, 136, .45); background: rgba(57, 255, 136, .08); }
+.svc-chip.fail { color: #ff8cc4; border-color: rgba(226, 30, 128, .5); background: rgba(226, 30, 128, .1); }
+.svc-chip.na { opacity: .55; }
+.summary-strip {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  margin: 0 0 10px; padding: 6px 0; border-bottom: 1px solid rgba(183, 189, 214, .08);
+}
+body.console-mode .card.dense { padding: 10px 12px; }
+body.console-mode .card.dense table td,
+body.console-mode .card.dense table th { padding: 4px 8px; font-size: 12.5px; }
+.mono.wrap { white-space: pre-wrap; word-break: break-word; }

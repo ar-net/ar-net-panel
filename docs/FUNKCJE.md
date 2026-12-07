@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — opis funkcji (katalog produktowy)
 
-**Wersja:** panel ≥ 0.12.6 · agent Windows ≥ 0.12.1 · data: 2026-12-07  
+**Wersja:** panel ≥ **0.14.2** · agent Windows ≥ 0.12.1 · data: 2026-12-07  
 **Forma:** opis w stylu katalogu Axence nVision — moduły, krótkie wprowadzenie, lista funkcji z sensem biznesowym.  
 **Źródło prawdy technicznej:** [FEATURE-MATRIX.md](FEATURE-MATRIX.md) · parytet: [AXENCE-AUDIT.md](AXENCE-AUDIT.md)
 

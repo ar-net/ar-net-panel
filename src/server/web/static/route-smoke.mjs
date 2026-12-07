@@ -75,7 +75,10 @@ function specialResolver(route) {
 
   if (r === "users") {
     if (!parts[1]) return "users"; // redirect → viewHostUsers via podsumowanie bookmark
-    const adOnly = new Set(["ad-connectors", "ad-tree", "ad-rsop", "productywnosc-trend"]);
+    const adOnly = new Set([
+      "ad-connectors", "ad-tree", "ad-rsop", "productywnosc-trend",
+      "smart-groups", "merge",
+    ]);
     if (adOnly.has(parts[1])) return true;
     return "users";
   }
@@ -83,9 +86,13 @@ function specialResolver(route) {
   if (r === "siec" && parts[1]) {
     const siec = new Set([
       "syslog", "traps", "port-maps", "netflow", "mib-browser", "snmpv3", "uptime-report",
+      "mapy", "duplikaty",
     ]);
     if (siec.has(parts[1])) return true;
   }
+
+  if (r === "platforma" && parts[1] === "profile-agentow") return true;
+  if (r === "regulacje") return true;
 
   if (r === "assets" && parts[1] && parts[1] !== "new") return true;
 

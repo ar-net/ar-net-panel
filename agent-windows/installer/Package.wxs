@@ -25,6 +25,7 @@
     <Property Id="SERVER_URL" Secure="yes" />
     <?endif?>
     <Property Id="ENROLL_TOKEN" Secure="yes" Hidden="yes" />
+    <Property Id="LICENSE_KEY" Secure="yes" Hidden="yes" />
     <Property Id="SERVER_CA_FILE" Secure="yes" />
     <?if $(var.DefaultServerPin) != "" ?>
     <Property Id="SERVER_PIN" Secure="yes" Value="$(var.DefaultServerPin)" />
@@ -39,7 +40,7 @@
 
     <!-- Silent bez URL: blad. Interaktywny UI (UILevel>=5) moze uzupelnic w dialogu. -->
     <Launch Condition="Installed OR SERVER_URL OR EXISTING_SERVER_URL OR UILevel &gt;= 5"
-            Message="Provide SERVER_URL=https://HOST:8443 (and ENROLL_TOKEN on first install), or run MSI without /qn and fill the form." />
+            Message="Provide SERVER_URL=https://HOST:8443 and LICENSE_KEY=AR-… (or legacy ENROLL_TOKEN) on first install, or run MSI without /qn." />
 
     <SetProperty Id="SERVER_CA_FILE" Value="[CommonAppDataFolder]ArNet\Agent\server-ca.crt"
                  After="CostFinalize" Sequence="execute" Condition="NOT SERVER_CA_FILE" />
@@ -109,6 +110,7 @@
           <util:PermissionEx User="Administrators" GenericAll="yes" />
           <RegistryValue Name="ServerUrl" Type="string" Value="[SERVER_URL]" KeyPath="yes" />
           <RegistryValue Name="EnrollToken" Type="string" Value="[ENROLL_TOKEN]" />
+          <RegistryValue Name="LicenseKey" Type="string" Value="[LICENSE_KEY]" />
           <RegistryValue Name="ServerCaFile" Type="string" Value="[SERVER_CA_FILE]" />
           <RegistryValue Name="ServerPin" Type="string" Value="[SERVER_PIN]" />
           <RegistryValue Name="UseTpm" Type="string" Value="[USE_TPM]" />
