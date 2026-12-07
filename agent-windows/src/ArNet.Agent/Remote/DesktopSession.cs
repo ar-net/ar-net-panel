@@ -422,16 +422,20 @@ public static class DesktopSession
             {
                 g.CopyFromScreen(left, top, 0, 0, new Size(vw, vh), CopyPixelOperation.SourceCopy);
             }
-            // CopyFromScreen omits the hardware cursor — paint it into the frame.
-            DrawCursorOverlay(bmp, left, top);
+            // CopyFromScreen omits the hardware cursor — paint a solid arrow AFTER downscale
+            // so it stays JPEG-visible at a fixed pixel size (DrawIconEx/alpha failed in 0.12.3).
+            float scaleX = 1f, scaleY = 1f;
             if (vw > maxWidth)
             {
                 var nh = Math.Max(1, vh * maxWidth / vw);
+                scaleX = maxWidth / (float)vw;
+                scaleY = nh / (float)vh;
                 var scaled = new Bitmap(bmp, maxWidth, nh);
                 bmp.Dispose();
+                bmp = scaled;
                 width = maxWidth; height = nh;
-                return scaled;
             }
+            DrawCursorOverlay(bmp, left, top, scaleX, scaleY);
             return bmp;
         }
         catch (Exception ex)
@@ -529,36 +533,54 @@ public static class DesktopSession
         _ => 0,
     };
 
-    private static void DrawCursorOverlay(Bitmap bmp, int left, int top)
+    /// <summary>
+    /// CopyFromScreen omits the hardware cursor. Always paint a solid high-contrast arrow
+    /// at the scaled cursor tip — DrawIconEx/32bpp overlay was unreliable on 24bpp JPEG.
+    /// </summary>
+    private static void DrawCursorOverlay(Bitmap bmp, int left, int top, float scaleX, float scaleY)
     {
         try
         {
+            var tipX = bmp.Width / 2;
+            var tipY = bmp.Height / 2;
             var ci = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
-            if (!GetCursorInfo(ref ci)) return;
-            if ((ci.flags & CURSOR_SHOWING) == 0 || ci.hCursor == IntPtr.Zero) return;
-
-            var x = ci.ptScreenPos.X - left;
-            var y = ci.ptScreenPos.Y - top;
-            if (GetIconInfo(ci.hCursor, out var ii))
+            if (GetCursorInfo(ref ci))
             {
-                x -= (int)ii.xHotspot;
-                y -= (int)ii.yHotspot;
-                if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
-                if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
+                tipX = (int)Math.Round((ci.ptScreenPos.X - left) * scaleX);
+                tipY = (int)Math.Round((ci.ptScreenPos.Y - top) * scaleY);
             }
-            if (x + 64 < 0 || y + 64 < 0 || x >= bmp.Width || y >= bmp.Height) return;
+            if (tipX < -8 || tipY < -8 || tipX >= bmp.Width + 8 || tipY >= bmp.Height + 8) return;
 
             using var g = Graphics.FromImage(bmp);
-            var hdc = g.GetHdc();
-            try { DrawIconEx(hdc, x, y, ci.hCursor, 0, 0, 0, IntPtr.Zero, DI_NORMAL); }
-            finally { g.ReleaseHdc(hdc); }
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
+            DrawSolidArrow(g, tipX, tipY);
         }
         catch { /* best-effort */ }
     }
 
+    private static void DrawSolidArrow(Graphics g, int tipX, int tipY)
+    {
+        Point[] outline =
+        {
+            new(tipX, tipY),
+            new(tipX, tipY + 22),
+            new(tipX + 5, tipY + 17),
+            new(tipX + 10, tipY + 28),
+            new(tipX + 14, tipY + 26),
+            new(tipX + 9, tipY + 15),
+            new(tipX + 17, tipY + 15),
+        };
+        using var fill = new SolidBrush(Color.White);
+        using var stroke = new Pen(Color.Black, 2f);
+        g.FillPolygon(fill, outline);
+        g.DrawPolygon(stroke, outline);
+        g.FillRectangle(Brushes.Red, tipX, tipY, 2, 2);
+    }
+
     private const int SM_CXVIRTUALSCREEN = 78, SM_CYVIRTUALSCREEN = 79, SM_XVIRTUALSCREEN = 76, SM_YVIRTUALSCREEN = 77;
-    private const int CURSOR_SHOWING = 0x00000001;
+    private const int IDC_ARROW = 32512;
     private const uint DI_NORMAL = 0x0003;
+    private const uint DI_DEFAULTSIZE = 0x0008;
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);
     [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr OpenInputDesktop(uint dwFlags, bool fInherit, uint dwDesiredAccess);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SetThreadDesktop(IntPtr hDesktop);
@@ -566,6 +588,8 @@ public static class DesktopSession
     [DllImport("user32.dll")] private static extern bool GetCursorInfo(ref CURSORINFO pci);
     [DllImport("user32.dll")] private static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO piconinfo);
     [DllImport("user32.dll")] private static extern bool DrawIconEx(IntPtr hdc, int xLeft, int yTop, IntPtr hIcon, int cxWidth, int cyWidth, uint istepIfAniCur, IntPtr hbrFlickerFreeDraw, uint diFlags);
+    [DllImport("user32.dll")] private static extern bool DrawIcon(IntPtr hDC, int X, int Y, IntPtr hIcon);
+    [DllImport("user32.dll")] private static extern IntPtr LoadCursor(IntPtr hInstance, int lpCursorName);
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr hObject);
     [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)]
@@ -579,7 +603,7 @@ public static class DesktopSession
     [StructLayout(LayoutKind.Sequential)]
     private struct ICONINFO
     {
-        public bool fIcon;
+        public int fIcon; // BOOL (4 bytes)
         public uint xHotspot;
         public uint yHotspot;
         public IntPtr hbmMask;

@@ -8,6 +8,7 @@
   <title>Changelog — Ar-Net Control Panel</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/docs-public.css">
+  <script src="/docs-public.js" defer></script>
 </head>
 <body>
   <header class="top no-print">
@@ -16,7 +17,7 @@
       <nav class="nav" aria-label="Changelog">
         <a href="/dokumentacja">Dokumentacja</a>
         <a class="active" href="/changelog">Changelog</a>
-        <button type="button" onclick="window.print()">Pobierz PDF</button>
+        <button type="button" id="docs-print-pdf" title="Otwiera dialog druku — wybierz „Zapisz jako PDF”">Drukuj / Zapisz jako PDF</button>
         <a class="btn primary" href="/">Zaloguj</a>
       </nav>
     </div>
@@ -72,9 +73,10 @@
       </li>
       <li>
         <time datetime="2026-12-07">2026-12-07</time>
-        <h3>0.12.4 — shell reuse</h3>
+        <h3>0.12.4 — shell reuse + remote cursor</h3>
         <ul>
           <li>Szybsze przełączanie modułów: reuse sidebara; gęste tabele Sieć/Zdarzenia.</li>
+          <li>Remote desktop: widoczny kursor przeglądarki (<code>cursor:crosshair</code>); agent ≥ 0.12.4 rysuje solidną strzałkę w JPEG po skali.</li>
         </ul>
       </li>
       <li>

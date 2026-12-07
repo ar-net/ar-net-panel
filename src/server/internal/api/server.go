@@ -129,6 +129,7 @@ func (s *Server) PanelHandler() http.Handler {
 	r.Handle("/changelog/", pub)
 	r.Handle("/changelog.html", pub)
 	r.Handle("/docs-public.css", pub)
+	r.Handle("/docs-public.js", pub)
 	r.Handle("/favicon.svg", pub)
 	r.Handle("/fonts/*", pub)
 	r.Group(func(r chi.Router) {

@@ -121,13 +121,20 @@ footer {
 footer strong { display: block; color: var(--muted); margin-bottom: .2rem; }
 
 @media print {
-  body { background: #fff; color: #111; font-size: 11pt; }
+  @page { margin: 14mm 12mm; }
+  body {
+    background: #fff !important; color: #111; font-size: 11pt;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
   .top, .fx, .no-print { display: none !important; }
   .wrap { max-width: none; padding: 0; }
-  h1, h2, h3, p, li, td, th, .lead, .meta { color: #111 !important; }
+  .hero { padding-top: 0; }
+  .badge { color: #111; background: #eee; border-color: #ccc; }
+  h1, h2, h3, p, li, td, th, .lead, .meta, code, .mono { color: #111 !important; }
   a { color: #111; text-decoration: underline; }
   .card, .changelog > li { border: 1px solid #ccc; background: #fff; break-inside: avoid; }
   table { page-break-inside: auto; }
   tr { page-break-inside: avoid; }
   h2 { border-top-color: #ccc; page-break-after: avoid; }
+  footer { color: #444; border-top-color: #ccc; }
 }

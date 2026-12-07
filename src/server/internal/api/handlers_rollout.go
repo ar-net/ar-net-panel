@@ -453,8 +453,8 @@ func (s *Server) handleReportCreate(w http.ResponseWriter, r *http.Request) {
 	if req.Format == "" {
 		req.Format = "csv"
 	}
-	if req.Format != "csv" && req.Format != "pdf" {
-		writeErr(w, 400, "bad_format", "format: csv|pdf")
+	if req.Format != "csv" && req.Format != "pdf" && req.Format != "json" {
+		writeErr(w, 400, "bad_format", "format: csv|pdf|json")
 		return
 	}
 	scopeTid, _ := requestScope(r)
@@ -468,13 +468,44 @@ func (s *Server) handleReportCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// empty tenant_id = MSP all-tenants report (Build filters with '')
+	rp := parseReportTimeParams(r, req.From, req.To, req.BranchID)
+	reportAccounts := resolveReportAccounts(r, req.Account)
+	if req.Format == "json" {
+		// Live HTML preview — no report_jobs row (format CHECK is csv|pdf only).
+		rows, err := reports.CollectRows(r.Context(), s.Store.DB, req.Kind, req.TenantID, rp, reportAccounts...)
+		if err != nil {
+			writeErr(w, 500, "report_failed", err.Error())
+			return
+		}
+		headers := []string{}
+		body := rows
+		if len(rows) > 0 {
+			headers = rows[0]
+			body = rows[1:]
+		}
+		acctLabel := strings.TrimSpace(req.Account)
+		if acctLabel == "" {
+			acctLabel = "Wszyscy użytkownicy"
+		}
+		fromLabel, toLabel := rp.Window(30)
+		writeJSON(w, 200, map[string]any{
+			"kind":         req.Kind,
+			"title":        reports.KindTitle(req.Kind),
+			"from":         fromLabel.Format("2006-01-02"),
+			"to":           toLabel.Format("2006-01-02"),
+			"account":      acctLabel,
+			"generated_at": time.Now().UTC().Format(time.RFC3339),
+			"headers":      headers,
+			"rows":         body,
+			"row_count":    len(body),
+		})
+		return
+	}
 	uid := current(r).User.ID
 	var jobTenant any
 	if strings.TrimSpace(req.TenantID) != "" {
 		jobTenant = req.TenantID
 	}
-	rp := parseReportTimeParams(r, req.From, req.To, req.BranchID)
-	reportAccounts := resolveReportAccounts(r, req.Account)
 	paramsJSON, _ := json.Marshal(map[string]any{
 		"from": req.From, "to": req.To, "branch_id": rp.BranchID, "account": strings.TrimSpace(req.Account),
 	})

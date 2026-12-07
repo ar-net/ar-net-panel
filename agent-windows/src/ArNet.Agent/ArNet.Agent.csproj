@@ -7,8 +7,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>ArNetAgent</AssemblyName>
     <RootNamespace>ArNet.Agent</RootNamespace>
-    <Version>0.12.2</Version>
-    <InformationalVersion>0.12.2</InformationalVersion>
+    <Version>0.12.4</Version>
+    <InformationalVersion>0.12.4</InformationalVersion>
     <Company> / Ar-Net</Company>
     <Product>Ar-Net Agent</Product>
     <Copyright></Copyright>
@@ -26,7 +26,9 @@
        (Linux simulation); bare <Reference> and FrameworkReference both fail here
        (MSB3245 / NETSDK1136), so point HintPath at the pack's net8.0 refs. -->
   <ItemGroup>
+    <!-- Distro SDKs often omit WindowsDesktop under packs/; NuGet still restores the ref. -->
     <_WdUiaClient Include="$([MSBuild]::EnsureTrailingSlash('$(NetCoreTargetingPackRoot)'))Microsoft.WindowsDesktop.App.Ref\**\ref\net8.0\UIAutomationClient.dll" />
+    <_WdUiaClient Include="$([MSBuild]::EnsureTrailingSlash('$(NuGetPackageRoot)'))microsoft.windowsdesktop.app.ref\**\ref\net8.0\UIAutomationClient.dll" Condition="'@(_WdUiaClient)' == ''" />
   </ItemGroup>
   <ItemGroup Condition="'@(_WdUiaClient)' != ''">
     <Reference Include="UIAutomationClient">

@@ -14,12 +14,61 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// CollectRows builds tabular report data (header row first).
+// Optional accounts filters Activity-related kinds to Windows SAM accounts (client self-scope).
+func CollectRows(ctx context.Context, db *pgxpool.Pool, kind, tenantID string, params Params, accounts ...string) ([][]string, error) {
+	if !ValidKind(kind) {
+		return nil, fmt.Errorf("unknown report kind %q", kind)
+	}
+	switch kind {
+	case "patch_compliance":
+		return patchRows(ctx, db, tenantID, params)
+	case "backup_rpo":
+		return backupRows(ctx, db, tenantID, params)
+	case "network_uptime":
+		return networkRows(ctx, db, tenantID, params)
+	case "license_compliance":
+		return licenseRowsEnriched(ctx, db, tenantID, params)
+	case "agent_outdated":
+		return agentOutdatedRows(ctx, db, tenantID, params)
+	case "security_summary":
+		return securityRows(ctx, db, tenantID, params)
+	case "inventory_changes":
+		return inventoryChangeRows(ctx, db, tenantID, params)
+	case "usb_events":
+		return usbEventRows(ctx, db, tenantID, params)
+	case "visited_websites":
+		return visitedWebsiteRows(ctx, db, tenantID, params, accounts)
+	case "app_usage":
+		return appUsageRows(ctx, db, tenantID, params, accounts)
+	case "work_time":
+		return workTimeRows(ctx, db, tenantID, params, accounts)
+	case "print_audit":
+		return printAuditRows(ctx, db, tenantID, params, accounts)
+	case "email_headers":
+		return emailHeaderRows(ctx, db, tenantID, params, accounts)
+	case "productivity_summary":
+		return productivitySummaryRows(ctx, db, tenantID, params, accounts)
+	case "usb_file_audit":
+		return usbFileAuditRows(ctx, db, tenantID, params)
+	case "alerts_summary":
+		return alertsSummaryRows(ctx, db, tenantID, params)
+	case "helpdesk_sla":
+		return helpdeskSLARows(ctx, db, tenantID, params)
+	case "inventory_snapshot":
+		return inventorySnapshotRows(ctx, db, tenantID, params)
+	case "block_violations":
+		return blockViolationsRows(ctx, db, tenantID, params)
+	case "bandwidth_summary":
+		return bandwidthSummaryRows(ctx, db, tenantID, params, accounts)
+	default:
+		return nil, fmt.Errorf("unknown report kind %q", kind)
+	}
+}
+
 // Build writes a report file under outDir and returns its path.
 // Optional accounts filters Activity-related kinds to Windows SAM accounts (client self-scope).
 func Build(ctx context.Context, db *pgxpool.Pool, outDir, kind, format, tenantID string, params Params, accounts ...string) (string, error) {
-	if !ValidKind(kind) {
-		return "", fmt.Errorf("unknown report kind %q", kind)
-	}
 	if err := os.MkdirAll(outDir, 0o750); err != nil {
 		return "", err
 	}
@@ -29,52 +78,7 @@ func Build(ctx context.Context, db *pgxpool.Pool, outDir, kind, format, tenantID
 	}
 	name := fmt.Sprintf("%s-%s-%s.%s", kind, tid[:8], time.Now().UTC().Format("20060102T150405"), format)
 	path := filepath.Join(outDir, name)
-	var rows [][]string
-	var err error
-	switch kind {
-	case "patch_compliance":
-		rows, err = patchRows(ctx, db, tenantID, params)
-	case "backup_rpo":
-		rows, err = backupRows(ctx, db, tenantID, params)
-	case "network_uptime":
-		rows, err = networkRows(ctx, db, tenantID, params)
-	case "license_compliance":
-		rows, err = licenseRowsEnriched(ctx, db, tenantID, params)
-	case "agent_outdated":
-		rows, err = agentOutdatedRows(ctx, db, tenantID, params)
-	case "security_summary":
-		rows, err = securityRows(ctx, db, tenantID, params)
-	case "inventory_changes":
-		rows, err = inventoryChangeRows(ctx, db, tenantID, params)
-	case "usb_events":
-		rows, err = usbEventRows(ctx, db, tenantID, params)
-	case "visited_websites":
-		rows, err = visitedWebsiteRows(ctx, db, tenantID, params, accounts)
-	case "app_usage":
-		rows, err = appUsageRows(ctx, db, tenantID, params, accounts)
-	case "work_time":
-		rows, err = workTimeRows(ctx, db, tenantID, params, accounts)
-	case "print_audit":
-		rows, err = printAuditRows(ctx, db, tenantID, params, accounts)
-	case "email_headers":
-		rows, err = emailHeaderRows(ctx, db, tenantID, params, accounts)
-	case "productivity_summary":
-		rows, err = productivitySummaryRows(ctx, db, tenantID, params, accounts)
-	case "usb_file_audit":
-		rows, err = usbFileAuditRows(ctx, db, tenantID, params)
-	case "alerts_summary":
-		rows, err = alertsSummaryRows(ctx, db, tenantID, params)
-	case "helpdesk_sla":
-		rows, err = helpdeskSLARows(ctx, db, tenantID, params)
-	case "inventory_snapshot":
-		rows, err = inventorySnapshotRows(ctx, db, tenantID, params)
-	case "block_violations":
-		rows, err = blockViolationsRows(ctx, db, tenantID, params)
-	case "bandwidth_summary":
-		rows, err = bandwidthSummaryRows(ctx, db, tenantID, params, accounts)
-	default:
-		return "", fmt.Errorf("unknown report kind %q", kind)
-	}
+	rows, err := CollectRows(ctx, db, kind, tenantID, params, accounts...)
 	if err != nil {
 		return "", err
 	}

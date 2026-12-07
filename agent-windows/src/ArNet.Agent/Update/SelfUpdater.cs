@@ -221,8 +221,9 @@ public static class SelfUpdater
 
             if (OperatingSystem.IsWindows())
             {
-                // Unlock tray binary before replace (interactive session process holds the file).
+                // Unlock tray + remote helper before replace (interactive-session processes hold files).
                 TryKillTray();
+                TryKillRemoteHelper();
                 RunSc("stop", AgentInfo.ServiceName);
                 if (!WaitUntilNotRunning(AgentInfo.ServiceName, 90))
                     Log("WARNING: service still RUNNING after stop — will retry replace");
@@ -259,6 +260,9 @@ public static class SelfUpdater
                         File.Copy(helperSrc, helperDst, overwrite: true);
                     // Tray is optional in older ZIPs; when present it must land next to the service exe
                     // so TrayLauncher can start ArNetAgentTray in the interactive user session.
+                    // First OTA onto a tray-capable build may be extracted by an older agent that
+                    // only staged ArNetAgent.exe — recover tray/icon from package.zip in that case.
+                    EnsureStagedTrayFromPackage(stageDir, Log);
                     if (File.Exists(traySrc))
                     {
                         try { File.Copy(traySrc, trayDst, overwrite: true); }
@@ -268,6 +272,10 @@ public static class SelfUpdater
                             TryKillTray();
                             File.Copy(traySrc, trayDst, overwrite: true);
                         }
+                    }
+                    else
+                    {
+                        Log("tray missing in staging (package had no ArNetAgentTray.exe)");
                     }
                     if (File.Exists(trayIconSrc))
                     {
@@ -492,6 +500,48 @@ public static class SelfUpdater
         return true;
     }
 
+    /// <summary>
+    /// When an older agent extracted only <c>ArNetAgent.exe</c>, recover tray (+ icon) from
+    /// the still-staged <c>package.zip</c> so ApplyUpdate can install them in the same pass.
+    /// </summary>
+    private static void EnsureStagedTrayFromPackage(string stageDir, Action<string> log)
+    {
+        if (string.IsNullOrEmpty(stageDir)) return;
+        var trayPath = Path.Combine(stageDir, TrayExeName);
+        var iconPath = Path.Combine(stageDir, TrayIconName);
+        if (File.Exists(trayPath) && File.Exists(iconPath)) return;
+        var zipPath = Path.Combine(stageDir, "package.zip");
+        if (!File.Exists(zipPath)) return;
+        try
+        {
+            using var zip = ZipFile.OpenRead(zipPath);
+            if (!File.Exists(trayPath))
+            {
+                var tray = zip.Entries.FirstOrDefault(e =>
+                    e.Name.Equals(TrayExeName, StringComparison.OrdinalIgnoreCase) && e.Length > 0);
+                if (tray != null)
+                {
+                    tray.ExtractToFile(trayPath, overwrite: true);
+                    log($"staged {TrayExeName} from package.zip ({tray.Length} bytes)");
+                }
+            }
+            if (!File.Exists(iconPath))
+            {
+                var icon = zip.Entries.FirstOrDefault(e =>
+                    e.Name.Equals(TrayIconName, StringComparison.OrdinalIgnoreCase) && e.Length > 0);
+                if (icon != null)
+                {
+                    icon.ExtractToFile(iconPath, overwrite: true);
+                    log($"staged {TrayIconName} from package.zip");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            log("EnsureStagedTrayFromPackage: " + ex.Message);
+        }
+    }
+
     private static void TryKillTray()
     {
         try
@@ -500,6 +550,24 @@ public static class SelfUpdater
             {
                 FileName = "taskkill.exe",
                 Arguments = $"/IM {TrayExeName} /F",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            });
+            p?.WaitForExit(10_000);
+        }
+        catch { /* best-effort */ }
+    }
+
+    private static void TryKillRemoteHelper()
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo
+            {
+                FileName = "taskkill.exe",
+                Arguments = $"/IM {RemoteHelperExeName} /F",
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,

@@ -6,8 +6,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>ArNetAgentTray</AssemblyName>
     <RootNamespace>ArNet.AgentTray</RootNamespace>
-    <Version>0.12.2</Version>
-    <InformationalVersion>0.12.2</InformationalVersion>
+    <Version>0.12.4</Version>
+    <InformationalVersion>0.12.4</InformationalVersion>
     <Company> / Ar-Net</Company>
     <Product>Ar-Net Agent Tray</Product>
     <Description>System tray icon and monitoring notice for Ar-Net Agent</Description>

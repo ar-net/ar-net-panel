@@ -4857,17 +4857,36 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     return { from: from.toISOString().slice(0, 10), to: to.toISOString().slice(0, 10) };
   }
 
-  function reportFiltersCard() {
+  async function reportAccountSelect() {
+    const sel = h("select", { id: "report-account", class: "sm" });
+    sel.appendChild(h("option", { value: "" }, "Wszyscy użytkownicy"));
+    const cur = activityAccountParam();
+    try {
+      const def = reportRangeDefaults();
+      const r = await api("GET", "/activity/accounts" + activityQS(def.from, def.to, { account: "" }));
+      (r.accounts || []).forEach((a) => {
+        const v = a.account || "";
+        if (!v || lookGarbledAccount(v)) return;
+        sel.appendChild(h("option", { value: v, selected: v === cur ? true : null }, fmtAccountLabel(v)));
+      });
+      if (cur && ![...sel.options].some((o) => o.value === cur)) {
+        sel.appendChild(h("option", { value: cur, selected: true }, fmtAccountLabel(cur)));
+      }
+    } catch (_) { /* ignore — lista opcjonalna */ }
+    if (cur) sel.value = cur;
+    return sel;
+  }
+
+  async function reportFiltersCard() {
     const def = reportRangeDefaults();
-    const acct = activityAccountParam();
+    const accountSel = await reportAccountSelect();
     return h("section", { class: "card" },
       h("h2", {}, "Zakres i format"),
-      h("p", { class: "note" }, "Daty i konto Windows stosują się do raportów Activity (WWW, app, czas, produktywność). Puste konto = wszyscy użytkownicy."),
+      h("p", { class: "note" }, "Daty i konto Windows stosują się do raportów Activity (WWW, app, czas, produktywność). „Wszyscy użytkownicy” = bez filtra konta."),
       h("div", { class: "form-row row-actions", style: "flex-wrap:wrap;gap:.75rem;align-items:end" },
         h("label", {}, "Od", h("input", { type: "date", id: "report-from", value: def.from })),
         h("label", {}, "Do", h("input", { type: "date", id: "report-to", value: def.to })),
-        h("label", {}, "Użytkownik Windows",
-          h("input", { type: "text", id: "report-account", placeholder: "MAPY\\jan.kowalski", value: acct || "" })),
+        h("label", {}, "Użytkownik Windows", accountSel),
         h("label", {}, "Format",
           h("select", { id: "report-format" },
             h("option", { value: "csv" }, "CSV"),
@@ -4881,28 +4900,245 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   }
 
   // ---------- Raporty (first-class, nie tylko w Ustawieniach) ----------
+  function reportClientLabel() {
+    if (state.me && state.me.tenant_name) return state.me.tenant_name;
+    if (state.contextTenant && state._clientsCache) {
+      const c = state._clientsCache.find((x) => x.id === state.contextTenant);
+      if (c && c.name) return c.name;
+    }
+    return "Wszyscy klienci";
+  }
+
+  function reportMsLabel(ms) {
+    const n = Number(ms) || 0;
+    if (n < 1000) return n + " ms";
+    const sec = Math.round(n / 1000);
+    if (sec < 60) return sec + " s";
+    const min = Math.floor(sec / 60);
+    if (min < 60) return min + " min " + (sec % 60) + " s";
+    const hr = Math.floor(min / 60);
+    return hr + " h " + (min % 60) + " min";
+  }
+
+  function reportLevelLabel(lvl) {
+    const m = {
+      productive: "Produktywny",
+      unproductive: "Nieproduktywny",
+      neutral: "Neutralny",
+      unclassified: "Bez kategorii",
+    };
+    return m[lvl] || lvl || "—";
+  }
+
+  function buildReportDocument(data, kind, label) {
+    const title = (data && data.title) || label || kind;
+    const client = reportClientLabel();
+    const from = (data && data.from) || "—";
+    const to = (data && data.to) || "—";
+    const account = (data && data.account) || "Wszyscy użytkownicy";
+    const generated = (data && data.generated_at) ? fmtDate(data.generated_at) : "—";
+    const headers = (data && data.headers) || [];
+    const rows = (data && data.rows) || [];
+    const meta = h("div", { class: "rp-meta" },
+      h("div", {}, h("span", { class: "rp-meta-k" }, "Klient"), h("strong", {}, client)),
+      h("div", {}, h("span", { class: "rp-meta-k" }, "Okres"), h("strong", {}, from + " — " + to)),
+      h("div", {}, h("span", { class: "rp-meta-k" }, "Użytkownik"), h("strong", {}, account === "Wszyscy użytkownicy" ? account : (fmtAccountLabel(account) || account))),
+      h("div", {}, h("span", { class: "rp-meta-k" }, "Wygenerowano"), h("strong", {}, generated)));
+    const head = h("header", { class: "rp-doc-head" },
+      h("div", { class: "rp-brand" },
+        h("div", { class: "rp-logo" }, "Ar-Net"),
+        h("div", { class: "rp-brand-sub" }, "Control Panel · Raport")),
+      h("h1", { class: "rp-title" }, title),
+      meta);
+
+    if (kind === "productivity_summary") {
+      const summaries = rows.filter((r) => r[0] === "user_summary");
+      const levels = rows.filter((r) => r[0] === "user_level");
+      const details = rows.filter((r) => r[0] === "detail").slice(0, 80);
+      const bars = summaries.slice(0, 12).map((s) => {
+        const acct = s[1] || "";
+        const pct = Number(s[6]) || 0;
+        const byLvl = {};
+        levels.filter((l) => l[1] === acct).forEach((l) => { byLvl[l[2] || l[4]] = Number(l[6]) || 0; });
+        return h("div", { class: "rp-prod-row" },
+          h("div", { class: "rp-prod-name" }, fmtAccountLabel(acct) || acct),
+          h("div", { class: "rp-prod-bar" },
+            h("i", { class: "ok", style: "width:" + Math.max(0, Math.min(100, byLvl.productive || 0)) + "%" }),
+            h("i", { class: "neu", style: "width:" + Math.max(0, Math.min(100, byLvl.neutral || 0)) + "%" }),
+            h("i", { class: "bad", style: "width:" + Math.max(0, Math.min(100, byLvl.unproductive || 0)) + "%" }),
+            h("i", { class: "unk", style: "width:" + Math.max(0, Math.min(100, byLvl.unclassified || 0)) + "%" })),
+          h("div", { class: "rp-prod-pct" }, pct.toFixed(1) + "%"));
+      });
+      const detTable = details.length ? h("table", { class: "rp-table" },
+        h("thead", {}, h("tr", {}, ["Konto", "Pozycja", "Typ", "Poziom", "Czas", "Kategoria"].map((x) => h("th", {}, x)))),
+        h("tbody", {}, ...details.map((r) => h("tr", {},
+          h("td", {}, fmtAccountLabel(r[1]) || r[1] || "—"),
+          h("td", {}, r[2] || "—"),
+          h("td", {}, r[3] || "—"),
+          h("td", {}, reportLevelLabel(r[4])),
+          h("td", { class: "mono" }, reportMsLabel(r[5])),
+          h("td", {}, r[7] || "—"))))) : h("p", { class: "rp-empty" }, "Brak szczegółów aplikacji/WWW w okresie.");
+      return h("article", { class: "rp-doc" }, head,
+        h("section", { class: "rp-section" },
+          h("h2", {}, "Produktywność użytkowników"),
+          h("p", { class: "rp-legend" },
+            h("span", { class: "rp-lg ok" }, "Produktywny"),
+            h("span", { class: "rp-lg neu" }, "Neutralny"),
+            h("span", { class: "rp-lg bad" }, "Nieproduktywny"),
+            h("span", { class: "rp-lg unk" }, "Bez kategorii")),
+          bars.length ? h("div", { class: "rp-prod-list" }, ...bars) : h("p", { class: "rp-empty" }, "Brak danych produktywności.")),
+        h("section", { class: "rp-section" },
+          h("h2", {}, "Szczegóły (aplikacje / WWW)"),
+          detTable));
+    }
+
+    const colCount = Math.max(headers.length, ...(rows.slice(0, 1).map((r) => r.length)), 1);
+    const ths = (headers.length ? headers : Array.from({ length: colCount }, (_, i) => "Kolumna " + (i + 1)))
+      .map((x) => h("th", {}, String(x)));
+    const maxRows = 250;
+    const bodyRows = rows.slice(0, maxRows).map((r) => h("tr", {},
+      ...Array.from({ length: colCount }, (_, i) => h("td", {}, r[i] == null || r[i] === "" ? "—" : String(r[i])))));
+    return h("article", { class: "rp-doc" }, head,
+      h("section", { class: "rp-section" },
+        h("h2", {}, "Dane raportu"),
+        h("p", { class: "rp-count" }, String((data && data.row_count) || rows.length) + " wierszy"
+          + (rows.length > maxRows ? " (podgląd: pierwsze " + maxRows + ")" : "")),
+        rows.length
+          ? h("div", { class: "rp-table-wrap" }, h("table", { class: "rp-table" }, h("thead", {}, h("tr", {}, ...ths)), h("tbody", {}, ...bodyRows)))
+          : h("p", { class: "rp-empty" }, "Brak danych dla wybranych parametrów.")));
+  }
+
+  function closeReportPreview() {
+    const el = document.getElementById("report-preview");
+    if (el) el.remove();
+  }
+
+  async function openReportPreview(kind, label) {
+    closeReportPreview();
+    const def = reportRangeDefaults();
+    const fromEl = document.getElementById("report-from");
+    const toEl = document.getElementById("report-to");
+    const acctEl = document.getElementById("report-account");
+    const initFrom = (fromEl && fromEl.value) || def.from;
+    const initTo = (toEl && toEl.value) || def.to;
+    const initAcct = (acctEl && acctEl.value) || activityAccountParam() || "";
+
+    const previewPane = h("div", { class: "rp-preview-pane" },
+      h("div", { class: "rp-waiting" },
+        h("h2", {}, "Oczekiwanie na wartości parametrów"),
+        h("p", {}, "Ustaw zakres dat i użytkownika w panelu po prawej, potem kliknij „Pobierz dane”.")));
+    const errBox = h("p", { class: "err rp-side-err", role: "alert" });
+    const fromInput = h("input", { type: "date", id: "rp-from", value: initFrom });
+    const toInput = h("input", { type: "date", id: "rp-to", value: initTo });
+    const acctSel = h("select", { id: "rp-account", class: "sm" });
+    acctSel.appendChild(h("option", { value: "" }, "Wszyscy użytkownicy"));
+    try {
+      const r = await api("GET", "/activity/accounts" + activityQS(initFrom, initTo, { account: "" }));
+      (r.accounts || []).forEach((a) => {
+        const v = a.account || "";
+        if (!v || lookGarbledAccount(v)) return;
+        acctSel.appendChild(h("option", { value: v, selected: v === initAcct ? true : null }, fmtAccountLabel(v)));
+      });
+      if (initAcct && ![...acctSel.options].some((o) => o.value === initAcct)) {
+        acctSel.appendChild(h("option", { value: initAcct, selected: true }, fmtAccountLabel(initAcct)));
+      }
+    } catch (_) { /* optional */ }
+    if (initAcct) acctSel.value = initAcct;
+
+    const fetchBtn = h("button", { class: "btn primary", type: "button" }, "Pobierz dane");
+    const csvBtn = h("button", { class: "btn", type: "button", disabled: true }, "Eksport CSV");
+    const pdfBtn = h("button", { class: "btn", type: "button", disabled: true }, "Eksport PDF");
+    let lastOpts = null;
+
+    const doFetch = async () => {
+      errBox.textContent = "";
+      fetchBtn.disabled = true;
+      fetchBtn.textContent = "Ładowanie…";
+      previewPane.replaceChildren(h("div", { class: "rp-waiting" }, h("p", {}, "Generowanie podglądu…")));
+      const opts = { from: fromInput.value || "", to: toInput.value || "", account: acctSel.value || "" };
+      try {
+        const data = await api("POST", "/reports", {
+          kind, format: "json",
+          tenant_id: state.contextTenant || undefined,
+          from: opts.from, to: opts.to, account: opts.account,
+        });
+        lastOpts = opts;
+        csvBtn.disabled = false;
+        pdfBtn.disabled = false;
+        previewPane.replaceChildren(buildReportDocument(data, kind, label));
+      } catch (e) {
+        errBox.textContent = e.message || String(e);
+        previewPane.replaceChildren(h("div", { class: "rp-waiting" },
+          h("h2", {}, "Nie udało się pobrać danych"),
+          h("p", {}, e.message || "Błąd API")));
+        csvBtn.disabled = true;
+        pdfBtn.disabled = true;
+        lastOpts = null;
+      } finally {
+        fetchBtn.disabled = false;
+        fetchBtn.textContent = "Pobierz dane";
+      }
+    };
+    fetchBtn.onclick = () => { doFetch(); };
+    csvBtn.onclick = () => { if (lastOpts) downloadReport(kind, "csv", lastOpts); };
+    pdfBtn.onclick = () => { if (lastOpts) downloadReport(kind, "pdf", lastOpts); };
+
+    const side = h("aside", { class: "rp-side" },
+      h("h3", {}, "Parametry"),
+      h("p", { class: "note" }, "Uzupełnij filtry i pobierz dane, aby zobaczyć podgląd dokumentu. Eksport używa tych samych parametrów."),
+      h("label", {}, "Od", fromInput),
+      h("label", {}, "Do", toInput),
+      h("label", {}, "Użytkownik Windows", acctSel),
+      h("div", { class: "rp-side-actions" }, fetchBtn,
+        h("button", { class: "btn ghost", type: "button", onclick: () => {
+          fromInput.value = def.from; toInput.value = def.to; acctSel.value = "";
+          errBox.textContent = "";
+          csvBtn.disabled = true; pdfBtn.disabled = true; lastOpts = null;
+          previewPane.replaceChildren(h("div", { class: "rp-waiting" },
+            h("h2", {}, "Oczekiwanie na wartości parametrów"),
+            h("p", {}, "Parametry zresetowane. Kliknij „Pobierz dane”.")));
+        } }, "Resetuj")),
+      h("h3", {}, "Eksport"),
+      h("div", { class: "rp-side-actions" }, csvBtn, pdfBtn),
+      errBox);
+
+    const shellEl = h("div", { id: "report-preview", class: "rp-overlay", role: "dialog", "aria-modal": "true", "aria-label": "Podgląd raportu" },
+      h("div", { class: "rp-toolbar" },
+        h("div", { class: "rp-toolbar-title" },
+          h("span", { class: "muted" }, "Podgląd raportu"),
+          h("strong", {}, label || kind)),
+        h("div", { class: "row-actions" },
+          h("a", { class: "btn sm", href: "#/ustawienia/raporty" }, "Harmonogramy"),
+          h("button", { class: "btn sm", type: "button", onclick: closeReportPreview }, "Zamknij"))),
+      h("div", { class: "rp-layout" }, previewPane, side));
+    document.body.appendChild(shellEl);
+  }
+
   function viewReports() {
     return loadInto(async () => {
-      const cards = REPORT_KINDS.map(([kind, label, hint]) => h("div", { class: "card" },
-        h("h2", {}, label),
-        h("p", { class: "muted" }, hint),
-        h("div", { class: "row-actions" },
-          can("operator") ? h("button", { class: "btn primary", onclick: () => downloadReport(kind, "csv") }, "CSV") : null,
-          can("operator") ? h("button", { class: "btn", onclick: () => downloadReport(kind, "pdf") }, "PDF") : null,
-          can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport(kind, selectedReportFormat()) }, "Pobierz") : null)));
+      const filters = await reportFiltersCard();
+      const rows = REPORT_KINDS.map(([kind, label, hint]) => h("tr", {},
+        h("td", {}, h("strong", {}, label), h("div", { class: "muted", style: "font-size:12px" }, hint)),
+        h("td", { class: "mono muted" }, kind),
+        h("td", {}, h("div", { class: "row-actions" },
+          can("operator") ? h("button", { class: "btn primary sm", onclick: () => openReportPreview(kind, label) }, "Podgląd") : null,
+          can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport(kind, "csv") }, "CSV") : null,
+          can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport(kind, "pdf") }, "PDF") : null))));
       shell(h("div", { class: "stack" },
         moduleBanner("Alarmowanie · Raporty",
-          "Szablony raportów (Inventory/Network/DataGuard/Users) — CSV/PDF ad-hoc oraz cykliczne (cron + e-mail).",
-          ["KB", "OTA", "Sieć", "USB", "WWW", "Cron"],
+          "Szablony raportów — podgląd dokumentu, eksport CSV/PDF oraz harmonogramy cykliczne.",
+          ["Podgląd", "CSV", "PDF", "Cron"],
           [h("a", { class: "btn sm", href: "#/alarmowanie" }, "Centrum modułu"),
            h("a", { class: "btn sm", href: "#/ustawienia/raporty" }, "Harmonogramy"),
            h("a", { class: "btn sm", href: "#/powiadomienia" }, "Kanały e-mail"),
            h("a", { class: "btn sm", href: "#/helpdesk/raporty" }, "HelpDesk SLA")]),
         alarmowanieModuleTabs("raporty"),
-        pageHead("Szablony raportów", "Generuj teraz lub ustaw wysyłkę cykliczną"),
-        reportFiltersCard(),
-        h("p", { class: "note" }, "Activity + DataGuard file-audit wymagają agenta ≥ 0.10.0."),
-        h("div", { class: "cols" }, ...cards)));
+        pageHead("Szablony raportów", "Podgląd przed eksportem · zakres dat i użytkownik Windows"),
+        filters,
+        h("p", { class: "note" }, "Kliknij Podgląd, ustaw parametry i pobierz dane — potem eksportuj CSV/PDF z tego samego zestawu. Activity wymaga agenta ≥ 0.10.0."),
+        h("section", { class: "card" },
+          h("h2", {}, "Lista szablonów"),
+          table(["Raport", "Identyfikator", ""], rows, "Brak szablonów."))));
     });
   }
 
@@ -6132,7 +6368,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     const cards = kinds.map(([kind, label]) => h("div", { class: "card" },
       h("h2", {}, label),
       h("div", { class: "row-actions" },
-        h("button", { class: "btn primary", onclick: () => downloadReport(kind, "csv") }, "CSV"),
+        h("button", { class: "btn primary", onclick: () => openReportPreview(kind, label) }, "Podgląd"),
+        h("button", { class: "btn", onclick: () => downloadReport(kind, "csv") }, "CSV"),
         h("button", { class: "btn", onclick: () => downloadReport(kind, "pdf") }, "PDF"))));
     const addSched = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
       const tenantOpts = (clients.clients || []).map((c) => [c.id, c.name]);

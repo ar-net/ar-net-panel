@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.Versioning;
+using System.Security.Principal;
 
 namespace ArNet.Agent.Tray;
 
@@ -19,11 +20,19 @@ public static class TrayLauncher
         try
         {
             // /IT = interactive only; ONLOGON for each user session (RDP included).
+            // English "Users" and raw SID "*S-1-5-32-545" both fail account mapping on
+            // localized Windows (e.g. PL "Użytkownicy") — resolve the Builtin Users name.
+            var ru = ResolveBuiltinUsersAccount();
             var args =
                 $"/Create /F /TN \"{TaskName}\" /SC ONLOGON /RL LIMITED " +
-                $"/TR \"\\\"{exe}\\\"\" /RU Users /IT";
+                $"/TR \"\\\"{exe}\\\"\" /RU \"{ru}\" /IT";
             var code = RunSchtasks(args);
-            log.LogInformation("TrayLauncher: schtasks create exit={Code} exe={Exe}", code, exe);
+            if (code != 0)
+            {
+                // Fallback: PowerShell Register-ScheduledTask accepts GroupId SID reliably.
+                code = RegisterViaPowerShell(exe, log);
+            }
+            log.LogInformation("TrayLauncher: ensure task exit={Code} ru={Ru} exe={Exe}", code, ru, exe);
         }
         catch (Exception ex)
         {
@@ -42,6 +51,58 @@ public static class TrayLauncher
         catch (Exception ex)
         {
             log.LogDebug(ex, "TrayLauncher: start in session skipped");
+        }
+    }
+
+    private static string ResolveBuiltinUsersAccount()
+    {
+        try
+        {
+            var sid = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+            var account = (NTAccount)sid.Translate(typeof(NTAccount));
+            // e.g. "BUILTIN\Users" or "BUILTIN\Użytkownicy"
+            return account.Value;
+        }
+        catch
+        {
+            return "Users";
+        }
+    }
+
+    private static int RegisterViaPowerShell(string exe, ILogger log)
+    {
+        try
+        {
+            // GroupId SID works across locales (schtasks /RU Users|*SID often fails on PL Windows).
+            var script =
+                "$ProgressPreference='SilentlyContinue'; " +
+                $"$exe = '{exe.Replace("'", "''")}'; " +
+                "Unregister-ScheduledTask -TaskName 'ArNetAgentTray' -Confirm:$false -ErrorAction SilentlyContinue; " +
+                "$action = New-ScheduledTaskAction -Execute $exe; " +
+                "$trigger = New-ScheduledTaskTrigger -AtLogOn; " +
+                "$principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited; " +
+                "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable; " +
+                "Register-ScheduledTask -TaskName 'ArNetAgentTray' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null";
+            var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script));
+            var psi = new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encoded,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            using var p = Process.Start(psi);
+            if (p == null) return -1;
+            p.WaitForExit(60_000);
+            log.LogInformation("TrayLauncher: PowerShell Register-ScheduledTask exit={Code}", p.ExitCode);
+            return p.ExitCode;
+        }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "TrayLauncher: PowerShell register failed");
+            return -1;
         }
     }
 

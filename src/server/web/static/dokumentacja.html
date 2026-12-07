@@ -5,9 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
   <meta name="theme-color" content="#05060d">
-  <title>Dokumentacja — Ar-Net Control Panel</title>
+  <title>Instrukcja użytkownika — Ar-Net Control Panel</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/docs-public.css">
+  <script src="/docs-public.js" defer></script>
 </head>
 <body>
   <header class="top no-print">
@@ -16,7 +17,7 @@
       <nav class="nav" aria-label="Dokumentacja">
         <a class="active" href="/dokumentacja">Dokumentacja</a>
         <a href="/changelog">Changelog</a>
-        <button type="button" onclick="window.print()">Pobierz PDF</button>
+        <button type="button" id="docs-print-pdf" title="Otwiera dialog druku — wybierz „Zapisz jako PDF”">Drukuj / Zapisz jako PDF</button>
         <a class="btn primary" href="/">Zaloguj</a>
       </nav>
     </div>
@@ -24,103 +25,230 @@
 
   <main class="wrap">
     <div class="hero">
-      <div class="badge">Dokumentacja produktu · 0.14.2</div>
+      <div class="badge">Instrukcja użytkownika · 0.14.2</div>
       <h1>Ar-Net Control Panel</h1>
-      <p class="lead">Konsola MSP: Network, Inventory, Users/SmartTime, DataGuard, HelpDesk, Alarmowanie, licencje produktu, OTA, Mobile MDM i Cloud Relay — z uczciwym zakresem poza zapisem GPO na DC, listingiem Play i sterownikiem kernel.</p>
+      <p class="lead">Podręcznik operatora MSP: logowanie, kontekst klienta, agenci, mapa sieci, Users/SmartTime, HelpDesk, DataGuard, regulacje, remote i licencje — krok po kroku w panelu.</p>
       <p class="meta">
-        <strong>Panel</strong> · ≥ 0.14.2 · Go API + SPA &nbsp;·&nbsp;
+        <strong>Panel</strong> · ≥ 0.14.2 &nbsp;·&nbsp;
         <strong>Agent Windows</strong> · ≥ 0.12.1 &nbsp;·&nbsp;
         <strong>Aktualizacja</strong> · 2026-12-07
       </p>
     </div>
 
-    <section class="card">
-      <h3>Zakres produktu</h3>
-      <p>Network · Inventory · Users / SmartTime · DataGuard · HelpDesk · Alarmowanie · Licencje AR-… · Profile agentów · Regulacje · OTA · Mobile MDM · Cloud Relay · Nakivo (extra) · Administracja MSP.</p>
-      <p><span class="out">Świadomie poza zakresem produktu:</span> zapis GPO na DC · listing Google Play · kernel WFP callout / pełny TLS MITM bez CA · sniffer DPI line-rate · pełny kompilator MIB RFC 2578. W monorepo są odpowiedniki: LGPO/RSoP, <code>agent-android/</code>, PAC+proxy+deny-default, UIA, importer SMIv2, IPFIX/sFlow, Relay dial-out.</p>
+    <section class="card no-print">
+      <h3>Spis treści</h3>
+      <ol>
+        <li><a href="#start">Start — logowanie, MFA, klient Atlas</a></li>
+        <li><a href="#agenci">Agenci — instalator, status, OTA</a></li>
+        <li><a href="#siec">Mapa sieci, urządzenia, checki</a></li>
+        <li><a href="#users">Użytkownicy / SmartTime</a></li>
+        <li><a href="#helpdesk">HelpDesk</a></li>
+        <li><a href="#dataguard">DataGuard</a></li>
+        <li><a href="#regulacje">Regulacje</a></li>
+        <li><a href="#remote">Remote desktop</a></li>
+        <li><a href="#inventory">Inwentaryzacja i etykiety</a></li>
+        <li><a href="#oprogramie">O programie / licencja</a></li>
+        <li><a href="#raporty">Raporty i alarmy</a></li>
+        <li><a href="#zakres">Zakres produktu</a></li>
+      </ol>
     </section>
 
-    <h2>1. Architektura</h2>
-    <table>
-      <thead><tr><th>Warstwa</th><th>Technologia</th></tr></thead>
-      <tbody>
-        <tr><td>Panel WWW</td><td>SPA (JS), API <code>/api/v1</code>, TLS (Caddy)</td></tr>
-        <tr><td>Agenci</td><td>.NET 8 Windows mTLS <code>:8443</code> · Kotlin Android MDM · OTA ECDSA</td></tr>
-        <tr><td>Dane</td><td>PostgreSQL 16, migracje goose (00016–00067)</td></tr>
-        <tr><td>Extra</td><td>Nakivo Director — joby, RPO, restore dual-approve</td></tr>
-      </tbody>
-    </table>
-    <p>Dostęp: allowlist IP, e-mail + hasło + <strong>TOTP</strong>, role <code>admin</code> / <code>operator</code> / <code>client</code>. Izolacja per <code>tenant</code> / <code>branch</code>.</p>
+    <h2 id="start">1. Start — logowanie, MFA, wybór klienta</h2>
+    <section class="card">
+      <h3>Jak się zalogować</h3>
+      <ol>
+        <li>Otwórz panel (HTTPS). Adres IP musi być na allowliście.</li>
+        <li>Podaj e-mail i hasło → wpisz kod <strong>TOTP</strong> z aplikacji authenticator.</li>
+        <li>Przy pierwszym logowaniu zmień hasło jednorazowe, jeśli administrator je wymusił.</li>
+      </ol>
+      <p>Role: <code>admin</code> (pełne), <code>operator</code> (operacje), <code>client</code> (tylko własny tenant), <code>readonly</code>.</p>
+    </section>
+    <section class="card">
+      <h3>Kontekst klienta (Atlas / tenant)</h3>
+      <ol>
+        <li>Po zalogowaniu jako MSP wybierz <strong>klienta</strong> na pasku kontekstu u góry — dane mapy, agentów i Activity filtrują się do tego tenanta.</li>
+        <li>Nowy klient: <code>#/klienci</code> → dodaj nazwę i slug → opcjonalnie <strong>oddział</strong> (branch) i lokalizację sieci.</li>
+        <li>Portal klienta: utwórz użytkownika roli <code>client</code> powiązanego z tenantem; przekaż e-mail i hasło bezpiecznym kanałem.</li>
+      </ol>
+      <p>Krytyczne operacje (reveal klucza, revoke agenta, rotate) zawsze wymagają ponownego TOTP.</p>
+    </section>
 
-    <h2>2. Network</h2>
-    <table>
-      <thead><tr><th>Funkcja</th><th>Opis</th></tr></thead>
-      <tbody>
-        <tr><td>Discovery / mapa / checki</td><td>CIDR, ICMP/TCP/HTTP/SMB/POP3/IMAP/SQL, SNMP OID</td></tr>
-        <tr><td>Mapy user/smart · duplikaty</td><td><code>#/siec/mapy</code>, check_summary chips, <code>#/siec/duplikaty</code></td></tr>
-        <tr><td>SNMP v3 + traps + Syslog</td><td>Creds AES-GCM, UDP traps, kolektor Syslog</td></tr>
-        <tr><td>NetFlow / IPFIX / sFlow</td><td>UDP v5 / IPFIX v10 / sFlow v5 → agregaty dzienne</td></tr>
-        <tr><td>MIB Browser</td><td>JSON + importer SMIv2 <code>.mib</code> (sample IF-MIB w seedzie)</td></tr>
-        <tr><td>Live WMI</td><td>CPU/RAM/dysk/net w heartbeat</td></tr>
-      </tbody>
-    </table>
+    <h2 id="agenci">2. Agenci — instalator per klient, status, OTA</h2>
+    <section class="card">
+      <h3>Jak wdrożyć agenta Windows</h3>
+      <ol>
+        <li>Upewnij się, że sieć klienta jest w allowliście zakresu agentów.</li>
+        <li>Wybierz kontekst klienta → otwórz <code>#/agenci</code>.</li>
+        <li>Pobierz <strong>Instalator</strong> MSI lub ZIP (bundel z kluczem produktu <code>AR-…</code> dla tego klienta) albo użyj pakietu bazowego i podaj klucz ręcznie.</li>
+        <li>Na hoście (Administrator), przykładowo:
+          <pre class="mono" style="white-space:pre-wrap;margin:.5rem 0 0;color:var(--accent)">msiexec /i ArNetAgent-x64.msi /qn SERVER_URL=https://panel.firma.pl:8443 LICENSE_KEY=AR-XXXX-…</pre>
+        </li>
+        <li>W <code>#/agenci</code> sprawdź status <strong>active</strong> i zużycie seats.</li>
+        <li>Włącz politykę Activity / DataGuard według oddziału.</li>
+      </ol>
+    </section>
+    <section class="card">
+      <h3>Status, odwołanie, OTA</h3>
+      <ul>
+        <li><strong>Lista i szczegóły</strong> — <code>#/agenci</code>; host = też <code>#/computers/{id}</code> (zakładki: sprzęt, SW, logi, Users, Remote…).</li>
+        <li><strong>Odwołanie</strong> — z panelu (TOTP); agent przestaje być w puli seats.</li>
+        <li><strong>OTA</strong> — <code>#/aktualizacje/ota</code>: podpisany pakiet, min. wersja; Windows Update: <code>#/aktualizacje</code>.</li>
+        <li><strong>Profile agentów</strong> — <code>#/platforma/profile-agentow</code> (wiązania agent / oddział / AD).</li>
+        <li><strong>Power</strong> — Restart / Shutdown / WoL z panelu (agent ≥ 0.11.x).</li>
+      </ul>
+    </section>
 
-    <h2>3. Inventory · Computers</h2>
-    <p>HW/SW/WU, licencje seats (regex wzorców) + <strong>klucz produktu AR-… per klient</strong>, MSI/EXE, assets z QR/Code128/protokół PDF, remote HTML5 + <strong>Cloud Relay</strong> dial-out (<code>ARNET_RELAY_ENABLED</code>), profile agentów.</p>
+    <h2 id="siec">3. Mapa sieci, urządzenia, checki</h2>
+    <section class="card">
+      <h3>Jak zbudować mapę</h3>
+      <ol>
+        <li><code>#/siec</code> → dodaj <strong>lokalizację</strong> z CIDR oddziału klienta.</li>
+        <li>Uruchom discovery / probe (panel lub agent w lokalizacji).</li>
+        <li>Dodaj <strong>checki</strong> (PING / TCP / HTTP / SNMP) do krytycznych hostów.</li>
+        <li><code>#/siec/mapy</code> → utwórz mapę, dodaj urządzenia, ułóż węzły (drag-and-drop).</li>
+        <li>Opcjonalnie: <code>#/siec/duplikaty</code> — wyczyść duplikaty po skanach.</li>
+        <li>Alerty down/latency: <code>#/powiadomienia</code> (np. reguła <code>network_down</code>).</li>
+      </ol>
+    </section>
+    <p>Dodatkowo: NetFlow/IPFIX/sFlow (<code>#/siec/netflow</code>), Syslog/traps, MIB Browser, SNMPv3, raport uptime (<code>#/siec/uptime-report</code>). Chipy usług (PING/DNS/HTTP/RDP/SSH/SMB) na liście urządzeń.</p>
 
-    <h2>4. Users / SmartTime</h2>
+    <h2 id="users">4. Użytkownicy / SmartTime</h2>
+    <section class="card">
+      <h3>Jak włączyć i czytać Activity</h3>
+      <ol>
+        <li>Wybierz kontekst klienta.</li>
+        <li><code>#/users/polityka</code> — włącz zbieranie Activity (i kategorie produktywności).</li>
+        <li>Poczekaj na heartbeat / digest dzienny (zwykle od ~07:00 PL).</li>
+        <li><code>#/users</code> → wybierz konto Windows / host → czas, aplikacje, WWW, produktywność, score, top apps.</li>
+        <li>Eksport: CSV z widoku Users albo <code>#/raporty</code> → szablon Activity z filtrem użytkownika i dat.</li>
+        <li>Trend 30 dni: produktywność-trend w zakładkach użytkownika.</li>
+      </ol>
+    </section>
     <ul>
-      <li>Czas, aplikacje, WWW (DNS + Chromium/Firefox + <strong>UIA active-tab</strong>), wydruki, e-mail, łącze, screenshoty.</li>
-      <li>Blokady: Hosts/NRPT/HTML + WFP + <strong>PAC / lokalny proxy</strong> + <strong>deny-default + allowlist</strong>.</li>
-      <li>AD LDAP sync + drzewo/OU; <strong>RSoP / LGPO lokalne</strong> (<code>#/users/ad-rsop</code>) — bez zapisu na DC.</li>
-      <li>Smart groups / merge tożsamości; SmartTime: kategorie, scoring <strong>per użytkownik</strong>, digest, trend.</li>
+      <li><strong>Hub</strong> — <code>#/users</code> · podsumowanie, czas, aplikacje, WWW, wydruki, łącze, e-mail, screenshoty.</li>
+      <li><strong>Blokady</strong> — <code>#/users/blokady</code>: Hosts/NRPT/HTML + WFP + PAC / lokalny proxy + deny-default + allowlist.</li>
+      <li><strong>AD</strong> — drzewo/OU (<code>#/users/ad-tree</code>), smart groups, merge tożsamości; RSoP / LGPO lokalne (<code>#/users/ad-rsop</code>) — <span class="out">bez zapisu GPO na DC</span>.</li>
+      <li>Raporty i widoki filtrują się <strong>per konto Windows</strong> / host; rola <code>client</code> widzi tylko swój tenant.</li>
     </ul>
 
-    <h2>5. DataGuard</h2>
-    <p>USB, file-audit, Deny_Write / AllowDeviceIDs, ACL R/W/X (+ grupa AD), klasy urządzeń, alerty.</p>
+    <h2 id="helpdesk">5. HelpDesk</h2>
+    <section class="card">
+      <h3>Jak obsłużyć ticket</h3>
+      <ol>
+        <li><code>#/helpdesk/tickety</code> — lista, statusy, SLA.</li>
+        <li>Utwórz lub otwórz ticket: kategoria, priorytet, załączniki, komentarze.</li>
+        <li>Portal <code>client</code> może zgłaszać i komentować własne tickety.</li>
+        <li>KB, chat i broadcast z ACK — podtrasy HelpDesk; skrzynki IMAP → automatyczny ticket (konfiguracja w module).</li>
+        <li>Raporty SLA: <code>#/helpdesk/raporty</code>.</li>
+      </ol>
+    </section>
 
-    <h2>6. HelpDesk</h2>
-    <p>Tickety, kategorie, załączniki, IMAP, SLA/KPI, KB, chat, broadcast z ACK.</p>
+    <h2 id="dataguard">6. DataGuard</h2>
+    <section class="card">
+      <h3>Jak zablokować USB</h3>
+      <ol>
+        <li><code>#/dataguard</code> → polityka <strong>block</strong> (lub audit) dla oddziału / profilu.</li>
+        <li>Uzupełnij allowlistę urządzeń jeśli potrzeba wyjątków.</li>
+        <li>ACL / klasy: <code>#/dataguard/acls</code>, <code>#/dataguard/device-policy</code>.</li>
+        <li>Polityka trafia do agenta w heartbeat (<code>usb_policy</code>); zdarzenia USB i file-audit widać w module.</li>
+      </ol>
+      <p>BitLocker / Firewall — w inventory hosta. ACL machine-wide (Deny_Write + klasy); bez ACL per SID logowania.</p>
+    </section>
 
-    <h2>7. Mobile MDM</h2>
-    <p>Tokeny <code>arnet-mob-…</code>, enroll/heartbeat, lock/wipe/unlock + companion <code>agent-android/</code> w repo (listing Play poza hostingiem).</p>
+    <h2 id="regulacje">7. Regulacje</h2>
+    <section class="card">
+      <h3>Jak opublikować i zebrać ACK</h3>
+      <ol>
+        <li><code>#/regulacje</code> — lista komunikatów (seed: RODO / monitoring / NIS2; możesz dodać własne).</li>
+        <li>Otwórz <code>#/regulacje/{id}</code> — treść, PDF, status potwierdzeń.</li>
+        <li>Użytkownicy / agenci potwierdzają ACK zgodnie z przepływem (broadcast / panel).</li>
+        <li>Przed audytem compliance sprawdź braki ACK.</li>
+      </ol>
+    </section>
 
-    <h2>8. Alarmowanie / OTA / Licencje / Regulacje</h2>
+    <h2 id="remote">8. Remote desktop</h2>
+    <section class="card">
+      <h3>Jak połączyć się z hostem</h3>
+      <ol>
+        <li>Otwórz <code>#/computers/{id}</code> (lub agenta) → <strong>Remote</strong>.</li>
+        <li>Sesja HTML5 soft-KVM w przeglądarce.</li>
+        <li>Gdy host nie ma bezpośredniego dostępu: włącz <strong>Cloud Relay</strong> (dial-out agent → panel); w UI status „via relay”.</li>
+      </ol>
+      <p>To sesja z konsoli Inventory — nie osobny produkt remote HelpDesk.</p>
+    </section>
+
+    <h2 id="inventory">9. Inwentaryzacja i etykiety</h2>
     <ul>
-      <li>Reguły event→akcja: SMTP, webhook, SMS, tray, plik, SNMP trap, Notification API</li>
-      <li>OTA podpisane + Windows Update plany</li>
-      <li>Licencje seats + klucz produktu <code>AR-…</code> (enroll <code>LICENSE_KEY</code>, reveal admin)</li>
-      <li>Regulacje prawne: <code>#/regulacje</code> (RODO/monitoring/NIS2 + ACK + PDF)</li>
+      <li>HW / SW / Windows Update, usługi/SMART, historia — zakładki komputera.</li>
+      <li>Licencje SW (seats vs wzorce nazw) — <code>#/licencje</code> (nie mylić z kluczem produktu <code>AR-…</code>).</li>
+      <li>Dystrybucja MSI/EXE — <code>#/inventory/dystrybucja</code>; skrypty remote — Computers → Skrypty.</li>
+    </ul>
+    <section class="card">
+      <h3>Jak wydrukować etykietę majątku</h3>
+      <ol>
+        <li>Utwórz lub otwórz <strong>asset</strong> w ewidencji majątku.</li>
+        <li>W detailu: <strong>QR</strong> (PNG/SVG), <strong>Code128</strong>, <strong>Protokół PDF</strong>, arkusz etykiet do druku.</li>
+        <li>Naklej etykietę; URI zasobu: <code>arnet://asset/{uuid}</code>.</li>
+      </ol>
+    </section>
+
+    <h2 id="oprogramie">10. O programie / licencja produktu</h2>
+    <section class="card">
+      <h3>Jak wydać lub podejrzeć klucz <code>AR-…</code></h3>
+      <ol>
+        <li><code>#/o-programie</code> lub karta licencji w <code>#/agenci</code>.</li>
+        <li>Brak licencji — system tworzy ją przy pierwszym dostępie (domyślne moduły + seats).</li>
+        <li><strong>Podgląd klucza</strong> → TOTP → skopiuj pełny <code>AR-…</code>.</li>
+        <li>Brak zapisanej kopii → <strong>Edytuj</strong> → „Wygeneruj nowy klucz (rotate)” (TOTP) — stary klucz przestaje działać przy nowych enrollach.</li>
+        <li>Ustaw <code>agent_seats</code> i datę wsparcia według umowy (<code>0</code> = bez limitu ∞).</li>
+      </ol>
+      <p>Domyślne moduły: network, inventory, users, helpdesk, dataguard. Enroll z <code>LICENSE_KEY</code> zlicza aktywnych agentów do puli.</p>
+    </section>
+
+    <h2 id="raporty">11. Raporty i alarmy</h2>
+    <ul>
+      <li><code>#/raporty</code> — szablony (alerty, HD SLA, inventory, Activity…), zakres dat / oddział / tenant, cron, CSV/PDF.</li>
+      <li><code>#/zdarzenia</code> — Security Event Log; alerty panelu z ACK/Close.</li>
+      <li><code>#/powiadomienia</code> — SMTP, webhook, SMS, tray; reguły event→akcja (<code>network_down</code>, <code>patch_critical</code>, <code>productivity_daily</code>, …).</li>
+      <li>Patch Tuesday: <code>#/aktualizacje</code> (okno serwisowe 20:00–02:00).</li>
     </ul>
 
-    <h2>9. Honesty — świadomie poza zakresem</h2>
+    <h2 id="zakres">12. Zakres produktu</h2>
+    <p>Network · Inventory · Users / SmartTime · DataGuard · HelpDesk · Alarmowanie · Licencje <code>AR-…</code> · Profile agentów · Regulacje · OTA · Mobile MDM · Cloud Relay · Nakivo (extra) · Administracja MSP.</p>
     <table>
-      <thead><tr><th>Poza zakresem</th><th>Odpowiednik Ar-Net</th></tr></thead>
+      <thead><tr><th>Świadomie poza zakresem</th><th>Odpowiednik Ar-Net</th></tr></thead>
       <tbody>
-        <tr><td>GPO write na DC</td><td>RSoP + lokalne LGPO/registry</td></tr>
-        <tr><td>Google Play listing</td><td><code>agent-android/</code> w monorepo</td></tr>
-        <tr><td>Kernel MITM / *.*</td><td>PAC + lokalny proxy + WFP deny-default + CA</td></tr>
-        <tr><td>DPI sniffer</td><td>UIA active-tab + process/DNS</td></tr>
-        <tr><td>Pełny RFC 2578 MIB</td><td>Importer SMIv2 subset + sample IF-MIB</td></tr>
+        <tr><td>Zapis GPO na DC</td><td>RSoP + lokalne LGPO / registry</td></tr>
+        <tr><td>Listing Google Play</td><td><code>agent-android/</code> w monorepo</td></tr>
+        <tr><td>Kernel MITM / pełny TLS bez CA</td><td>PAC + lokalny proxy + WFP deny-default + CA</td></tr>
+        <tr><td>Sniffer DPI line-rate</td><td>UIA active-tab + process / DNS</td></tr>
+        <tr><td>Pełny kompilator MIB RFC 2578</td><td>Importer SMIv2 + sample IF-MIB</td></tr>
       </tbody>
     </table>
 
-    <h2>10. Szybki start</h2>
-    <ol>
-      <li>Zaloguj się (hasło + TOTP).</li>
-      <li><code>#/klienci</code> → klient/oddział; <code>#/o-programie</code> — klucz <code>AR-…</code>; enroll agentów Windows / token Mobile.</li>
-      <li><code>#/siec/mapy</code> · <code>#/siec/netflow</code> · <code>#/siec/mib-browser</code>.</li>
-      <li><code>#/users/blokady</code> — PAC / deny-default; <code>#/users/smart-groups</code>.</li>
-      <li><code>#/users/ad-rsop</code> — RSoP / szablony LGPO; <code>#/regulacje</code>.</li>
-      <li>Migracje: goose up przez <strong>00067</strong>.</li>
-    </ol>
+    <h2>Szybkie skróty</h2>
+    <table>
+      <thead><tr><th>Cel</th><th>Gdzie</th></tr></thead>
+      <tbody>
+        <tr><td>Klienci / oddziały</td><td><code>#/klienci</code></td></tr>
+        <tr><td>Agenci / MSI</td><td><code>#/agenci</code></td></tr>
+        <tr><td>Mapa / checki</td><td><code>#/siec</code> · <code>#/siec/mapy</code></td></tr>
+        <tr><td>Users / produktywność</td><td><code>#/users</code></td></tr>
+        <tr><td>HelpDesk</td><td><code>#/helpdesk/tickety</code></td></tr>
+        <tr><td>USB / DataGuard</td><td><code>#/dataguard</code></td></tr>
+        <tr><td>Regulacje ACK</td><td><code>#/regulacje</code></td></tr>
+        <tr><td>Licencja AR-…</td><td><code>#/o-programie</code></td></tr>
+        <tr><td>Remote</td><td><code>#/computers/{id}</code> → Remote</td></tr>
+        <tr><td>Changelog</td><td><a href="/changelog">/changelog</a></td></tr>
+      </tbody>
+    </table>
 
-    <h2>11. Podręczniki (repo <code>docs/</code>)</h2>
-    <p>Pełne instrukcje operacyjne w paczce / repozytorium — indeks <code>docs/README.md</code>:</p>
+    <h2>Dokumentacja w repozytorium</h2>
+    <p>Ta strona wystarcza do codziennej pracy operatora. Szczegóły instalacyjne i rozszerzone procedury w paczce / repo (<code>docs/</code>):</p>
     <ul>
-      <li><strong>INSTALL-GUIDE</strong> — instalacja panelu, TLS/Caddy, pierwsze logowanie, MFA, allowlista</li>
-      <li><strong>AGENT-INSTALL</strong> — MSI/ZIP, <code>LICENSE_KEY</code> (<code>AR-…</code>), enroll, weryfikacja</li>
-      <li><strong>ADMIN-GUIDE</strong> — klienci, licencje, agenci/OTA, mapa, Users, HelpDesk, DataGuard, Regulacje, raporty</li>
+      <li><strong>INSTALL-GUIDE</strong> — instalacja panelu, TLS/Caddy, MFA, allowlista</li>
+      <li><strong>AGENT-INSTALL</strong> — MSI/ZIP, <code>LICENSE_KEY</code>, enroll</li>
+      <li><strong>ADMIN-GUIDE</strong> — pełny podręcznik administratora</li>
       <li><strong>HOWTO</strong> — scenariusze „jak zrobić X”</li>
       <li><strong>SECURITY-GUIDE</strong> — mTLS, role, TOTP, secretbox</li>
     </ul>

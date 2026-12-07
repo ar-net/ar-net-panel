@@ -28,6 +28,54 @@ func ValidKind(kind string) bool {
 	return ok
 }
 
+// KindTitle returns a short operator-facing title for the report kind.
+func KindTitle(kind string) string {
+	switch kind {
+	case "patch_compliance":
+		return "Brakujące KB / zgodność patchy"
+	case "agent_outdated":
+		return "Agenci outdated (OTA)"
+	case "network_uptime":
+		return "Sieć — uptime %"
+	case "backup_rpo":
+		return "Nakivo RPO"
+	case "license_compliance":
+		return "Licencje"
+	case "security_summary":
+		return "Aktywność logowań"
+	case "inventory_snapshot":
+		return "Inwentaryzacja — snapshot"
+	case "inventory_changes":
+		return "Zmiany inwentaryzacji"
+	case "usb_events":
+		return "USB / DataGuard"
+	case "visited_websites":
+		return "Odwiedzone strony WWW"
+	case "app_usage":
+		return "Użycie aplikacji"
+	case "work_time":
+		return "Czas pracy"
+	case "print_audit":
+		return "Audyt wydruków"
+	case "email_headers":
+		return "Nagłówki e-mail"
+	case "productivity_summary":
+		return "Produktywność"
+	case "usb_file_audit":
+		return "DataGuard file-audit"
+	case "block_violations":
+		return "Blokady app/WWW"
+	case "bandwidth_summary":
+		return "Łącze / bandwidth"
+	case "alerts_summary":
+		return "Alerty"
+	case "helpdesk_sla":
+		return "HelpDesk SLA"
+	default:
+		return kind
+	}
+}
+
 // Params optional date range and branch filter for report SQL.
 type Params struct {
 	From     time.Time

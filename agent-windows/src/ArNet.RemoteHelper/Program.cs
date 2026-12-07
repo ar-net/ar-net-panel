@@ -506,55 +506,73 @@ internal static class Program
 
         if (bmp == null) return null;
 
-        // BitBlt / PrintWindow / CopyFromScreen omit the hardware cursor — paint it in.
-        DrawCursorOverlay(bmp, left, top);
-
+        // BitBlt / PrintWindow / CopyFromScreen omit the hardware cursor.
+        // Paint a solid arrow AFTER downscale so it stays JPEG-visible at fixed pixel size.
+        float scaleX = 1f, scaleY = 1f;
         if (width > maxW)
         {
             var nh = Math.Max(1, height * maxW / width);
+            scaleX = maxW / (float)width;
+            scaleY = nh / (float)height;
             var scaled = new Bitmap(bmp, maxW, nh);
             bmp.Dispose();
+            bmp = scaled;
             outW = maxW; outH = nh;
-            return scaled;
         }
-        outW = width; outH = height;
+        else
+        {
+            outW = width; outH = height;
+        }
+        DrawCursorOverlay(bmp, left, top, scaleX, scaleY);
         return bmp;
     }
 
     /// <summary>
-    /// GDI screen capture never includes the OS mouse pointer. Composite the current
-    /// cursor (with hotspot) into the bitmap in screen-space before any downscale.
+    /// GDI capture never includes the OS pointer. Always paint a solid high-contrast
+    /// arrow at the scaled cursor position — do not rely on DrawIconEx/alpha layers
+    /// (those were invisible on many 24bpp JPEG frames in 0.12.3).
     /// </summary>
-    private static void DrawCursorOverlay(Bitmap bmp, int left, int top)
+    private static void DrawCursorOverlay(Bitmap bmp, int left, int top, float scaleX, float scaleY)
     {
         try
         {
+            var tipX = bmp.Width / 2;
+            var tipY = bmp.Height / 2;
             var ci = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
-            if (!GetCursorInfo(ref ci)) return;
-            if ((ci.flags & CURSOR_SHOWING) == 0 || ci.hCursor == IntPtr.Zero) return;
-
-            var x = ci.ptScreenPos.X - left;
-            var y = ci.ptScreenPos.Y - top;
-            if (GetIconInfo(ci.hCursor, out var ii))
+            if (GetCursorInfo(ref ci))
             {
-                x -= (int)ii.xHotspot;
-                y -= (int)ii.yHotspot;
-                if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
-                if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
+                tipX = (int)Math.Round((ci.ptScreenPos.X - left) * scaleX);
+                tipY = (int)Math.Round((ci.ptScreenPos.Y - top) * scaleY);
             }
-
-            // Skip when fully outside the captured virtual desktop.
-            if (x + 64 < 0 || y + 64 < 0 || x >= bmp.Width || y >= bmp.Height) return;
+            // Outside the frame (multi-monitor edge) — still skip.
+            if (tipX < -8 || tipY < -8 || tipX >= bmp.Width + 8 || tipY >= bmp.Height + 8) return;
 
             using var g = Graphics.FromImage(bmp);
-            var hdc = g.GetHdc();
-            try
-            {
-                DrawIconEx(hdc, x, y, ci.hCursor, 0, 0, 0, IntPtr.Zero, DI_NORMAL);
-            }
-            finally { g.ReleaseHdc(hdc); }
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
+            DrawSolidArrow(g, tipX, tipY);
         }
         catch { /* cursor overlay is best-effort */ }
+    }
+
+    /// <summary>Opaque white arrow + thick black outline — survives JPEG q=35 and downscale.</summary>
+    private static void DrawSolidArrow(Graphics g, int tipX, int tipY)
+    {
+        Point[] outline =
+        {
+            new(tipX, tipY),
+            new(tipX, tipY + 22),
+            new(tipX + 5, tipY + 17),
+            new(tipX + 10, tipY + 28),
+            new(tipX + 14, tipY + 26),
+            new(tipX + 9, tipY + 15),
+            new(tipX + 17, tipY + 15),
+        };
+        using var fill = new SolidBrush(Color.White);
+        using var stroke = new Pen(Color.Black, 2f);
+        g.FillPolygon(fill, outline);
+        g.DrawPolygon(stroke, outline);
+        // Tip pixel — easy to detect in dumps / proves overlay ran.
+        g.FillRectangle(Brushes.Red, tipX, tipY, 2, 2);
     }
 
     private static Bitmap? CaptureBitBlt(int left, int top, int width, int height)
@@ -887,10 +905,13 @@ internal static class Program
     [DllImport("user32.dll")] private static extern bool GetCursorInfo(ref CURSORINFO pci);
     [DllImport("user32.dll")] private static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO piconinfo);
     [DllImport("user32.dll")] private static extern bool DrawIconEx(IntPtr hdc, int xLeft, int yTop, IntPtr hIcon, int cxWidth, int cyWidth, uint istepIfAniCur, IntPtr hbrFlickerFreeDraw, uint diFlags);
+    [DllImport("user32.dll")] private static extern bool DrawIcon(IntPtr hDC, int X, int Y, IntPtr hIcon);
+    [DllImport("user32.dll")] private static extern IntPtr LoadCursor(IntPtr hInstance, int lpCursorName);
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr hObject);
 
-    private const int CURSOR_SHOWING = 0x00000001;
+    private const int IDC_ARROW = 32512;
     private const uint DI_NORMAL = 0x0003;
+    private const uint DI_DEFAULTSIZE = 0x0008;
 
     [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)]
@@ -904,7 +925,7 @@ internal static class Program
     [StructLayout(LayoutKind.Sequential)]
     private struct ICONINFO
     {
-        public bool fIcon;
+        public int fIcon; // BOOL (4 bytes) — C# bool is 1 byte and misaligns hotspots
         public uint xHotspot;
         public uint yHotspot;
         public IntPtr hbmMask;
