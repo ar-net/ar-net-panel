@@ -32,6 +32,15 @@
     <ul class="changelog">
       <li>
         <time datetime="2026-12-07">2026-12-07</time>
+        <h3>0.12.1 — live_net / SNMPv3 / DataGuard ACL</h3>
+        <ul>
+          <li>Heartbeat <code>live_net_bps</code> + migracja 00045 + karta Sieć w Podstawowych (agent ≥ 0.12.1).</li>
+          <li>SNMPv3 GET (SharpSnmpLib) + wstrzykiwanie passphrase z <code>snmpv3_cred_id</code> do checków.</li>
+          <li>Zapis polityki / ACL DataGuard kolejkuje <code>apply_dataguard_acls</code>; Deny_Write Removable przy <code>can_write=false</code>.</li>
+        </ul>
+      </li>
+      <li>
+        <time datetime="2026-12-07">2026-12-07</time>
         <h3>Feature</h3>
         <ul>
           <li>Users per klient (gate Atlas), daty/CSV na zakładkach; izolacja DELETE/collect/productivity.</li>

@@ -1,4 +1,5 @@
 using System.Management;
+using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
@@ -7,13 +8,40 @@ namespace ArNet.Agent.Inventory;
 /// <summary>Light host load sample for heartbeat (Axence WMI counters light).</summary>
 public static class LiveMetrics
 {
-    public static (double? CpuPct, double? MemPct, double? DiskPct) Sample()
+    private static long _prevNetBytes;
+    private static DateTimeOffset _prevNetAt = DateTimeOffset.MinValue;
+
+    public static (double? CpuPct, double? MemPct, double? DiskPct, double? NetBps) Sample()
     {
-        double? cpu = null, mem = null, disk = null;
+        double? cpu = null, mem = null, disk = null, net = null;
         try { cpu = SampleCpu(); } catch { /* ignore */ }
         try { mem = SampleMem(); } catch { /* ignore */ }
         try { disk = SampleDisk(); } catch { /* ignore */ }
-        return (cpu, mem, disk);
+        try { net = SampleNetBps(); } catch { /* ignore */ }
+        return (cpu, mem, disk, net);
+    }
+
+    private static double? SampleNetBps()
+    {
+        long total = 0;
+        foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (nic.OperationalStatus != OperationalStatus.Up) continue;
+            if (nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
+            var s = nic.GetIPStatistics();
+            total += s.BytesSent + s.BytesReceived;
+        }
+        var now = DateTimeOffset.UtcNow;
+        double? bps = null;
+        if (_prevNetAt > DateTimeOffset.MinValue)
+        {
+            var dt = (now - _prevNetAt).TotalSeconds;
+            if (dt >= 1 && total >= _prevNetBytes)
+                bps = Math.Round((total - _prevNetBytes) / dt, 0);
+        }
+        _prevNetBytes = total;
+        _prevNetAt = now;
+        return bps;
     }
 
     [SupportedOSPlatform("windows")]

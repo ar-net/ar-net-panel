@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — dokumentacja produktu
 
-**Wersja panelu:** ≥ 0.12.0 · **Agent Windows:** ≥ 0.12.0 · **Data:** 2026-12-07  
+**Wersja panelu:** ≥ 0.12.1 · **Agent Windows:** ≥ 0.12.1 · **Data:** 2026-12-07  
 **Zakres:** Network · Inventory · Users/SmartTime · Blokady WWW · DataGuard · Alarmowanie · HelpDesk · Nakivo (extra)  
 **Poza zakresem:** pełny MIB compiler, KB/chat HelpDesk, komunikaty z potwierdzeniem, Cloud Relay, NetFlow/DPI  
 
@@ -51,7 +51,7 @@ KPI agentów, sieć, logowania 4625, Backup RPO, widgety KB / USB / licencje / s
 | Checki | ICMP, TCP, HTTP, SNMP, **SNMP OID** (community + OID) |
 | Alerty down/latency | lista + ACK |
 
-**Poza zakresem Network:** SNMP v3, traps, NetFlow, MIB compiler.
+**Poza zakresem Network:** NetFlow collector (UI Partial), pełny MIB compiler (browser light).
 
 ### 2.3 Inventory · Computers
 
@@ -86,8 +86,8 @@ Trasa: `#/users/…` — konta Windows + Activity.
 | Produktywność | kategorie + digest dzienny | ≥ 0.10.1 |
 | Polityka | flagi Activity + branch override; listy **per klient (tenant)** | ≥ 0.10.0 |
 
-**OK (light):** WWW = DNS + Chromium `visit_duration` + Firefox/Opera/Arc/Yandex + per-URL; łącze NIC+TcpTable; live CPU/RAM/disk; `client` + `windows_accounts`.  
-**Out (świadomie):** DPI / active-tab UIA, kernel MITM WWW / `*.*` / PAC, HelpDesk, SNMP v3, NetFlow.
+**OK (light):** WWW = DNS + Chromium `visit_duration` + Firefox/Opera/Arc/Yandex + per-URL; łącze NIC+TcpTable; live CPU/RAM/disk/net; `client` + `windows_accounts`.  
+**Out (świadomie):** DPI / active-tab UIA, kernel MITM WWW / `*.*` / PAC, NetFlow collector.
 
 ### 2.5 DataGuard
 
@@ -99,7 +99,7 @@ Trasa: `#/users/…` — konta Windows + Activity.
 | Udziały SMB | `Win32_Share` w inventory → Sprzęt (≥ 0.10.4) |
 | BitLocker / Firewall | widok w inventory |
 
-**Out:** ACL read/write/execute per user/AD.
+**ACL:** machine-wide Deny_Write + klasy urządzeń (`apply_dataguard_acls`); bez per-logon SID.
 
 ### 2.6 Alarmowanie
 

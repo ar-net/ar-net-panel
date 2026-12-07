@@ -145,6 +145,13 @@ public static class NetworkProbe
 
     private static async Task<Dictionary<string, object?>> SnmpGetAsync(string host, JsonElement t, CancellationToken ct)
     {
+        var version = t.TryGetProperty("version", out var verEl)
+            ? (verEl.ValueKind == JsonValueKind.Number ? verEl.GetInt32().ToString() : verEl.GetString() ?? "2c")
+            : "2c";
+        var hasV3User = t.TryGetProperty("username", out var userEl) && !string.IsNullOrWhiteSpace(userEl.GetString());
+        if (version is "3" or "v3" || hasV3User)
+            return await SnmpV3GetAsync(host, t, ct).ConfigureAwait(false);
+
         var community = t.TryGetProperty("community", out var c) ? c.GetString() ?? "public" : "public";
         var port = t.TryGetProperty("port", out var p) ? p.GetInt32() : 161;
         try
@@ -209,6 +216,116 @@ public static class NetworkProbe
         catch (Exception ex)
         {
             return new Dictionary<string, object?> { ["ok"] = false, ["message"] = ex.Message };
+        }
+    }
+
+    /// <summary>SNMPv3 GET via SharpSnmpLib (authNoPriv / authPriv).</summary>
+    private static Task<Dictionary<string, object?>> SnmpV3GetAsync(string host, JsonElement t, CancellationToken ct) =>
+        Task.Run(() => SnmpV3GetSync(host, t), ct);
+
+    private static Dictionary<string, object?> SnmpV3GetSync(string host, JsonElement t)
+    {
+        try
+        {
+            var username = t.TryGetProperty("username", out var u) ? u.GetString() ?? "" : "";
+            if (string.IsNullOrWhiteSpace(username))
+                return new Dictionary<string, object?> { ["ok"] = false, ["message"] = "SNMPv3 wymaga username" };
+
+            var port = t.TryGetProperty("port", out var p) && p.ValueKind == JsonValueKind.Number ? p.GetInt32() : 161;
+            var authProto = t.TryGetProperty("auth_protocol", out var ap) ? (ap.GetString() ?? "SHA").ToUpperInvariant() : "SHA";
+            var privProto = t.TryGetProperty("priv_protocol", out var pp) ? (pp.GetString() ?? "AES").ToUpperInvariant() : "AES";
+            var authPass = t.TryGetProperty("auth_passphrase", out var aph) ? aph.GetString() ?? "" : "";
+            var privPass = t.TryGetProperty("priv_passphrase", out var pph) ? pph.GetString() ?? "" : "";
+            var secLevel = t.TryGetProperty("security_level", out var sl) ? (sl.GetString() ?? "authPriv") : "authPriv";
+
+            var oidStrings = new List<string>();
+            if (t.TryGetProperty("oids", out var oidsEl) && oidsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var o in oidsEl.EnumerateArray())
+                {
+                    var s = o.ValueKind == JsonValueKind.String ? o.GetString() : o.ToString();
+                    if (!string.IsNullOrWhiteSpace(s)) oidStrings.Add(s!.Trim().TrimStart('.'));
+                }
+            }
+            else if (t.TryGetProperty("oid", out var oidOne))
+            {
+                var s = oidOne.ValueKind == JsonValueKind.String ? oidOne.GetString() : oidOne.ToString();
+                if (!string.IsNullOrWhiteSpace(s)) oidStrings.Add(s!.Trim().TrimStart('.'));
+            }
+            if (oidStrings.Count == 0)
+            {
+                oidStrings.Add("1.3.6.1.2.1.1.1.0");
+                oidStrings.Add("1.3.6.1.2.1.1.3.0");
+                oidStrings.Add("1.3.6.1.2.1.2.1.0");
+            }
+
+            if (!System.Net.IPAddress.TryParse(host, out var ip))
+            {
+                var addrs = System.Net.Dns.GetHostAddresses(host);
+                ip = addrs.FirstOrDefault() ?? throw new InvalidOperationException("nie można rozwiązać hosta");
+            }
+            var endpoint = new System.Net.IPEndPoint(ip, port);
+
+            Lextm.SharpSnmpLib.Security.IAuthenticationProvider auth = authProto switch
+            {
+                "MD5" => new Lextm.SharpSnmpLib.Security.MD5AuthenticationProvider(new Lextm.SharpSnmpLib.OctetString(authPass)),
+                "SHA256" or "SHA-256" => new Lextm.SharpSnmpLib.Security.SHA256AuthenticationProvider(new Lextm.SharpSnmpLib.OctetString(authPass)),
+                _ => new Lextm.SharpSnmpLib.Security.SHA1AuthenticationProvider(new Lextm.SharpSnmpLib.OctetString(authPass)),
+            };
+
+            Lextm.SharpSnmpLib.Security.IPrivacyProvider privacy;
+            if (string.Equals(secLevel, "authNoPriv", StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(privPass))
+            {
+                privacy = new Lextm.SharpSnmpLib.Security.DefaultPrivacyProvider(auth);
+            }
+            else
+            {
+                privacy = privProto switch
+                {
+                    "DES" => new Lextm.SharpSnmpLib.Security.DESPrivacyProvider(new Lextm.SharpSnmpLib.OctetString(privPass), auth),
+                    _ => new Lextm.SharpSnmpLib.Security.AESPrivacyProvider(new Lextm.SharpSnmpLib.OctetString(privPass), auth), // AES-128
+                };
+            }
+
+            var discovery = Lextm.SharpSnmpLib.Messaging.Messenger.GetNextDiscovery(Lextm.SharpSnmpLib.SnmpType.GetRequestPdu);
+            var report = discovery.GetResponse(3000, endpoint);
+            var variables = oidStrings.Take(12).Select(o => new Lextm.SharpSnmpLib.Variable(new Lextm.SharpSnmpLib.ObjectIdentifier(o))).ToList();
+            var result = Lextm.SharpSnmpLib.Messaging.Messenger.Get(
+                Lextm.SharpSnmpLib.VersionCode.V3,
+                endpoint,
+                new Lextm.SharpSnmpLib.OctetString(username),
+                privacy,
+                variables,
+                4000,
+                Lextm.SharpSnmpLib.Messaging.Messenger.MaxMessageSize,
+                report);
+
+            var values = new Dictionary<string, string>();
+            string? descr = null, uptime = null, ifNumber = null;
+            foreach (var v in result)
+            {
+                var key = v.Id.ToString();
+                var text = v.Data?.ToString() ?? "";
+                values[key] = text;
+                if (key is "1.3.6.1.2.1.1.1.0") descr = text;
+                if (key is "1.3.6.1.2.1.1.3.0") uptime = text;
+                if (key is "1.3.6.1.2.1.2.1.0") ifNumber = text;
+            }
+            var ok = values.Values.Any(x => !string.IsNullOrEmpty(x));
+            return new Dictionary<string, object?>
+            {
+                ["ok"] = ok,
+                ["message"] = descr ?? (ok ? string.Join("; ", values.Select(kv => kv.Key + "=" + kv.Value).Take(4)) : "brak odpowiedzi SNMPv3"),
+                ["sysdescr"] = descr ?? "",
+                ["sysuptime"] = uptime ?? "",
+                ["if_number"] = ifNumber ?? "",
+                ["oids"] = values,
+                ["snmp_version"] = 3,
+            };
+        }
+        catch (Exception ex)
+        {
+            return new Dictionary<string, object?> { ["ok"] = false, ["message"] = "SNMPv3: " + ex.Message, ["snmp_version"] = 3 };
         }
     }
 

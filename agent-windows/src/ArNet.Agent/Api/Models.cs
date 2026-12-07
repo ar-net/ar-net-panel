@@ -15,7 +15,8 @@ public sealed record HeartbeatRequest(
     string OsVersion,
     double? CpuPct = null,
     double? MemPct = null,
-    double? DiskPct = null);
+    double? DiskPct = null,
+    double? NetBps = null);
 
 public sealed record HeartbeatResponse(string Status, string AgentId, DateTimeOffset ServerTime, int HeartbeatIntervalSec, int CommandsPending,
     bool RenewRecommended, DateTimeOffset CertNotAfter, bool UpdateAvailable, string? MinAgentVersion, string? ServerSignPubkey,

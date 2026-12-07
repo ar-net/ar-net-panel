@@ -376,12 +376,17 @@ func (s *Server) handleDataGuardACLCreate(w http.ResponseWriter, r *http.Request
 	}
 	s.audit(r, uid, "dataguard_acl.create", "dataguard_acl", id, "ok",
 		map[string]any{"principal": principal, "scope": scope})
-	writeJSON(w, 201, map[string]any{"id": id})
+	queued := s.enqueueDataGuardApply(r, tenantID, branchID, map[string]any{})
+	writeJSON(w, 201, map[string]any{"id": id, "commands_queued": queued})
 }
 
 // handleDataGuardACLDelete removes a DataGuard ACL entry.
 func (s *Server) handleDataGuardACLDelete(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	var tenantID, branchID string
+	_ = s.Store.DB.QueryRow(r.Context(), `
+		SELECT tenant_id::text, COALESCE(branch_id::text,'') FROM dataguard_acls WHERE id=$1::uuid`, id).
+		Scan(&tenantID, &branchID)
 	ct, err := s.Store.DB.Exec(r.Context(), `DELETE FROM dataguard_acls WHERE id=$1::uuid`, id)
 	if err != nil {
 		s.internalErr(w, r, err)
@@ -396,7 +401,11 @@ func (s *Server) handleDataGuardACLDelete(w http.ResponseWriter, r *http.Request
 		uid = sc.User.ID
 	}
 	s.audit(r, uid, "dataguard_acl.delete", "dataguard_acl", id, "ok", nil)
-	writeJSON(w, 200, map[string]any{"deleted": id})
+	queued := 0
+	if tenantID != "" {
+		queued = s.enqueueDataGuardApply(r, tenantID, branchID, map[string]any{})
+	}
+	writeJSON(w, 200, map[string]any{"deleted": id, "commands_queued": queued})
 }
 
 // Ensure unused imports compile; chi is used for URLParam, pgx for ErrNoRows,

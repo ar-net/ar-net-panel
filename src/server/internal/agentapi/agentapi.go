@@ -463,6 +463,7 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		CpuPct        *float64          `json:"cpu_pct"`
 		MemPct        *float64          `json:"mem_pct"`
 		DiskPct       *float64          `json:"disk_pct"`
+		NetBps        *float64          `json:"net_bps"`
 	}
 	if !decode(w, r, &req, 64<<10) {
 		return
@@ -477,6 +478,16 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		}
 		if v > 100 {
 			v = 100
+		}
+		return v
+	}
+	clampNet := func(p *float64) any {
+		if p == nil {
+			return nil
+		}
+		v := *p
+		if v < 0 {
+			v = 0
 		}
 		return v
 	}
@@ -514,24 +525,25 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 			live_cpu_pct=COALESCE($8::real, live_cpu_pct),
 			live_mem_pct=COALESCE($9::real, live_mem_pct),
 			live_disk_pct=COALESCE($10::real, live_disk_pct),
-			live_metrics_at=CASE WHEN $8::real IS NOT NULL OR $9::real IS NOT NULL OR $10::real IS NOT NULL THEN now() ELSE live_metrics_at END
+			live_net_bps=COALESCE($11::real, live_net_bps),
+			live_metrics_at=CASE WHEN $8::real IS NOT NULL OR $9::real IS NOT NULL OR $10::real IS NOT NULL OR $11::real IS NOT NULL THEN now() ELSE live_metrics_at END
 			WHERE id=$1`,
 			a.ID, nullIP(ip), req.AgentVersion, req.UptimeSec, mods, req.Hostname, cleanText(req.OSVersion, 200),
-			clampPct(req.CpuPct), clampPct(req.MemPct), clampPct(req.DiskPct)); err != nil {
+			clampPct(req.CpuPct), clampPct(req.MemPct), clampPct(req.DiskPct), clampNet(req.NetBps)); err != nil {
 			return err
 		}
-		if req.CpuPct != nil || req.MemPct != nil || req.DiskPct != nil {
+		if req.CpuPct != nil || req.MemPct != nil || req.DiskPct != nil || req.NetBps != nil {
 			// Throttle history to ~1/min; prune older than 24h.
 			if _, err := tx.Exec(r.Context(), `
-				INSERT INTO agent_live_metrics (agent_id, observed_at, cpu_pct, mem_pct, disk_pct)
-				SELECT $1::uuid, now(), $2::real, $3::real, $4::real
+				INSERT INTO agent_live_metrics (agent_id, observed_at, cpu_pct, mem_pct, disk_pct, net_bps)
+				SELECT $1::uuid, now(), $2::real, $3::real, $4::real, $5::real
 				WHERE NOT EXISTS (
 					SELECT 1 FROM agent_live_metrics
 					WHERE agent_id=$1::uuid AND observed_at > now() - interval '50 seconds'
 				)`,
-				a.ID, clampPct(req.CpuPct), clampPct(req.MemPct), clampPct(req.DiskPct)); err != nil {
+				a.ID, clampPct(req.CpuPct), clampPct(req.MemPct), clampPct(req.DiskPct), clampNet(req.NetBps)); err != nil {
 				// Table may be missing before migrate — ignore soft.
-				if !strings.Contains(err.Error(), "agent_live_metrics") {
+				if !strings.Contains(err.Error(), "agent_live_metrics") && !strings.Contains(err.Error(), "live_net_bps") && !strings.Contains(err.Error(), "net_bps") {
 					return err
 				}
 			} else if _, err := tx.Exec(r.Context(), `

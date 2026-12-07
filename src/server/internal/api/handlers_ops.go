@@ -331,12 +331,12 @@ func (s *Server) handleAgentLiveMetrics(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	rows, err := s.Store.DB.Query(r.Context(), `
-		SELECT observed_at, cpu_pct, mem_pct, disk_pct
+		SELECT observed_at, cpu_pct, mem_pct, disk_pct, net_bps
 		FROM agent_live_metrics
 		WHERE agent_id=$1::uuid AND observed_at > now() - interval '24 hours'
 		ORDER BY observed_at ASC LIMIT 1500`, id)
 	if err != nil {
-		// Pre-migrate: empty series.
+		// Pre-migrate / missing net_bps column: empty series.
 		writeJSON(w, 200, map[string]any{"points": []any{}, "hours": 24})
 		return
 	}
@@ -344,13 +344,13 @@ func (s *Server) handleAgentLiveMetrics(w http.ResponseWriter, r *http.Request) 
 	var points []map[string]any
 	for rows.Next() {
 		var at time.Time
-		var cpu, mem, disk *float64
-		if err := rows.Scan(&at, &cpu, &mem, &disk); err != nil {
+		var cpu, mem, disk, net *float64
+		if err := rows.Scan(&at, &cpu, &mem, &disk, &net); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
 		points = append(points, map[string]any{
-			"t": at, "cpu_pct": cpu, "mem_pct": mem, "disk_pct": disk,
+			"t": at, "cpu_pct": cpu, "mem_pct": mem, "disk_pct": disk, "net_bps": net,
 		})
 	}
 	if points == nil {
@@ -389,6 +389,7 @@ func (s *Server) handleAgentLiveStreamHint(w http.ResponseWriter, r *http.Reques
 		"live_cpu_pct":    d.LiveCpuPct,
 		"live_mem_pct":    d.LiveMemPct,
 		"live_disk_pct":   d.LiveDiskPct,
+		"live_net_bps":    d.LiveNetBps,
 		"live_metrics_at": d.LiveMetricsAt,
 		"note": "Odświeżaj co 15 s z zakładki Podstawowe; nie pobiera historii — lekkie żądanie.",
 	})

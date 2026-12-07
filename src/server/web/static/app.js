@@ -2656,7 +2656,16 @@ Get-Service ArNetAgent
           } }, "Usuń wpis") : null));
 
       const fmtPct = (v) => (v == null || v === "") ? "—" : (Number(v).toFixed(0) + "%");
-      const liveSub = d.live_metrics_at ? ("live · " + ago(d.live_metrics_at)) : "agent ≥ 0.10.7";
+      const fmtBps = (v) => {
+        if (v == null || v === "") return "—";
+        const n = Number(v);
+        if (!Number.isFinite(n) || n < 0) return "—";
+        if (n >= 1e9) return (n / 1e9).toFixed(1) + " GB/s";
+        if (n >= 1e6) return (n / 1e6).toFixed(1) + " MB/s";
+        if (n >= 1e3) return (n / 1e3).toFixed(0) + " KB/s";
+        return n.toFixed(0) + " B/s";
+      };
+      const liveSub = d.live_metrics_at ? ("live · " + ago(d.live_metrics_at)) : "agent ≥ 0.12.1";
       const sparkWrap = h("div", { class: "metric-card", style: "grid-column: 1 / -1" },
         h("div", { class: "label" }, "Obciążenie 24 h (CPU / RAM / dysk)"),
         h("div", { class: "muted" }, "Ładowanie…"));
@@ -2693,6 +2702,7 @@ Get-Service ArNetAgent
         h("div", { class: "metric-card" }, h("div", { class: "label" }, "CPU load"), h("div", { class: "value" }, fmtPct(d.live_cpu_pct)), h("div", { class: "sub" }, (inv.cpu_count ? inv.cpu_count + " rdzeni · " : "") + liveSub)),
         h("div", { class: "metric-card" }, h("div", { class: "label" }, "RAM load"), h("div", { class: "value" }, fmtPct(d.live_mem_pct)), h("div", { class: "sub" }, memMb != null ? ((memMb / 1024).toFixed(1) + " GB · " + liveSub) : liveSub)),
         h("div", { class: "metric-card" }, h("div", { class: "label" }, "Dysk load"), h("div", { class: "value" }, fmtPct(d.live_disk_pct)), h("div", { class: "sub" }, liveSub)),
+        h("div", { class: "metric-card" }, h("div", { class: "label" }, "Sieć"), h("div", { class: "value" }, fmtBps(d.live_net_bps)), h("div", { class: "sub" }, liveSub)),
         h("div", { class: "metric-card" }, h("div", { class: "label" }, "Uptime"), h("div", { class: "value" }, up), h("div", { class: "sub" }, "od ostatniego restartu")),
         h("div", { class: "metric-card" + ((d.pending_kb_count || 0) > 0 ? " warn" : "") },
           h("div", { class: "label" }, "Brakujące KB"),

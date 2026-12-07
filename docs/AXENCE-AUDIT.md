@@ -1,9 +1,9 @@
 # Axence nVision — Feature Parity Audit: Ar-Net Control Panel
 
-**Audit date:** 2026-12-07 · **Panel target:** 0.12.0 · **Agent target:** 0.12.0  
+**Audit date:** 2026-12-07 · **Panel target:** 0.12.1 · **Agent target:** 0.12.1  
 **Method:** Code review + API smoke test + UI marker scan + migration analysis.
 
-> **Honesty note (post-merge verification):** PR #3 Wave A–G landed schema/handlers/partial UI, but many rows below were over-marked OK. Re-verified: ~11 wave items DONE, ~20 PARTIAL, ~3 MISSING (mobile UI, DataGuard ACL enforcement+UI). Follow-up cloud agent + local wiring in progress (traps/port-map/netflow nav, check kinds, SMS/snmp_trap channels, desktop_notify command enqueue, autostart tab). Treat any “OK” without SPA+agent proof as suspect until the follow-up PR merges.
+> **Honesty note:** Wave A–G initially over-claimed OK. Follow-up closed: HD detail/ACL UI/mobile/file_scan, network deep nav, alert channels, `live_net_bps` (00045), SNMPv3 GET (SharpSnmpLib + cred inject), DataGuard ACL enqueue + Deny_Write. Remaining Partial: NetFlow (no collector), SW pattern catalog, browser alert sound. MIB/port-map = light UI.
 
 Statuses: **OK** = fully implemented · **Partial** = implemented with known gaps · **Missing** = not yet implemented · **Out** = consciously out of scope
 
@@ -18,9 +18,9 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 | 3 | Sites / locations / MSP branches | Oddziały | OK | network_sites + CIDR |
 | 4 | PING / TCP / HTTP checks | Sprawdzenia | OK | Checks + scheduler |
 | 5 | SNMP v1/v2c GET + custom OID | SNMP counters | OK | snmp_oid; ifIn/ifOut trends |
-| 6 | SNMP v3 (authPriv/authNoPriv) | SNMP v3 | OK | snmp_v3_credentials table + GET param |
+| 6 | SNMP v3 (authPriv/authNoPriv) | SNMP v3 | OK | credentials + agent SharpSnmpLib GET ≥ 0.12.1 |
 | 7 | WMI counters (CPU/RAM/disk live) | WMI live | OK | Heartbeat live_*_pct + 24h history |
-| 8 | WMI network bytes/sec | LAN throughput live | OK | NIC bytes via bandwidth_processes |
+| 8 | WMI network bytes/sec | LAN throughput live | OK | Heartbeat live_net_bps ≥ 0.12.1 + bandwidth_processes |
 | 9 | Windows Event Log / Services | Event Log | OK | system-errors + services_snapshot |
 | 10 | Service change detection alerts | Zmiany usług | OK | inventory_service_changed alert event |
 | 11 | Syslog UDP/TCP collector | Syslog | OK | syslog_events table + UDP/TCP listener |
@@ -94,7 +94,7 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 | 58 | USB device list / connect events | USB | OK | usb_events |
 | 59 | File operation audit | Audyt plików | OK | usb_file_events |
 | 60 | Audit / block write policies | Polityki | OK | Deny_Write / DeviceInstall AllowDeviceIDs |
-| 61 | ACL read/write/execute per user | ACL per user | OK | dataguard_acls + agent enforcement |
+| 61 | ACL read/write/execute per user | ACL per user | OK | dataguard_acls enqueue + Deny_Write machine-wide (no per-SID logon) |
 | 62 | Per-site / per-AD-group policies | Grupy | OK | branch scope + ad_group binding |
 | 63 | Block Bluetooth / COM / serial | Klasy urządzeń | OK | dataguard_device_policy flags |
 | 64 | WPD / CD policies | WPD/CD | OK | Deny_Write WPD/CD (0.10.3) |

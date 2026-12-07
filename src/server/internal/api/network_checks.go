@@ -105,7 +105,7 @@ func (s *Server) RunNetworkChecks(ctx context.Context) (int, error) {
 		ids := make([]string, 0, len(checks))
 		for _, c := range checks {
 			ids = append(ids, c.ID)
-			payloadChecks = append(payloadChecks, checkToTarget(c))
+			payloadChecks = append(payloadChecks, s.checkToTarget(ctx, c))
 		}
 		err := pgx.BeginFunc(ctx, s.Store.DB, func(tx pgx.Tx) error {
 			_, err := store.EnqueueCommand(ctx, tx, s.CmdSigner, agentID, "network_check_run",
@@ -141,7 +141,7 @@ func siteCIDRs(ctx context.Context, s *Server, siteID string) []string {
 	return cidrs
 }
 
-func checkToTarget(c dueCheck) map[string]any {
+func (s *Server) checkToTarget(ctx context.Context, c dueCheck) map[string]any {
 	m := map[string]any{
 		"check_id": c.ID,
 		"host":     c.IP,
@@ -156,7 +156,46 @@ func checkToTarget(c dueCheck) map[string]any {
 	for k, v := range params {
 		m[k] = v
 	}
+	s.attachSNMPv3Creds(ctx, m)
 	return m
+}
+
+// attachSNMPv3Creds expands snmpv3_cred_id into ephemeral username/auth/priv fields for the agent.
+func (s *Server) attachSNMPv3Creds(ctx context.Context, m map[string]any) {
+	credID, _ := m["snmpv3_cred_id"].(string)
+	if credID == "" {
+		if id, ok := m["snmp_v3_cred_id"].(string); ok {
+			credID = id
+		}
+	}
+	if credID == "" || !reUUID.MatchString(credID) || s.Box == nil {
+		return
+	}
+	var username, authProto, privProto, secLevel string
+	var authEnc, privEnc []byte
+	err := s.Store.DB.QueryRow(ctx, `
+		SELECT username, COALESCE(auth_protocol,''), auth_passphrase_enc,
+		       COALESCE(priv_protocol,''), priv_passphrase_enc, COALESCE(security_level,'authPriv')
+		FROM snmp_v3_credentials WHERE id=$1::uuid`, credID).
+		Scan(&username, &authProto, &authEnc, &privProto, &privEnc, &secLevel)
+	if err != nil {
+		return
+	}
+	m["version"] = 3
+	m["username"] = username
+	m["auth_protocol"] = authProto
+	m["priv_protocol"] = privProto
+	m["security_level"] = secLevel
+	if len(authEnc) > 0 {
+		if plain, e := s.Box.Open(authEnc, nil); e == nil {
+			m["auth_passphrase"] = string(plain)
+		}
+	}
+	if len(privEnc) > 0 {
+		if plain, e := s.Box.Open(privEnc, nil); e == nil {
+			m["priv_passphrase"] = string(plain)
+		}
+	}
 }
 
 // enqueueOrRunChecks routes checks like RunNetworkChecks (agent preferred; panel fallback).
@@ -202,7 +241,7 @@ func (s *Server) enqueueOrRunChecks(ctx context.Context, checks []dueCheck) (via
 		ids := make([]string, 0, len(list))
 		for _, c := range list {
 			ids = append(ids, c.ID)
-			payloadChecks = append(payloadChecks, checkToTarget(c))
+			payloadChecks = append(payloadChecks, s.checkToTarget(ctx, c))
 		}
 		e := pgx.BeginFunc(ctx, s.Store.DB, func(tx pgx.Tx) error {
 			_, err := store.EnqueueCommand(ctx, tx, s.CmdSigner, agentID, "network_check_run",
@@ -230,7 +269,7 @@ func (s *Server) runPanelChecks(checks []dueCheck) {
 	defer cancel()
 	targets := make([]map[string]any, len(checks))
 	for i, c := range checks {
-		targets[i] = checkToTarget(c)
+		targets[i] = s.checkToTarget(ctx, c)
 	}
 	results := runPanelProbe(ctx, targets)
 	// Attach check_id from targets (panel probe preserves host/kind but not always check_id).

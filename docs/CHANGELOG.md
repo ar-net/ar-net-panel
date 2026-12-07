@@ -2,6 +2,16 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.12.1 — 2026-12-07 (live_net_bps + SNMPv3 GET + DataGuard ACL push)
+
+### Feature
+- Heartbeat `live_net_bps` (sum NIC B/s) + migracja `00045` (`agents.live_net_bps`, `agent_live_metrics.net_bps`) + karta Sieć w Podstawowych.
+- SNMPv3 GET na agencie (SharpSnmpLib): `version=3` / `username` lub `snmpv3_cred_id` — panel deszyfruje passphrase i dokleja do `network_check_run`.
+- DataGuard: zapis `device-policy` oraz create/delete ACL kolejkuje `apply_dataguard_acls` do aktywnych agentów tenanta; agent egzekwuje Deny_Write Removable/WPD/CD gdy ACL `can_write=false`.
+
+### Agent (Windows) ≥ 0.12.1
+- LiveMetrics: NetBps; komenda `apply_dataguard_acls` z `acls[]` / `deny_write_removable`; SNMPv3 via Lextm.SharpSnmpLib.
+
 ## 0.12.0 — 2026-12-07 (Wave A–G Axence parity)
 
 ### Feature

@@ -61,11 +61,11 @@ public sealed class AgentWorker : BackgroundService
                 if (!await EnsureEnrolledAsync(ct)) { await Task.Delay(TimeSpan.FromMinutes(15), ct); continue; }
                 _client ??= CreateClient();
 
-                var (cpuPct, memPct, diskPct) = LiveMetrics.Sample();
+                var (cpuPct, memPct, diskPct, netBps) = LiveMetrics.Sample();
                 var hb = await _client.HeartbeatAsync(new HeartbeatRequest(AgentInfo.Version, InventoryCollector.UptimeSec(),
                     new() { ["heartbeat"] = "ok", ["inventory"] = "ok", ["commands"] = "pull", ["telemetry"] = "ok", ["patches"] = "ok", ["network"] = "probe", ["remote"] = "desktop", ["activity"] = "ok" },
                     InventoryCollector.Hostname(), InventoryCollector.OsVersion(),
-                    CpuPct: cpuPct, MemPct: memPct, DiskPct: diskPct), ct);
+                    CpuPct: cpuPct, MemPct: memPct, DiskPct: diskPct, NetBps: netBps), ct);
                 ApplyAgentId(hb.AgentId);
                 ApplyServerSignPubkey(hb.ServerSignPubkey);
                 if (OperatingSystem.IsWindows())

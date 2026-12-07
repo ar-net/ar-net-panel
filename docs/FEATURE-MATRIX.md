@@ -1,8 +1,8 @@
 # Ar-Net Control Panel — macierz funkcji
 
 **Zakres produktu:** Network · Inventory · Users · DataGuard · SmartTime · Alarmowanie · HelpDesk · OTA.
-**Agent docelowy:** ≥ **0.12.0** · Panel ≥ **0.12.0** · Migracje goose: **00016–00041**.  
-**Ostatnia fala:** WWW `visit_duration` + Arc/Yandex; WFP static suffix; Thunderbird headers; Partial→OK (DPI/MITM/`*.*` = Out).
+**Agent docelowy:** ≥ **0.12.1** · Panel ≥ **0.12.1** · Migracje goose: **00016–00045**.  
+**Ostatnia fala:** `live_net_bps` + SNMPv3 GET (SharpSnmpLib) + enqueue/egzekucja DataGuard ACL Deny_Write.
 
 Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie) · **HD** = HelpDesk (nie wdrażamy)
 
@@ -18,8 +18,8 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Wielu administratorów, RBAC, audyt | OK | Role admin/operator/client + audit chain |
 | PING / TCP / HTTP | OK | Checki + scheduler |
 | SNMP v1/2c counters | OK | SNMP GET sysDescr/uptime/ifNumber + **snmp_oid**; trendy ifIn/ifOut (`snmp_poll_interfaces`, agent ≥ 0.10.16, UI Sieć) |
-| SNMP v3 | OK | `snmp_v3_credentials` (zaszyfrowane AES-256-GCM) + UI; GET/probe korzysta z v3 creds gdy dostępne (≥ 0.12.0) |
-| WMI counters (CPU/RAM/disk live) | OK | Heartbeat `live_*_pct` + historia 24h / sparkline (≥ 0.10.7/00025) + alerty progów `live_*_high` (00026, domyślnie 90%) + WMI bytes/sec via HB `live_net_bps` |
+| SNMP v3 | OK | `snmp_v3_credentials` (AES-256-GCM) + UI; agent ≥ 0.12.1 SharpSnmpLib GET (authNoPriv/authPriv); checki z `snmpv3_cred_id` dostają passphrase w payloadzie komendy |
+| WMI counters (CPU/RAM/disk/net live) | OK | Heartbeat `live_*_pct` + `live_net_bps` (≥ 0.12.1 / 00045) + historia 24h / sparkline + alerty `live_*_high` |
 | Event Log / usługi Windows | OK | Security + System/Application Error/Critical (`/system-errors`, zakładka Logi) + inventory usług (snapshot) + **detekcja zmian usług** (snapshot diff, alert `service_state_changed`) |
 | Syslog / SNMP traps | OK | `syslog_events` tbl + UDP/TCP collector (RFC3164/5424, `ARNET_SYSLOG_LISTEN`) + UDP SNMP trap receiver (`ARNET_SNMP_TRAP_LISTEN`, BER decode) + UI Syslog |
 | Port mapping switchy / NetFlow | Partial | UI `viewMIBBrowser` (upload placeholder); NetFlow = Out |
@@ -76,7 +76,7 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Lista urządzeń / USB connect | OK | `usb_events` |
 | Audyt operacji na nośnikach | OK | `usb_file_events` (USB + network shares) |
 | Polityki audit/block zapisu | OK | Deny_Write (block bez listy) lub DeviceInstall AllowDeviceIDs (block + allow_list, ≥ 0.10.4) |
-| ACL read/write/execute per user/AD | OK | `dataguard_device_policies` tbl + API get/put + agent `apply_dataguard_acls` command (DeviceClassBlocker.cs; rejestr SYSTEM\DeviceInstall\Restrictions) + UI klasy urządzeń |
+| ACL read/write/execute per user/AD | OK | `dataguard_acls` + device-policy UI; zapis/ACL → enqueue `apply_dataguard_acls`; DenyDeviceClasses + Deny_Write Removable gdy `can_write=false` (machine-wide; bez per-logon SID) |
 | Polityki per mapa / grupa AD | OK | USB allow_list + Activity branch policy z walidacją branch∈tenant (mapa = oddział); bez grup AD |
 | Alerty podłączenia / pliki | OK | Alert engine + notify |
 | BitLocker / Firewall widok | OK | Inventory security |
