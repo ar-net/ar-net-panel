@@ -284,6 +284,7 @@
       ["users/ad-tree", "Drzewo AD / OU", "Grupy · OU z DN"],
       ["users/ad-rsop", "RSoP / polityka lokalna", "gpresult · LGPO na hoście"],
       ["users/productywnosc-trend", "Trend produktywności", "SmartTime — wykres"],
+      ["moja-aktywnosc", "Moja aktywność", "Self-service portal"],
     ]},
     { title: "DataGuard", items: [
       ["dataguard", "DataGuard", "USB · BitLocker · Firewall"],
@@ -345,6 +346,7 @@
     ]},
     { title: "Users / SmartTime", items: [
       ["users", "Users", "Activity pracowników · polityki"],
+      ["moja-aktywnosc", "Moja aktywność", "Self-service · Twoje konta Windows"],
     ]},
     { title: "DataGuard", items: [["dataguard", "DataGuard", "USB / BitLocker"]] },
     { title: "HelpDesk", items: [
@@ -391,6 +393,7 @@
     aktualizacje: ["Inventory", "Aktualizacje"],
     assets: ["Inventory", "Zasoby"],
     "inventory/offline": ["Inventory", "Skaner offline"],
+    "moja-aktywnosc": ["Users / SmartTime", "Moja aktywność"],
     users: ["Users / SmartTime", "Users"],
     "users/podsumowanie": ["Users / SmartTime", "Podsumowanie"],
     "users/ad-connectors": ["Users / SmartTime", "Konektory AD"],
@@ -844,6 +847,7 @@
     if (r === "regulacje") { viewRegulacje(parts[1]); return; }
     if (r === "sygnalista") { viewSygnalista(parts[1]); return; }
     if (r === "moje-zasoby") { viewMyAssets(); return; }
+    if (r === "moja-aktywnosc") { viewMyActivity(); return; }
     // Handle assets sub-routes.
     if (r === "assets" && parts[1] && parts[1] !== "new") {
       viewAssetDetail(parts[1]); return;
@@ -873,6 +877,7 @@
       alarmowanie: viewAlarmowanieLanding,
       assets: viewAssets,
       "moje-zasoby": viewMyAssets,
+      "moja-aktywnosc": viewMyActivity,
       sygnalista: viewSygnalista,
       "inventory/offline": viewOfflineScanner,
       "inventory/dystrybucja": viewInventoryDystrybucja,
@@ -3182,7 +3187,7 @@ Get-Service ArNetAgent
       const up = d.uptime_sec ? `${Math.floor(d.uptime_sec / 86400)} d ${Math.floor((d.uptime_sec % 86400) / 3600)} h` : "—";
       const online = d.status === "active" && d.last_heartbeat && (Date.now() - new Date(d.last_heartbeat).getTime() < 3 * 60 * 1000);
       const memMb = inv.memory_mb != null ? Number(inv.memory_mb) : null;
-      const tabs = ["podstawowe", "sprzet", "oprogramowanie", "uslugi", "procesy", "rejestr", "autostart", "filescan", "logi", "historia", "patches", "users", "admini", "certyfikaty", "skrypty", "komendy"];
+      const tabs = ["podstawowe", "sprzet", "oprogramowanie", "uslugi", "procesy", "rejestr", "exereg", "autostart", "filescan", "logi", "historia", "patches", "users", "admini", "certyfikaty", "skrypty", "komendy"];
       let tab = tabName || "podstawowe";
       if (!tabs.includes(tab)) tab = "podstawowe";
       const setTab = (t) => { location.hash = "#/" + base + "/" + encodeURIComponent(id) + "/" + t; };
@@ -3379,7 +3384,7 @@ Get-Service ArNetAgent
         onclick: (ev) => { ev.preventDefault(); setTab(t); },
       }, ({
         podstawowe: "Podstawowe", sprzet: "Sprzęt", oprogramowanie: "Oprogramowanie", uslugi: "Usługi / SMART",
-        procesy: "Procesy", rejestr: "Rejestr", autostart: "Autostart", filescan: "Pliki", logi: "Logi Error", historia: "Historia zmian",
+        procesy: "Procesy", rejestr: "Rejestr", exereg: "EXE / Run", autostart: "Autostart", filescan: "Pliki", logi: "Logi Error", historia: "Historia zmian",
         patches: "Aktualizacje", users: "Users", admini: "Administratorzy", certyfikaty: "Certyfikaty",
         skrypty: "Skrypty", komendy: "Komendy",
       })[t])));
@@ -3600,6 +3605,72 @@ Get-Service ArNetAgent
           h("h2", {}, "Rejestr Windows", h("span", { class: "row-actions" }, readBtn, writeBtn)),
           h("p", { class: "note" }, "HelpDesk registry editor (Wave 6). Pełny wynik w zakładce Komendy."),
           outEl);
+      } else if (tab === "exereg") {
+        body = h("section", { class: "card" }, h("p", { class: "muted" }, "Ładowanie EXE / Run…"));
+        try {
+          const collectBtn = can("operator") && d.status !== "revoked" ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+            const a = await ask("Katalog EXE + Run — " + d.hostname, [
+              { text: "Agent ≥ 0.13.0 skanuje Program Files (*.exe) oraz klucze Run (HKLM/HKCU)." },
+              { name: "max_exe", label: "Max EXE", placeholder: "500", value: "500" },
+              totpField,
+            ], "Zbierz");
+            if (!a) return;
+            try {
+              const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/exe-registry/collect", {
+                max_exe: parseInt(a.max_exe || "500", 10) || 500,
+                totp_code: a.totp_code || "",
+              });
+              info("collect_exe_registry", h("p", {}, "command_id=" + (r.command_id || "") + " · odśwież za ~1–2 min."));
+              setTimeout(() => setTab("exereg"), 12000);
+            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+          } }, "Zbierz") : null;
+          const distBtn = can("operator") && d.status !== "revoked" ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+            const a = await ask("Dystrybucja pliku — " + d.hostname, [
+              { text: "file_distribute (agent ≥ 0.13.0): URL albo UNC/local source_path → dest_path." },
+              { name: "dest_path", label: "Docelowa ścieżka", placeholder: "C:\\Temp\\pakiet.exe" },
+              { name: "url", label: "URL (opcjonalnie)", placeholder: "https://…" },
+              { name: "source_path", label: "source_path UNC/lokalny", placeholder: "\\\\share\\pkg.exe" },
+              totpField,
+            ], "Wyślij");
+            if (!a || !(a.dest_path || "").trim()) return;
+            try {
+              const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/file-distribute", {
+                dest_path: a.dest_path.trim(),
+                url: (a.url || "").trim(),
+                source_path: (a.source_path || "").trim(),
+                totp_code: a.totp_code || "",
+              });
+              info("file_distribute", h("p", {}, "command_id=" + (r.command_id || "")));
+            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+          } }, "Wyślij plik…") : null;
+          const [ex, rg] = await Promise.all([
+            api("GET", "/agents/" + encodeURIComponent(id) + "/exe-inventory").catch(() => ({ exe_files: [] })),
+            api("GET", "/agents/" + encodeURIComponent(id) + "/registry-inventory").catch(() => ({ registry_entries: [] })),
+          ]);
+          body = h("div", { class: "stack" },
+            h("section", { class: "card" },
+              h("h2", {}, "EXE (" + (ex.exe_files || []).length + ")", h("span", { class: "row-actions" }, collectBtn, distBtn)),
+              h("p", { class: "note" }, "Katalog plików wykonywalnych (Wave 7). Dystrybucja pliku = cienki odpowiednik WMI copy."),
+              table(["Produkt", "Firma", "Wersja", "Rozmiar", "Ścieżka"],
+                (ex.exe_files || []).map((row) => h("tr", {},
+                  h("td", {}, row.product_name || "—"),
+                  h("td", {}, row.company || "—"),
+                  h("td", { class: "mono" }, row.file_version || row.product_version || "—"),
+                  h("td", {}, row.size_bytes ? Math.round(Number(row.size_bytes) / 1e6) + " MB" : "—"),
+                  h("td", { class: "mono small" }, (row.path || "").slice(-90))),
+                "Brak — uruchom Zbierz.")),
+            h("section", { class: "card" },
+              h("h2", {}, "Run keys (" + (rg.registry_entries || []).length + ")"),
+              table(["Hive", "Nazwa", "Wartość", "Ścieżka"],
+                (rg.registry_entries || []).map((row) => h("tr", {},
+                  h("td", { class: "mono" }, row.hive || "—"),
+                  h("td", {}, row.name || "—"),
+                  h("td", { class: "mono small" }, (row.value_text || "").slice(0, 80)),
+                  h("td", { class: "muted small" }, row.path || "—")),
+                "Brak wpisów Run.")));
+        } catch (e) {
+          body = h("section", { class: "card" }, h("p", { class: "err" }, e.message || String(e)));
+        }
       } else if (tab === "filescan") {
         body = h("section", { class: "card" }, h("p", { class: "muted" }, "Ładowanie wyników skanu plików…"));
         try {
@@ -4817,6 +4888,32 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             } }, "Usuń") : null)));
       });
       const hasSnmp = checks.some((c) => c.kind === "snmp" || c.kind === "snmp_oid");
+      const snmpProfileBtn = can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+        try {
+          const pr = await api("GET", "/network/snmp-oid-profiles");
+          const profiles = pr.profiles || [];
+          if (!profiles.length) {
+            info("Profile SNMP", h("p", { class: "muted" }, "Brak profili (migracja 00074)."));
+            return;
+          }
+          const a = await ask("Profil OID środowiskowy — " + (dev.hostname || dev.ip), [
+            { text: "Tworzy checki snmp_oid (toner/UPS/środowisko) z gotowego profilu." },
+            { name: "profile_id", label: "Profil", options: profiles.map((p) => [p.id, (p.device_class || "") + ": " + p.name]) },
+            { name: "community", label: "Community", placeholder: "public", value: "public" },
+            { name: "interval", label: "Interwał (s)", placeholder: "300", value: "300" },
+            totpField,
+          ], "Zastosuj");
+          if (!a || !a.profile_id) return;
+          const r = await api("POST", "/network/snmp-oid-profiles/" + encodeURIComponent(a.profile_id) + "/apply", {
+            device_id: dev.id,
+            community: (a.community || "public").trim() || "public",
+            interval_sec: Math.max(15, parseInt(a.interval || "300", 10) || 300),
+            totp_code: a.totp_code || "",
+          });
+          info("Profil SNMP", h("p", {}, "Utworzono " + (r.created || 0) + " checków · " + (r.profile || "")));
+          showDeviceChecks(dev);
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Profil OID…") : null;
       const snmpTrendBtn = hasSnmp ? h("button", { class: "btn sm", onclick: async () => {
         try {
           const r = await api("GET", "/network/devices/" + encodeURIComponent(dev.id) + "/snmp-interfaces?hours=24");
@@ -4856,8 +4953,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Trendy SNMP") : null;
       info("Checki — " + (dev.hostname || dev.ip),
-        h("p", { class: "muted" }, "Agent ≥ 0.6.0: ICMP/SNMP; TCP/HTTP także z panelu. Trendy ifIn/ifOut: agent ≥ 0.10.16."),
-        h("div", { class: "row-actions" }, addBtn, snmpTrendBtn),
+        h("p", { class: "muted" }, "Agent ≥ 0.6.0: ICMP/SNMP; TCP/HTTP także z panelu. Trendy ifIn/ifOut: agent ≥ 0.10.16. Profile OID: Wave 7."),
+        h("div", { class: "row-actions" }, addBtn, snmpProfileBtn, snmpTrendBtn),
         table(["Nazwa", "Typ", "Parametry", "Interwał", "Ostatni", "Latency", "Loss", "Kiedy", ""], rows, "Brak checków — dodaj PING/TCP/HTTP/SNMP."),
         h("h3", {}, "Historia statusu hosta"),
         table(["Czas", "Status", "Źródło"], (hist.history || []).map((x) => h("tr", {},
@@ -8818,6 +8915,62 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               h("td", { class: "muted" }, a.location || "—"),
               h("td", {}, a.tenant_name || "—"))),
             "Brak przypisanych zasobów. Operator może użyć „Przypisz do mnie” na karcie zasobu."))));
+    });
+  }
+
+  function viewMyActivity() {
+    return loadInto(async () => {
+      const def = activityDateDefaults();
+      const fromEl = h("input", { type: "date", class: "sm", value: def.from });
+      const toEl = h("input", { type: "date", class: "sm", value: def.to });
+      const body = h("div", { class: "stack" });
+      const fmtH = (sec) => {
+        const s = Math.max(0, Number(sec) || 0);
+        const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+        return h + "h " + String(m).padStart(2, "0") + "m";
+      };
+      const renderPortal = async () => {
+        const qs = "?from=" + encodeURIComponent(fromEl.value) + "&to=" + encodeURIComponent(toEl.value);
+        let data = { work_time: {}, top_apps: [], top_websites: [], windows_accounts: [] };
+        try { data = await api("GET", "/my-activity" + qs); } catch (e) {
+          body.replaceChildren(h("section", { class: "card" }, h("p", { class: "err" }, e.message)));
+          return;
+        }
+        const wt = data.work_time || {};
+        const apps = data.top_apps || [];
+        const sites = data.top_websites || [];
+        body.replaceChildren(
+          data.note ? h("p", { class: "note" }, data.note) : null,
+          h("section", { class: "card" },
+            h("h2", {}, "Czas pracy"),
+            h("p", {}, "Aktywny: ", h("strong", {}, fmtH(wt.active_seconds)),
+              " · Idle: ", h("strong", {}, fmtH(wt.idle_seconds))),
+            h("p", { class: "muted" }, "Konta: " + ((data.windows_accounts || []).join(", ") || "—"))),
+          h("section", { class: "card" },
+            h("h2", {}, "Top aplikacje"),
+            table(["Aplikacja", "Czas"], apps.map((a) => h("tr", {},
+              h("td", {}, a.display_name || a.exe_name || "—"),
+              h("td", {}, fmtH(Math.round((a.active_ms || 0) / 1000)))),
+              "Brak danych.")),
+          h("section", { class: "card" },
+            h("h2", {}, "Top WWW"),
+            table(["Host", "Wizyty", "Czas"], sites.map((s) => h("tr", {},
+              h("td", { class: "mono" }, s.host || "—"),
+              h("td", {}, String(s.visits || 0)),
+              h("td", {}, fmtH(s.active_seconds || 0))),
+              "Brak danych.")));
+      };
+      fromEl.onchange = toEl.onchange = () => { renderPortal(); };
+      shell(h("div", { class: "stack" },
+        moduleBanner("Moja aktywność",
+          "Self-service portal: czas pracy, aplikacje i WWW dla kont Windows powiązanych z Twoim loginem panelu.",
+          ["Self-service", "SmartTime"],
+          [h("a", { class: "btn sm", href: "#/users/podsumowanie" }, "Pełny Users")]),
+        pageHead("Moja aktywność", "Zakres dat",
+          h("span", { class: "row-actions" }, fromEl, toEl,
+            h("button", { class: "btn sm", type: "button", onclick: () => renderPortal() }, "Odśwież"))),
+        body));
+      await renderPortal();
     });
   }
 

@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-07 · **Panel:** ≥ 0.14.3 · **Agent:** ≥ 0.12.9  
+**Data:** 2026-12-07 · **Panel:** ≥ 0.14.4 · **Agent:** ≥ 0.13.0  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.14.x).
 
@@ -12,14 +12,12 @@
 
 Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Inventory · Users · SmartTime · DataGuard · HelpDesk · Alarmowanie): większość pozycji z publicznej tabeli „Functionality of modules” jest **OK** albo świadomie **Out** z produktowym odpowiednikiem (PAC/proxy zamiast kernel MITM, LGPO zamiast GPO DC, UIA zamiast DPI, SMIv2 zamiast pełnego MIB, Relay dial-out, `agent-android/`).
 
-**FEATURE-AUDIT (Missing: 0)** dotyczy **własnej** zadeklarowanej macierzy — nie oznacza „parytetu głębokości z nVision 17/18”. Po Falach 2–5 realne luki to głównie:
+**FEATURE-AUDIT (Missing: 0)** dotyczy **własnej** zadeklarowanej macierzy — nie oznacza „parytetu głębokości z nVision 17/18”. Po Falach 2–7 realne luki to głównie:
 
-1. **HelpDesk advanced** — custom ticket fields / approval paths / substitutions (L).  
-2. **Raporty** — ~24 kinds + wizard/spaces vs ~130 nVision templates.  
-3. **DataGuard** — per-SID ACL przy logowaniu; pełny cert-based encrypted USB trust.  
-4. **Android** — pełna aplikacja skanera majątku (panel `mobile_inventory_scans` już jest).  
-5. **Registry editor UI** z HD (process manager Wave 5 done; registry = scripts).  
-6. **WMI file push** jako osobny kanał (jest MSI/scripts).
+1. **Raporty** — ~24 kinds + wizard/spaces vs ~130 nVision templates.  
+2. **DataGuard** — per-SID ACL przy logowaniu; pełny cert-based encrypted USB trust.  
+3. **Android** — pełna aplikacja skanera majątku (panel `mobile_inventory_scans` już jest).  
+4. **Atlas hierarchy** DataGuard policy depth (tenant/branch/AD done; full Atlas tree partial).
 
 **Już nie proponować ponownie (wdrożone 0.12–0.14.x):** licencja AR-…, mapy user/smart, profile agentów, smart groups/merge, compliance/Regulacje, productivity per-user + account picker, installer MSI/ZIP per client, docs operatorskie, RD cursor 0.12.4 / soft-KVM, tray + ACK, report account select, usunięcie Axence z UI, IPFIX/sFlow, Cloud Relay dial-out, PAC/deny-default, RSoP/LGPO, UIA, mega patterns, SNMP v3 GET, itd.
 
@@ -50,9 +48,9 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Discovery / mapy / checki / SNMP v1–3 / Syslog / traps / NetFlow+IPFIX+sFlow | OK | — | — | Domknięte 0.12–0.14 |
 | Check summary chips / duplikaty / user+smart maps | OK | — | — | 0.14.2 |
 | Packet loss / packet stats (PING…) | OK | — | — | Wave 5: 4-sample ICMP + `packet_loss_pct` / `last_packet_loss_pct` |
-| SNMP środowiskowe (toner/temp/wilgotność) | partial | S–M | P2 | Custom OID + MIB subset; brak gotowych profili drukarek/UPS |
+| SNMP środowiskowe (toner/temp/wilgotność) | OK | — | — | Wave 7: `snmp_oid_profiles` (printer/UPS/environment) + apply → checki |
 | Port mapping + traffic | OK / partial | M | P2 | CRUD OK; korelacja port↔host deep partial |
-| File distribution via WMI | partial | M | P3 | Jest `deploy_msi` / scripts; nie klasyczny WMI copy |
+| File distribution via WMI | OK / partial | — | — | Wave 7: `file_distribute` (URL/UNC → dest); klasyczny WMI remoting Out |
 | MIB full RFC 2578 compiler | Out | — | — | SMIv2 importer OK |
 | Custom tools w menu mapy | OK | — | — | Wave 5: `map_context_tools` + PPM menu |
 | Raport Atlas / mapa / grupa urządzeń | OK / partial | — | — | Wave 5: map/branch pickers + `network_map_uptime` % |
@@ -68,7 +66,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Bulk create / duplicate assets | OK | — | — | Wave 2 single + Wave 5 `duplicate-bulk` |
 | Ticket ↔ asset linking | OK | — | — | Wave 2: `hd_ticket_assets` |
 | File scan media/zip | OK | — | — | Wave 4: mtime/sha256/ZIP/preview |
-| EXE + registry entries inventory | partial | M | P2 | file_scan EXE + scripts; brak pełnego katalogu exe/registry jak nVision |
+| EXE + registry entries inventory | OK | — | — | Wave 7: `collect_exe_registry` + `inventory_exe_files` / Run keys UI |
 | Offline scanner | OK | — | — | PS1 |
 | Android barcode inventory + porównanie audytów | partial | — | — | Wave 4: `mobile_inventory_scans` (MDM app remain light) |
 | WinGet remote software updates | OK | — | — | Wave 4: `winget_upgrade` (agent ≥ 0.12.7) |
@@ -81,7 +79,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Czas / app / WWW / blokady / druk / e-mail / łącze / screenshoty / score / digest / trend / AD / smart groups | OK | — | — | 0.14.x |
 | WWW block depth | partial / Out | — | — | PAC+proxy+CA; kernel MITM = Out |
 | Static desktop view (bez kontroli) | OK | — | — | `view_only` |
-| Self-service „moja aktywność” end-user | partial | M | P2 | Rola `client` + accounts; brak lekkiego portalu pracownika |
+| Self-service „moja aktywność” end-user | OK | — | — | Wave 7: `#/moja-aktywnosc` + `GET /my-activity` |
 | Login audit report (Users) | OK | — | — | Wave 2 kind + Wave 5 enriched columns |
 
 ### 3.4 DataGuard
@@ -145,7 +143,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | 14 | **File scan metadata + ZIP listing + preview** | OK | — | — | Wave 4 |
 | 15 | **Android inventory barcode** (audyt vs panel + diff) | partial | — | — | Wave 4 panel scans; full app later |
 
-**Runner-upy (P2–P3):** self-service activity portal, EXE/registry inventory depth, SNMP environmental profiles, WMI file push, full Android inventory app.
+**Runner-upy (P2–P3):** full Android inventory app; report template pack vs ~130; DataGuard per-SID ACL at logon; Atlas DataGuard hierarchy depth. (Wave 7 closed: SNMP profiles, self-service portal, EXE/Run inventory, file_distribute.)
 
 ---
 
@@ -197,6 +195,14 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 3. Substitutions (assignee vacation). → **done** (`hd_ticket_substitutions`).  
 4. Registry editor from HD. → **done** (`registry_read` / `registry_write` + zakładka Rejestr).  
 5. AD business cards. → **done** (`#/users/wizytowki` + contact columns).
+
+### Fala 7 — Depth (SNMP / portal / EXE / file push) — **done 2026-12-07** (migracja `00074`, agent **0.13.0**)
+
+1. SNMP environmental OID profiles (printer/UPS/environment). → **done** (`snmp_oid_profiles` + apply).  
+2. Self-service „moja aktywność”. → **done** (`#/moja-aktywnosc`, `/my-activity`).  
+3. EXE + Run-key inventory. → **done** (`collect_exe_registry`, host tab EXE / Run).  
+4. File distribute (WMI-copy thin). → **done** (`file_distribute` URL/UNC → dest).  
+5. Full Android scanner app. → **deferred** (panel barcode already Wave 4).
 
 ---
 
