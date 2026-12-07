@@ -721,26 +721,56 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, resp)
 }
 
-// loadUSBPolicyForAgent returns the most specific enabled USB policy for the agent's tenant/branch.
+// loadUSBPolicyForAgent returns the most specific enabled USB policy using Atlas hierarchy:
+// host (agent_id) > network map > branch > tenant-wide.
 func loadUSBPolicyForAgent(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, agentID, tenantID string) map[string]any {
 	if tenantID == "" {
 		return nil
 	}
-	var branchID string
-	_ = db.QueryRow(ctx, `SELECT COALESCE(branch_id::text,'') FROM agents WHERE id=$1::uuid`, agentID).Scan(&branchID)
-	var id, name, mode string
+	var branchID, hostname, lastIP string
+	_ = db.QueryRow(ctx, `
+		SELECT COALESCE(branch_id::text,''), COALESCE(hostname,''), COALESCE(host(last_ip),'')
+		FROM agents WHERE id=$1::uuid`, agentID).Scan(&branchID, &hostname, &lastIP)
+	var id, name, mode, scope string
 	var enabled, allowEnc, exclPrint bool
 	var allow []byte
 	err := db.QueryRow(ctx, `
-		SELECT id::text, name, mode, enabled, allow_list, COALESCE(allow_encrypted_removable,false),
-		       COALESCE(exclude_printers,false)
+		SELECT id::text, name, mode, enabled, allow_list,
+		       COALESCE(allow_encrypted_removable,false), COALESCE(exclude_printers,false),
+		       CASE
+		         WHEN agent_id = $2::uuid THEN 'host'
+		         WHEN network_map_id IS NOT NULL THEN 'map'
+		         WHEN branch_id IS NOT NULL THEN 'branch'
+		         ELSE 'tenant'
+		       END AS scope_kind
 		FROM usb_policies
 		WHERE tenant_id=$1::uuid AND enabled
-		  AND (branch_id IS NULL OR branch_id=NULLIF($2,'')::uuid)
-		ORDER BY CASE WHEN branch_id IS NOT NULL THEN 0 ELSE 1 END
-		LIMIT 1`, tenantID, branchID).Scan(&id, &name, &mode, &enabled, &allow, &allowEnc, &exclPrint)
+		  AND (
+		    agent_id = $2::uuid
+		    OR (
+		      network_map_id IS NOT NULL
+		      AND EXISTS (
+		        SELECT 1 FROM network_map_members mm
+		        JOIN network_devices d ON d.id = mm.device_id
+		        WHERE mm.map_id = usb_policies.network_map_id
+		          AND (
+		            ($3 <> '' AND lower(COALESCE(d.hostname,'')) = lower($3))
+		            OR ($4 <> '' AND host(d.ip) = $4)
+		          )
+		      )
+		    )
+		    OR (agent_id IS NULL AND network_map_id IS NULL AND (branch_id IS NULL OR branch_id = NULLIF($5,'')::uuid))
+		  )
+		ORDER BY CASE
+		  WHEN agent_id = $2::uuid THEN 0
+		  WHEN network_map_id IS NOT NULL THEN 1
+		  WHEN branch_id IS NOT NULL THEN 2
+		  ELSE 3
+		END
+		LIMIT 1`, tenantID, agentID, hostname, lastIP, branchID).
+		Scan(&id, &name, &mode, &enabled, &allow, &allowEnc, &exclPrint, &scope)
 	if err != nil {
 		return nil
 	}
@@ -749,6 +779,7 @@ func loadUSBPolicyForAgent(ctx context.Context, db interface {
 	return map[string]any{
 		"id": id, "name": name, "mode": mode, "enabled": enabled, "allow_list": allowList,
 		"allow_encrypted_removable": allowEnc, "exclude_printers": exclPrint,
+		"scope": scope,
 	}
 }
 

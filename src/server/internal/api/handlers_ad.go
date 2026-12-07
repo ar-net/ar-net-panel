@@ -303,6 +303,7 @@ func (s *Server) handleDataGuardACLList(w http.ResponseWriter, r *http.Request) 
 		       a.principal_type, a.principal,
 		       a.can_read, a.can_write, a.can_execute, a.scope,
 		       COALESCE(a.ad_group_id::text,''), COALESCE(g.name,''),
+		       COALESCE(a.apply_on_logon,false),
 		       a.created_at
 		FROM dataguard_acls a
 		JOIN tenants t ON t.id=a.tenant_id
@@ -318,11 +319,11 @@ func (s *Server) handleDataGuardACLList(w http.ResponseWriter, r *http.Request) 
 	var list []map[string]any
 	for rows.Next() {
 		var id, tenantID, tenant, branchID, branch, principalType, principal, scope, adGroupID, adGroupName string
-		var canRead, canWrite, canExec bool
+		var canRead, canWrite, canExec, applyOnLogon bool
 		var createdAt time.Time
 		if err := rows.Scan(&id, &tenantID, &tenant, &branchID, &branch,
 			&principalType, &principal, &canRead, &canWrite, &canExec, &scope,
-			&adGroupID, &adGroupName, &createdAt); err != nil {
+			&adGroupID, &adGroupName, &applyOnLogon, &createdAt); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
@@ -331,7 +332,7 @@ func (s *Server) handleDataGuardACLList(w http.ResponseWriter, r *http.Request) 
 			"branch_id": branchID, "branch": branch,
 			"principal_type": principalType, "principal": principal,
 			"can_read": canRead, "can_write": canWrite, "can_execute": canExec,
-			"scope": scope,
+			"scope": scope, "apply_on_logon": applyOnLogon,
 			"ad_group_id": nzEmpty(adGroupID), "ad_group_name": adGroupName,
 			"created_at": createdAt,
 		})
@@ -355,6 +356,7 @@ func (s *Server) handleDataGuardACLCreate(w http.ResponseWriter, r *http.Request
 		CanWrite      bool   `json:"can_write"`
 		CanExecute    bool   `json:"can_execute"`
 		Scope         string `json:"scope"` // removable|shares|all
+		ApplyOnLogon  bool   `json:"apply_on_logon"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -405,11 +407,11 @@ func (s *Server) handleDataGuardACLCreate(w http.ResponseWriter, r *http.Request
 	var id string
 	err := s.Store.DB.QueryRow(r.Context(), `
 		INSERT INTO dataguard_acls (tenant_id, branch_id, principal_type, principal,
-		                            can_read, can_write, can_execute, scope, ad_group_id)
-		VALUES ($1::uuid, NULLIF($2,'')::uuid, $3, $4, $5, $6, $7, $8, NULLIF($9,'')::uuid)
+		                            can_read, can_write, can_execute, scope, ad_group_id, apply_on_logon)
+		VALUES ($1::uuid, NULLIF($2,'')::uuid, $3, $4, $5, $6, $7, $8, NULLIF($9,'')::uuid, $10)
 		RETURNING id::text`,
 		tenantID, branchID, principalType, principal,
-		req.CanRead, req.CanWrite, req.CanExecute, scope, adGroupID,
+		req.CanRead, req.CanWrite, req.CanExecute, scope, adGroupID, req.ApplyOnLogon,
 	).Scan(&id)
 	if err != nil {
 		s.internalErr(w, r, err)
@@ -429,12 +431,13 @@ func (s *Server) handleDataGuardACLCreate(w http.ResponseWriter, r *http.Request
 func (s *Server) handleDataGuardACLPatch(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var req struct {
-		CanRead    *bool  `json:"can_read"`
-		CanWrite   *bool  `json:"can_write"`
-		CanExecute *bool  `json:"can_execute"`
-		Scope      string `json:"scope"`
-		ADGroupID  string `json:"ad_group_id"`
-		ClearGroup bool   `json:"clear_ad_group"`
+		CanRead      *bool  `json:"can_read"`
+		CanWrite     *bool  `json:"can_write"`
+		CanExecute   *bool  `json:"can_execute"`
+		Scope        string `json:"scope"`
+		ADGroupID    string `json:"ad_group_id"`
+		ClearGroup   bool   `json:"clear_ad_group"`
+		ApplyOnLogon *bool  `json:"apply_on_logon"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -465,9 +468,10 @@ func (s *Server) handleDataGuardACLPatch(w http.ResponseWriter, r *http.Request)
 		  can_execute = COALESCE($4, can_execute),
 		  scope = CASE WHEN $5 = '' THEN scope ELSE $5 END,
 		  ad_group_id = NULLIF($6,'')::uuid,
-		  principal_type = CASE WHEN $6 <> '' THEN 'ad_group' ELSE principal_type END
+		  principal_type = CASE WHEN $6 <> '' THEN 'ad_group' ELSE principal_type END,
+		  apply_on_logon = COALESCE($7, apply_on_logon)
 		WHERE id=$1::uuid`,
-		id, req.CanRead, req.CanWrite, req.CanExecute, scope, newGroup)
+		id, req.CanRead, req.CanWrite, req.CanExecute, scope, newGroup, req.ApplyOnLogon)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return

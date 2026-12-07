@@ -71,6 +71,14 @@ func CollectRows(ctx context.Context, db *pgxpool.Pool, kind, tenantID string, p
 		return loginAuditRows(ctx, db, tenantID, params)
 	case "network_map_uptime":
 		return networkMapUptimeRows(ctx, db, tenantID, params)
+	case "exe_inventory":
+		return exeInventoryRows(ctx, db, tenantID, params)
+	case "snmp_oid_status":
+		return snmpOidStatusRows(ctx, db, tenantID, params)
+	case "mobile_inventory_audit":
+		return mobileInventoryAuditRows(ctx, db, tenantID, params)
+	case "port_map_summary":
+		return portMapSummaryRows(ctx, db, tenantID, params)
 	default:
 		return nil, fmt.Errorf("unknown report kind %q", kind)
 	}

@@ -12,6 +12,7 @@ var AllowedKinds = []string{
 	"alerts_summary", "helpdesk_sla", "inventory_snapshot",
 	"block_violations", "bandwidth_summary",
 	"asset_relations", "asset_ops", "login_audit", "network_map_uptime",
+	"exe_inventory", "snmp_oid_status", "mobile_inventory_audit", "port_map_summary",
 }
 
 var allowedKindSet map[string]struct{}
@@ -80,6 +81,14 @@ func KindTitle(kind string) string {
 		return "Audyt logowań (Users)"
 	case "network_map_uptime":
 		return "Uptime mapy sieci"
+	case "exe_inventory":
+		return "Katalog EXE (hosty)"
+	case "snmp_oid_status":
+		return "SNMP OID / profile środowiskowe"
+	case "mobile_inventory_audit":
+		return "Audyt skanów mobile / barcode"
+	case "port_map_summary":
+		return "Port mapping (switch ↔ peer)"
 	default:
 		return kind
 	}

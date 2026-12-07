@@ -370,7 +370,7 @@ func (s *Server) handleMobileInventoryScanList(w http.ResponseWriter, r *http.Re
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT s.id::text, COALESCE(s.tenant_id::text,''), s.barcode, s.match_status,
 			COALESCE(s.matched_asset_id::text,''), COALESCE(a.tag,''), COALESCE(a.name,''),
-			s.created_at, COALESCE(s.device_id::text,'')
+			s.created_at, COALESCE(s.device_id::text,''), COALESCE(s.audit_label,'')
 		FROM mobile_inventory_scans s
 		LEFT JOIN assets a ON a.id=s.matched_asset_id
 		WHERE ($1='' OR s.tenant_id=$1::uuid)
@@ -382,16 +382,16 @@ func (s *Server) handleMobileInventoryScanList(w http.ResponseWriter, r *http.Re
 	defer rows.Close()
 	var list []map[string]any
 	for rows.Next() {
-		var id, ten, barcode, status, assetID, tag, name, device string
+		var id, ten, barcode, status, assetID, tag, name, device, audit string
 		var created time.Time
-		if err := rows.Scan(&id, &ten, &barcode, &status, &assetID, &tag, &name, &created, &device); err != nil {
+		if err := rows.Scan(&id, &ten, &barcode, &status, &assetID, &tag, &name, &created, &device, &audit); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
 		list = append(list, map[string]any{
 			"id": id, "tenant_id": ten, "barcode": barcode, "match_status": status,
 			"matched_asset_id": assetID, "asset_tag": tag, "asset_name": name,
-			"device_id": device, "created_at": created,
+			"device_id": device, "audit_label": audit, "created_at": created,
 		})
 	}
 	writeJSON(w, 200, map[string]any{"scans": nz(list)})
@@ -399,10 +399,11 @@ func (s *Server) handleMobileInventoryScanList(w http.ResponseWriter, r *http.Re
 
 func (s *Server) handleMobileInventoryScanCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TenantID string         `json:"tenant_id"`
-		DeviceID string         `json:"device_id"`
-		Barcode  string         `json:"barcode"`
-		Payload  map[string]any `json:"payload"`
+		TenantID   string         `json:"tenant_id"`
+		DeviceID   string         `json:"device_id"`
+		Barcode    string         `json:"barcode"`
+		AuditLabel string         `json:"audit_label"`
+		Payload    map[string]any `json:"payload"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -443,14 +444,15 @@ func (s *Server) handleMobileInventoryScanCreate(w http.ResponseWriter, r *http.
 		if reUUID.MatchString(strings.TrimSpace(req.DeviceID)) {
 			device = req.DeviceID
 		}
+		auditLabel := trunc(strings.TrimSpace(req.AuditLabel), 120)
 		e := tx.QueryRow(r.Context(), `
 			INSERT INTO mobile_inventory_scans
-				(tenant_id, device_id, barcode, raw_payload, matched_asset_id, match_status, scanned_by)
-			VALUES ($1::uuid, $2::uuid, $3, $4::jsonb, $5::uuid, $6, $7::uuid)
-			RETURNING id::text`, tid, device, barcode, raw, matched, matchStatus, uid).Scan(&id)
+				(tenant_id, device_id, barcode, raw_payload, matched_asset_id, match_status, scanned_by, audit_label)
+			VALUES ($1::uuid, $2::uuid, $3, $4::jsonb, $5::uuid, $6, $7::uuid, $8)
+			RETURNING id::text`, tid, device, barcode, raw, matched, matchStatus, uid, auditLabel).Scan(&id)
 		return audit.Entry{
 			Action: "inventory.mobile_barcode", ObjectType: "mobile_inventory_scan", ObjectID: id,
-			Details: map[string]any{"barcode": barcode, "match_status": matchStatus, "asset_id": matchedAsset},
+			Details: map[string]any{"barcode": barcode, "match_status": matchStatus, "asset_id": matchedAsset, "audit_label": auditLabel},
 		}, e
 	})
 	if err != nil {
@@ -459,5 +461,6 @@ func (s *Server) handleMobileInventoryScanCreate(w http.ResponseWriter, r *http.
 	}
 	writeJSON(w, 201, map[string]any{
 		"id": id, "barcode": barcode, "match_status": matchStatus, "matched_asset_id": matchedAsset,
+		"audit_label": trunc(strings.TrimSpace(req.AuditLabel), 120),
 	})
 }
