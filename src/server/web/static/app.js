@@ -7927,7 +7927,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     body.replaceChildren(h("section", { class: "card" }, h("h2", {}, "Informacje o systemie"), h("table", {}, h("tbody", {},
       row("Wersja", s.version), row("Wersja schematu DB", s.schema_version), row("Tryb demo", s.demo ? "tak" : "nie"), row("Adres publiczny", s.public_url || "—"),
       row("Sesja: bezczynność / maks.", `${s.session_idle_min} min / ${s.session_max_h} h`),
-        row("Blokada konta", `po ${s.lockout_after} próbach na ${s.lockout_min} min (role admin: nigdy)`)))),
+        row("Blokada konta", "wyłączona dla kont panelu (known users); rate limit tylko dla nieznanych e-maili")))),
       h("section", { class: "card" }, h("h2", {}, "Moduły Ar-Net Control Panel"), h("ul", {},
         ["Network — mapa, discovery, checki, SNMP OID, alerty",
           "Inventory — HW/SW, SMART, WU, licencje, MSI, remote HTML5, Zasoby IT",

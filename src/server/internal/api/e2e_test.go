@@ -290,8 +290,7 @@ func TestE2E(t *testing.T) {
 	}
 	clock = time.Now()
 
-	// 8) recovery code login (admin) + lockout after 5 failures on operator
-	// (MSP admin role never locks — break-glass; lockout is tested on operator).
+	// 8) recovery code login + never-lock for known accounts (all roles).
 	c2 := &tclient{t: t, h: h, ip: "127.0.0.2", cookies: map[string]string{}}
 	code, body = c2.do("POST", "/api/v1/auth/login", map[string]string{"email": email, "password": newPw}, nil)
 	if code != 200 || body["mfa_enrolled"] != true {
@@ -304,13 +303,12 @@ func TestE2E(t *testing.T) {
 	opEmail, opPw := createUser(t, st, "operator")
 	_, _ = st.DB.Exec(ctx, `UPDATE users SET must_change_password=false, totp_enabled=true WHERE email=$1`, opEmail)
 	c3 := &tclient{t: t, h: h, ip: "127.0.0.3", cookies: map[string]string{}}
-	for i := 0; i < MaxFailedAttempts; i++ {
+	for i := 0; i < MaxFailedAttempts+2; i++ {
 		c3.do("POST", "/api/v1/auth/login", map[string]string{"email": opEmail, "password": "Bad-Password-123"}, nil)
 	}
-	if code, b := c3.do("POST", "/api/v1/auth/login", map[string]string{"email": opEmail, "password": opPw}, nil); code != 423 {
-		t.Fatalf("lockout => %d %v", code, b)
+	if code, b := c3.do("POST", "/api/v1/auth/login", map[string]string{"email": opEmail, "password": opPw}, nil); code != 200 {
+		t.Fatalf("operator never-lock => %d %v", code, b)
 	}
-	// admin is never locked even after many bad passwords
 	cAdmin := &tclient{t: t, h: h, ip: "127.0.0.4", cookies: map[string]string{}}
 	for i := 0; i < MaxFailedAttempts+2; i++ {
 		cAdmin.do("POST", "/api/v1/auth/login", map[string]string{"email": email, "password": "Bad-Password-123"}, nil)

@@ -40,10 +40,11 @@ type meResp struct {
 	Version            string     `json:"version"`
 }
 
-// neverLocks: MSP admin accounts must never be locked or rate-limited on login/MFA
-// (break-glass for the panel owner). Other roles keep lockout + rate limits.
+// neverLocks: known panel accounts are never locked and are exempt from login/MFA
+// rate limits. Brute-force protection for unknown emails still uses IP rate limit.
+// Product decision 0.15.6: operators must not be locked out of the console either.
 func neverLocks(u *store.User) bool {
-	return u != nil && u.Role == "admin"
+	return u != nil
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {

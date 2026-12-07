@@ -2,9 +2,14 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.15.6 — 2026-12-08 (never-lock all panel accounts)
+
+- Wszystkie znane konta panelu: bez blokady i bez rate limitu login/MFA.
+- Rate limit IP zostaje tylko dla nieznanych e-maili.
+
 ## 0.15.5 — 2026-12-08 (admin never-lock)
 
-- Rola `admin`: brak blokady konta i zwolnienie z rate limitu login/MFA (break-glass).
+- Rola `admin`: brak blokady (rozszerzone w 0.15.6 na wszystkie role).
 
 ## 0.15.4 — 2026-12-07 (Nakivo read-only monitoring)
 

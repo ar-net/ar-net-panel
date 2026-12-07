@@ -1,9 +1,14 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.6 — Never-lock all panel accounts (2026-12-08)
+
+- All known panel users (admin / operator / client / readonly) are never account-locked and skip login/MFA rate limits.
+- IP rate limit remains only for unknown e-mails (anti-enumeration noise).
+
 ## 0.15.5 — Admin never-lock (2026-12-08)
 
 - MSP `admin` accounts are never account-locked and are exempt from login/MFA rate limits (break-glass).
-- Operator/client lockout unchanged; e2e asserts admin never-lock.
+- Superseded for all roles by 0.15.6.
 
 ## 0.15.4 — Nakivo read-only monitoring (2026-12-07)
 
