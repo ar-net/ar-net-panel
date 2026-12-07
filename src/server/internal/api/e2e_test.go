@@ -290,7 +290,8 @@ func TestE2E(t *testing.T) {
 	}
 	clock = time.Now()
 
-	// 8) recovery code login + lockout after 5 failures
+	// 8) recovery code login (admin) + lockout after 5 failures on operator
+	// (MSP admin role never locks — break-glass; lockout is tested on operator).
 	c2 := &tclient{t: t, h: h, ip: "127.0.0.2", cookies: map[string]string{}}
 	code, body = c2.do("POST", "/api/v1/auth/login", map[string]string{"email": email, "password": newPw}, nil)
 	if code != 200 || body["mfa_enrolled"] != true {
@@ -300,12 +301,22 @@ func TestE2E(t *testing.T) {
 	if code, b := c2.do("POST", "/api/v1/auth/mfa/verify", map[string]string{"recovery_code": codes[0].(string)}, nil); code != 200 {
 		t.Fatalf("recovery login => %d %v", code, b)
 	}
+	opEmail, opPw := createUser(t, st, "operator")
+	_, _ = st.DB.Exec(ctx, `UPDATE users SET must_change_password=false, totp_enabled=true WHERE email=$1`, opEmail)
 	c3 := &tclient{t: t, h: h, ip: "127.0.0.3", cookies: map[string]string{}}
 	for i := 0; i < MaxFailedAttempts; i++ {
-		c3.do("POST", "/api/v1/auth/login", map[string]string{"email": email, "password": "Bad-Password-123"}, nil)
+		c3.do("POST", "/api/v1/auth/login", map[string]string{"email": opEmail, "password": "Bad-Password-123"}, nil)
 	}
-	if code, b := c3.do("POST", "/api/v1/auth/login", map[string]string{"email": email, "password": newPw}, nil); code != 423 {
+	if code, b := c3.do("POST", "/api/v1/auth/login", map[string]string{"email": opEmail, "password": opPw}, nil); code != 423 {
 		t.Fatalf("lockout => %d %v", code, b)
+	}
+	// admin is never locked even after many bad passwords
+	cAdmin := &tclient{t: t, h: h, ip: "127.0.0.4", cookies: map[string]string{}}
+	for i := 0; i < MaxFailedAttempts+2; i++ {
+		cAdmin.do("POST", "/api/v1/auth/login", map[string]string{"email": email, "password": "Bad-Password-123"}, nil)
+	}
+	if code, b := cAdmin.do("POST", "/api/v1/auth/login", map[string]string{"email": email, "password": newPw}, nil); code != 200 {
+		t.Fatalf("admin never-lock => %d %v", code, b)
 	}
 
 	// 9) RBAC: readonly user blocked from admin endpoints (simulate verified session directly)

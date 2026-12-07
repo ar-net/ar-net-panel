@@ -2,6 +2,10 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.15.5 — 2026-12-08 (admin never-lock)
+
+- Rola `admin`: brak blokady konta i zwolnienie z rate limitu login/MFA (break-glass).
+
 ## 0.15.4 — 2026-12-07 (Nakivo read-only monitoring)
 
 - Nakivo wraca jako **extra**: podgląd ostatnich kopii z API Directora.

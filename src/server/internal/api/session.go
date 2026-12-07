@@ -95,11 +95,14 @@ func (s *Server) withSession(full bool) func(http.Handler) http.Handler {
 				s.internalErr(w, r, err)
 				return
 			}
-			if u.Disabled || (u.LockedUntil != nil && u.LockedUntil.After(s.now())) {
+			if u.Disabled || (neverLocks(u) == false && u.LockedUntil != nil && u.LockedUntil.After(s.now())) {
 				_ = s.Store.DeleteSession(r.Context(), sess.ID)
 				s.clearSessionCookie(w)
 				writeErr(w, 401, "unauthenticated", "Konto jest wyłączone lub zablokowane.")
 				return
+			}
+			if neverLocks(u) && (u.LockedUntil != nil || u.FailedAttempts > 0) {
+				_ = s.Store.ResetFailures(r.Context(), u.ID)
 			}
 			_ = s.Store.TouchSession(r.Context(), sess.ID)
 			ctx := context.WithValue(r.Context(), sessCtxKey{}, &sessCtx{Sess: sess, User: u})

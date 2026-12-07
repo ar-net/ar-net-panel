@@ -661,11 +661,17 @@
   }
 
   function moduleBanner(title, lead, caps, actions) {
+    const capNode = (c) => {
+      if (c && typeof c === "object" && c.href) {
+        return h("a", { class: "cap cap-link", href: c.href, title: c.title || c.label }, c.label);
+      }
+      return h("span", { class: "cap" }, typeof c === "string" ? c : (c && c.label) || "");
+    };
     return h("section", { class: "module-banner" },
       h("div", { class: "module-banner-copy" },
         h("h1", {}, title),
         lead ? h("p", { class: "lead" }, lead) : null,
-        caps && caps.length ? h("div", { class: "cap-row" }, caps.map((c) => h("span", { class: "cap" }, c))) : null),
+        caps && caps.length ? h("div", { class: "cap-row" }, caps.map(capNode)) : null),
       actions && actions.length ? h("div", { class: "module-banner-actions" }, ...actions) : null);
   }
 
@@ -961,8 +967,8 @@
     if (bar) bar.firstChild.style.width = Math.max(0, Math.min(100, barPct)) + "%";
     return h("div", { class: "card kpi " + (cls || "") }, h("div", { class: "label" }, label), h("div", { class: "value" }, value), h("div", { class: "sub" }, sub), bar);
   }
-  function kpiLink(href, label, value, sub, cls) {
-    return h("a", { class: "kpi-link", href, title: sub || label }, kpi(label, value, sub, cls));
+  function kpiLink(href, label, value, sub, cls, barPct, barHot) {
+    return h("a", { class: "kpi-link", href, title: "Przejdź: " + label, "aria-label": label }, kpi(label, value, sub, cls, barPct, barHot));
   }
   /** Stacked productivity bar: parts = { productive, neutral, unproductive, unclassified } (any unit). */
   function prodBar(parts, opts) {
@@ -1135,18 +1141,24 @@
     const content = h("div", { class: "stack overview-page" },
       moduleBanner("AdminCenter · Przegląd",
         "Stan na " + fmtDate(o.generated_at) + (o.demo ? " · dane przykładowe" : "") + ctxNote + ". Dashboard Ar-Net — KPI, widgety i skróty do modułów.",
-        ["Agenci", "Sieć", "WU", "DataGuard", "Raporty"],
+        [
+          { label: "Agenci", href: "#/agenci" },
+          { label: "Sieć", href: "#/siec" },
+          { label: "WU", href: "#/aktualizacje" },
+          { label: "DataGuard", href: "#/dataguard" },
+          { label: "Raporty", href: "#/raporty" },
+        ],
         [h("a", { class: "btn primary sm", href: "#/computers" }, "Computers"),
          h("a", { class: "btn sm", href: "#/siec" }, "Sieć"),
          h("a", { class: "btn sm", href: "#/aktualizacje" }, "Aktualizacje")]),
       h("div", { class: "kpis" },
-        kpi("Agenci online", `${a.online}/${a.total}`, a.total ? `${a.offline} offline · ${a.pending} oczekuje` : "brak agentów", a.offline ? "warn" : "ok", a.total ? a.online * 100 / a.total : 0),
-        kpi("Sieć", `${net.up || 0}/${net.devices || 0}`, `${net.sites || 0} lokalizacji · ${net.alerts || 0} alertów`, net.down ? "warn" : "ok", net.devices ? (net.up || 0) * 100 / net.devices : 0),
-        kpi("Nieudane logowania 24 h", String(o.failed_logons_24h), "Security 4625", o.failed_logons_24h > 50 ? "hot" : "ok"),
-        kpi("Backup RPO", backup.total ? (backup.pct || 0).toFixed(1) + "%" : "—", slaTxt, backup.total && backup.pct < 95 ? "warn" : "ok", backup.total ? backup.pct : 0),
-        kpi("Agenci OTA", String(o.agents_outdated), o.ota.latest_version ? "najnowszy: " + o.ota.latest_version : "brak release", o.agents_outdated ? "warn" : "ok"),
-        kpi("Brakujące KB", String(o.pending_patches), "Windows Update", o.pending_patches ? "warn" : "ok"),
-        kpi("Otwarte alerty", String(o.open_alerts), "wymagają reakcji", o.open_alerts ? "hot" : "ok")),
+        kpiLink("#/agenci", "Agenci online", `${a.online}/${a.total}`, a.total ? `${a.offline} offline · ${a.pending} oczekuje` : "brak agentów", a.offline ? "warn" : "ok", a.total ? a.online * 100 / a.total : 0),
+        kpiLink("#/siec", "Sieć", `${net.up || 0}/${net.devices || 0}`, `${net.sites || 0} lokalizacji · ${net.alerts || 0} alertów`, net.down ? "warn" : "ok", net.devices ? (net.up || 0) * 100 / net.devices : 0),
+        kpiLink("#/zdarzenia", "Nieudane logowania 24 h", String(o.failed_logons_24h), "Security 4625", o.failed_logons_24h > 50 ? "hot" : "ok"),
+        kpiLink("#/nakivo", "Backup RPO", backup.total ? (backup.pct || 0).toFixed(1) + "%" : "—", slaTxt, backup.total && backup.pct < 95 ? "warn" : "ok", backup.total ? backup.pct : 0),
+        kpiLink("#/aktualizacje/ota", "Agenci OTA", String(o.agents_outdated), o.ota.latest_version ? "najnowszy: " + o.ota.latest_version : "brak release", o.agents_outdated ? "warn" : "ok"),
+        kpiLink("#/aktualizacje", "Brakujące KB", String(o.pending_patches), "Windows Update", o.pending_patches ? "warn" : "ok"),
+        kpiLink("#/zdarzenia", "Otwarte alerty", String(o.open_alerts), "wymagają reakcji", o.open_alerts ? "hot" : "ok")),
       widgetToggle,
       h("div", { class: "cols widgets" }, ...widgets),
       moduleHub,
@@ -7914,7 +7926,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     const row = (k, v) => h("tr", {}, h("td", { class: "muted" }, k), h("td", { class: "mono" }, String(v)));
     body.replaceChildren(h("section", { class: "card" }, h("h2", {}, "Informacje o systemie"), h("table", {}, h("tbody", {},
       row("Wersja", s.version), row("Wersja schematu DB", s.schema_version), row("Tryb demo", s.demo ? "tak" : "nie"), row("Adres publiczny", s.public_url || "—"),
-      row("Sesja: bezczynność / maks.", `${s.session_idle_min} min / ${s.session_max_h} h`), row("Blokada konta", `po ${s.lockout_after} próbach na ${s.lockout_min} min`)))),
+      row("Sesja: bezczynność / maks.", `${s.session_idle_min} min / ${s.session_max_h} h`),
+        row("Blokada konta", `po ${s.lockout_after} próbach na ${s.lockout_min} min (role admin: nigdy)`)))),
       h("section", { class: "card" }, h("h2", {}, "Moduły Ar-Net Control Panel"), h("ul", {},
         ["Network — mapa, discovery, checki, SNMP OID, alerty",
           "Inventory — HW/SW, SMART, WU, licencje, MSI, remote HTML5, Zasoby IT",

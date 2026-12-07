@@ -40,16 +40,16 @@ type meResp struct {
 	Version            string     `json:"version"`
 }
 
+// neverLocks: MSP admin accounts must never be locked or rate-limited on login/MFA
+// (break-glass for the panel owner). Other roles keep lockout + rate limits.
+func neverLocks(u *store.User) bool {
+	return u != nil && u.Role == "admin"
+}
+
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	if !sameOrigin(r) {
 		writeErr(w, 403, "csrf", "Nieprawidłowe źródło żądania.")
-		return
-	}
-	if !s.loginRL.Allow(ip) {
-		s.audit(r, "", "auth.login", "user", "", "denied", map[string]any{"reason": "rate_limited"})
-		w.Header().Set("Retry-After", "60")
-		writeErr(w, 429, "rate_limited", "Zbyt wiele prób logowania. Odczekaj minutę.")
 		return
 	}
 	var req struct {
@@ -67,6 +67,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	generic := func() { writeErr(w, 401, "invalid_credentials", "Nieprawidłowy e-mail lub hasło.") }
 	u, err := s.Store.UserByEmail(r.Context(), email)
 	if errors.Is(err, store.ErrNotFound) {
+		if !s.loginRL.Allow(ip) {
+			s.audit(r, "", "auth.login", "user", "", "denied", map[string]any{"reason": "rate_limited"})
+			w.Header().Set("Retry-After", "60")
+			writeErr(w, 429, "rate_limited", "Zbyt wiele prób logowania. Odczekaj minutę.")
+			return
+		}
 		auth.BurnTime(req.Password)
 		s.audit(r, "", "auth.login", "user", "", "denied", map[string]any{"reason": "unknown_user", "email": email})
 		generic()
@@ -75,17 +81,26 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.internalErr(w, r, err)
 		return
 	}
+	if !neverLocks(u) && !s.loginRL.Allow(ip) {
+		s.audit(r, u.ID, "auth.login", "user", u.ID, "denied", map[string]any{"reason": "rate_limited"})
+		w.Header().Set("Retry-After", "60")
+		writeErr(w, 429, "rate_limited", "Zbyt wiele prób logowania. Odczekaj minutę.")
+		return
+	}
 	if u.Disabled {
 		auth.BurnTime(req.Password)
 		s.audit(r, u.ID, "auth.login", "user", u.ID, "denied", map[string]any{"reason": "disabled"})
 		generic()
 		return
 	}
-	if u.LockedUntil != nil && u.LockedUntil.After(s.now()) {
+	if !neverLocks(u) && u.LockedUntil != nil && u.LockedUntil.After(s.now()) {
 		auth.BurnTime(req.Password)
 		s.audit(r, u.ID, "auth.login", "user", u.ID, "denied", map[string]any{"reason": "locked"})
 		writeErr(w, 423, "account_locked", "Konto jest tymczasowo zablokowane po nieudanych próbach. Spróbuj później lub skontaktuj się z administratorem.")
 		return
+	}
+	if neverLocks(u) && (u.LockedUntil != nil || u.FailedAttempts > 0) {
+		_ = s.Store.ResetFailures(r.Context(), u.ID)
 	}
 	ok, err := auth.VerifyPassword(req.Password, u.PasswordHash)
 	if err != nil || !ok {
@@ -103,12 +118,17 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 // failure registers a failed attempt, locks the account at threshold and raises an alert.
+// MSP admin accounts are never locked (audit only).
 func (s *Server) failure(r *http.Request, u *store.User, reason string) {
+	s.audit(r, u.ID, "auth.failure", "user", u.ID, "denied", map[string]any{"reason": reason, "never_lock": neverLocks(u)})
+	if neverLocks(u) {
+		_ = s.Store.ResetFailures(r.Context(), u.ID)
+		return
+	}
 	locked, err := s.Store.RegisterFailure(r.Context(), u.ID, MaxFailedAttempts, LockoutDuration)
 	if err != nil {
 		slog.Error("register failure", "err", err)
 	}
-	s.audit(r, u.ID, "auth.failure", "user", u.ID, "denied", map[string]any{"reason": reason})
 	if locked {
 		s.audit(r, u.ID, "auth.account_locked", "user", u.ID, "denied", map[string]any{"minutes": int(LockoutDuration.Minutes())})
 		_, _ = s.Store.DB.Exec(context.Background(), `INSERT INTO alerts (kind, severity, title, details) VALUES ('account_locked','high',$1,$2)`,
@@ -192,7 +212,7 @@ func (s *Server) handleMFAVerify(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	if !s.loginRL.Allow("mfa:" + c.User.ID) {
+	if !neverLocks(c.User) && !s.loginRL.Allow("mfa:"+c.User.ID) {
 		writeErr(w, 429, "rate_limited", "Zbyt wiele prób. Odczekaj minutę.")
 		return
 	}

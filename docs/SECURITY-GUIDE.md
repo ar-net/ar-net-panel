@@ -78,7 +78,8 @@ Sesja: cookie `__Host-` (Secure, HttpOnly, SameSite=Strict), 8 h absolutnie / 15
 - Sekret w bazie: AES-256-GCM (`master_key` / secretbox).  
 - 10 kodów odzyskiwania (HMAC) — pokazywane raz.  
 - Ponowny kod przy: allowliście, użytkownikach, tokenach, odwołaniu agenta, rotacji `AR-…`, polityce agentów, planach aktualizacji.  
-- Logowanie: limit 5/min/IP; blokada konta po 5 błędach na 15 min.
+- Logowanie: limit 5/min/IP; blokada konta po 5 błędach na 15 min.  
+- **Rola `admin`:** nigdy nie jest blokowana i nie podlega rate limitowi login/MFA (break-glass właściciela panelu).
 
 Reset: `arnetctl admin reset-mfa` / `reset-password --force` / `unlock`.
 Update/restart **never** rewrites `password_hash` (DB guard + install assert). Smoke/deploy scripts must not call `reset-password` or raw `UPDATE users SET password_hash`.

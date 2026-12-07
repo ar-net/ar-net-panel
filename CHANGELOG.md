@@ -1,5 +1,10 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.5 — Admin never-lock (2026-12-08)
+
+- MSP `admin` accounts are never account-locked and are exempt from login/MFA rate limits (break-glass).
+- Operator/client lockout unchanged; e2e asserts admin never-lock.
+
 ## 0.15.4 — Nakivo read-only monitoring (2026-12-07)
 
 - Nakivo restored as **extra** product: UI shows recent backup jobs/status from Director API only.
