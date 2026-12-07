@@ -2,6 +2,22 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.14.13 — 2026-12-07 (Wave 16 — business hours + trap labels)
+
+### Activity / SmartTime
+- `activity_policies.business_hours` (JSON: days ISO 1–7, start_min/end_min) — migracja `00084`.
+- GET/PUT `/activity/policy` + SPA Polityka: dni Pn–Nd, okno HH:MM (Europe/Warsaw).
+- Raport `after_hours_apps` używa godzin pracy tenanta (zamiast sztywnego 7–19 / weekend).
+
+### Network
+- `GET /network/traps` zwraca `oid_label` z `network_mibs.oid_tree`; kolumna w SPA SNMP traps.
+
+### Reports
+- New kinds (+4): `business_hours_config`, `winget_upgrades_due`, `smtp_server_status`, `trap_oid_labeled`.
+
+### Deferred
+- Full Android inventory scanner app — later.
+
 ## 0.14.12 — 2026-12-07 (Wave 15 polish + server SMTP)
 
 ### Inventory / Agent 0.13.4

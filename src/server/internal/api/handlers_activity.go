@@ -683,7 +683,7 @@ func (s *Server) handleActivityPolicyGet(w http.ResponseWriter, r *http.Request)
 	var idle, shotI int
 	var cost float64
 	var blockHTML string
-	var webAllowRaw []byte
+	var webAllowRaw, bizHoursRaw []byte
 	err := s.Store.DB.QueryRow(r.Context(), `
 		SELECT work_time, apps, websites, prints, bandwidth,
 			COALESCE(screenshots,false), COALESCE(emails,false),
@@ -693,10 +693,11 @@ func (s *Server) handleActivityPolicyGet(w http.ResponseWriter, r *http.Request)
 			COALESCE(block_page_html,''), COALESCE(tcpip_filter_enabled, true),
 			COALESCE(pac_enabled, false), COALESCE(mitm_enabled, false),
 			COALESCE(web_deny_default, false), COALESCE(web_allow_list, '[]'::jsonb),
-			COALESCE(uia_active_tab_enabled, false)
+			COALESCE(uia_active_tab_enabled, false),
+			COALESCE(business_hours, '{"days":[1,2,3,4,5],"start_min":480,"end_min":1020}'::jsonb)
 		FROM activity_policies WHERE tenant_id=$1::uuid`, tid).
 		Scan(&work, &apps, &sites, &prints, &bw, &shots, &emails, &blockApps, &blockSites, &idle, &shotI, &cost, &digest, &blockHTML, &tcpip,
-			&pacEnabled, &mitmEnabled, &webDenyDefault, &webAllowRaw, &uiaTab)
+			&pacEnabled, &mitmEnabled, &webDenyDefault, &webAllowRaw, &uiaTab, &bizHoursRaw)
 	if err != nil {
 		writeJSON(w, 200, map[string]any{
 			"tenant_id": tid, "work_time": true, "apps": true, "websites": true, "prints": true, "bandwidth": true,
@@ -706,6 +707,7 @@ func (s *Server) handleActivityPolicyGet(w http.ResponseWriter, r *http.Request)
 			"tcpip_filter_enabled": true, "defaults": true,
 			"pac_enabled": false, "mitm_enabled": false, "web_deny_default": false, "web_allow_list": []string{},
 			"uia_active_tab_enabled": false,
+			"business_hours": DefaultBusinessHours(),
 		})
 		return
 	}
@@ -717,6 +719,7 @@ func (s *Server) handleActivityPolicyGet(w http.ResponseWriter, r *http.Request)
 		"tcpip_filter_enabled": tcpip, "uia_active_tab_enabled": uiaTab, "defaults": false,
 		"pac_enabled": pacEnabled, "mitm_enabled": mitmEnabled, "web_deny_default": webDenyDefault,
 		"web_allow_list": parseWebAllowListJSON(webAllowRaw),
+		"business_hours": NormalizeBusinessHours(bizHoursRaw),
 	})
 }
 
@@ -740,10 +743,11 @@ func (s *Server) handleActivityPolicyPut(w http.ResponseWriter, r *http.Request)
 		BlockPageHTML         *string  `json:"block_page_html"`
 		IdleBreakMinutes      int      `json:"idle_break_minutes"`
 		ScreenshotIntervalMin int      `json:"screenshot_interval_min"`
-		PrintCostPerPage      *float64 `json:"print_cost_per_page"`
-		ProductivityDigest    *bool    `json:"productivity_digest"`
-		UiaActiveTabEnabled   *bool    `json:"uia_active_tab_enabled"`
-		TOTPCode              string   `json:"totp_code"`
+		PrintCostPerPage      *float64        `json:"print_cost_per_page"`
+		ProductivityDigest    *bool           `json:"productivity_digest"`
+		UiaActiveTabEnabled   *bool           `json:"uia_active_tab_enabled"`
+		BusinessHours         json.RawMessage `json:"business_hours"`
+		TOTPCode              string          `json:"totp_code"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -814,6 +818,17 @@ func (s *Server) handleActivityPolicyPut(w http.ResponseWriter, r *http.Request)
 	} else {
 		_ = s.Store.DB.QueryRow(r.Context(), `SELECT COALESCE(block_page_html,'') FROM activity_policies WHERE tenant_id=$1::uuid`, req.TenantID).Scan(&blockHTML)
 	}
+	bizHoursJSON := BusinessHoursJSON(nil)
+	if len(req.BusinessHours) > 0 {
+		bizHoursJSON = BusinessHoursJSON(req.BusinessHours)
+	} else {
+		var existing []byte
+		if s.Store.DB.QueryRow(r.Context(), `
+			SELECT COALESCE(business_hours, '{"days":[1,2,3,4,5],"start_min":480,"end_min":1020}'::jsonb)
+			FROM activity_policies WHERE tenant_id=$1::uuid`, req.TenantID).Scan(&existing) == nil {
+			bizHoursJSON = BusinessHoursJSON(existing)
+		}
+	}
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		_, err := tx.Exec(r.Context(), `
 			INSERT INTO activity_policies (
@@ -821,8 +836,9 @@ func (s *Server) handleActivityPolicyPut(w http.ResponseWriter, r *http.Request)
 				screenshots, emails, block_apps, block_websites,
 				idle_break_minutes, screenshot_interval_min,
 				print_cost_per_page, productivity_digest, block_page_html, tcpip_filter_enabled,
-				pac_enabled, mitm_enabled, web_deny_default, web_allow_list, uia_active_tab_enabled, updated_at)
-			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20::jsonb, $21, now())
+				pac_enabled, mitm_enabled, web_deny_default, web_allow_list, uia_active_tab_enabled,
+				business_hours, updated_at)
+			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20::jsonb, $21, $22::jsonb, now())
 			ON CONFLICT (tenant_id) DO UPDATE SET
 				work_time=EXCLUDED.work_time, apps=EXCLUDED.apps, websites=EXCLUDED.websites,
 				prints=EXCLUDED.prints, bandwidth=EXCLUDED.bandwidth,
@@ -837,13 +853,15 @@ func (s *Server) handleActivityPolicyPut(w http.ResponseWriter, r *http.Request)
 				pac_enabled=EXCLUDED.pac_enabled, mitm_enabled=EXCLUDED.mitm_enabled,
 				web_deny_default=EXCLUDED.web_deny_default, web_allow_list=EXCLUDED.web_allow_list,
 				uia_active_tab_enabled=EXCLUDED.uia_active_tab_enabled,
+				business_hours=EXCLUDED.business_hours,
 				updated_at=now()`,
 			req.TenantID, work, apps, sites, prints, bw, shots, emails, blockApps, blockSites, idle, shotI, cost, digest, blockHTML, tcpip,
-			pacOn, mitmOn, webDeny, string(webAllowJSON), uiaTab)
+			pacOn, mitmOn, webDeny, string(webAllowJSON), uiaTab, string(bizHoursJSON))
 		return audit.Entry{Action: "activity.policy_put", ObjectType: "activity_policy", ObjectID: req.TenantID,
 			Details: map[string]any{
 				"work_time": work, "apps": apps, "websites": sites, "screenshots": shots, "tcpip_filter": tcpip,
 				"pac_enabled": pacOn, "web_deny_default": webDeny, "web_allow_list_len": len(parseWebAllowListJSON(webAllowJSON)), "block_page_html_len": len(blockHTML),
+				"business_hours": NormalizeBusinessHours(bizHoursJSON),
 			}}, err
 	})
 	if err != nil {

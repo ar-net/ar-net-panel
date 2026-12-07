@@ -30,6 +30,7 @@ var AllowedKinds = []string{
 	"commands_ops_summary", "bandwidth_by_process", "alert_action_log", "ad_sync_health",
 	"dataguard_device_policy", "mib_oid_catalog", "audit_log_export",
 	"winget_inventory", "dataguard_ntfs_paths",
+	"business_hours_config", "winget_upgrades_due", "smtp_server_status", "trap_oid_labeled",
 }
 
 var allowedKindSet map[string]struct{}
@@ -234,6 +235,14 @@ func KindTitle(kind string) string {
 		return "WinGet — inventory / upgrades"
 	case "dataguard_ntfs_paths":
 		return "DataGuard — NTFS path ACL"
+	case "business_hours_config":
+		return "Activity — godziny pracy"
+	case "winget_upgrades_due":
+		return "WinGet — dostępne aktualizacje"
+	case "smtp_server_status":
+		return "SMTP serwera — status"
+	case "trap_oid_labeled":
+		return "SNMP traps — OID + etykieta MIB"
 	default:
 		return kind
 	}

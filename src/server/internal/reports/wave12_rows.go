@@ -136,17 +136,31 @@ func trapOidDetailRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p
 func afterHoursAppsRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
 	from, to := p.Window(14)
 	rows := [][]string{{"started_at", "account", "hostname", "active_seconds", "idle_seconds"}}
+	// Outside tenant business_hours (ISO DOW + start/end minutes, Europe/Warsaw). Defaults Mon–Fri 08:00–17:00.
 	q, err := db.Query(ctx, `
 		SELECT s.started_at::text, COALESCE(s.account,''), COALESCE(a.hostname,'—'),
 		       s.active_seconds::text, s.idle_seconds::text
 		FROM activity_sessions s
 		LEFT JOIN agents a ON a.id=s.agent_id
+		LEFT JOIN activity_policies ap ON ap.tenant_id = s.tenant_id
 		WHERE s.started_at >= $2 AND s.started_at <= $3
-		  AND (EXTRACT(HOUR FROM s.started_at AT TIME ZONE 'Europe/Warsaw') < 7
-		       OR EXTRACT(HOUR FROM s.started_at AT TIME ZONE 'Europe/Warsaw') >= 19
-		       OR EXTRACT(DOW FROM s.started_at AT TIME ZONE 'Europe/Warsaw') IN (0,6))
 		  AND ($1='' OR s.tenant_id=$1::uuid)
 		  AND ($4='' OR a.branch_id=$4::uuid)
+		  AND NOT (
+		    EXTRACT(ISODOW FROM s.started_at AT TIME ZONE 'Europe/Warsaw')::int = ANY (
+		      SELECT jsonb_array_elements_text(
+		        COALESCE(ap.business_hours->'days', '[1,2,3,4,5]'::jsonb)
+		      )::int
+		    )
+		    AND (
+		      EXTRACT(HOUR FROM s.started_at AT TIME ZONE 'Europe/Warsaw')::int * 60
+		      + EXTRACT(MINUTE FROM s.started_at AT TIME ZONE 'Europe/Warsaw')::int
+		    ) >= COALESCE((ap.business_hours->>'start_min')::int, 480)
+		    AND (
+		      EXTRACT(HOUR FROM s.started_at AT TIME ZONE 'Europe/Warsaw')::int * 60
+		      + EXTRACT(MINUTE FROM s.started_at AT TIME ZONE 'Europe/Warsaw')::int
+		    ) < COALESCE((ap.business_hours->>'end_min')::int, 1020)
+		  )
 		ORDER BY s.started_at DESC
 		LIMIT 5000`, tenantID, from, to, strings.TrimSpace(p.BranchID))
 	if err != nil {

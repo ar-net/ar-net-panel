@@ -30,6 +30,7 @@ import (
 // receiver sidecar) can ingest a synthetic event without real SNMP infra.
 func (s *Server) handleNetworkTraps(w http.ResponseWriter, r *http.Request) {
 	tid, _ := requestScope(r)
+	oidLabels := s.mibOIDLabelMap(r.Context(), tid)
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT id, COALESCE(tenant_id::text,''), COALESCE(site_id::text,''),
 		       host(source_ip), protocol, oid, payload, created_at
@@ -56,6 +57,7 @@ func (s *Server) handleNetworkTraps(w http.ResponseWriter, r *http.Request) {
 		list = append(list, map[string]any{
 			"id": id, "tenant_id": tenantID, "site_id": siteID,
 			"source_ip": srcIP, "protocol": proto, "oid": oid,
+			"oid_label": oidLabels[oid],
 			"payload": pl, "created_at": createdAt,
 		})
 	}
@@ -63,6 +65,44 @@ func (s *Server) handleNetworkTraps(w http.ResponseWriter, r *http.Request) {
 		list = []map[string]any{}
 	}
 	writeJSON(w, 200, map[string]any{"traps": list})
+}
+
+// mibOIDLabelMap flattens network_mibs.oid_tree into oid → name for trap enrichment.
+func (s *Server) mibOIDLabelMap(ctx context.Context, tenantID string) map[string]string {
+	out := map[string]string{}
+	q, err := s.Store.DB.Query(ctx, `
+		WITH RECURSIVE flat AS (
+		  SELECT e->>'name' AS label, e->>'oid' AS oid, e->'children' AS children
+		  FROM network_mibs m
+		  CROSS JOIN LATERAL jsonb_array_elements(
+		    CASE WHEN jsonb_typeof(m.oid_tree)='array' THEN m.oid_tree ELSE '[]'::jsonb END
+		  ) e
+		  WHERE ($1='' OR m.tenant_id=$1::uuid OR m.tenant_id IS NULL)
+		  UNION ALL
+		  SELECT c->>'name', c->>'oid', c->'children'
+		  FROM flat f
+		  CROSS JOIN LATERAL jsonb_array_elements(
+		    CASE WHEN jsonb_typeof(f.children)='array' THEN f.children ELSE '[]'::jsonb END
+		  ) c
+		)
+		SELECT oid, label FROM flat WHERE COALESCE(oid,'') <> '' LIMIT 20000`, tenantID)
+	if err != nil {
+		return out
+	}
+	defer q.Close()
+	for q.Next() {
+		var oid, label string
+		if q.Scan(&oid, &label) != nil {
+			continue
+		}
+		if oid == "" || label == "" {
+			continue
+		}
+		if _, exists := out[oid]; !exists {
+			out[oid] = label
+		}
+	}
+	return out
 }
 
 // handleNetworkTrapIngest allows a test client (or future UDP receiver) to push

@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-07 · **Panel:** ≥ 0.14.12 · **Agent:** ≥ 0.13.4  
+**Data:** 2026-12-07 · **Panel:** ≥ 0.14.13 · **Agent:** ≥ 0.13.4  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.14.x).
 
@@ -263,8 +263,15 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 4. Server SMTP (Options → Actions → Email). → **done** (`server_smtp_settings`, migracja `00083`, `#/ustawienia/akcje` + `#/powiadomienia`).  
 5. Full Android / kernel MITM / MIB compiler / literal ~130. → **Out/deferred**.
 
+### Fala 16 — Business hours + trap OID labels — **done 2026-12-07** (migracja `00084`)
+
+1. Activity `business_hours` on policy + SPA + after-hours report. → **done**.  
+2. SNMP trap `oid_label` from MIB catalog + SPA column. → **done**.  
+3. Report pack +4 (`business_hours_config`, `winget_upgrades_due`, `smtp_server_status`, `trap_oid_labeled`). → **done**.  
+4. Full Android inventory scanner app. → **deferred** (na później).
+
 **Coverage stop / remaining (świadomie):**
-- Full Android inventory scanner app (panel barcode + audits already OK).
+- Full Android inventory scanner app (panel barcode + audits already OK) — **odłożone**.
 - Literal ~130 report templates / kernel MITM / MIB RFC compiler / netTools product.
 - MS OAuth2 for SMTP (Axence option) — deferred; password SMTP + STARTTLS/465 covers MSP baseline.
 - Machine-wide USB device-class ACL remains thin per-SID (by design).

@@ -2402,10 +2402,22 @@
         screenshots: false, emails: false, block_apps: false, block_websites: false,
         idle_break_minutes: 5, screenshot_interval_min: 15,
         print_cost_per_page: 0.05, productivity_digest: false,
+        business_hours: { days: [1, 2, 3, 4, 5], start_min: 480, end_min: 1020 },
       };
       if (tid) {
         try { pol = await api("GET", "/activity/policy?tenant_id=" + encodeURIComponent(tid)); } catch (_) { /* ignore */ }
       }
+      const bh = pol.business_hours || { days: [1, 2, 3, 4, 5], start_min: 480, end_min: 1020 };
+      const fmtMin = (m) => {
+        const n = Number(m);
+        if (!Number.isFinite(n)) return "08:00";
+        return String(Math.floor(n / 60)).padStart(2, "0") + ":" + String(n % 60).padStart(2, "0");
+      };
+      const parseHM = (s) => {
+        const m = String(s || "").trim().match(/^(\d{1,2}):(\d{2})$/);
+        if (!m) return null;
+        return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+      };
       const tenantSel = h("select", {
         onchange: () => {
           state.contextTenant = tenantSel.value || "";
@@ -2422,6 +2434,16 @@
       const idle = inp({ type: "number", value: String(pol.idle_break_minutes || 5), min: "1", max: "120" });
       const shotI = inp({ type: "number", value: String(pol.screenshot_interval_min || 15), min: "1", max: "120" });
       const printCost = inp({ type: "number", value: String(pol.print_cost_per_page ?? 0.05), min: "0", max: "100", step: "0.01" });
+      const bhStart = inp({ type: "text", value: fmtMin(bh.start_min), placeholder: "08:00" });
+      const bhEnd = inp({ type: "text", value: fmtMin(bh.end_min), placeholder: "17:00" });
+      const dayLabels = [[1, "Pn"], [2, "Wt"], [3, "Śr"], [4, "Cz"], [5, "Pt"], [6, "So"], [7, "Nd"]];
+      const daySet = new Set(Array.isArray(bh.days) ? bh.days.map(Number) : [1, 2, 3, 4, 5]);
+      const dayBoxes = {};
+      const dayChecks = dayLabels.map(([d, l]) => {
+        const box = h("input", { type: "checkbox", checked: daySet.has(d) ? true : null });
+        dayBoxes[d] = box;
+        return h("label", { class: "chip" }, box, " " + l);
+      });
       const flags = {};
       const checks = [
         ["work_time", "Czas pracy"], ["apps", "Aplikacje"], ["websites", "Strony WWW"],
@@ -2439,6 +2461,16 @@
         flags[k] = box;
         return h("label", { class: "chip" }, box, " " + l);
       });
+      const collectBusinessHours = () => {
+        const days = dayLabels.map(([d]) => d).filter((d) => dayBoxes[d] && dayBoxes[d].checked);
+        const start = parseHM(bhStart.value);
+        const end = parseHM(bhEnd.value);
+        return {
+          days: days.length ? days : [1, 2, 3, 4, 5],
+          start_min: start != null ? start : 480,
+          end_min: end != null ? end : 1020,
+        };
+      };
       const payloadFlags = () => ({
         work_time: flags.work_time.checked, apps: flags.apps.checked, websites: flags.websites.checked,
         prints: flags.prints.checked, bandwidth: flags.bandwidth.checked,
@@ -2466,6 +2498,7 @@
               ...payloadFlags(),
               productivity_digest: flags.productivity_digest.checked,
               print_cost_per_page: Number(printCost.value) || 0.05,
+              business_hours: collectBusinessHours(),
             });
             info("Polityka", h("p", {}, "Zapisano — agenci pobiorą przy następnym heartbeat."));
           }
@@ -2483,6 +2516,12 @@
             field("act-shot", "Interwał screenshot (min)", shotI),
             field("act-cost", "Koszt strony wydruku", printCost)),
           h("div", { class: "row-actions mt" }, ...checks),
+          h("h3", { class: "mt" }, "Godziny pracy (after-hours)"),
+          h("p", { class: "note" }, "ISO Pn–Nd · strefa Europe/Warsaw. Raport after_hours_apps używa tych godzin."),
+          h("div", { class: "row-actions" }, ...dayChecks),
+          h("div", { class: "form-row mt" },
+            field("act-bh-start", "Od (HH:MM)", bhStart),
+            field("act-bh-end", "Do (HH:MM)", bhEnd)),
           h("div", { class: "row-actions mt" }, save),
           h("p", { class: "note" },
             "To są główne ustawienia Users/SmartTime (WWW włączone domyślnie). Digest e-mail po 07:00 PL gdy włączony. HelpDesk: → menu HelpDesk."))));
@@ -10048,12 +10087,13 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           h("td", { class: "muted" }, fmtDate(t.created_at || t.received_at)),
           h("td", { class: "mono" }, t.source_ip || t.source || "—"),
           h("td", { class: "mono" }, t.oid || t.protocol || "—"),
+          h("td", {}, t.oid_label || "—"),
           h("td", { class: "muted small" }, pl.slice(0, 120)));
       });
       shell(h("div", { class: "stack" },
-        moduleBanner("Network · SNMP traps", "Odebrane pułapki SNMP (UDP listener).", ["SNMP", "UDP"], [h("a", { class: "btn sm", href: "#/siec" }, "Sieć")]),
+        moduleBanner("Network · SNMP traps", "Odebrane pułapki SNMP (UDP listener). Etykiety z katalogu MIB.", ["SNMP", "UDP"], [h("a", { class: "btn sm", href: "#/siec" }, "Sieć")]),
         pageHead("SNMP traps", String(traps.length) + " ostatnich"),
-        h("section", { class: "card" }, table(["Czas", "Źródło", "OID / proto", "Payload"], rows, "Brak trapów — włącz receiver ARNET_SNMP_TRAP_*."))));
+        h("section", { class: "card" }, table(["Czas", "Źródło", "OID / proto", "Etykieta MIB", "Payload"], rows, "Brak trapów — włącz receiver ARNET_SNMP_TRAP_*."))));
     });
   }
 

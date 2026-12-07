@@ -207,6 +207,14 @@ func CollectRows(ctx context.Context, db *pgxpool.Pool, kind, tenantID string, p
 		return wingetInventoryRows(ctx, db, tenantID, params)
 	case "dataguard_ntfs_paths":
 		return dataguardNtfsPathsRows(ctx, db, tenantID, params)
+	case "business_hours_config":
+		return businessHoursConfigRows(ctx, db, tenantID, params)
+	case "winget_upgrades_due":
+		return wingetUpgradesDueRows(ctx, db, tenantID, params)
+	case "smtp_server_status":
+		return smtpServerStatusRows(ctx, db, tenantID, params)
+	case "trap_oid_labeled":
+		return trapOidLabeledRows(ctx, db, tenantID, params)
 	default:
 		return nil, fmt.Errorf("unknown report kind %q", kind)
 	}

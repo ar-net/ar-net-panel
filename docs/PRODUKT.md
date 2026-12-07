@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — dokumentacja produktu
 
-**Wersja panelu:** ≥ **0.14.12** · **Agent Windows:** ≥ **0.13.4** · **Data:** 2026-12-07  
+**Wersja panelu:** ≥ **0.14.13** · **Agent Windows:** ≥ **0.13.4** · **Data:** 2026-12-07  
 **Zakres:** Network · Inventory · Users/SmartTime · DataGuard · Alarmowanie · HelpDesk · Licencje produktu · Profile agentów · Regulacje · Nakivo (extra) · Mobile MDM · Cloud Relay  
 **Poza zakresem:** GPO write na DC · listing Google Play · kernel MITM/DPI sniffer · pełny RFC 2578 MIB — w monorepo są odpowiedniki produktowe (LGPO, agent-android, PAC/proxy, UIA, SMIv2 importer, IPFIX/sFlow, Relay dial-out).  
 
