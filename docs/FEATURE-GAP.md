@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-07 · **Panel:** ≥ 0.14.5 · **Agent:** ≥ 0.13.0  
+**Data:** 2026-12-07 · **Panel:** ≥ 0.14.6 · **Agent:** ≥ 0.13.1  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.14.x).
 
@@ -209,6 +209,14 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 2. ACL apply-on-logon (thin per-SID). → **done** (`apply_on_logon` + activity trigger).  
 3. Mobile inventory audit compare. → **done** (`/inventory/mobile-scans/compare` + `audit_label`).  
 4. Report pack +4. → **done** (`exe_inventory`, `snmp_oid_status`, `mobile_inventory_audit`, `port_map_summary`).
+
+### Fala 9 — Depth (USB cert / port corr / reports / audits) — **done 2026-12-07** (migracja `00076`, agent **0.13.1**)
+
+1. Encrypted USB cert thumbprint trust. → **done** (`encrypted_cert_thumbprints` + agent BitLocker WMI).  
+2. Port map ↔ host auto-correlation. → **done** (`/network/port-maps/correlate`).  
+3. Report pack +5. → **done** (`helpdesk_aging`, `software_seats`, `traps_summary`, `dataguard_acl_summary`, `smarttime_top_users`).  
+4. Mobile inventory audit sessions (panel). → **done** (`mobile_inventory_audits`).  
+5. Full Android scanner app. → **deferred** (panel barcode + audit sessions).
 
 ---
 

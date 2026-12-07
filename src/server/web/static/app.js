@@ -5269,6 +5269,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     ["snmp_oid_status", "SNMP OID / profile", "Checki snmp_oid i sysDescr"],
     ["mobile_inventory_audit", "Audyt skanów mobile", "Barcode inventory + match"],
     ["port_map_summary", "Port mapping", "Switch if ↔ peer"],
+    ["helpdesk_aging", "HelpDesk aging", "Otwarte zgłoszenia wg wieku"],
+    ["software_seats", "Licencje seats", "Seats vs installed"],
+    ["traps_summary", "SNMP traps", "Agregat trapów per dzień"],
+    ["dataguard_acl_summary", "DataGuard ACL", "ACL R/W/X + apply-on-logon"],
+    ["smarttime_top_users", "SmartTime top users", "Najbardziej aktywni użytkownicy"],
   ];
 
   function reportRangeDefaults() {
@@ -5686,11 +5691,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       try { spaces = await api("GET", "/reports/spaces"); } catch (_) { /* ignore */ }
 
       const categories = [
-        ["inventory", "Inventory / CMDB", ["patch_compliance", "inventory_snapshot", "inventory_changes", "asset_relations", "asset_ops", "license_compliance", "exe_inventory", "mobile_inventory_audit"]],
-        ["users", "Users / Activity", ["login_audit", "security_summary", "work_time", "app_usage", "visited_websites", "print_audit", "email_headers", "productivity_summary", "bandwidth_summary", "block_violations"]],
-        ["network", "Network", ["network_uptime", "network_map_uptime", "alerts_summary", "snmp_oid_status", "port_map_summary"]],
-        ["dataguard", "DataGuard", ["usb_events", "usb_file_audit"]],
-        ["ops", "Ops / HelpDesk", ["agent_outdated", "backup_rpo", "helpdesk_sla"]],
+        ["inventory", "Inventory / CMDB", ["patch_compliance", "inventory_snapshot", "inventory_changes", "asset_relations", "asset_ops", "license_compliance", "software_seats", "exe_inventory", "mobile_inventory_audit"]],
+        ["users", "Users / Activity", ["login_audit", "security_summary", "work_time", "app_usage", "visited_websites", "print_audit", "email_headers", "productivity_summary", "bandwidth_summary", "block_violations", "smarttime_top_users"]],
+        ["network", "Network", ["network_uptime", "network_map_uptime", "alerts_summary", "snmp_oid_status", "port_map_summary", "traps_summary"]],
+        ["dataguard", "DataGuard", ["usb_events", "usb_file_audit", "dataguard_acl_summary"]],
+        ["ops", "Ops / HelpDesk", ["agent_outdated", "backup_rpo", "helpdesk_sla", "helpdesk_aging"]],
       ];
       const kindMeta = Object.fromEntries(REPORT_KINDS.map(([k, l, h]) => [k, { label: l, hint: h }]));
       let wizStep = 1, wizCat = null, wizKind = null;
@@ -5867,6 +5872,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           { name: "ad_group_id", label: "Grupa AD (opcjonalnie — push tylko na hosty z sesją)", options: usbGroupOpts },
           { name: "mode", label: "Tryb", options: [["audit", "Tylko audyt"], ["block", "Blokuj zapis removable"]], value: "audit" },
           { name: "allow_encrypted", label: "Zezwól na zaszyfrowane USB (org)", options: [["no", "Nie"], ["yes", "Tak — BitLocker To Go / encrypted"]], value: "no" },
+          { name: "cert_thumbs", label: "Cert thumbprints (opcjonalnie, przecinki)", placeholder: "AABBCC…, 11:22:33…" },
           { name: "exclude_printers", label: "Wyklucz drukarki z audytu USB", options: [["no", "Nie"], ["yes", "Tak"]], value: "no" },
           { name: "name", label: "Nazwa", placeholder: "USB biuro", value: "USB policy" },
           { name: "allow_list", label: "Allow-list Hardware ID (przecinki)", placeholder: "USB\\VID_0781&PID_5567" },
@@ -5874,11 +5880,13 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         if (!a) return;
         try {
           const allow = (a.allow_list || "").split(",").map((x) => x.trim()).filter(Boolean);
+          const thumbs = (a.cert_thumbs || "").split(",").map((x) => x.trim()).filter(Boolean);
           await api("POST", "/dataguard/policies", {
             tenant_id: a.tenant_id, branch_id: a.branch_id || "", ad_group_id: a.ad_group_id || "",
             network_map_id: a.network_map_id || "", agent_id: a.agent_id || "",
             name: a.name || "USB policy", mode: a.mode || "audit",
             allow_list: allow, allow_encrypted_removable: a.allow_encrypted === "yes",
+            encrypted_cert_thumbprints: thumbs,
             exclude_printers: a.exclude_printers === "yes", totp_code: "",
           });
           render();
@@ -5895,11 +5903,12 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         pageHead("Polityki i zdarzenia", "Atlas: host > mapa > oddział > klient · file-audit ≥ 0.10 · temp unblock ≥ 0.12.6"),
         h("section", { class: "card" }, h("h2", {}, `Polityki USB (${(policies.policies || []).length})`, addPol),
           h("p", { class: "note" }, "Heartbeat wybiera najbardziej szczegółową politykę (host → mapa urządzeń → oddział → tenant). Block bez allow-list → Deny_Write; z allow-list → AllowDeviceIDs (≥ 0.10.4)."),
-          table(["Klient", "Zakres Atlas", "Grupa AD", "Nazwa", "Tryb", "Encrypted USB", "Allow-list", "Status", ""], (policies.policies || []).map((p) => {
+          table(["Klient", "Zakres Atlas", "Grupa AD", "Nazwa", "Tryb", "Encrypted USB", "Certs", "Allow-list", "Status", ""], (policies.policies || []).map((p) => {
             const scope = p.agent_hostname
               ? ("host: " + p.agent_hostname)
               : (p.network_map_name ? ("mapa: " + p.network_map_name)
                 : (p.branch || (p.branch_id ? p.branch_id.slice(0, 8) : "cały klient")));
+            const thumbs = Array.isArray(p.encrypted_cert_thumbprints) ? p.encrypted_cert_thumbprints : [];
             return h("tr", {},
             h("td", {}, p.tenant || "—"),
             h("td", {}, scope),
@@ -5907,6 +5916,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             h("td", {}, p.name),
             h("td", {}, p.mode),
             h("td", {}, p.allow_encrypted_removable ? h("span", { class: "badge ok" }, "tak") : "nie"),
+            h("td", { class: "mono muted" }, thumbs.length ? thumbs.length + " thumb" : "—"),
             h("td", { class: "mono muted" }, Array.isArray(p.allow_list) && p.allow_list.length ? p.allow_list.join(", ") : "—"),
             h("td", {}, p.enabled ? h("span", { class: "badge ok" }, "on") : "off"),
             h("td", {}, can("admin") ? h("button", { class: "btn sm", onclick: async () => {
@@ -9100,9 +9110,32 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             h("h3", {}, "Wspólne"), h("pre", { class: "mono" }, (r.both || []).slice(0, 80).join("\n") || "—"));
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Porównaj audyty") : null;
+      let mobileAudits = { audits: [] };
+      try { mobileAudits = await api("GET", "/inventory/mobile-audits"); } catch (_) { /* ignore */ }
+      const addAudit = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+        const a = await ask("Sesja audytu mobile", [
+          { text: "Etykieta wiąże skany barcode (audit_label) i porównania Wave 8." },
+          { name: "label", label: "Etykieta", placeholder: "q4-2026" },
+          { name: "notes", label: "Notatki", placeholder: "Inwentaryzacja magazyn A" },
+        ], "Utwórz");
+        if (!a || !(a.label || "").trim()) return;
+        try {
+          await api("POST", "/inventory/mobile-audits", { label: a.label, notes: a.notes || "", totp_code: "" });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "+ Sesja audytu") : null;
       shell(h("div", { class: "stack" },
-        moduleBanner("Inventory · Skaner offline", "Skanuj hosty bez sieci. Pobierz skrypt PowerShell, uruchom na hoście, importuj wynik. + mobile barcode / porównanie audytów.", [], []),
+        moduleBanner("Inventory · Skaner offline", "Skanuj hosty bez sieci. Pobierz skrypt PowerShell, uruchom na hoście, importuj wynik. + mobile barcode / sesje audytu.", [], []),
         pageHead("Offline Inventory Scanner", `${sessions.length} zaimportowanych`, null),
+        h("section", { class: "card" },
+          h("h2", {}, `Sesje audytu (${(mobileAudits.audits || []).length})`, addAudit),
+          table(["Etykieta", "Skany", "Notatki", "Utworzono"],
+            (mobileAudits.audits || []).map((a) => h("tr", {},
+              h("td", { class: "mono" }, a.label),
+              h("td", {}, String(a.scan_count || 0)),
+              h("td", { class: "muted" }, a.notes || "—"),
+              h("td", {}, fmtDate(a.created_at)))),
+            "Brak sesji — utwórz etykietę przed skanowaniem.")),
         h("section", { class: "card" },
           h("h2", {}, `Mobile barcode (${(mobileScans.scans || []).length})`, h("span", { class: "row-actions" }, addBarcode, compareBtn)),
           table(["Czas", "Audyt", "Barcode", "Status", "Asset"],
@@ -9847,9 +9880,33 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         h("td", {}, p.peer_device_name || (p.peer_device_id ? p.peer_device_id.slice(0, 8) + "…" : "—")),
         h("td", { class: "mono" }, p.peer_if_name || "—"),
         h("td", { class: "muted" }, p.notes || "—")));
+      const corrBtn = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+        try {
+          const preview = await api("GET", "/network/port-maps/correlate");
+          const n = preview.count || 0;
+          const a = await ask("Korelacja port ↔ host", [
+            { text: "Znaleziono " + n + " par device↔agent (hostname/IP). Zastosować powiązania (meta + peer z notatek)?" },
+            { name: "apply", label: "Zastosuj", options: [["no", "Tylko podgląd"], ["yes", "Zastosuj"]], value: n ? "yes" : "no" },
+          ], "OK");
+          if (!a) return;
+          if (a.apply === "yes") {
+            const r = await api("POST", "/network/port-maps/correlate?apply=1", {});
+            info("Korelacja", h("p", {},
+              "Sugestie: " + (r.count || 0) +
+              " · devices: " + (r.applied_devices || 0) +
+              " · ports: " + (r.applied_ports || 0)));
+            render();
+          } else {
+            info("Podgląd korelacji",
+              h("pre", { class: "mono" }, (preview.suggestions || []).slice(0, 40).map((s) =>
+                (s.device_name || s.device_ip) + " ↔ " + (s.agent_hostname || s.agent_id) + " (" + s.reason + ")"
+              ).join("\n") || "Brak dopasowań."));
+          }
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Koreluj hosty…") : null;
       shell(h("div", { class: "stack" },
-        moduleBanner("Network · Port mapping", "Mapowanie portu switch ↔ peer (UPSERT).", ["Switch", "Port"], [h("a", { class: "btn sm", href: "#/siec" }, "Sieć")]),
-        pageHead("Port mapping", list.length + " wpisów"),
+        moduleBanner("Network · Port mapping", "Mapowanie portu switch ↔ peer (UPSERT) + auto-korelacja agentów.", ["Switch", "Port"], [h("a", { class: "btn sm", href: "#/siec" }, "Sieć")]),
+        pageHead("Port mapping", list.length + " wpisów", corrBtn),
         saveForm,
         h("section", { class: "card" }, table(["Urządzenie", "Port", "Peer urządzenie", "Peer port", "Uwagi"], rows, "Brak wpisów — użyj formularza powyżej."))));
     });

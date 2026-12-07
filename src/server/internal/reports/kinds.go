@@ -13,6 +13,7 @@ var AllowedKinds = []string{
 	"block_violations", "bandwidth_summary",
 	"asset_relations", "asset_ops", "login_audit", "network_map_uptime",
 	"exe_inventory", "snmp_oid_status", "mobile_inventory_audit", "port_map_summary",
+	"helpdesk_aging", "software_seats", "traps_summary", "dataguard_acl_summary", "smarttime_top_users",
 }
 
 var allowedKindSet map[string]struct{}
@@ -89,6 +90,16 @@ func KindTitle(kind string) string {
 		return "Audyt skanów mobile / barcode"
 	case "port_map_summary":
 		return "Port mapping (switch ↔ peer)"
+	case "helpdesk_aging":
+		return "HelpDesk — aging open tickets"
+	case "software_seats":
+		return "Licencje — seats vs installed"
+	case "traps_summary":
+		return "SNMP traps — summary"
+	case "dataguard_acl_summary":
+		return "DataGuard ACL summary"
+	case "smarttime_top_users":
+		return "SmartTime — top users"
 	default:
 		return kind
 	}

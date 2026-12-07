@@ -375,3 +375,127 @@ func portMapSummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID string, 
 	}
 	return rows, q.Err()
 }
+
+func helpdeskAgingRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	rows := [][]string{{"ticket_id", "subject", "status", "priority", "age_days", "created_at", "assignee", "resolve_due_at"}}
+	q, err := db.Query(ctx, `
+		SELECT t.id::text, t.subject, t.status, t.priority,
+		       ((EXTRACT(EPOCH FROM (now() - t.created_at))/86400)::int)::text,
+		       t.created_at::text, COALESCE(u.email,''), COALESCE(t.resolve_due_at::text,'')
+		FROM hd_tickets t
+		LEFT JOIN users u ON u.id=t.assignee_user_id
+		WHERE t.status IN ('open','pending','on_hold')
+		  AND ($1='' OR t.tenant_id=$1::uuid)
+		ORDER BY t.created_at ASC
+		LIMIT 5000`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer q.Close()
+	for q.Next() {
+		var id, subj, st, prio, age, created, assignee, due string
+		if err := q.Scan(&id, &subj, &st, &prio, &age, &created, &assignee, &due); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{id, subj, st, prio, age, created, assignee, due})
+	}
+	return rows, q.Err()
+}
+
+func softwareSeatsRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	// Reuse enriched license compliance with a seats-focused header alias.
+	base, err := licenseRowsEnriched(ctx, db, tenantID, p)
+	if err != nil {
+		return nil, err
+	}
+	if len(base) == 0 {
+		return [][]string{{"tenant", "license", "pattern", "seats", "installed", "delta", "compliant", "enabled"}}, nil
+	}
+	base[0] = []string{"tenant", "license", "pattern", "seats", "installed", "delta", "compliant", "enabled"}
+	return base, nil
+}
+
+func trapsSummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	from, to := p.Window(30)
+	rows := [][]string{{"day", "source_ip", "oid", "protocol", "count"}}
+	q, err := db.Query(ctx, `
+		SELECT date_trunc('day', created_at)::date::text,
+		       COALESCE(host(source_ip),''), COALESCE(oid,''), COALESCE(protocol,''),
+		       COUNT(*)::text
+		FROM network_trap_events
+		WHERE created_at >= $2 AND created_at <= $3
+		  AND ($1='' OR tenant_id=$1::uuid OR tenant_id IS NULL)
+		GROUP BY 1, 2, 3, 4
+		ORDER BY 1 DESC, 5 DESC
+		LIMIT 5000`, tenantID, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer q.Close()
+	for q.Next() {
+		var day, ip, oid, proto, cnt string
+		if err := q.Scan(&day, &ip, &oid, &proto, &cnt); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{day, ip, oid, proto, cnt})
+	}
+	return rows, q.Err()
+}
+
+func dataguardACLSummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID string, _ Params) ([][]string, error) {
+	rows := [][]string{{"tenant", "principal_type", "principal", "scope", "can_read", "can_write", "can_execute", "apply_on_logon", "created_at"}}
+	q, err := db.Query(ctx, `
+		SELECT COALESCE(t.name,'—'), a.principal_type, a.principal, a.scope,
+		       a.can_read::text, a.can_write::text, a.can_execute::text,
+		       COALESCE(a.apply_on_logon,false)::text, a.created_at::text
+		FROM dataguard_acls a
+		JOIN tenants t ON t.id=a.tenant_id
+		WHERE ($1='' OR a.tenant_id=$1::uuid)
+		ORDER BY t.name, a.principal
+		LIMIT 5000`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer q.Close()
+	for q.Next() {
+		var tenant, ptype, principal, scope, r, w, x, logon, at string
+		if err := q.Scan(&tenant, &ptype, &principal, &scope, &r, &w, &x, &logon, &at); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{tenant, ptype, principal, scope, r, w, x, logon, at})
+	}
+	return rows, q.Err()
+}
+
+func smarttimeTopUsersRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params, accounts []string) ([][]string, error) {
+	from, to := p.Window(30)
+	rows := [][]string{{"account", "hostname", "active_hours", "running_hours", "days"}}
+	q, err := db.Query(ctx, `
+		SELECT u.account, COALESCE(a.hostname,'—'),
+		       ROUND(SUM(u.active_ms)/3600000.0, 2)::text,
+		       ROUND(SUM(u.running_ms)/3600000.0, 2)::text,
+		       COUNT(DISTINCT u.day)::text
+		FROM activity_app_usage u
+		LEFT JOIN agents a ON a.id=u.agent_id
+		WHERE u.day >= $2::date AND u.day <= $3::date
+		  AND ($1='' OR u.tenant_id=$1::uuid)
+		  AND ($4='' OR a.branch_id=$4::uuid)
+		GROUP BY u.account, a.hostname
+		ORDER BY SUM(u.active_ms) DESC
+		LIMIT 500`, tenantID, from, to, strings.TrimSpace(p.BranchID))
+	if err != nil {
+		return nil, err
+	}
+	defer q.Close()
+	for q.Next() {
+		var acct, host, active, running, days string
+		if err := q.Scan(&acct, &host, &active, &running, &days); err != nil {
+			return nil, err
+		}
+		if !accountAllowedReport(acct, accounts) {
+			continue
+		}
+		rows = append(rows, []string{acct, host, active, running, days})
+	}
+	return rows, q.Err()
+}
