@@ -280,6 +280,7 @@
       ["users/smart-groups", "Smart groups", "Reguły członkostwa"],
       ["users/merge", "Scal tożsamości", "HOST\\user → kanoniczna"],
       ["users/ad-connectors", "Konektory AD", "LDAP/LDAPS · synchronizacja"],
+      ["users/wizytowki", "Wizytówki AD", "Tel / e-mail / przełożony"],
       ["users/ad-tree", "Drzewo AD / OU", "Grupy · OU z DN"],
       ["users/ad-rsop", "RSoP / polityka lokalna", "gpresult · LGPO na hoście"],
       ["users/productywnosc-trend", "Trend produktywności", "SmartTime — wykres"],
@@ -853,6 +854,7 @@
         "ad-connectors": viewADConnectors,
         "ad-tree": viewADTree,
         "ad-rsop": viewADRsop,
+        "wizytowki": viewADBusinessCards,
         "productywnosc-trend": viewProductivityTrend,
         "smart-groups": viewSmartGroups,
         "merge": viewUserMerge,
@@ -3180,7 +3182,7 @@ Get-Service ArNetAgent
       const up = d.uptime_sec ? `${Math.floor(d.uptime_sec / 86400)} d ${Math.floor((d.uptime_sec % 86400) / 3600)} h` : "—";
       const online = d.status === "active" && d.last_heartbeat && (Date.now() - new Date(d.last_heartbeat).getTime() < 3 * 60 * 1000);
       const memMb = inv.memory_mb != null ? Number(inv.memory_mb) : null;
-      const tabs = ["podstawowe", "sprzet", "oprogramowanie", "uslugi", "procesy", "autostart", "filescan", "logi", "historia", "patches", "users", "admini", "certyfikaty", "skrypty", "komendy"];
+      const tabs = ["podstawowe", "sprzet", "oprogramowanie", "uslugi", "procesy", "rejestr", "autostart", "filescan", "logi", "historia", "patches", "users", "admini", "certyfikaty", "skrypty", "komendy"];
       let tab = tabName || "podstawowe";
       if (!tabs.includes(tab)) tab = "podstawowe";
       const setTab = (t) => { location.hash = "#/" + base + "/" + encodeURIComponent(id) + "/" + t; };
@@ -3377,7 +3379,7 @@ Get-Service ArNetAgent
         onclick: (ev) => { ev.preventDefault(); setTab(t); },
       }, ({
         podstawowe: "Podstawowe", sprzet: "Sprzęt", oprogramowanie: "Oprogramowanie", uslugi: "Usługi / SMART",
-        procesy: "Procesy", autostart: "Autostart", filescan: "Pliki", logi: "Logi Error", historia: "Historia zmian",
+        procesy: "Procesy", rejestr: "Rejestr", autostart: "Autostart", filescan: "Pliki", logi: "Logi Error", historia: "Historia zmian",
         patches: "Aktualizacje", users: "Users", admini: "Administratorzy", certyfikaty: "Certyfikaty",
         skrypty: "Skrypty", komendy: "Komendy",
       })[t])));
@@ -3556,6 +3558,48 @@ Get-Service ArNetAgent
         } }, "Pobierz procesy") : null;
         paintProcs([]);
         body = h("section", { class: "card" }, h("h2", {}, "Procesy", refreshBtn), hostEl);
+      } else if (tab === "rejestr") {
+        const outEl = h("pre", { class: "mono", style: "white-space:pre-wrap;max-height:360px;overflow:auto" }, "Wynik registry_read pojawi się tutaj.");
+        const readBtn = can("operator") && d.status !== "revoked" ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+          const a = await ask("Odczyt rejestru — " + d.hostname, [
+            { text: "Agent ≥ 0.12.9 · HKLM/HKCU. Puste „Nazwa” = lista wartości klucza." },
+            { name: "hive", label: "Hive", options: [["HKLM", "HKLM"], ["HKCU", "HKCU"], ["HKU", "HKU"], ["HKCR", "HKCR"]], value: "HKLM" },
+            { name: "path", label: "Ścieżka", placeholder: "SOFTWARE\\ArNet" },
+            { name: "name", label: "Nazwa wartości (opcjonalnie)", placeholder: "" },
+            totpField,
+          ], "Odczytaj");
+          if (!a || !(a.path || "").trim()) return;
+          try {
+            const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/registry/read", {
+              hive: a.hive || "HKLM", path: a.path.trim(), name: a.name || "", totp_code: a.totp_code || "",
+            });
+            info("registry_read", h("p", {}, "command_id=" + (r.command_id || "") + " · wynik w Komendach za chwilę."));
+            outEl.textContent = "Zlecono " + (r.command_id || "") + " — odśwież zakładkę Komendy.";
+          } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+        } }, "Odczytaj") : null;
+        const writeBtn = can("admin") && d.status !== "revoked" ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+          const a = await ask("Zapis rejestru — " + d.hostname, [
+            { text: "Uwaga: zapis chronionych ścieżek (SAM/SECURITY/LSA) jest blokowany." },
+            { name: "hive", label: "Hive", options: [["HKLM", "HKLM"], ["HKCU", "HKCU"]], value: "HKLM" },
+            { name: "path", label: "Ścieżka", placeholder: "SOFTWARE\\ArNet" },
+            { name: "name", label: "Nazwa", placeholder: "Setting" },
+            { name: "kind", label: "Typ", options: [["string", "String"], ["dword", "DWORD"], ["qword", "QWORD"]], value: "string" },
+            { name: "value", label: "Wartość", placeholder: "" },
+            totpField,
+          ], "Zapisz");
+          if (!a || !(a.path || "").trim() || !(a.name || "").trim()) return;
+          try {
+            const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/registry/write", {
+              hive: a.hive || "HKLM", path: a.path.trim(), name: a.name.trim(),
+              kind: a.kind || "string", value: a.value || "", totp_code: a.totp_code || "",
+            });
+            info("registry_write", h("p", {}, "command_id=" + (r.command_id || "")));
+          } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+        } }, "Zapisz wartość") : null;
+        body = h("section", { class: "card" },
+          h("h2", {}, "Rejestr Windows", h("span", { class: "row-actions" }, readBtn, writeBtn)),
+          h("p", { class: "note" }, "HelpDesk registry editor (Wave 6). Pełny wynik w zakładce Komendy."),
+          outEl);
       } else if (tab === "filescan") {
         body = h("section", { class: "card" }, h("p", { class: "muted" }, "Ładowanie wyników skanu plików…"));
         try {
@@ -7673,6 +7717,9 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Kategoria / przypisanie") : null;
       const linkedAssets = await api("GET", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/assets").catch(() => ({ assets: [] }));
+      let fieldVals = { values: [] }, approvals = { approvals: [] };
+      try { fieldVals = await api("GET", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/fields"); } catch (_) { /* ignore */ }
+      try { approvals = await api("GET", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/approvals"); } catch (_) { /* ignore */ }
       const linkAssetBtn = can("operator") ? h("button", { class: "btn sm", onclick: async () => {
         const all = await api("GET", "/assets").catch(() => ({ assets: [] }));
         const opts = (all.assets || []).map((a) => [a.id, (a.tag ? a.tag + " · " : "") + a.name]);
@@ -7687,10 +7734,32 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           viewHDTicketDetail(ticketId);
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "+ Zasób") : null;
+      const requestApprovalBtn = can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+        const a = await ask("Poproś o zatwierdzenie", [
+          { name: "note", label: "Notatka", placeholder: "Powód / kontekst" },
+        ], "Wyślij");
+        if (!a) return;
+        try {
+          await api("POST", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/approvals", { note: a.note || "" });
+          viewHDTicketDetail(ticketId);
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Zatwierdzenie") : null;
+      const saveFieldsBtn = can("operator") ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+        const values = {};
+        (fieldVals.values || []).forEach((f) => {
+          const el = document.getElementById("tf-" + f.field_id);
+          if (el) values[f.field_id] = el.value || "";
+        });
+        try {
+          await api("PUT", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/fields", { values });
+          info("Pola", h("p", {}, "Zapisano pola niestandardowe."));
+          viewHDTicketDetail(ticketId);
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Zapisz pola") : null;
       hdShell("tickety", "Ticket #" + (t.number || ""), t.subject || "",
         fileInput,
         h("div", { class: "row-actions" },
-          h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "← Lista"), statusBtn, assignCatBtn, uploadBtn, linkAssetBtn),
+          h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "← Lista"), statusBtn, assignCatBtn, uploadBtn, linkAssetBtn, requestApprovalBtn),
         h("section", { class: "card" },
           h("p", {}, hdStatusBadge(t.status), " ", hdPriorityBadge(t.priority), " · ", t.tenant_name || "—", " · ", t.requester_email || "—"),
           h("p", { class: "muted" }, "Kategoria: ", t.category_name || "—", " · Przypisany: ", t.assignee_email || "—"),
@@ -7715,6 +7784,34 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             h("td", { class: "muted" }, e.author_email || "—"),
             h("td", {}, e.body || "—"))), "Brak wpisów."),
           canComment ? h("div", { class: "stack" }, commentBox, addComment) : null),
+        h("section", { class: "card" }, h("h2", {}, "Pola niestandardowe", saveFieldsBtn),
+          (fieldVals.values || []).length
+            ? h("div", { class: "stack" }, ...(fieldVals.values || []).map((f) => h("label", {},
+                f.label + (f.required ? " *" : ""),
+                h("input", { id: "tf-" + f.field_id, value: f.value || "", placeholder: f.field_type || "text" })))
+            : h("p", { class: "muted" }, "Brak zdefiniowanych pól — dodaj w HelpDesk → Kategorie / API ticket-fields.")),
+        h("section", { class: "card" }, h("h2", {}, "Zatwierdzenia"),
+          table(["Status", "Kto prosił", "Decyzja", "Notatka", ""], (approvals.approvals || []).map((a) => h("tr", {},
+            h("td", {}, a.status),
+            h("td", { class: "muted" }, a.requested_by_email || "—"),
+            h("td", { class: "muted" }, a.decided_by_email || "—"),
+            h("td", {}, a.note || "—"),
+            h("td", {}, (can("admin") && a.status === "pending") ? h("div", { class: "row-actions" },
+              h("button", { class: "btn sm primary", onclick: async () => {
+                try {
+                  await api("POST", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/approvals/" + encodeURIComponent(a.id) + "/decide",
+                    { decision: "approved", note: "", totp_code: "" });
+                  viewHDTicketDetail(ticketId);
+                } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Approve"),
+              h("button", { class: "btn sm danger", onclick: async () => {
+                try {
+                  await api("POST", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/approvals/" + encodeURIComponent(a.id) + "/decide",
+                    { decision: "rejected", note: "", totp_code: "" });
+                  viewHDTicketDetail(ticketId);
+                } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Reject")) : null))),
+            "Brak ścieżek zatwierdzeń.")),
         h("section", { class: "card" }, h("h2", {}, "Załączniki"),
           table(["Plik", "Typ", "Rozmiar", ""], (atts.attachments || []).map((a) => h("tr", {},
             h("td", {}, a.filename),
@@ -8846,6 +8943,43 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   }
 
   // ---------- AD Connectors (LDAP sync) ----------
+  function viewADBusinessCards() {
+    return loadInto(async () => {
+      const qInput = h("input", { placeholder: "Szukaj (sam / imię / mail)…", style: "max-width:280px" });
+      const host = h("div", {});
+      const paint = async () => {
+        const q = (qInput.value || "").trim();
+        let data = { users: [] };
+        try { data = await api("GET", "/ad/users/cards" + (q ? ("?q=" + encodeURIComponent(q)) : "")); }
+        catch (_) { /* ignore */ }
+        host.replaceChildren(table(
+          ["Nazwa", "SAM", "E-mail", "Tel", "Komórka", "Stanowisko", "Dział", "Przełożony"],
+          (data.users || []).map((u) => h("tr", {},
+            h("td", {}, u.display_name || "—"),
+            h("td", { class: "mono" }, u.sam || "—"),
+            h("td", {}, u.mail || u.upn || "—"),
+            h("td", {}, u.telephone || "—"),
+            h("td", {}, u.mobile || "—"),
+            h("td", { class: "muted" }, u.title || "—"),
+            h("td", { class: "muted" }, u.department || "—"),
+            h("td", { class: "muted" }, u.manager_name || u.manager_dn || "—"))),
+          "Brak użytkowników AD — zsynchronizuj konektor (pola mail/tel wypełnia sync Wave 6)."));
+      };
+      qInput.oninput = () => { clearTimeout(qInput._t); qInput._t = setTimeout(paint, 250); };
+      await paint();
+      shell(h("div", { class: "stack" },
+        moduleBanner("Users · Wizytówki",
+          "Karty użytkowników AD: tel / e-mail / przełożony (Wave 6).",
+          ["AD", "Contact"],
+          [h("a", { class: "btn sm", href: "#/users/ad-connectors" }, "Konektory AD"),
+           h("a", { class: "btn sm", href: "#/users/ad-tree" }, "Drzewo AD")]),
+        pageHead("Wizytówki AD", "Dane kontaktowe z synchronizacji katalogu"),
+        h("section", { class: "card" },
+          h("div", { class: "row-actions" }, qInput, h("button", { class: "btn sm", type: "button", onclick: paint }, "Odśwież")),
+          host)));
+    });
+  }
+
   function viewADConnectors() {
     return loadInto(async () => {
       const data = await api("GET", "/ad/connectors").catch(() => ({ connectors: [] }));

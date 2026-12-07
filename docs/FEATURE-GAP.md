@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-07 · **Panel:** ≥ 0.14.3 · **Agent:** ≥ 0.12.8  
+**Data:** 2026-12-07 · **Panel:** ≥ 0.14.3 · **Agent:** ≥ 0.12.9  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.14.x).
 
@@ -55,7 +55,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | File distribution via WMI | partial | M | P3 | Jest `deploy_msi` / scripts; nie klasyczny WMI copy |
 | MIB full RFC 2578 compiler | Out | — | — | SMIv2 importer OK |
 | Custom tools w menu mapy | OK | — | — | Wave 5: `map_context_tools` + PPM menu |
-| Raport Atlas / mapa / grupa urządzeń | partial | M | P1 | Uptime + kinds; brak scope „mapa/Atlas” jak w Reports 17+ |
+| Raport Atlas / mapa / grupa urządzeń | OK / partial | — | — | Wave 5: map/branch pickers + `network_map_uptime` % |
 
 ### 3.2 Inventory
 
@@ -82,7 +82,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | WWW block depth | partial / Out | — | — | PAC+proxy+CA; kernel MITM = Out |
 | Static desktop view (bez kontroli) | OK | — | — | `view_only` |
 | Self-service „moja aktywność” end-user | partial | M | P2 | Rola `client` + accounts; brak lekkiego portalu pracownika |
-| Login audit report (Users) | partial | S | P2 | Security events 4624/25 istnieją; brak dedykowanego report kind |
+| Login audit report (Users) | OK | — | — | Wave 2 kind + Wave 5 enriched columns |
 
 ### 3.4 DataGuard
 
@@ -105,13 +105,13 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Multi-monitor / wybór ekranu / multi-admin session | OK | — | — | Wave 4: monitor_index + multi_admin + screen mask |
 | Screen mask podczas supportu | OK | — | — | Wave 4: screen mask overlay |
 | Two-way file transfer w sesji RD | OK | — | — | Wave 3: `/remote/{id}/files` + agent `fetch_file`/`push_file` |
-| Process manager / registry edit z HD | OK / partial | — | — | Wave 5: `process_list`/`process_kill` + zakładka Procesy; registry = scripts |
+| Process manager / registry edit z HD | OK | — | — | Wave 5 procesy + Wave 6 `registry_read`/`registry_write` |
 | Instant messenger agent↔operator (tray) | OK | — | — | Wave 3: `hd_im` + `/agents/{id}/im` + agent `/helpdesk/im` reply |
 | Whistleblower (anonimowa strona + polityka) | OK | — | — | Wave 2: `/sygnalista` |
-| Custom ticket fields / approval paths / substitutions | missing | L | P1 | |
+| Custom ticket fields / approval paths / substitutions | OK | — | — | Wave 6: fields + approvals + substitutions |
 | PowerShell library w HD (multi-host + historia) | OK | — | — | Wave 3: `agent_ids` batch + `/scripts/runs` + multi-select w `#/scripts` |
 | Ticket screenshots (paste image) | OK | — | — | Wave 5: paste image → attachment |
-| Business cards użytkowników (tel/email/przełożony) | missing | S | P3 | AD attrs partial |
+| Business cards użytkowników (tel/email/przełożony) | OK | — | — | Wave 6: `#/users/wizytowki` + `ad_users` contact cols |
 
 ### 3.6 Raporty / Alarmowanie / Platforma
 
@@ -129,9 +129,9 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 
 | # | Item | Status dziś | Effort | Pri | Dlaczego |
 |---|---|---|---|---|---|
-| 1 | **Ticket ↔ asset linking** (+ „My assets” w portalu client) | missing | M | P0 | Synergia HD+Inventory (nVision 17); kontekst supportu |
-| 2 | **Asset relations** (asset–asset/user/license) + raport | missing | M | P0 | NIS2 / risk; nVision 17–18 |
-| 3 | **Whistleblower** — publiczna strona zgłoszeń + szablon polityki | missing | M | P0 | Compliance PL/EU; nVision 17 |
+| 1 | **Ticket ↔ asset linking** (+ „My assets” w portalu client) | OK | — | — | Wave 2 |
+| 2 | **Asset relations** (asset–asset/user/license) + raport | OK | — | — | Wave 2 |
+| 3 | **Whistleblower** — publiczna strona zgłoszeń + szablon polityki | OK | — | — | Wave 2 |
 | 4 | **Custom asset types + atrybuty** | OK | — | — | Wave 3: `asset_types` + attributes + SPA |
 | 5 | **Bulk duplicate assets** | OK | — | — | Wave 5: `/assets/duplicate-bulk` + checkboxes |
 | 6 | **RD: BlockInput lokalny** (opcjonalna blokada myszy/klawiatury użytkownika) | OK | — | — | Wave 3 done |
@@ -145,7 +145,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | 14 | **File scan metadata + ZIP listing + preview** | OK | — | — | Wave 4 |
 | 15 | **Android inventory barcode** (audyt vs panel + diff) | partial | — | — | Wave 4 panel scans; full app later |
 
-**Runner-upy (P2–P3):** self-service activity portal, approval paths / custom ticket fields, registry HD UI, EXE/registry inventory depth, SNMP environmental profiles, WMI file push.
+**Runner-upy (P2–P3):** self-service activity portal, EXE/registry inventory depth, SNMP environmental profiles, WMI file push, full Android inventory app.
 
 ---
 
@@ -189,6 +189,14 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 7. Report map/branch scope + login_audit depth + map uptime %. → **done**.  
 8. Alert quiet-hours PATCH/edit + tests. → **done**.  
 9. Bulk asset duplicate. → **done** (`/assets/duplicate-bulk`).
+
+### Fala 6 — HelpDesk advanced — **done 2026-12-07** (migracja `00073`, agent **0.12.9**)
+
+1. Custom ticket fields. → **done** (`hd_ticket_field_defs` / values).  
+2. Approval paths. → **done** (`hd_ticket_approvals` + decide).  
+3. Substitutions (assignee vacation). → **done** (`hd_ticket_substitutions`).  
+4. Registry editor from HD. → **done** (`registry_read` / `registry_write` + zakładka Rejestr).  
+5. AD business cards. → **done** (`#/users/wizytowki` + contact columns).
 
 ---
 
