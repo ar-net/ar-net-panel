@@ -373,7 +373,7 @@ func (s *Server) handleSoftwarePatternDelete(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
-// handleAssetsCSVExport downloads tenant-scoped assets as CSV (Axence inventory export style).
+// handleAssetsCSVExport downloads tenant-scoped assets as CSV (inventory export).
 // Tenant comes from the session or X-ArNet-Tenant / tenant_id query (withTenantOverride).
 func (s *Server) handleAssetsCSVExport(w http.ResponseWriter, r *http.Request) {
 	tid, bid := requestScope(r)

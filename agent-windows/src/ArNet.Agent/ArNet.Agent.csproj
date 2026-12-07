@@ -7,8 +7,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>ArNetAgent</AssemblyName>
     <RootNamespace>ArNet.Agent</RootNamespace>
-    <Version>0.12.1</Version>
-    <InformationalVersion>0.12.1</InformationalVersion>
+    <Version>0.12.2</Version>
+    <InformationalVersion>0.12.2</InformationalVersion>
     <Company> / Ar-Net</Company>
     <Product>Ar-Net Agent</Product>
     <Copyright></Copyright>
@@ -22,9 +22,21 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
   </PropertyGroup>
 
+  <!-- UI Automation is in the Windows Desktop targeting pack. Keep TFM as net8.0
+       (Linux simulation); bare <Reference> and FrameworkReference both fail here
+       (MSB3245 / NETSDK1136), so point HintPath at the pack's net8.0 refs. -->
   <ItemGroup>
-    <Reference Include="UIAutomationClient" />
-    <Reference Include="UIAutomationTypes" />
+    <_WdUiaClient Include="$([MSBuild]::EnsureTrailingSlash('$(NetCoreTargetingPackRoot)'))Microsoft.WindowsDesktop.App.Ref\**\ref\net8.0\UIAutomationClient.dll" />
+  </ItemGroup>
+  <ItemGroup Condition="'@(_WdUiaClient)' != ''">
+    <Reference Include="UIAutomationClient">
+      <HintPath>@(_WdUiaClient)</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UIAutomationTypes">
+      <HintPath>@(_WdUiaClient->'%(RootDir)%(Directory)UIAutomationTypes.dll')</HintPath>
+      <Private>false</Private>
+    </Reference>
   </ItemGroup>
 
   <ItemGroup>

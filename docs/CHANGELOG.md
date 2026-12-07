@@ -2,7 +2,28 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
-## 0.14.2 — 2026-12-07 (Axence full coverage A–E)
+## 0.14.3 — 2026-12-07 (SmartTime + per-client agent packages)
+
+### SmartTime / Users
+- Filtr `?account=` (operator) + self-scope klienta na Activity: apps/WWW/czas/summary/score/trend/raporty.
+- `GET /activity/accounts` — lista kont Windows do pickera UI.
+- Apps/WWW: kolumny `level` + `category` z reguł produktywności.
+- Trend: prawdziwy `productive_pct` (usage × reguły) zamiast active/idle; filtr per user.
+- Raporty: pole `account` + kategorie w CSV WWW/app/produktywność.
+- SPA: picker użytkownika w Podsumowanie/Czas/Aplikacje/WWW/Produktywność/Trend/Raporty.
+
+### Agent packages (per client)
+- Personalized installer per tenant: `GET /api/v1/clients/{id}/agent-installer.msi` and `.zip`.
+- ZIP injects `install-config.json` + `Install-Client.cmd` (server_url, license_key, optional pin).
+- MSI patches fixed-width WiX placeholders (`SERVER_URL` / `LICENSE_KEY`); legacy MSI without placeholder → ZIP fallback with `Install-MSI.cmd`.
+- Requires revealable product key (`license_key_enc`); audit logs suffix only (no raw key).
+- SPA: O programie / Agenci → „Pobierz MSI/ZIP dla klienta”.
+
+### Docs
+- Operational manuals (PL): `docs/README.md` index + `INSTALL-GUIDE`, `AGENT-INSTALL`, `ADMIN-GUIDE`, `HOWTO`, `SECURITY-GUIDE`.
+- README / PRODUKT / public `/dokumentacja` link the onboarding path (panel install → agent `AR-…` → admin → howto).
+
+## 0.14.2 — 2026-12-07 (Full coverage A–E)
 
 ### Wave A — Network maps / lista / duplikaty
 - Migracja `00064_network_user_smart_maps` (`network_maps`, `network_map_members`).
@@ -29,6 +50,9 @@ Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (
 ### Wave UI
 - Ribbon Narzędzia: Komunikaty, Duplikaty, Profile, Regulacje; `.svc-chip` + denser tables.
 
+### Docs
+- Usunięto porównania konkurencyjne z docs/SPA; audyt pokrycia jako `FEATURE-AUDIT.md`; pełny opis 0.14.x w PRODUKT / FUNKCJE / FEATURE-MATRIX / dokumentacja.html.
+
 ## 0.14.1 — 2026-12-07 (License key preview + ribbon fix)
 
 ### Fix
@@ -41,7 +65,7 @@ Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (
 
 ## 0.14.0 — 2026-12-07 (Product license per client)
 
-### Licensing (Axence-like)
+### Licensing (product key per tenant)
 - One product key (`AR-…`) per tenant with agent seat pool; enroll via `license_key` binds host to client.
 - UI `#/o-programie` + Agenci: licencje, instalator (MSI/PS with `LICENSE_KEY`), rotate key (TOTP).
 - Legacy one-time `enrollment_token` kept for compatibility.
@@ -51,7 +75,7 @@ Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (
 ### UX
 - Ribbon Główne / Narzędzia; denser console cards.
 
-## 0.13.4 — 2026-12-07 (Axence console UI)
+## 0.13.4 — 2026-12-07 (Console UI)
 
 ### UX
 - Desktop-console chrome: menubar, statusbar, flat module tree, classic tabs, dense tables.
@@ -81,12 +105,12 @@ Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (
 ### Note
 - Kept vanilla SPA (no React rewrite): full console already wired; rewrite would re-port 50+ views without closing parity gaps faster.
 
-## 0.13.1 — 2026-12-07 (Reports / SPA Axence / per-tenant)
+## 0.13.1 — 2026-12-07 (Reports / SPA modules / per-tenant)
 
 ### Feature
 - Report kinds: `alerts_summary`, `helpdesk_sla`, `inventory_snapshot`, `block_violations`, `bandwidth_summary` (+ params from/to/branch); migration `00057`.
 - Fixes: network uptime report `observed_at`; productivity trend `active_seconds`/`idle_seconds`.
-- SPA Axence layout: module landings `#/network`, `#/inventory`, `#/helpdesk`, `#/alarmowanie`; Dystrybucja MSI; Skrypty hub; denser nav-tree.
+- SPA module layout: landings `#/network`, `#/inventory`, `#/helpdesk`, `#/alarmowanie`; Dystrybucja MSI; Skrypty hub; denser nav-tree.
 - Per-tenant harden: broadcasts, MSI deploy, script run, alert ack, MSI catalog unscoped = globals only; UI `requireContextTenant` gates.
 
 ### Docs
@@ -106,12 +130,12 @@ Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (
 - **Seed 00056:** LGPO templates `arnet-pac-local-proxy`, `arnet-usb-deny-write`, `arnet-doh-off` + sample IF-MIB in `network_mibs`.
 
 ### Docs
-- FUNKCJE / FEATURE-MATRIX / AXENCE-AUDIT / PRODUKT / website / public `/dokumentacja` / README / SECURITY: stale Out claims → product equivalents + honesty bounds.
+- FUNKCJE / FEATURE-MATRIX / FEATURE-AUDIT / PRODUKT / website / public `/dokumentacja` / README / SECURITY: stale Out claims → product equivalents + honesty bounds.
 
 ## 0.12.6 — 2026-12-07 (license regex + product catalog site)
 
 ### Docs / marketing
-- `docs/FUNKCJE.md` — Axence-style module/feature catalog (PL).
+- `docs/FUNKCJE.md` — module/feature catalog (PL).
 - `website/arnet/` — independent ar-net.info offer pages (PDC Chat theme): landing + `moduly.html`.
 
 ### Feature
@@ -162,7 +186,7 @@ Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (
 ### Agent (Windows) ≥ 0.12.1
 - LiveMetrics: NetBps; komenda `apply_dataguard_acls` z `acls[]` / `deny_write_removable`; SNMPv3 via Lextm.SharpSnmpLib.
 
-## 0.12.0 — 2026-12-07 (Wave A–G Axence parity)
+## 0.12.0 — 2026-12-07 (Wave A–G feature coverage)
 
 ### Feature
 - **Wave A — Network:** Syslog UDP/TCP collector (RFC 3164/5424, `ARNET_SYSLOG_LISTEN`); SNMP trap UDP receiver (`ARNET_SNMP_TRAP_LISTEN`, BER decode v1/v2c); SNMP v3 credentials CRUD (AES-256-GCM at rest); new check kinds smb/pop3/imap/sql (TCP banner probe); WMI bytes/sec via HB `live_net_bps`; service change detection (snapshot diff, alert `service_state_changed`); MIB Browser UI placeholder (upload); Network Uptime Report UI (host/days selector); Syslog event list UI; migracja 00039.
@@ -171,7 +195,7 @@ Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (
 - **Wave D — HelpDesk:** IMAP auto-poller worker (TLS IMAP4rev1 raw; `ARNET_IMAP_POLL_ENABLED`; creates tickets source=email, respects default_category_id/sla); ticket categories CRUD (`hd_ticket_categories`, `hd_category_staff`); ticket file attachments (upload/download, stored under ARNET_UPLOAD_DIR); SLA/KPI dashboard (open, sla_breach, aging, resolved_today, unassigned).
 - **Wave E — Users/SmartTime:** AD tree UI (groups by department from `ad_users`); SmartTime productivity trend (30-day per-day score bar chart).
 - **Wave F — Alarmowanie:** New alert action types: `write_to_file` (append log, `ARNET_ALERT_LOG_FILE`), `send_snmp_trap` (UDP SNMP v2c trap PDU), `desktop_notify` (agent_notify_queue → agent balloon), `sms` (HTTP webhook POST to gateway_url); browser Notification API for critical alerts (60-second poll, permission request on first critical); migracja 00041.
-- **Wave G — Docs:** AXENCE-AUDIT.md (83-row audit, 79 OK / 2 Partial / 2 Out), SCRIPTS.md, FEATURE-MATRIX.md updated, version 0.12.0.
+- **Wave G — Docs:** FEATURE-AUDIT.md (83-row audit, 79 OK / 2 Partial / 2 Out), SCRIPTS.md, FEATURE-MATRIX.md updated, version 0.12.0.
 
 ### Schema
 - Migracje 00039: `syslog_events`, `snmp_v3_credentials`, `hd_ticket_categories`, `hd_category_staff`, `hd_ticket_attachments`, `inventory_startup_items`, `file_scan_policies`, `agent_service_snapshots`, `dataguard_device_policies`.
@@ -186,12 +210,12 @@ Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (
 ## 2026-12-07
 
 ### Feature
-- Biblioteka skryptów jak Axence (Remote PowerShell / remote cmd): builtins + `script_library` per tenant, komenda `run_script`, UI Computers → Skrypty; migracja 00039; docs/SCRIPTS.md.
-- Axence power actions: Restart / Shutdown hosta + Wake-on-LAN (magic packet); alert corrective `reboot_host`/`shutdown_host`; agent 0.11.1.
-- Axence service_control + write_event_log; Assets CSV + seed software_patterns; HelpDesk skrzynki IMAP + mail ingest → ticket; agent 0.11.2 / migracja 00040.
-- Pełny audyt parity Axence (81 funkcji, 6 modułów): docs/AXENCE-AUDIT.md + odświeżona FEATURE-MATRIX.
+- Biblioteka skryptów (Remote PowerShell / remote cmd): builtins + `script_library` per tenant, komenda `run_script`, UI Computers → Skrypty; migracja 00039; docs/SCRIPTS.md.
+- Power actions: Restart / Shutdown hosta + Wake-on-LAN (magic packet); alert corrective `reboot_host`/`shutdown_host`; agent 0.11.1.
+- service_control + write_event_log; Assets CSV + seed software_patterns; HelpDesk skrzynki IMAP + mail ingest → ticket; agent 0.11.2 / migracja 00040.
+- Pełny audyt pokrycia funkcji (81 pozycji, 6 modułów): docs/FEATURE-AUDIT.md + odświeżona FEATURE-MATRIX.
 - Follow-up Partial wiring: HD ticket detail+attachments, DataGuard ACL UI, mobile SPA, file_scan/uninstall_msi API, category staff, network deep nav (traps/port-maps/netflow).
-- Nawigacja SaaS: 6 modułów Axence + HelpDesk w jednej pozycji; role admin MSP / operator / admin klienta; pasek kontekstu tenanta.
+- Nawigacja SaaS: 6 modułów produktu + HelpDesk w jednej pozycji; role admin MSP / operator / admin klienta; pasek kontekstu tenanta.
 - Users: wymuszenie wyboru klienta (Atlas), zakres dat + CSV ze scope na zakładkach Activity; izolacja DELETE/collect/branch-policy/productivity.
 - Partial: Firefox places WWW, SMART FailurePredictData, Uninstall vendor keys, bandwidth top-PID, WFP także na static exact — agent ≥ 0.10.27; panel ≥ 0.10.20; migracja 00037.
 - WWW History: Opera / Opera GX / Vivaldi / Chrome Beta; CSV kont hosta; digest produktywności z top kontami; revision dynamic WWW uwzględnia okno schedule — agent ≥ 0.10.28.

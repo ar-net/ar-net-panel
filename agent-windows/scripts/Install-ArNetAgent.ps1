@@ -6,11 +6,14 @@
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\Install-ArNetAgent.ps1 -ServerUrl https://panel.firma.pl:8443 -LicenseKey AR-XXXXX-XXXXX-XXXXX-XXXXX
 .EXAMPLE
+  .\Install-Client.cmd
+  # personalized ZIP from panel — reads install-config.json (no manual -ServerUrl / -LicenseKey)
+.EXAMPLE
   .\Install-ArNetAgent.ps1 -ServerUrl https://panel.firma.pl:8443 -EnrollToken arnet-enr-XXXX
 #>
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory = $true)][string]$ServerUrl,
+  [string]$ServerUrl,
   [string]$LicenseKey,
   [string]$EnrollToken,
   # Domyslnie CA z paczki (obok skryptu). Pusta wartosc = TLS publiczny / magazyn systemowy.
@@ -38,9 +41,25 @@ if (-not $PSBoundParameters.ContainsKey('InstallDir')) { $InstallDir = Join-Path
 
 function Fail($msg) { Write-Host "BLAD: $msg" -ForegroundColor Red; exit 1 }
 
+# Personalized ZIP from panel: install-config.json already has server_url + license_key.
+$installConfigPath = Join-Path $ScriptDir 'install-config.json'
+if (Test-Path -LiteralPath $installConfigPath) {
+  try {
+    $ic = Get-Content -LiteralPath $installConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (-not $ServerUrl -and $ic.server_url) { $ServerUrl = [string]$ic.server_url }
+    if (-not $LicenseKey -and $ic.license_key) { $LicenseKey = [string]$ic.license_key }
+    if (-not $ServerPin -and $ic.server_pin) { $ServerPin = [string]$ic.server_pin }
+  } catch {
+    Fail "Nie mozna odczytac install-config.json: $($_.Exception.Message)"
+  }
+}
+
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { Fail 'Uruchom PowerShell jako Administrator.' }
 if (-not [Environment]::Is64BitOperatingSystem) { Fail 'Wymagany 64-bitowy Windows (win-x64).' }
+if ([string]::IsNullOrWhiteSpace($ServerUrl)) {
+  Fail 'Podaj -ServerUrl https://HOST:8443 albo uzyj paczki klienta z install-config.json (panel -> Instalator).'
+}
 $uri = $null
 if (-not [Uri]::TryCreate($ServerUrl.TrimEnd('/'), 'Absolute', [ref]$uri) -or $uri.Scheme -ne 'https') { Fail 'ServerUrl musi miec postac https://HOST:8443' }
 if ($LicenseKey -and -not $LicenseKey.ToUpperInvariant().StartsWith('AR-')) { Fail 'LicenseKey musi zaczynac sie od AR-' }

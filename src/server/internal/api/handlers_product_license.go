@@ -388,57 +388,6 @@ func (s *Server) handleProductLicenseReveal(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-func (s *Server) handleClientInstallerBundle(w http.ResponseWriter, r *http.Request) {
-	tenantID := chi.URLParam(r, "id")
-	if !reUUID.MatchString(tenantID) {
-		writeErr(w, 400, "bad_tenant", "Nieprawidłowy klient.")
-		return
-	}
-	dto, plain, err := s.ensureTenantLicense(r.Context(), tenantID, 0)
-	if err != nil {
-		s.internalErr(w, r, err)
-		return
-	}
-	pub := strings.TrimRight(s.Cfg.PublicURL, "/")
-	if pub == "" {
-		pub = "https://" + r.Host
-	}
-	agentURL := pub
-	if strings.HasPrefix(agentURL, "https://") && !strings.Contains(agentURL, ":8443") {
-		// Agent mTLS listener is typically :8443; strip default https path host and append.
-		host := strings.TrimPrefix(agentURL, "https://")
-		host = strings.Split(host, "/")[0]
-		host = strings.Split(host, ":")[0]
-		agentURL = "https://" + host + ":8443"
-	}
-	keyPlaceholder := plain
-	keyFresh := plain != ""
-	if keyPlaceholder == "" {
-		keyPlaceholder = "AR-XXXXX-XXXXX-XXXXX-" + strings.TrimPrefix(dto.LicenseKeyMasked, "XXXXXX-XXXXX-XXXXX-")
-	}
-	cfg := map[string]any{
-		"server_url":  agentURL,
-		"license_key": keyPlaceholder,
-		"tenant":      dto.TenantSlug,
-	}
-	note := "Użyj „Podgląd klucza”, aby zobaczyć pełny AR-… (wymaga sesji admina)."
-	if !dto.KeyRevealable && !keyFresh {
-		note = "Klucz wydany przed podglądem — rotate w Edytuj, aby zapisać kopię do podglądu."
-	}
-	writeJSON(w, 200, map[string]any{
-		"tenant_id":    dto.TenantID,
-		"tenant_slug":  dto.TenantSlug,
-		"license":      dto,
-		"agent_json":   cfg,
-		"key_fresh":    keyFresh,
-		"msi_command":  "msiexec /i ArNetAgent-latest-x64.msi /qn SERVER_URL=" + agentURL + " LICENSE_KEY=" + keyPlaceholder,
-		"powershell":   "powershell -ExecutionPolicy Bypass -File .\\Install-ArNetAgent.ps1 -ServerUrl " + agentURL + " -LicenseKey " + keyPlaceholder,
-		"package_hint": "Pobierz bazowy ZIP/MSI z panelu, zainstaluj z LICENSE_KEY tego klienta — host automatycznie trafia do tenanta.",
-		"download_zip": "/api/v1/agent-packages/ArNetAgent-latest-win-x64.zip",
-		"download_msi": "/api/v1/agent-packages/ArNetAgent-latest-x64.msi",
-		"note":         note,
-	})
-}
 
 func normalizeProductModules(in []string) []string {
 	allowed := map[string]bool{"network": true, "inventory": true, "users": true, "helpdesk": true, "dataguard": true}

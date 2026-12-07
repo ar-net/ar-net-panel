@@ -642,7 +642,7 @@ func loadActivityPolicyForAgent(ctx context.Context, db interface {
 		}
 	}
 
-	// Merge Axence-style global Options (panel_options) into agent policy.
+	// Merge global Options (panel_options) into agent policy.
 	var optRaw []byte
 	if err := db.QueryRow(ctx, `SELECT data FROM panel_options WHERE id=1`).Scan(&optRaw); err == nil && len(optRaw) > 0 {
 		var opts map[string]any
@@ -680,7 +680,7 @@ func loadActivityPolicyForAgent(ctx context.Context, db interface {
 			if ui, ok := opts["agent_ui"].(map[string]any); ok {
 				out["agent_ui"] = ui
 			} else {
-				// Defaults: tray + monitoring notice on (Axence-like).
+				// Defaults: tray + monitoring notice on.
 				out["agent_ui"] = map[string]any{
 					"show_tray":               true,
 					"show_monitoring_notice":  true,
@@ -747,7 +747,7 @@ func expandWebFilterLists(ctx context.Context, db interface {
 		if action != "allow" {
 			action = "block"
 		}
-		// Schedule gates block lists only (Axence: hours when the site is blocked).
+		// Schedule gates block lists only (hours when the site is blocked).
 		if action == "block" && !webfilter.InSchedule(schedEnabled, days, startMin, endMin, now, loc) {
 			continue
 		}

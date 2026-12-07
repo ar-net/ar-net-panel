@@ -1,5 +1,5 @@
 -- +goose Up
--- Axence compatibility wave (no HelpDesk): blocks, productivity, screenshots, email headers,
+-- Ar-Net compatibility wave (no HelpDesk): blocks, productivity, screenshots, email headers,
 -- DataGuard file audit, SNMP OID depth, branch-scoped activity policies.
 
 ALTER TABLE activity_policies

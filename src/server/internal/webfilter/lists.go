@@ -1,4 +1,4 @@
-// Package webfilter implements Axence-style static/dynamic WWW block lists.
+// Package webfilter implements static/dynamic WWW block lists.
 package webfilter
 
 import (
@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	// MaxFetchBytes matches Axence (~10 MB); bytes beyond the cap are dropped.
+	// MaxFetchBytes (~10 MB); bytes beyond the cap are dropped.
 	MaxFetchBytes = 10 << 20
 	// MaxPatternsPerList caps cached / expanded patterns per list.
 	MaxPatternsPerList = 100_000
@@ -87,7 +87,7 @@ func normalizePattern(s string) string {
 	if s == "" {
 		return ""
 	}
-	// Allow * wildcards (Axence) and alnum / . / - / :
+	// Allow * wildcards and alnum / . / - / :
 	for _, r := range s {
 		ok := unicode.IsLetter(r) || unicode.IsDigit(r) ||
 			r == '.' || r == '-' || r == '*' || r == '?' || r == ':'
@@ -101,7 +101,7 @@ func normalizePattern(s string) string {
 	return s
 }
 
-// ValidateExternalURL requires http(s) and a .txt path (Axence requirement).
+// ValidateExternalURL requires http(s) and a .txt path.
 func ValidateExternalURL(raw string) error {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -116,7 +116,7 @@ func ValidateExternalURL(raw string) error {
 	}
 	path := strings.ToLower(u.Path)
 	if !strings.HasSuffix(path, ".txt") {
-		return fmt.Errorf("plik listy musi mieć rozszerzenie .txt (jak w Axence)")
+		return fmt.Errorf("plik listy musi mieć rozszerzenie .txt")
 	}
 	return nil
 }

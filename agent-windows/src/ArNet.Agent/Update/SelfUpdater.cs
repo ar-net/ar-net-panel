@@ -19,6 +19,8 @@ public static class SelfUpdater
     internal const string UpdateFormat = "arnet-signed-update-v1";
     internal const string AgentExeName = "ArNetAgent.exe";
     internal const string RemoteHelperExeName = "ArNetRemoteHelper.exe";
+    internal const string TrayExeName = "ArNetAgentTray.exe";
+    internal const string TrayIconName = "arnet-agent.ico";
 
     public static async Task<(bool ok, string log)> RunAsync(AgentApiClient client, JsonElement payload, AgentOptions options, ILogger log, CancellationToken ct)
     {
@@ -209,12 +211,18 @@ public static class SelfUpdater
             var stageDir = Path.GetDirectoryName(newExePath) ?? "";
             var helperSrc = Path.Combine(stageDir, RemoteHelperExeName);
             var helperDst = Path.Combine(installDir, RemoteHelperExeName);
+            var traySrc = Path.Combine(stageDir, TrayExeName);
+            var trayDst = Path.Combine(installDir, TrayExeName);
+            var trayIconSrc = Path.Combine(stageDir, TrayIconName);
+            var trayIconDst = Path.Combine(installDir, TrayIconName);
             var pemSrc = Path.Combine(stageDir, PublisherKeyFile);
             Directory.CreateDirectory(installDir);
             Log($"apply from {newExePath} -> {target}");
 
             if (OperatingSystem.IsWindows())
             {
+                // Unlock tray binary before replace (interactive session process holds the file).
+                TryKillTray();
                 RunSc("stop", AgentInfo.ServiceName);
                 if (!WaitUntilNotRunning(AgentInfo.ServiceName, 90))
                     Log("WARNING: service still RUNNING after stop — will retry replace");
@@ -249,6 +257,23 @@ public static class SelfUpdater
                     }
                     if (File.Exists(helperSrc))
                         File.Copy(helperSrc, helperDst, overwrite: true);
+                    // Tray is optional in older ZIPs; when present it must land next to the service exe
+                    // so TrayLauncher can start ArNetAgentTray in the interactive user session.
+                    if (File.Exists(traySrc))
+                    {
+                        try { File.Copy(traySrc, trayDst, overwrite: true); }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            Log("tray copy: " + ex.Message);
+                            TryKillTray();
+                            File.Copy(traySrc, trayDst, overwrite: true);
+                        }
+                    }
+                    if (File.Exists(trayIconSrc))
+                    {
+                        try { File.Copy(trayIconSrc, trayIconDst, overwrite: true); }
+                        catch (Exception ex) { Log("tray icon copy: " + ex.Message); }
+                    }
                     // Publisher key refresh is best-effort: locked Program Files ACLs must not
                     // abort binary replace / service restart (that left hosts offline after OTA).
                     if (File.Exists(pemSrc))
@@ -272,7 +297,7 @@ public static class SelfUpdater
                         catch (Exception ex) { Log("publisher key DataDir copy: " + ex.Message); }
                     }
                     copied = true;
-                    Log("binaries replaced");
+                    Log("binaries replaced" + (File.Exists(trayDst) ? " (incl. tray)" : ""));
                     break;
                 }
                 catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && i < 89)
@@ -338,6 +363,27 @@ public static class SelfUpdater
 
             try { File.Delete(newExePath); } catch (Exception) { }
             try { if (File.Exists(helperSrc)) File.Delete(helperSrc); } catch (Exception) { }
+            try { if (File.Exists(traySrc)) File.Delete(traySrc); } catch (Exception) { }
+            try { if (File.Exists(trayIconSrc)) File.Delete(trayIconSrc); } catch (Exception) { }
+            // Service start recreates the logon task; nudge tray into the active interactive session.
+            if (OperatingSystem.IsWindows() && File.Exists(trayDst))
+            {
+                try
+                {
+                    using var p = Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "schtasks.exe",
+                        Arguments = "/Run /TN \"ArNetAgentTray\"",
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                    });
+                    p?.WaitForExit(15_000);
+                    Log($"tray schtasks run exit={p?.ExitCode}");
+                }
+                catch (Exception ex) { Log("tray restart: " + ex.Message); }
+            }
             AgentInfo.RefreshWindowsServiceDescription();
             Log("apply OK");
             return 0;
@@ -424,7 +470,7 @@ public static class SelfUpdater
             if (helper != null)
                 helper.ExtractToFile(destHelper, overwrite: true);
         }
-        // Stage publisher key next to extracted binaries so ApplyUpdate can install it.
+        // Stage publisher key + tray next to extracted binaries so ApplyUpdate can install them.
         var destDir = Path.GetDirectoryName(destExe);
         if (!string.IsNullOrEmpty(destDir))
         {
@@ -432,8 +478,36 @@ public static class SelfUpdater
                 e.Name.Equals(PublisherKeyFile, StringComparison.OrdinalIgnoreCase) && e.Length > 0);
             if (pem != null)
                 pem.ExtractToFile(Path.Combine(destDir, PublisherKeyFile), overwrite: true);
+
+            var tray = zip.Entries.FirstOrDefault(e =>
+                e.Name.Equals(TrayExeName, StringComparison.OrdinalIgnoreCase) && e.Length > 0);
+            if (tray != null)
+                tray.ExtractToFile(Path.Combine(destDir, TrayExeName), overwrite: true);
+
+            var trayIcon = zip.Entries.FirstOrDefault(e =>
+                e.Name.Equals(TrayIconName, StringComparison.OrdinalIgnoreCase) && e.Length > 0);
+            if (trayIcon != null)
+                trayIcon.ExtractToFile(Path.Combine(destDir, TrayIconName), overwrite: true);
         }
         return true;
+    }
+
+    private static void TryKillTray()
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo
+            {
+                FileName = "taskkill.exe",
+                Arguments = $"/IM {TrayExeName} /F",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            });
+            p?.WaitForExit(10_000);
+        }
+        catch { /* best-effort */ }
     }
 
     /// <summary>

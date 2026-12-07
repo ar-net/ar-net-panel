@@ -8,7 +8,7 @@ import (
 
 )
 
-// HostUserRow is one Windows account (or session) observed on an agent host — Axence-like Users inventory.
+// HostUserRow is one Windows account (or session) observed on an agent host — panel-style Users inventory.
 type HostUserRow struct {
 	AgentID     string     `json:"agent_id"`
 	Hostname    string     `json:"hostname"`
@@ -32,7 +32,7 @@ type HostUserRow struct {
 	BuiltinAdmin    bool       `json:"builtin_admin,omitempty"` // RID-500 style Administrator
 }
 
-// HostUsersView splits inventory accounts into one primary per host (Axence-like) and the rest.
+// HostUsersView splits inventory accounts into one primary per host (panel-style) and the rest.
 type HostUsersView struct {
 	Users     []HostUserRow `json:"users"`
 	Primaries []HostUserRow `json:"primaries"`

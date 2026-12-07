@@ -414,6 +414,25 @@ func parseReportTimeParams(r *http.Request, fromStr, toStr, branchID string) rep
 	return p
 }
 
+// resolveReportAccounts merges client self-scope with optional report account filter.
+func resolveReportAccounts(r *http.Request, account string) []string {
+	scoped := activityAccounts(r)
+	want := strings.TrimSpace(account)
+	if want == "" {
+		return scoped
+	}
+	if len(want) > 256 {
+		want = want[:256]
+	}
+	if len(scoped) > 0 {
+		if !accountAllowed(want, scoped) {
+			return scoped
+		}
+		return []string{want}
+	}
+	return []string{want}
+}
+
 func (s *Server) handleReportCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Kind     string `json:"kind"`
@@ -422,6 +441,7 @@ func (s *Server) handleReportCreate(w http.ResponseWriter, r *http.Request) {
 		From     string `json:"from"`
 		To       string `json:"to"`
 		BranchID string `json:"branch_id"`
+		Account  string `json:"account"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -454,8 +474,9 @@ func (s *Server) handleReportCreate(w http.ResponseWriter, r *http.Request) {
 		jobTenant = req.TenantID
 	}
 	rp := parseReportTimeParams(r, req.From, req.To, req.BranchID)
+	reportAccounts := resolveReportAccounts(r, req.Account)
 	paramsJSON, _ := json.Marshal(map[string]any{
-		"from": req.From, "to": req.To, "branch_id": rp.BranchID,
+		"from": req.From, "to": req.To, "branch_id": rp.BranchID, "account": strings.TrimSpace(req.Account),
 	})
 	var jobID string
 	err := s.Store.DB.QueryRow(r.Context(), `INSERT INTO report_jobs (tenant_id, kind, format, params, requested_by) VALUES ($1::uuid,$2,$3,$4::jsonb,$5::uuid) RETURNING id::text`,
@@ -464,7 +485,7 @@ func (s *Server) handleReportCreate(w http.ResponseWriter, r *http.Request) {
 		s.internalErr(w, r, err)
 		return
 	}
-	path, err := reports.Build(r.Context(), s.Store.DB, "/tmp/arnet-reports", req.Kind, req.Format, req.TenantID, rp, activityAccounts(r)...)
+	path, err := reports.Build(r.Context(), s.Store.DB, "/tmp/arnet-reports", req.Kind, req.Format, req.TenantID, rp, reportAccounts...)
 	if err != nil {
 		_, _ = s.Store.DB.Exec(r.Context(), `UPDATE report_jobs SET status='failed', error=$2, finished_at=now() WHERE id=$1::uuid`, jobID, err.Error())
 		writeErr(w, 500, "report_failed", err.Error())

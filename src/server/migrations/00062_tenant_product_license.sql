@@ -1,5 +1,5 @@
 -- +goose Up
--- Product license per tenant (Axence-style): multi-seat key binds agents to a client.
+-- Product license per tenant (panel-style): multi-seat key binds agents to a client.
 
 CREATE TABLE IF NOT EXISTS tenant_licenses (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -26,7 +26,7 @@ ALTER TABLE agents
 
 CREATE INDEX IF NOT EXISTS agents_license_id_idx ON agents(license_id) WHERE license_id IS NOT NULL;
 
-COMMENT ON TABLE tenant_licenses IS 'One product license key per tenant; agent seats pool (Axence-like).';
+COMMENT ON TABLE tenant_licenses IS 'One product license key per tenant; agent seats pool (panel-style).';
 COMMENT ON COLUMN tenant_licenses.agent_seats IS '0 = unlimited seats.';
 COMMENT ON COLUMN tenant_licenses.license_key_suffix IS 'Last segment for masked UI display.';
 

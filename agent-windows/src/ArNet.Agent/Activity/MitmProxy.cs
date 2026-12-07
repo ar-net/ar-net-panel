@@ -46,14 +46,15 @@ public static class MitmProxy
         }
 
         // Route HTTP/HTTPS through the in-process local proxy (PAC + optional MITM prep).
-        var pac = $"""
-            function FindProxyForURL(url, host) {{
+        // $$""" so a single { in PAC JS is literal; {{expr}} interpolates.
+        var pac = $$"""
+            function FindProxyForURL(url, host) {
                 if (isPlainHostName(host) || shExpMatch(host, "*.local") || host === "127.0.0.1" || host === "localhost")
                     return "DIRECT";
                 if (isInNet(host, "10.0.0.0", "255.0.0.0") || isInNet(host, "172.16.0.0", "255.240.0.0") || isInNet(host, "192.168.0.0", "255.255.0.0"))
                     return "DIRECT";
-                return "PROXY {ListenHost}:{LocalHttpProxy.ListenPort}; DIRECT";
-            }}
+                return "PROXY {{ListenHost}}:{{LocalHttpProxy.ListenPort}}; DIRECT";
+            }
             """;
 
         try

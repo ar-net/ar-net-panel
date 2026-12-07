@@ -436,7 +436,7 @@ func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 		"agent_enrollment": s.CA != nil, "agent_ca_not_after": caNotAfter(s)})
 }
 
-// defaultPanelOptions mirrors Axence Main → Options tabs (without HelpDesk).
+// defaultPanelOptions mirrors Ar-Net Main → Options tabs (without HelpDesk).
 func defaultPanelOptions() map[string]any {
 	return map[string]any{
 		"general": map[string]any{
@@ -534,8 +534,8 @@ func (s *Server) handlePanelOptionsGet(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"options": opts,
-		"axence_tabs": []string{"ogólne", "monitorowanie", "akcje", "konserwacja", "komunikaty blokady", "aktywność użytkowników", "zasoby"},
-		"note":        "Odpowiednik Główne → Opcje w Axence nVision (bez HelpDesk / aplikacji mobilnej).",
+		"option_tabs": []string{"ogólne", "monitorowanie", "akcje", "konserwacja", "komunikaty blokady", "aktywność użytkowników", "zasoby"},
+		"note":        "Ustawienia panelu Ar-Net (Główne → Opcje): bez HelpDesk / aplikacji mobilnej.",
 	})
 }
 

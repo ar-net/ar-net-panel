@@ -1,5 +1,5 @@
 -- +goose Up
--- Live metric threshold alerts + per-URL WWW pages (Axence SmartTime light).
+-- Live metric threshold alerts + per-URL WWW pages (Ar-Net SmartTime light).
 
 ALTER TABLE alert_rules DROP CONSTRAINT IF EXISTS alert_rules_event_type_check;
 ALTER TABLE alert_rules ADD CONSTRAINT alert_rules_event_type_check CHECK (event_type IN (

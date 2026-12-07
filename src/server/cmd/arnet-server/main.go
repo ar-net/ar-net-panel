@@ -372,7 +372,7 @@ func startBackground(ctx context.Context, srv *api.Server, st *store.Store) {
 			}
 		}
 	}()
-	// Axence-style dynamic WWW filter lists (external .txt, e.g. CERT.pl).
+	// panel-style dynamic WWW filter lists (external .txt, e.g. CERT.pl).
 	go func() {
 		t := time.NewTicker(5 * time.Minute)
 		defer t.Stop()
@@ -395,7 +395,7 @@ func startBackground(ctx context.Context, srv *api.Server, st *store.Store) {
 			}
 		}
 	}()
-	// SNMP ifIn/ifOut interface counter polling (Axence Network trendy).
+	// SNMP ifIn/ifOut interface counter polling (Ar-Net Network trendy).
 	go func() {
 		t := time.NewTicker(5 * time.Minute)
 		defer t.Stop()

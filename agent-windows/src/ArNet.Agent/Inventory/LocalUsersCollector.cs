@@ -5,7 +5,7 @@ namespace ArNet.Agent.Inventory;
 
 /// <summary>
 /// Enumerates local Windows user accounts (names and flags only — never passwords).
-/// Mirrors Axence Inventory "Local users" for the panel Users tab.
+/// Collects local users for the panel Users tab.
 /// </summary>
 internal static class LocalUsersCollector
 {

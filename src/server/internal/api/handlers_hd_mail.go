@@ -46,7 +46,7 @@ func (s *Server) handleHDMailInboxList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"inboxes": nz(list)})
 }
 
-// handleHDMailInboxCreate registers an IMAP mailbox for mail→ticket (Axence HelpDesk).
+// handleHDMailInboxCreate registers an IMAP mailbox for mail→ticket (HelpDesk).
 func (s *Server) handleHDMailInboxCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		TenantID string `json:"tenant_id"`

@@ -1,5 +1,5 @@
 -- +goose Up
--- Axence: service start/stop/pause + Windows Event Log write; seed software patterns.
+-- Ar-Net: service start/stop/pause + Windows Event Log write; seed software patterns.
 
 ALTER TABLE commands DROP CONSTRAINT IF EXISTS commands_type_check;
 ALTER TABLE commands ADD CONSTRAINT commands_type_check CHECK (type = ANY (ARRAY[

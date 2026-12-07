@@ -3,7 +3,7 @@ using System.Management;
 namespace ArNet.Agent.Inventory;
 
 /// <summary>
-/// Collects Microsoft Office / M365 partial product keys via SoftwareLicensingProduct (Axence Inventory light).
+/// Collects Microsoft Office / M365 partial product keys via SoftwareLicensingProduct (Ar-Net Inventory light).
 /// Full retail keys are rarely exposed after activation; PartialProductKey (last 5) is the supported surface.
 /// </summary>
 public static class OfficeKeyCollector

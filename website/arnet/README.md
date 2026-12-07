@@ -15,7 +15,7 @@ Wizualnie zgodny z linią **PDC Chat** ([ai.privacydatacoin.com](https://ai.priv
 | Plik | Rola |
 |------|------|
 | `index.html` | Landing oferty Control Panel + pakiety MSP |
-| `moduly.html` | Katalog funkcji (układ jak Axence nVision) |
+| `moduly.html` | Katalog funkcji (moduły produktu) |
 | `style.css` / `app.js` | Motyw PDC + animacje |
 | `favicon.svg` | Ikona |
 

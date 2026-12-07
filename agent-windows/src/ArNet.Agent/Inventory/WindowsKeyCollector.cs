@@ -5,7 +5,7 @@ using System.Text;
 namespace ArNet.Agent.Inventory;
 
 /// <summary>
-/// Collects Windows Product ID and product key where the OS exposes them (Axence Inventory light).
+/// Collects Windows Product ID and product key where the OS exposes them (Ar-Net Inventory light).
 /// Prefer SoftwareProtectionPlatform BackupProductKeyDefault / OA3; decode DigitalProductId as fallback.
 /// </summary>
 public static class WindowsKeyCollector

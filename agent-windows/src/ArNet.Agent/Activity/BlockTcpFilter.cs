@@ -7,7 +7,7 @@ using System.Text;
 namespace ArNet.Agent.Activity;
 
 /// <summary>
-/// User-mode TCP/IP stack integration (Axence-like): outbound connect blocks via Windows
+/// User-mode TCP/IP stack integration: outbound connect blocks via Windows
 /// Filtering Platform ALE layers, expressed as Firewall rules that map to
 /// ALE_AUTH_CONNECT_V4/V6. Hosts/NRPT remain for the HTML block page UX.
 /// Resolves public A records via UDP DNS (bypassing local hosts sinkhole).

@@ -1,5 +1,5 @@
 -- +goose Up
--- Axence Users: "Naruszenia blokad" — attempts to open blocked WWW, run blocked apps, forbidden file extensions.
+-- Ar-Net Users: "Naruszenia blokad" — attempts to open blocked WWW, run blocked apps, forbidden file extensions.
 
 CREATE TABLE IF NOT EXISTS activity_block_violations (
   id bigserial PRIMARY KEY,

@@ -53,7 +53,7 @@ func cleanWebAllowList(in []string) []string {
 	return out
 }
 
-// cleanBlockPageHTML keeps admin-authored HTML (Axence-style) with a hard size cap.
+// cleanBlockPageHTML keeps admin-authored HTML (panel-style) with a hard size cap.
 func cleanBlockPageHTML(s string) string {
 	s = strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\r' || r == '\t' {
@@ -99,9 +99,30 @@ func activityRange(r *http.Request) (from, to time.Time) {
 	return from, to
 }
 
-// appendAccountFilter adds client self-scope Windows account predicate when configured.
+// requestActivityAccounts merges client self-scope with optional ?account= filter
+// (panel-style per Windows user). Operators may pass any account; client roles
+// may only narrow within their WindowsAccounts mapping.
+func requestActivityAccounts(r *http.Request) []string {
+	scoped := activityAccounts(r)
+	want := strings.TrimSpace(r.URL.Query().Get("account"))
+	if want == "" {
+		return scoped
+	}
+	if len(want) > 256 {
+		want = want[:256]
+	}
+	if len(scoped) > 0 {
+		if !accountAllowed(want, scoped) {
+			return scoped
+		}
+		return []string{want}
+	}
+	return []string{want}
+}
+
+// appendAccountFilter adds Windows account predicate (self-scope and/or ?account=).
 func appendAccountFilter(r *http.Request, col, where string, args []any) (string, []any) {
-	accts := activityAccounts(r)
+	accts := requestActivityAccounts(r)
 	if len(accts) == 0 {
 		return where, args
 	}
@@ -110,11 +131,11 @@ func appendAccountFilter(r *http.Request, col, where string, args []any) (string
 	return where, args
 }
 
-// withAccount returns SQL and args for a self-scoped Windows account filter.
+// withAccount returns SQL and args for a Windows account filter.
 // Empty clause when the caller is not limited to specific accounts.
 func withAccount(r *http.Request, col string, base []any) (string, []any) {
 	args := append([]any{}, base...)
-	accts := activityAccounts(r)
+	accts := requestActivityAccounts(r)
 	if len(accts) == 0 {
 		return "", args
 	}
@@ -391,6 +412,7 @@ func (s *Server) handleActivityApps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer rows.Close()
+	match := s.productivityMatcher(r.Context(), tid)
 	var list []map[string]any
 	for rows.Next() {
 		var day time.Time
@@ -401,9 +423,15 @@ func (s *Server) handleActivityApps(w http.ResponseWriter, r *http.Request) {
 			s.internalErr(w, r, err)
 			return
 		}
+		label := name
+		if strings.TrimSpace(label) == "" {
+			label = exe
+		}
+		level, category := match("app", label)
 		list = append(list, map[string]any{
 			"day": day.Format("2006-01-02"), "account": account, "exe_name": exe, "display_name": name,
 			"active_ms": active, "running_ms": running, "elevated": elev, "hostname": host, "agent_id": agentID,
+			"level": level, "category": category,
 		})
 	}
 	if list == nil {
@@ -437,6 +465,7 @@ func (s *Server) handleActivityWebsites(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	defer rows.Close()
+	match := s.productivityMatcher(r.Context(), tid)
 	var list []map[string]any
 	for rows.Next() {
 		var day, last time.Time
@@ -446,11 +475,13 @@ func (s *Server) handleActivityWebsites(w http.ResponseWriter, r *http.Request) 
 			s.internalErr(w, r, err)
 			return
 		}
+		level, category := match("website", host)
 		list = append(list, map[string]any{
 			"day": day.Format("2006-01-02"), "account": account, "host": host,
 			"visits": visits, "active_seconds": sec, "last_seen_at": last,
 			"last_title": title, "last_url": url,
 			"hostname": hostname, "agent_id": agentID,
+			"level": level, "category": category,
 		})
 	}
 	if list == nil {
@@ -883,4 +914,56 @@ func (s *Server) handleActivityCollect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "queued": queued, "command_ids": ids})
+}
+
+// handleActivityAccountsList returns distinct Windows accounts seen in Activity
+// (sessions / apps / websites) for the current scope — used by SPA user filter.
+// Uses client self-scope only (not ?account=) so the picker stays complete.
+func (s *Server) handleActivityAccountsList(w http.ResponseWriter, r *http.Request) {
+	tid, bid := requestScope(r)
+	from, to := activityRange(r)
+	where := `($1='' OR x.tenant_id=$1::uuid)
+		AND ($2='' OR EXISTS (SELECT 1 FROM agents ag WHERE ag.id=x.agent_id AND ag.branch_id=$2::uuid))
+		AND x.day >= $3::date AND x.day <= $4::date AND NULLIF(trim(x.account),'') IS NOT NULL`
+	args := []any{tid, bid, from, to}
+	if accts := activityAccounts(r); len(accts) > 0 {
+		args = append(args, accts)
+		where += ` AND ` + sqlAccountMatch("x.account", len(args))
+	}
+	ag, args := withAgent(r, "x.agent_id", args)
+	where += ag
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT account, SUM(active_ms)::bigint AS ms FROM (
+			SELECT u.account, u.agent_id, u.tenant_id, u.day, u.active_ms
+			FROM activity_app_usage u
+			UNION ALL
+			SELECT w.account, w.agent_id, w.tenant_id, w.day, (w.active_seconds::bigint * 1000)
+			FROM activity_websites w
+			UNION ALL
+			SELECT s.account, s.agent_id, s.tenant_id, s.started_at::date,
+				(s.active_seconds::bigint * 1000)
+			FROM activity_sessions s
+		) x
+		WHERE `+where+`
+		GROUP BY account
+		ORDER BY ms DESC
+		LIMIT 500`, args...)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	list := []map[string]any{}
+	for rows.Next() {
+		var account string
+		var ms int64
+		if rows.Scan(&account, &ms) != nil {
+			continue
+		}
+		list = append(list, map[string]any{"account": account, "active_ms": ms})
+	}
+	writeJSON(w, 200, map[string]any{
+		"accounts": list, "from": from, "to": to,
+		"selected": strings.TrimSpace(r.URL.Query().Get("account")),
+	})
 }

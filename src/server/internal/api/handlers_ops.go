@@ -1013,7 +1013,7 @@ func (s *Server) handleSecurityEvents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"items": nz(items), "total": total, "stats": nz(stats), "top_sources": nz(top), "since": since})
 }
 
-// handleSystemErrors lists Application/System Error+Critical events from agents (Axence Event Log light).
+// handleSystemErrors lists Application/System Error+Critical events from agents (Event Log light).
 func (s *Server) handleSystemErrors(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	hours, _ := strconv.Atoi(q.Get("hours"))
@@ -1399,7 +1399,7 @@ func (s *Server) handlePatches(w http.ResponseWriter, r *http.Request) {
 		s.internalErr(w, r, err)
 		return
 	}
-	// Compliance KPIs for Aktualizacje / client portal (Axence-style patch posture).
+	// Compliance KPIs for Aktualizacje / client portal (patch posture).
 	var hostsTotal, hostsMissing, kbMissing, kbCritical, rebootPending int
 	_ = s.Store.DB.QueryRow(r.Context(), `
 		SELECT

@@ -10,7 +10,7 @@ using System.Text;
 namespace ArNet.Agent.Activity;
 
 /// <summary>
-/// Serves Axence-style block HTML on the host LAN IP :80 (HTTP) and :443 (HTTPS).
+/// Serves panel-style block HTML on the host LAN IP :80 (HTTP) and :443 (HTTPS).
 /// Blocked domains in hosts point to that IP. HTTPS uses a local CA (BlockTlsAuthority)
 /// so Chromium/Edge show the HTML page instead of a certificate error.
 /// </summary>

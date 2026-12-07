@@ -4,7 +4,7 @@ using System.Net.Sockets;
 
 namespace ArNet.Agent.Activity;
 
-/// <summary>Picks the primary LAN IPv4 for Axence-style WWW block substitution (hosts → host IP, not loopback).</summary>
+/// <summary>Picks the primary LAN IPv4 for WWW block substitution (hosts → host IP, not loopback).</summary>
 internal static class BlockSinkhole
 {
     /// <summary>Best LAN IPv4 for hosts sinkhole + HTTP block page bind; loopback only if no usable NIC.</summary>

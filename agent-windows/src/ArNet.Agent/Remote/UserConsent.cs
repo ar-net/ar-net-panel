@@ -4,7 +4,7 @@ using System.Runtime.Versioning;
 namespace ArNet.Agent.Remote;
 
 /// <summary>
-/// Axence-like remote access consent: message box in the interactive user session (WTSSendMessage).
+/// Remote access consent: message box in the interactive user session (WTSSendMessage).
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static class UserConsent

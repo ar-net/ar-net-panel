@@ -5,7 +5,7 @@ using System.Runtime.Versioning;
 
 namespace ArNet.Agent.Inventory;
 
-/// <summary>Light host load sample for heartbeat (Axence WMI counters light).</summary>
+/// <summary>Light host load sample for heartbeat (Ar-Net WMI counters light).</summary>
 public static class LiveMetrics
 {
     private static long _prevNetBytes;

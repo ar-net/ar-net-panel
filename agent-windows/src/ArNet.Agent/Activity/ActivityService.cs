@@ -12,7 +12,7 @@ using ArNet.Agent.DataGuard;
 namespace ArNet.Agent.Activity;
 
 /// <summary>
-/// Samples user activity every minute and uploads a batch roughly hourly (Axence-style).
+/// Samples user activity every minute and uploads a batch roughly hourly.
 /// Runs from the Windows service session using WTS, Event Log DNS, and NIC counters.
 /// </summary>
 [SupportedOSPlatform("windows")]
@@ -74,7 +74,7 @@ public sealed class ActivityService : IDisposable
         var o = el.Value;
         if (o.TryGetProperty("work_time", out var w)) p.WorkTime = w.ValueKind == JsonValueKind.True;
         if (o.TryGetProperty("apps", out var a)) p.Apps = a.ValueKind == JsonValueKind.True;
-        if (o.TryGetProperty("websites", out var s)) p.Websites = s.ValueKind == JsonValueKind.True;
+        if (o.TryGetProperty("websites", out var ws)) p.Websites = ws.ValueKind == JsonValueKind.True;
         if (o.TryGetProperty("prints", out var pr)) p.Prints = pr.ValueKind == JsonValueKind.True;
         if (o.TryGetProperty("bandwidth", out var b)) p.Bandwidth = b.ValueKind == JsonValueKind.True;
         if (o.TryGetProperty("screenshots", out var sc)) p.Screenshots = sc.ValueKind == JsonValueKind.True;
@@ -220,7 +220,7 @@ public sealed class ActivityService : IDisposable
         if (!OperatingSystem.IsWindows()) return;
         SampleOnce();
         var now = DateTimeOffset.UtcNow;
-        // Axence registry feel: flush pending block violations within ~2 minutes.
+        // Flush pending block violations within ~2 minutes.
         var dueViolations = BlockViolationLog.Pending > 0 && (now - _lastUpload).TotalMinutes >= 2;
         if (!Due && !dueViolations) return;
         try

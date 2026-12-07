@@ -1,5 +1,5 @@
 -- +goose Up
--- Remote desktop sessions (browser ↔ agent screen share / control), Axence-like.
+-- Remote desktop sessions (browser ↔ agent screen share / control), panel-style.
 
 CREATE TABLE IF NOT EXISTS remote_sessions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

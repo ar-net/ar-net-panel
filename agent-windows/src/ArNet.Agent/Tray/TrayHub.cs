@@ -137,6 +137,7 @@ public static class TrayHub
                         version = Version,
                         status = StatusText,
                         notice = NoticeText,
+                        show_tray = ShowTray,
                         show_notice = ShowNotice && ShowTray,
                         allow_mute = AllowMute,
                         show_block_toasts = ShowBlockToasts,

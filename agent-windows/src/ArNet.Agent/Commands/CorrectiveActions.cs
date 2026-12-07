@@ -5,7 +5,7 @@ using System.Text.Json;
 namespace ArNet.Agent.Commands;
 
 /// <summary>
-/// Signed corrective actions from alert rules (Axence Alarmowanie light): restart a Windows service
+/// Signed corrective actions from alert rules (Alarmowanie light): restart a Windows service
 /// or run a program. Commands arrive only via mTLS + cmdsign.
 /// </summary>
 internal static class CorrectiveActions
@@ -13,7 +13,7 @@ internal static class CorrectiveActions
     public static (bool ok, string msg) RestartService(JsonElement payload) =>
         ControlService(WithAction(payload, "restart"));
 
-    /// <summary>Axence Start/Stop/Pause/Resume Windows service.</summary>
+    /// <summary>Start/Stop/Pause/Resume Windows service.</summary>
     public static (bool ok, string msg) ControlService(JsonElement payload)
     {
         if (!OperatingSystem.IsWindows())
@@ -81,7 +81,7 @@ internal static class CorrectiveActions
         }
     }
 
-    /// <summary>Axence Add entry to Windows Event Log.</summary>
+    /// <summary>Add entry to Windows Event Log.</summary>
     public static (bool ok, string msg) WriteEventLog(JsonElement payload)
     {
         if (!OperatingSystem.IsWindows())
@@ -199,7 +199,7 @@ internal static class CorrectiveActions
         }
     }
 
-    /// <summary>Axence shutdown/restart computer corrective action.</summary>
+    /// <summary>Shutdown/restart computer corrective action.</summary>
     public static (bool ok, string msg) PowerHost(JsonElement payload, bool reboot)
     {
         if (!OperatingSystem.IsWindows())
@@ -231,7 +231,7 @@ internal static class CorrectiveActions
         }
     }
 
-    /// <summary>Axence remote console / script library: run cmd or PowerShell body.</summary>
+    /// <summary>Remote console / script library: run cmd or PowerShell body.</summary>
     public static (bool ok, string msg) RunScript(JsonElement payload)
     {
         if (!OperatingSystem.IsWindows())

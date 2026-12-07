@@ -11,7 +11,7 @@ public sealed class ActivityPolicy
     public bool Emails { get; set; }
     public bool BlockApps { get; set; }
     public bool BlockWebsites { get; set; }
-    /// <summary>Axence-like TCP/IP stack integration (WFP ALE outbound IP blocks).</summary>
+    /// <summary>panel-style TCP/IP stack integration (WFP ALE outbound IP blocks).</summary>
     public bool TcpipFilterEnabled { get; set; } = true;
     /// <summary>Install PAC (Proxy Auto-Config) pointing at the local HTTP proxy.</summary>
     public bool PacEnabled { get; set; }
@@ -21,7 +21,7 @@ public sealed class ActivityPolicy
     public bool WebDenyDefault { get; set; }
     /// <summary>Extra allowlist host suffixes for deny-default (from panel policy JSON).</summary>
     public List<string> WebAllowList { get; set; } = new();
-    /// <summary>HTML landing page for hosts-file WWW blocks (Axence-style).</summary>
+    /// <summary>HTML landing page for hosts-file WWW blocks (panel-style).</summary>
     public string BlockPageHtml { get; set; } = "";
     public string BlockAppMessage { get; set; } = "";
     public string BlockDataGuardMessage { get; set; } = "";

@@ -150,10 +150,14 @@ internal static class Program
                     var t = n.GetString() ?? "";
                     if (t.Length > 0) _notice = t;
                 }
+                var showTray = true;
+                if (root.TryGetProperty("show_tray", out var showTrayEl))
+                    showTray = showTrayEl.ValueKind != JsonValueKind.False;
                 if (root.TryGetProperty("show_notice", out var sn)) _showNotice = sn.ValueKind != JsonValueKind.False;
                 if (root.TryGetProperty("allow_mute", out var am)) _allowMute = am.ValueKind == JsonValueKind.True;
                 if (root.TryGetProperty("show_block_toasts", out var sb)) _showBlockToasts = sb.ValueKind != JsonValueKind.False;
                 if (root.TryGetProperty("show_remote_balloon", out var rb)) _showRemoteBalloon = rb.ValueKind != JsonValueKind.False;
+                _icon.Visible = showTray;
                 _icon.Text = "Ar-Net Agent" + (_version.Length > 0 ? " " + _version : "");
                 MaybeShowMonitoringNotice();
 

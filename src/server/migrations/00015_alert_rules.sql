@@ -1,5 +1,5 @@
 -- +goose Up
--- Explicit event→action rules (Axence Alarmowanie light).
+-- Explicit event→action rules (Ar-Net Alarmowanie light).
 
 CREATE TABLE IF NOT EXISTS alert_rules (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

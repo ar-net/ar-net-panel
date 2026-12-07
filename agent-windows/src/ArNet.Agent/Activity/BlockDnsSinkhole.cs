@@ -7,7 +7,7 @@ using System.Text;
 namespace ArNet.Agent.Activity;
 
 /// <summary>
-/// Suffix DNS sinkhole for Axence-style <c>*.domain</c> WWW blocks.
+/// Suffix DNS sinkhole for <c>*.domain</c> WWW blocks.
 /// Hosts files cannot express wildcards; we install NRPT rules that send matching
 /// names to 127.0.0.1 and answer A/AAAA with the LAN block-page IP.
 /// </summary>

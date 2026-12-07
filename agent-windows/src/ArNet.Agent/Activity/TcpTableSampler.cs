@@ -6,7 +6,7 @@ namespace ArNet.Agent.Activity;
 
 /// <summary>
 /// Classifies established TCP remotes as LAN (RFC1918/APIPA) vs Internet via GetExtendedTcpTable
-/// (Axence SmartTime bandwidth light — no full ConnTrack).
+/// (SmartTime bandwidth light — no full ConnTrack).
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static class TcpTableSampler

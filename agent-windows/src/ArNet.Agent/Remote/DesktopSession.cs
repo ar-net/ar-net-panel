@@ -8,7 +8,7 @@ using ArNet.Agent.Api;
 namespace ArNet.Agent.Remote;
 
 /// <summary>
-/// Axence-like remote desktop: JPEG frames to the panel over mTLS + input events from the operator.
+/// Remote desktop: JPEG frames to the panel over mTLS + input events from the operator.
 /// Capture uses GDI; from Session 0 (Windows service) we try the input desktop of the console session.
 /// </summary>
 public static class DesktopSession
@@ -422,6 +422,8 @@ public static class DesktopSession
             {
                 g.CopyFromScreen(left, top, 0, 0, new Size(vw, vh), CopyPixelOperation.SourceCopy);
             }
+            // CopyFromScreen omits the hardware cursor — paint it into the frame.
+            DrawCursorOverlay(bmp, left, top);
             if (vw > maxWidth)
             {
                 var nh = Math.Max(1, vh * maxWidth / vw);
@@ -527,11 +529,62 @@ public static class DesktopSession
         _ => 0,
     };
 
+    private static void DrawCursorOverlay(Bitmap bmp, int left, int top)
+    {
+        try
+        {
+            var ci = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
+            if (!GetCursorInfo(ref ci)) return;
+            if ((ci.flags & CURSOR_SHOWING) == 0 || ci.hCursor == IntPtr.Zero) return;
+
+            var x = ci.ptScreenPos.X - left;
+            var y = ci.ptScreenPos.Y - top;
+            if (GetIconInfo(ci.hCursor, out var ii))
+            {
+                x -= (int)ii.xHotspot;
+                y -= (int)ii.yHotspot;
+                if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
+                if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
+            }
+            if (x + 64 < 0 || y + 64 < 0 || x >= bmp.Width || y >= bmp.Height) return;
+
+            using var g = Graphics.FromImage(bmp);
+            var hdc = g.GetHdc();
+            try { DrawIconEx(hdc, x, y, ci.hCursor, 0, 0, 0, IntPtr.Zero, DI_NORMAL); }
+            finally { g.ReleaseHdc(hdc); }
+        }
+        catch { /* best-effort */ }
+    }
+
     private const int SM_CXVIRTUALSCREEN = 78, SM_CYVIRTUALSCREEN = 79, SM_XVIRTUALSCREEN = 76, SM_YVIRTUALSCREEN = 77;
+    private const int CURSOR_SHOWING = 0x00000001;
+    private const uint DI_NORMAL = 0x0003;
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);
     [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr OpenInputDesktop(uint dwFlags, bool fInherit, uint dwDesiredAccess);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SetThreadDesktop(IntPtr hDesktop);
     [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+    [DllImport("user32.dll")] private static extern bool GetCursorInfo(ref CURSORINFO pci);
+    [DllImport("user32.dll")] private static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO piconinfo);
+    [DllImport("user32.dll")] private static extern bool DrawIconEx(IntPtr hdc, int xLeft, int yTop, IntPtr hIcon, int cxWidth, int cyWidth, uint istepIfAniCur, IntPtr hbrFlickerFreeDraw, uint diFlags);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr hObject);
+    [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CURSORINFO
+    {
+        public int cbSize;
+        public int flags;
+        public IntPtr hCursor;
+        public POINT ptScreenPos;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ICONINFO
+    {
+        public bool fIcon;
+        public uint xHotspot;
+        public uint yHotspot;
+        public IntPtr hbmMask;
+        public IntPtr hbmColor;
+    }
     [StructLayout(LayoutKind.Sequential)] private struct INPUT { public uint type; public InputUnion U; }
     [StructLayout(LayoutKind.Explicit)] private struct InputUnion
     {

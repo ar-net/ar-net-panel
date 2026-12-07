@@ -1,5 +1,5 @@
 -- +goose Up
--- Axence-like script library + remote console commands.
+-- panel-style script library + remote console commands.
 
 ALTER TABLE commands DROP CONSTRAINT IF EXISTS commands_type_check;
 ALTER TABLE commands ADD CONSTRAINT commands_type_check CHECK (type = ANY (ARRAY[

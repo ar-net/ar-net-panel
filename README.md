@@ -6,7 +6,8 @@ Panel MSP (Network, Inventory, Users/SmartTime, DataGuard, Alarmy/Raporty) — *
 Paczka instaluje **kompletny panel (frontend + backend + PostgreSQL + Caddy TLS) w Docker Compose** na **Ubuntu Server 22.04+ LTS (amd64)**.
 Agent Windows (.NET 8, ≥ **0.10.1**) łączy się wyłącznie wychodząco po mTLS (:8443); komendy ECDSA P-256.
 
-**Macierz funkcji:** [docs/FEATURE-MATRIX.md](docs/FEATURE-MATRIX.md) · dokumentacja produktu: [docs/PRODUKT.md](docs/PRODUKT.md)
+**Dokumentacja (od zera):** [docs/README.md](docs/README.md) · [docs/INSTALL-GUIDE.md](docs/INSTALL-GUIDE.md) · [docs/AGENT-INSTALL.md](docs/AGENT-INSTALL.md) · [docs/ADMIN-GUIDE.md](docs/ADMIN-GUIDE.md) · [docs/HOWTO.md](docs/HOWTO.md) · [docs/SECURITY-GUIDE.md](docs/SECURITY-GUIDE.md)  
+**Macierz / katalog:** [docs/FEATURE-MATRIX.md](docs/FEATURE-MATRIX.md) · [docs/FUNKCJE.md](docs/FUNKCJE.md) · [docs/FEATURE-AUDIT.md](docs/FEATURE-AUDIT.md) · [docs/PRODUKT.md](docs/PRODUKT.md)
 
 ## Instalacja w 5 krokach
 
@@ -31,16 +32,18 @@ sudo ./install.sh --domain panel.firma.pl --admin-email admin@firma.pl \
 
 Dane przykładowe na wszystkich ekranach (prezentacja): dodaj `--demo`. Bez domeny (testy): `--domain IP.SERWERA` lub `--domain localhost`.
 
-## Agent Windows w 3 krokach (F2)
+## Agent Windows w 3 krokach
 
 ```powershell
-# 1. Panel → Agenci → „Generuj token” (TOTP) — skopiuj token arnet-enr-… (ważny ≤ 24 h, jednorazowy)
+# 1. Panel → O programie / Agenci → Podgląd klucza (TOTP) — skopiuj LICENSE_KEY klienta (AR-…)
+#    (legacy: Agenci → Generuj token arnet-enr-…, ≤ 24 h, jednorazowy)
 # 2a. MSI (zalecane) — CA osadzone; instalacja do C:\Program Files\ArNet\Agent:
-msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=https://panel.firma.pl:8443 ENROLL_TOKEN=arnet-enr-XXXX
+msiexec /i ArNetAgent-x64.msi /qn SERVER_URL=https://panel.firma.pl:8443 LICENSE_KEY=AR-XXXXX-XXXXX-XXXXX-XXXXX
 # 2b. albo ZIP + skrypt (Administrator), w rozpakowanym ArNetAgent-*-win-x64:
-powershell -ExecutionPolicy Bypass -File .\Install-ArNetAgent.ps1 -ServerUrl https://panel.firma.pl:8443 -EnrollToken arnet-enr-XXXX
+powershell -ExecutionPolicy Bypass -File .\Install-ArNetAgent.ps1 -ServerUrl https://panel.firma.pl:8443 -LicenseKey AR-XXXXX-XXXXX-XXXXX-XXXXX
 # 3. Agent pojawia się w panelu w ciągu ~1 minuty; heartbeat co 60 s.
 # Budowa: agent-windows/scripts/build.ps1 (ZIP+MSI) lub build.sh (ZIP na Linux).
+# Pełna instrukcja: docs/AGENT-INSTALL.md
 ```
 
 ## Portal klienta (podgląd)
@@ -61,7 +64,7 @@ Szczegóły: **docs/AGENT-F2.md**, **agent-windows/README.md**.
 | `bin/arnet-server` | zweryfikowana statyczna binarka linux/amd64 (fallback, gdy kompilacja w Dockerze się nie uda) |
 | `src/server/` | pełne źródła Go + `vendor/` (kompilacja offline w multi-stage Dockerfile) |
 | `deploy/` | Caddyfile, skrypty (`arnetctl`, backup, restore), systemd timer, filtr DOCKER-USER, wariant natywny |
-| `docs/` | architektura, AGENT-F2, FEATURE-MATRIX, PRODUKT, zgodność NIS2 |
+| `docs/` | podręczniki INSTALL/ADMIN/AGENT/HOWTO/SECURITY, FEATURE-MATRIX, FUNKCJE, PRODUKT, CHANGELOG, zgodność NIS2 |
 | `agent-windows/` | agent Windows (.NET 8): ZIP + MSI (WiX v5 → Program Files\ArNet\Agent); Activity/DataGuard/Network; `scripts/build.ps1` / `build.sh` |
 | `tools/test-agent-enroll.sh` | symulator agenta (openssl + curl): enroll → heartbeat → inventory → komendy → telemetria |
 | `CHANGELOG.md` | zmiany wersji |
@@ -96,8 +99,8 @@ Szczegóły: **INSTALL.md**. Bezpieczeństwo i ograniczenia: **SECURITY.md**.
 | Skrypty | Biblioteka remote cmd/PowerShell · `docs/SCRIPTS.md` |
 | Extra | Nakivo, MSP multi-tenant |
 
-Szczegóły OK / Partial / honesty Out: **docs/FEATURE-MATRIX.md** · katalog: **docs/FUNKCJE.md**.
+Szczegóły OK / Partial / Out: **docs/FEATURE-MATRIX.md** · katalog: **docs/FUNKCJE.md** · indeks: **docs/README.md**.
 
 ## Zmiany
 
-Patrz **docs/CHANGELOG.md** (0.13.0 Full Out Wave + seed 00056).
+Patrz **docs/CHANGELOG.md** (panel ≥ 0.14.2).

@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 
 namespace ArNet.Agent.Activity;
 
-/// <summary>In-memory queue of Axence-style block violations (WWW / app / file) pending activity upload.</summary>
+/// <summary>In-memory queue of panel-style block violations (WWW / app / file) pending activity upload.</summary>
 internal static class BlockViolationLog
 {
     private static readonly ConcurrentQueue<BlockViolationDto> Q = new();

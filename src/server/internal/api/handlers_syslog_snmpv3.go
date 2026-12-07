@@ -926,8 +926,8 @@ func (s *Server) handleADTree(w http.ResponseWriter, r *http.Request) {
 
 // ─── SmartTime Productivity Trend ─────────────────────────────────────────────
 
-// handleProductivityTrend returns per-day productivity score and app usage
-// for the requested date range, suitable for a time-series chart.
+// handleProductivityTrend returns per-day productive_pct (usage × rules) and work hours.
+// Supports ?days=N, ?account=, ?agent_id= like other Activity endpoints.
 func (s *Server) handleProductivityTrend(w http.ResponseWriter, r *http.Request) {
 	tid, bid := requestScope(r)
 	q := r.URL.Query()
@@ -935,48 +935,150 @@ func (s *Server) handleProductivityTrend(w http.ResponseWriter, r *http.Request)
 	if d, err := parseInt(q.Get("days")); err == nil && d > 0 && d <= 90 {
 		days = d
 	}
-	agentID := strings.TrimSpace(q.Get("agent_id"))
+	to := time.Now().UTC()
+	from := to.Add(-time.Duration(days) * 24 * time.Hour)
+	if v := strings.TrimSpace(q.Get("from")); v != "" {
+		if t, err := time.Parse("2006-01-02", v); err == nil {
+			from = t.UTC()
+		}
+	}
+	if v := strings.TrimSpace(q.Get("to")); v != "" {
+		if t, err := time.Parse("2006-01-02", v); err == nil {
+			to = t.UTC().Add(24*time.Hour - time.Second)
+		}
+	}
+	accounts := requestActivityAccounts(r)
+	agentID := activityAgentID(r)
+	match := s.productivityMatcher(r.Context(), tid)
 
-	args := []any{tid, bid, days}
-	agentFilter := ""
-	if agentID != "" && reUUID.MatchString(agentID) {
-		agentFilter = " AND s.agent_id=$4::uuid"
-		args = append(args, agentID)
+	type dayAgg struct {
+		byLevel map[string]int64
+		hours   float64
+	}
+	byDay := map[string]*dayAgg{}
+	ensure := func(day string) *dayAgg {
+		d := byDay[day]
+		if d == nil {
+			d = &dayAgg{byLevel: map[string]int64{
+				"productive": 0, "neutral": 0, "unproductive": 0, "unclassified": 0,
+			}}
+			byDay[day] = d
+		}
+		return d
+	}
+	addUsage := func(day, account, kind, label string, ms int64) {
+		if ms <= 0 {
+			return
+		}
+		if len(accounts) > 0 && !accountAllowed(account, accounts) {
+			return
+		}
+		lvl, _ := match(kind, label)
+		ensure(day).byLevel[lvl] += ms
 	}
 
-	rows, err := s.Store.DB.Query(r.Context(), `
-		SELECT date_trunc('day', s.started_at)::date AS day,
-		       SUM(s.active_seconds)/3600.0 AS total_hours,
-		       CASE WHEN SUM(s.active_seconds + s.idle_seconds) > 0
-		            THEN 100.0 * SUM(s.active_seconds)::float8 / SUM(s.active_seconds + s.idle_seconds)::float8
-		            ELSE 0 END AS avg_score
-		FROM activity_sessions s
-		JOIN agents a ON a.id=s.agent_id
-		WHERE ($1='' OR a.tenant_id=$1::uuid)
-		  AND ($2='' OR a.branch_id=$2::uuid)
-		  AND s.started_at >= now() - ($3 || ' days')::interval
-		  `+agentFilter+`
-		GROUP BY day
-		ORDER BY day ASC`, args...)
-	if err != nil {
-		s.internalErr(w, r, err)
-		return
+	appArgs := []any{tid, bid, from, to}
+	appWhere := `($1='' OR u.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
+		AND u.day >= $3::date AND u.day <= $4::date`
+	if agentID != "" {
+		appArgs = append(appArgs, agentID)
+		appWhere += fmt.Sprintf(` AND u.agent_id=$%d::uuid`, len(appArgs))
 	}
-	defer rows.Close()
-	var points []map[string]any
-	for rows.Next() {
-		var day time.Time
-		var totalHours, avgScore float64
-		if err := rows.Scan(&day, &totalHours, &avgScore); err != nil {
-			continue
+	aq, err := s.Store.DB.Query(r.Context(), `
+		SELECT u.day::text, COALESCE(NULLIF(u.account,''),'(nieznane)'),
+			COALESCE(NULLIF(u.display_name,''), u.exe_name), SUM(u.active_ms)::bigint
+		FROM activity_app_usage u LEFT JOIN agents a ON a.id=u.agent_id
+		WHERE `+appWhere+`
+		GROUP BY 1, 2, 3`, appArgs...)
+	if err == nil {
+		for aq.Next() {
+			var day, account, name string
+			var ms int64
+			if aq.Scan(&day, &account, &name, &ms) == nil {
+				addUsage(day[:10], account, "app", name, ms)
+			}
+		}
+		aq.Close()
+	}
+
+	webArgs := []any{tid, bid, from, to}
+	webWhere := `($1='' OR w.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
+		AND w.day >= $3::date AND w.day <= $4::date`
+	if agentID != "" {
+		webArgs = append(webArgs, agentID)
+		webWhere += fmt.Sprintf(` AND w.agent_id=$%d::uuid`, len(webArgs))
+	}
+	wq, err := s.Store.DB.Query(r.Context(), `
+		SELECT w.day::text, COALESCE(NULLIF(w.account,''),'(nieznane)'), w.host,
+			SUM(w.active_seconds)::bigint*1000
+		FROM activity_websites w LEFT JOIN agents a ON a.id=w.agent_id
+		WHERE `+webWhere+`
+		GROUP BY 1, 2, 3`, webArgs...)
+	if err == nil {
+		for wq.Next() {
+			var day, account, host string
+			var ms int64
+			if wq.Scan(&day, &account, &host, &ms) == nil {
+				addUsage(day[:10], account, "website", host, ms)
+			}
+		}
+		wq.Close()
+	}
+
+	sessArgs := []any{tid, bid, from, to}
+	sessWhere := `($1='' OR s.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
+		AND s.started_at >= $3 AND s.started_at <= $4`
+	sessWhere, sessArgs = appendAccountFilter(r, "s.account", sessWhere, sessArgs)
+	if agentID != "" {
+		sessArgs = append(sessArgs, agentID)
+		sessWhere += fmt.Sprintf(` AND s.agent_id=$%d::uuid`, len(sessArgs))
+	}
+	sq, err := s.Store.DB.Query(r.Context(), `
+		SELECT date_trunc('day', s.started_at)::date::text, SUM(s.active_seconds)/3600.0
+		FROM activity_sessions s LEFT JOIN agents a ON a.id=s.agent_id
+		WHERE `+sessWhere+`
+		GROUP BY 1`, sessArgs...)
+	if err == nil {
+		for sq.Next() {
+			var day string
+			var hours float64
+			if sq.Scan(&day, &hours) == nil {
+				ensure(day[:10]).hours = hours
+			}
+		}
+		sq.Close()
+	}
+
+	keys := make([]string, 0, len(byDay))
+	for k := range byDay {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	points := make([]map[string]any, 0, len(keys))
+	for _, day := range keys {
+		d := byDay[day]
+		var total int64
+		for _, v := range d.byLevel {
+			total += v
+		}
+		pct := 0.0
+		if total > 0 {
+			pct = float64(d.byLevel["productive"]) * 100 / float64(total)
 		}
 		points = append(points, map[string]any{
-			"day":         day.Format("2006-01-02"),
-			"total_hours": round2(totalHours),
-			"avg_score":   round2(avgScore),
+			"day":            day,
+			"total_hours":    round2(d.hours),
+			"avg_score":      round2(pct),
+			"productive_pct": round2(pct),
+			"total_ms":       total,
+			"by_level":       d.byLevel,
 		})
 	}
-	writeJSON(w, 200, map[string]any{"trend": nz(points), "days": days})
+	writeJSON(w, 200, map[string]any{
+		"trend": nz(points), "days": days,
+		"from": from.Format("2006-01-02"), "to": to.Format("2006-01-02"),
+		"account": strings.TrimSpace(q.Get("account")),
+	})
 }
 
 // ─── HelpDesk Categories ──────────────────────────────────────────────────────

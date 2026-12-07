@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/ar-net/ar-net-panel/server/internal/auth"
@@ -34,10 +35,23 @@ func TestAccountAllowedSAMSuffix(t *testing.T) {
 	if !accountAllowed(`CORP\jan`, accts) {
 		t.Fatal("expected DOMAIN\\sam match")
 	}
+	if !accountAllowed("jan", accts) {
+		t.Fatal("exact sam match")
+	}
 	if accountAllowed(`CORP\adam`, accts) {
 		t.Fatal("other account must not match")
 	}
 	if accountAllowed("", accts) {
 		t.Fatal("empty account must not match")
+	}
+	if accountAllowed("jan", nil) {
+		t.Fatal("empty allow-list rejects")
+	}
+}
+
+func TestSQLAccountMatchPlaceholder(t *testing.T) {
+	got := sqlAccountMatch("s.account", 5)
+	if !strings.Contains(got, "$5::text[]") || !strings.Contains(got, `LIKE '%\\' || lower(wa.a)`) {
+		t.Fatalf("unexpected SQL: %s", got)
 	}
 }

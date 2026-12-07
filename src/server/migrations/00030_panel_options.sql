@@ -1,5 +1,5 @@
 -- +goose Up
--- Axence-style global Options (Main → Options) for the MSP console.
+-- panel-style global Options (Main → Options) for the MSP console.
 
 CREATE TABLE IF NOT EXISTS panel_options (
   id smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1),

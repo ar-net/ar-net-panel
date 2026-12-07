@@ -85,7 +85,7 @@ input:focus, select:focus { border-color: var(--accent); outline: none; }
 .codes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 12px 0; }
 .codes span { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px; text-align: center; }
 
-/* shell — Axence nVision–like desktop console */
+/* shell — desktop console */
 .shell { display: grid; grid-template-columns: var(--shell-side) 1fr; min-height: 100vh; background: var(--console-bg); }
 .workspace { display: flex; flex-direction: column; min-height: 100vh; min-width: 0; background: var(--console-bg); }
 .nav-backdrop { display: none; }
@@ -147,7 +147,7 @@ body.console-mode .feature-tile { border-radius: var(--radius); }
 .statusbar-spacer { flex: 1 1 auto; min-width: 8px; }
 .statusbar-clock { color: var(--faint); }
 .side-tagline { margin: -2px 8px 4px; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; }
-.nav.axence-nav {
+.nav.module-nav {
   display: flex; flex-direction: column; gap: 0; flex: 1; min-height: 0;
   overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
 }
@@ -453,7 +453,7 @@ table.kv th{text-align:left;font-weight:600;color:var(--muted,#8aa0b8);padding:.
 table.kv td{padding:.2rem 0;word-break:break-all}
 dialog h3{margin:1rem 0 .35rem;font-size:.95rem}
 
-/* Computer detail (Axence-like) */
+/* Computer detail */
 .device-page .device-header {
   display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; align-items: flex-start;
   padding: 16px 18px; border: 1px solid var(--border); border-radius: var(--radius);

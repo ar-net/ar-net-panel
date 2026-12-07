@@ -1,5 +1,7 @@
 # Instalacja — Ar-Net Control Panel 0.5.0
 
+**Podręcznik produktowy (onboarding):** [docs/INSTALL-GUIDE.md](docs/INSTALL-GUIDE.md) · indeks: [docs/README.md](docs/README.md).
+
 Domyślny i zalecany sposób wdrożenia to **Docker Compose** (instaluje go `install.sh`). Wariant natywny (systemd) — Załącznik A.
 
 ## 1. Wymagania

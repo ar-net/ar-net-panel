@@ -1,8 +1,8 @@
 # Ar-Net Control Panel — opis funkcji (katalog produktowy)
 
-**Wersja:** panel ≥ **0.14.2** · agent Windows ≥ 0.12.1 · data: 2026-12-07  
-**Forma:** opis w stylu katalogu Axence nVision — moduły, krótkie wprowadzenie, lista funkcji z sensem biznesowym.  
-**Źródło prawdy technicznej:** [FEATURE-MATRIX.md](FEATURE-MATRIX.md) · parytet: [AXENCE-AUDIT.md](AXENCE-AUDIT.md)
+**Wersja:** panel ≥ **0.14.3** · agent Windows ≥ 0.12.1 · data: 2026-12-07  
+**Forma:** katalog funkcji Ar-Net — moduły, krótkie wprowadzenie, lista funkcji z sensem biznesowym.  
+**Źródło prawdy technicznej:** [FEATURE-MATRIX.md](FEATURE-MATRIX.md) · parytet: [FEATURE-AUDIT.md](FEATURE-AUDIT.md)
 
 Ar-Net Control Panel to konsola MSP do utrzymania IT: sieć, inwentaryzacja, aktywność użytkowników, ochrona nośników, HelpDesk i alarmowanie — w jednym panelu WWW, z agentami Windows (mTLS) i izolacją tenantów.
 
@@ -14,8 +14,8 @@ Moduły można łączyć w abonamencie; zarządzanie odbywa się z jednej konsol
 
 | Moduł | Rola |
 |---|---|
-| **Network** | Odkrywanie i monitoring sieci, mapy, SNMP, Syslog/traps, NetFlow v5, raporty dostępności |
-| **Inventory** | Sprzęt i oprogramowanie, licencje, MSI, zasoby IT, remote HTML5, skaner offline |
+| **Network** | Odkrywanie i monitoring sieci, mapy (lokalizacje / user / smart), SNMP, Syslog/traps, NetFlow, raporty |
+| **Inventory** | Sprzęt i oprogramowanie, licencje seats + klucz produktu AR-…, MSI, zasoby IT, remote HTML5, skaner offline |
 | **Users** | Czas pracy, aplikacje, WWW, blokady, wydruki, łącze, e-mail, screenshoty |
 | **SmartTime** | Produktywność, kategorie, digest, trendy — widok dla przełożonych i MSP |
 | **DataGuard** | USB i nośniki, audyt plików, polityki block/allow, ACL, grupy AD |
@@ -35,6 +35,9 @@ Moduł Network monitoruje usługi TCP/IP, liczniki SNMP i WMI, zdarzenia Windows
 |---|---|
 | Skanowanie / discovery | Wykrywanie hostów i usług w zakresach CIDR lokalizacji; probe z panelu lub agenta. |
 | Mapa sieci | Interaktywna mapa oddziałów — status urządzeń, przeciąganie węzłów, szybki podgląd. |
+| Mapy użytkownika / smart | `network_maps` (private/public) + członkowie; UI `#/siec/mapy`, drzewo `/network/tree`. |
+| Check summary / chipy | `include=check_summary` — PING/DNS/HTTP/SNMP/RDP/SSH/SMB na liście urządzeń. |
+| Duplikaty urządzeń | `GET /network/devices/duplicates` + `#/siec/duplikaty`. |
 | Oddziały / lokalizacje | `network_sites` z CIDR; oddziały MSP (branches) dla izolacji klientów. |
 | Wielu administratorów | RBAC (`admin` / `operator` / `client`) + łańcuch audytu operacji. |
 
@@ -86,7 +89,9 @@ Moduł Inventory automatycznie zbiera dane o komputerach Windows: konfigurację 
 | Funkcja | Opis |
 |---|---|
 | Licencje / seats | Porównanie zakupionych stanowisk z instalacjami (substring lub **regex** z katalogu wzorców). |
-| Baza wzorców oprogramowania | Seed globalny + CRUD per tenant; katalog rośnie wraz z wdrożeniami (bez skali marketingowej Axence). |
+| Licencja produktu per klient | Jeden klucz `AR-…` na tenanta (`tenant_licenses`); enroll `LICENSE_KEY`; reveal dla admina; UI `#/o-programie` + Agenci. |
+| Profile agentów | `agent_profiles` + bindings (agent/branch/AD); UI `#/platforma/profile-agentow`. |
+| Baza wzorców oprogramowania | Seed globalny + CRUD per tenant; katalog rośnie wraz z wdrożeniami. |
 | Dystrybucja MSI/EXE | Upload paczek, `deploy_msi`, katalog self-service dla roli `client`. |
 | Deinstalacja MSI | Komenda `uninstall_msi` na agencie. |
 
@@ -95,11 +100,12 @@ Moduł Inventory automatycznie zbiera dane o komputerach Windows: konfigurację 
 | Funkcja | Opis |
 |---|---|
 | Ewidencja majątku (assets) | Typy, atrybuty, CRUD, załączniki, import/CSV. |
-| Kody QR | SVG `arnet://asset/{uuid}` do oznaczania sprzętu. |
+| Etykiety QR / Code128 / protokół | QR PNG, Code128 SVG, `protocol.pdf`, druk etykiet (`/assets/{id}/qr`, `/barcode`, `/protocol.pdf`). |
 | Skaner offline | Skrypt PowerShell + sesje importu JSON (bez agenta online). |
 | Skan plików użytkownika | Media / archiwa / EXE według polityki `file_scan`. |
 | Remote desktop | Soft-KVM HTML5 + **Cloud Relay dial-out** (agent łączy się wychodząco; bez inbound NAT). |
 | Mobile MDM | Rejestracja, tokeny enroll, lock/wipe/unlock + companion **`agent-android/`** (Kotlin). Listing Play poza hostingiem. |
+| Regulacje prawne | `compliance_notices` (RODO/monitoring/NIS2) + ACK + PDF; UI `#/regulacje`. |
 
 ---
 
@@ -120,7 +126,8 @@ Moduł Users raportuje rzeczywisty czas pracy, użycie aplikacji, wizyty WWW, wy
 | Użycie łącza | Ruch LAN/Internet (NIC + TcpTable + top PID). |
 | Screenshoty | Okresowe JPEG według polityki aktywności. |
 | Dostęp przełożonych | Rola `client` + filtr `windows_accounts` / oddział. |
-| Synchronizacja AD | LDAP/LDAPS read-only → użytkownicy, grupy, członkostwa; drzewo AD w UI. |
+| Smart groups / merge | `user_smart_groups` + scalanie tożsamości (`activity_user_identities`); UI `#/users/smart-groups`, `#/users/merge`. |
+| Synchronizacja AD | LDAP/LDAPS read-only → użytkownicy, grupy, członkostwa; drzewo AD + tryb OU. |
 | RSoP / polityka lokalna | Inventory `gpresult` + lokalne szablony LGPO/registry (proxy, USB, blokady) — bez zapisu na DC. |
 
 **Poza zakresem Users:** sniffer DPI L7 line-rate; kernel WFP callout / TLS MITM wszystkich domen bez CA użytkownika.
@@ -133,10 +140,11 @@ SmartTime wizualizuje dane zebrane przez Users: kategorie produktywności, scori
 
 | Funkcja | Opis |
 |---|---|
-| Kategorie produktywności | CRUD reguł (produktywne / neutralne / rozpraszające). |
-| Scoring | Wynik 7 dni per użytkownik Windows (usage × reguły); CSV. |
+| Kategorie produktywności | CRUD kategorii własnych + reguł (produktywne / neutralne / nieproduktywne) mapujących app/WWW. |
+| Scoring | Wynik per użytkownik Windows (usage × reguły); filtr `account`; CSV. |
+| Odwiedzone strony | Domeny/URL z czasem i kategorią; raporty i UI per konto Windows. |
 | Digest dzienny | Automatyczny przegląd top aplikacji i kont (≥ 07:00 PL). |
-| Trend | Wykres ~30 dni produktywności w UI. |
+| Trend | Wykres ~30 dni `productive_pct` (reguły × usage) z filtrem użytkownika. |
 | Dane w WWW | Te same źródła co Users — jeden agent, dwa widoki (operacyjny / managerski). |
 
 ---
@@ -197,6 +205,7 @@ Wspólna warstwa powiadomień dla Network, Inventory, Users i DataGuard.
 | Funkcja | Opis |
 |---|---|
 | Agent Windows | .NET 8, mTLS, heartbeat, komendy podpisane, OTA ECDSA. |
+| Paczka instalacyjna per klient | Osobny MSI/ZIP z wbudowanym adresem panelu i kluczem AR-… danego tenanta (pobieranie z O programie / Agenci). |
 | Ochrona agenta | Auto-start, failure recovery, ACL usługi i katalogu instalacji. |
 | Backup panelu | `arnetctl backup` — zrzut konfiguracji/DB według procedury. |
 | Nakivo (extra) | Sync Director, joby, RPO, recovery points, restore z dual-approve. |
@@ -204,7 +213,7 @@ Wspólna warstwa powiadomień dla Network, Inventory, Users i DataGuard.
 
 ---
 
-## Mapa funkcji vs moduły (skrót jak w Axence)
+## Mapa funkcji vs moduły
 
 | Obszar funkcji | Network | Inventory | Users | SmartTime | DataGuard | HelpDesk |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|
@@ -220,7 +229,7 @@ Wspólna warstwa powiadomień dla Network, Inventory, Users i DataGuard.
 
 ---
 
-## Świadomie poza zakresem (marketing ≠ odpowiednik w monorepo)
+## Świadomie poza zakresem monorepo
 
 - Zapis GPO na Domain Controller (jest: RSoP + lokalne LGPO/registry)  
 - Oficjalny listing Google Play (jest: `agent-android/` w repo)  
@@ -232,8 +241,11 @@ Wspólna warstwa powiadomień dla Network, Inventory, Users i DataGuard.
 
 ## Powiązane dokumenty
 
+- [README.md](README.md) — indeks dokumentacji  
+- [ADMIN-GUIDE.md](ADMIN-GUIDE.md) — podręcznik administratora  
+- [HOWTO.md](HOWTO.md) — scenariusze operatorskie  
 - [PRODUKT.md](PRODUKT.md) — dokumentacja operatorska  
 - [FEATURE-MATRIX.md](FEATURE-MATRIX.md) — status wdrożenia  
-- [AXENCE-AUDIT.md](AXENCE-AUDIT.md) — parytet z nVision  
+- [FEATURE-AUDIT.md](FEATURE-AUDIT.md) — audyt pokrycia funkcji  
 - [SCRIPTS.md](SCRIPTS.md) — biblioteka skryptów  
 - Strona oferty (osobny katalog): [`website/arnet/`](../website/arnet/) → docelowo [ar-net.info](https://ar-net.info/)

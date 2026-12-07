@@ -114,13 +114,24 @@ func TestLoadOpenSSLCA(t *testing.T) {
 	}
 	d := t.TempDir()
 	key, crt := filepath.Join(d, "ca.key"), filepath.Join(d, "ca.pem")
-	if out, err := exec.Command("openssl", "ecparam", "-name", "prime256v1", "-genkey", "-out", key).CombinedOutput(); err != nil {
-		t.Fatal(string(out))
+	// Strawberry/MSYS OpenSSL often ships with OPENSSLDIR on a missing drive (e.g. Z:).
+	// Point OPENSSL_CONF at a minimal local config so `openssl req` works on Windows CI.
+	cnf := filepath.Join(d, "openssl.cnf")
+	if err := os.WriteFile(cnf, []byte("openssl_conf = openssl_init\n[openssl_init]\n[req]\ndistinguished_name = req_dn\n[req_dn]\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if out, err := exec.Command("openssl", "req", "-x509", "-new", "-key", key, "-sha256", "-days", "3650", "-subj", "/O=Ar-Net/CN=Ar-Net Agent CA",
-		"-addext", "basicConstraints=critical,CA:TRUE,pathlen:0", "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-out", crt).CombinedOutput(); err != nil {
-		t.Fatal(string(out))
+	opensslEnv := append(os.Environ(), "OPENSSL_CONF="+cnf)
+	runOpenSSL := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("openssl", args...)
+		cmd.Env = opensslEnv
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(string(out))
+		}
 	}
+	runOpenSSL("ecparam", "-name", "prime256v1", "-genkey", "-out", key)
+	runOpenSSL("req", "-x509", "-new", "-key", key, "-sha256", "-days", "3650", "-subj", "/O=Ar-Net/CN=Ar-Net Agent CA",
+		"-addext", "basicConstraints=critical,CA:TRUE,pathlen:0", "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-out", crt)
 	if _, err := LoadFiles(crt, key); err != nil {
 		t.Fatal(err)
 	}

@@ -1,7 +1,8 @@
 <!--
   MSI agenta (WiX Toolset v5) z kreatorem UI.
   PublishDir: ArNetAgent.exe, caddy-local-root.crt, opcjonalnie update-publisher.pem.
-  Defaults: -p:DefaultServerUrl=https://… -p:DefaultServerPin=…
+  SERVER_URL / LICENSE_KEY use fixed placeholders (panel personalizes per tenant on download).
+  Optional: -p:DefaultServerPin=…
 -->
 <Project Sdk="WixToolset.Sdk/5.0.2">
   <PropertyGroup>

@@ -1,5 +1,5 @@
 -- +goose Up
--- Wave A: user/smart network maps + membership (Axence-style).
+-- Wave A: user/smart network maps + membership (panel-style).
 
 CREATE TABLE IF NOT EXISTS network_maps (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

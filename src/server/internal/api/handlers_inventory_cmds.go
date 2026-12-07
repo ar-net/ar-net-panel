@@ -12,7 +12,7 @@ import (
 	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
 
-// handleAgentFileScan queues a signed file_scan command (Axence multimedia/zip inventory).
+// handleAgentFileScan queues a signed file_scan command (Ar-Net multimedia/zip inventory).
 func (s *Server) handleAgentFileScan(w http.ResponseWriter, r *http.Request) {
 	s.enqueueAgentTypedCmd(w, r, "file_scan", map[string]any{"timeout_sec": 300})
 }

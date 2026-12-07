@@ -1,9 +1,9 @@
-# Axence nVision — Feature Parity Audit: Ar-Net Control Panel
+# Ar-Net Control Panel — Feature Coverage Audit
 
 **Audit date:** 2026-12-07 · **Panel target:** 0.14.2 · **Agent target:** 0.12.1  
 **Method:** Code review + API smoke test + UI marker scan + migration analysis.
 
-> **Honesty note:** 0.13.1: Full Out Wave + reports parity (alerts/HD SLA/inventory snapshot…) + SPA module landings (Network/Inventory/HelpDesk/Alarmowanie) + per-tenant gates (broadcast/MSI/skrypty). Still out of marketing scope: DC GPO write, Play listing, kernel MITM/DPI sniffer, full RFC 2578 MIB.
+> **Honesty note:** Full Out Wave + reports parity + SPA module landings + per-tenant gates + 0.14.x (licencje AR-…, mapy, profile, smart groups, etykiety, Regulacje). Still out of product scope: DC GPO write, Play listing, kernel MITM/DPI sniffer, full RFC 2578 MIB.
 
 Statuses: **OK** = fully implemented · **Partial** = implemented with known gaps · **Missing** = not yet implemented · **Out** = consciously out of scope
 
@@ -11,7 +11,7 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 
 ## Module 1 — Network (Sieć)
 
-| # | Feature | Axence ref | Status | Notes |
+| # | Feature | Product ref | Status | Notes |
 |---|---|---|---|---|
 | 1 | Device discovery / CIDR scan | Wykrywanie urządzeń | OK | Discovery + probe agent |
 | 2 | Interactive network map | Mapa sieci | OK | Drag-drop, status colors |
@@ -39,7 +39,7 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 
 ## Module 2 — Inventory (Inwentaryzacja)
 
-| # | Feature | Axence ref | Status | Notes |
+| # | Feature | Product ref | Status | Notes |
 |---|---|---|---|---|
 | 22 | Software list + Windows Update | Lista SW + WU | OK | inventory SW + WUA |
 | 23 | Hardware details (CPU/RAM/disks) | Sprzęt | OK | HW collector |
@@ -67,7 +67,7 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 
 ## Module 3 — Users + SmartTime
 
-| # | Feature | Axence ref | Status | Notes |
+| # | Feature | Product ref | Status | Notes |
 |---|---|---|---|---|
 | 43 | Work time / breaks | Czas pracy | OK | activity_sessions |
 | 44 | Application usage | Aplikacje | OK | activity_app_usage |
@@ -90,7 +90,7 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 
 ## Module 4 — DataGuard
 
-| # | Feature | Axence ref | Status | Notes |
+| # | Feature | Product ref | Status | Notes |
 |---|---|---|---|---|
 | 58 | USB device list / connect events | USB | OK | usb_events |
 | 59 | File operation audit | Audyt plików | OK | usb_file_events |
@@ -106,7 +106,7 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 
 ## Module 5 — HelpDesk
 
-| # | Feature | Axence ref | Status | Notes |
+| # | Feature | Product ref | Status | Notes |
 |---|---|---|---|---|
 | 67 | Tickets CRUD + status | Tickety | OK | hd_tickets full CRUD |
 | 68 | SLA policies | SLA | OK | hd_sla_policies |
@@ -122,7 +122,7 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 
 ## Module 6 — Alarmowanie (Alert Actions)
 
-| # | Feature | Axence ref | Status | Notes |
+| # | Feature | Product ref | Status | Notes |
 |---|---|---|---|---|
 | 76 | Email / webhook alerts | E-mail / Webhook | OK | notify channels |
 | 77 | Restart service corrective | Restart usługi | OK | restart_service action |
@@ -142,9 +142,9 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 | **OK** | ~83 (Full Out Wave product equivalents) |
 | **Partial** | MIB depth (SMIv2 subset ≠ full RFC 2578); WWW block (PAC/proxy ≠ kernel MITM) |
 | **Missing** | 0 |
-| **Out (marketing only)** | DC GPO write; Google Play listing; kernel WFP callout / full TLS MITM; DPI line-rate sniffer |
+| **Out (product scope)** | DC GPO write; Google Play listing; kernel WFP callout / full TLS MITM; DPI line-rate sniffer |
 
-**Coverage: engineering gaps from prior Out list closed in-repo; marketing “full Axence” items remain honesty-bound.**
+**Coverage: engineering gaps from prior Out list closed in-repo; honesty-bound Out items remain explicitly documented.**
 
 ---
 

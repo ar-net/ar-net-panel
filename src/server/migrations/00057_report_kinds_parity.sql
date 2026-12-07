@@ -1,5 +1,5 @@
 -- +goose Up
--- Axence-like report kinds parity + nullable tenant for MSP all-tenant jobs.
+-- panel-style report kinds parity + nullable tenant for MSP all-tenant jobs.
 ALTER TABLE report_jobs ALTER COLUMN tenant_id DROP NOT NULL;
 
 ALTER TABLE report_jobs DROP CONSTRAINT IF EXISTS report_jobs_kind_check;

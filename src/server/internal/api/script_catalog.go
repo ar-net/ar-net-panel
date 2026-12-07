@@ -1,6 +1,6 @@
 package api
 
-// BuiltinScript is an Axence-style remote console / library entry.
+// BuiltinScript is a remote console / library entry.
 type BuiltinScript struct {
 	Slug        string `json:"slug"`
 	Name        string `json:"name"`
@@ -9,9 +9,9 @@ type BuiltinScript struct {
 	Body        string `json:"body"`
 }
 
-// AxenceScriptLibrary mirrors common Axence remote command / script library examples
-// (manual: remote_cmd / remote_console_scripts_and_commands).
-var AxenceScriptLibrary = []BuiltinScript{
+// BuiltinScriptLibrary provides common remote command / script library examples
+// (systeminfo, ipconfig, BitLocker, DNS, Defender, …).
+var BuiltinScriptLibrary = []BuiltinScript{
 	{Slug: "systeminfo", Name: "Informacje o systemie", Description: "systeminfo — przegląd OS / wirtualizacja", Engine: "cmd", Body: "systeminfo"},
 	{Slug: "ipconfig_all", Name: "Konfiguracja IP", Description: "ipconfig /all — interfejsy i DNS", Engine: "cmd", Body: "ipconfig /all"},
 	{Slug: "netsh_wlan", Name: "Sieci Wi‑Fi", Description: "netsh wlan show all", Engine: "cmd", Body: "netsh wlan show all"},
@@ -36,7 +36,7 @@ var AxenceScriptLibrary = []BuiltinScript{
 	{Slug: "restart_spooler", Name: "Restart Spooler (drukarka)", Description: "Restart-Service Spooler", Engine: "powershell", Body: "Restart-Service -Name Spooler -Force; Get-Service Spooler | Format-List *"},
 	{Slug: "flush_dns", Name: "Wyczyść cache DNS", Description: "ipconfig /flushdns", Engine: "cmd", Body: "ipconfig /flushdns"},
 	{Slug: "agent_selfcheck", Name: "Self-check agenta Ar-Net", Description: "Usługa, wersja, ścieżka instalacji", Engine: "powershell", Body: "$svc=Get-Service ArNetAgent -ErrorAction SilentlyContinue; $exe=Join-Path ${env:ProgramFiles} 'ArNet\\Agent\\ArNetAgent.exe'; [pscustomobject]@{Service=$svc.Status; Path=$exe; Exists=(Test-Path $exe); Version=if(Test-Path $exe){(Get-Item $exe).VersionInfo.FileVersion}else{$null}} | Format-List"},
-	// Additional Axence-style remote console scripts
+	// Additional remote console scripts
 	{Slug: "get_computerinfo", Name: "ComputerInfo (PowerShell)", Description: "Get-ComputerInfo — skrót OS/domena/BIOS", Engine: "powershell", Body: "Get-ComputerInfo | Select-Object CsName,WindowsProductName,WindowsVersion,OsArchitecture,CsDomain,BiosSerialNumber,CsTotalPhysicalMemory | Format-List"},
 	{Slug: "local_admins", Name: "Lokalni administratorzy", Description: "Członkowie Administrators", Engine: "powershell", Body: "Get-LocalGroupMember -Group 'Administrators' -ErrorAction SilentlyContinue | Format-Table -AutoSize Name,ObjectClass,PrincipalSource"},
 	{Slug: "shares_list", Name: "Udziały SMB", Description: "Get-SmbShare", Engine: "powershell", Body: "Get-SmbShare -ErrorAction SilentlyContinue | Format-Table -AutoSize Name,Path,Description,EncryptData"},

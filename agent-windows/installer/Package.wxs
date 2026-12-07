@@ -6,7 +6,8 @@
 
   UI (msiexec bez /qn): pyta o SERVER_URL, ENROLL_TOKEN, SERVER_PIN (prefill z builda).
   Silent:
-    msiexec /i ArNetAgent-0.5.1-x64.msi /qn SERVER_URL=https://panel…:8443 ENROLL_TOKEN=arnet-enr-XXXX
+    msiexec /i ArNetAgent-0.5.1-x64.msi /qn SERVER_URL=https://panel…:8443 LICENSE_KEY=AR-…
+  Per-client packages: panel replaces fixed-width SERVER_URL / LICENSE_KEY placeholders on download.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"
@@ -18,14 +19,13 @@
     <MajorUpgrade DowngradeErrorMessage="Zainstalowana jest nowsza wersja agenta Ar-Net." Schedule="afterInstallInitialize" />
     <MediaTemplate EmbedCab="yes" />
 
-    <!-- Prefill z builda (DefineConstants). Token zawsze z UI lub msiexec. -->
-    <?if $(var.DefaultServerUrl) != "" ?>
-    <Property Id="SERVER_URL" Secure="yes" Value="$(var.DefaultServerUrl)" />
-    <?else?>
-    <Property Id="SERVER_URL" Secure="yes" />
-    <?endif?>
+    <!--
+      Fixed-width placeholders (96 / 26 chars) — panel agentpkg.PatchMSI replaces them in-place.
+      Do not shorten these Value= strings without updating agentpkg.ServerURLPlaceholder / LicenseKeyPlaceholder.
+    -->
+    <Property Id="SERVER_URL" Secure="yes" Value="https://arnet-server-url-placeholder.invalid:8443/______________________________________________" />
     <Property Id="ENROLL_TOKEN" Secure="yes" Hidden="yes" />
-    <Property Id="LICENSE_KEY" Secure="yes" Hidden="yes" />
+    <Property Id="LICENSE_KEY" Secure="yes" Hidden="yes" Value="AR-00000-00000-00000-00000" />
     <Property Id="SERVER_CA_FILE" Secure="yes" />
     <?if $(var.DefaultServerPin) != "" ?>
     <Property Id="SERVER_PIN" Secure="yes" Value="$(var.DefaultServerPin)" />

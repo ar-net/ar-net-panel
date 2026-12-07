@@ -16,7 +16,7 @@ import (
 
 var reMAC = regexp.MustCompile(`(?i)^([0-9a-f]{2}([-:])){5}[0-9a-f]{2}$|^([0-9a-f]{12})$`)
 
-// handleAgentPower queues reboot_host or shutdown_host (Axence Windows corrective).
+// handleAgentPower queues reboot_host or shutdown_host (Windows corrective).
 func (s *Server) handleAgentPower(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.CmdSigner == nil {
@@ -78,7 +78,7 @@ func (s *Server) handleAgentPower(action string) http.HandlerFunc {
 	}
 }
 
-// handleAgentWakeOnLan sends a magic packet (Axence Send Wake On LAN). Runs on the panel host.
+// handleAgentWakeOnLan sends a magic packet (Wake On LAN). Runs on the panel host.
 func (s *Server) handleAgentWakeOnLan(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if !reUUID.MatchString(id) {

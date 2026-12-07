@@ -1,5 +1,5 @@
 -- +goose Up
--- Expand global software_patterns toward Axence-like license matching coverage.
+-- Expand global software_patterns toward panel-style license matching coverage.
 
 INSERT INTO software_patterns (tenant_id, name, publisher_regex, product_regex, category)
 VALUES

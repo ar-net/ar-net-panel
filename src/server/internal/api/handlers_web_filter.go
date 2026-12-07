@@ -132,7 +132,7 @@ func normalizeWebFilterUpsert(req *webFilterUpsert) error {
 	if req.ScheduleEndMin < 1 || req.ScheduleEndMin > 1440 {
 		req.ScheduleEndMin = 1440
 	}
-	// Cap static body size (~same as Axence file cap).
+	// Cap static body size (~same as Ar-Net file cap).
 	if len(req.PatternsText) > webfilter.MaxFetchBytes {
 		req.PatternsText = req.PatternsText[:webfilter.MaxFetchBytes]
 	}

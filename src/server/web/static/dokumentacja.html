@@ -24,11 +24,11 @@
 
   <main class="wrap">
     <div class="hero">
-      <div class="badge">Dokumentacja produktu · 0.13.0</div>
+      <div class="badge">Dokumentacja produktu · 0.14.2</div>
       <h1>Ar-Net Control Panel</h1>
-      <p class="lead">Konsola MSP: Network, Inventory, Users/SmartTime, DataGuard, HelpDesk, Alarmowanie, OTA, Mobile MDM i Cloud Relay — z uczciwymi odpowiednikami tam, gdzie Axence wymaga DC write, sklepu Play lub sterownika kernel.</p>
+      <p class="lead">Konsola MSP: Network, Inventory, Users/SmartTime, DataGuard, HelpDesk, Alarmowanie, licencje produktu, OTA, Mobile MDM i Cloud Relay — z uczciwym zakresem poza zapisem GPO na DC, listingiem Play i sterownikiem kernel.</p>
       <p class="meta">
-        <strong>Panel</strong> · Go API + SPA &nbsp;·&nbsp;
+        <strong>Panel</strong> · ≥ 0.14.2 · Go API + SPA &nbsp;·&nbsp;
         <strong>Agent Windows</strong> · ≥ 0.12.1 &nbsp;·&nbsp;
         <strong>Aktualizacja</strong> · 2026-12-07
       </p>
@@ -36,8 +36,8 @@
 
     <section class="card">
       <h3>Zakres produktu</h3>
-      <p>Network · Inventory · Users / SmartTime · DataGuard · HelpDesk · Alarmowanie · OTA · Mobile MDM · Cloud Relay · Nakivo (extra) · Administracja MSP.</p>
-      <p><span class="out">Poza marketingiem Axence 1:1:</span> zapis GPO na DC · listing Google Play · kernel WFP callout / pełny TLS MITM bez CA · sniffer DPI line-rate · pełny kompilator MIB RFC 2578. W monorepo są odpowiedniki: LGPO/RSoP, <code>agent-android/</code>, PAC+proxy+deny-default, UIA, importer SMIv2, IPFIX/sFlow, Relay dial-out.</p>
+      <p>Network · Inventory · Users / SmartTime · DataGuard · HelpDesk · Alarmowanie · Licencje AR-… · Profile agentów · Regulacje · OTA · Mobile MDM · Cloud Relay · Nakivo (extra) · Administracja MSP.</p>
+      <p><span class="out">Świadomie poza zakresem produktu:</span> zapis GPO na DC · listing Google Play · kernel WFP callout / pełny TLS MITM bez CA · sniffer DPI line-rate · pełny kompilator MIB RFC 2578. W monorepo są odpowiedniki: LGPO/RSoP, <code>agent-android/</code>, PAC+proxy+deny-default, UIA, importer SMIv2, IPFIX/sFlow, Relay dial-out.</p>
     </section>
 
     <h2>1. Architektura</h2>
@@ -46,17 +46,18 @@
       <tbody>
         <tr><td>Panel WWW</td><td>SPA (JS), API <code>/api/v1</code>, TLS (Caddy)</td></tr>
         <tr><td>Agenci</td><td>.NET 8 Windows mTLS <code>:8443</code> · Kotlin Android MDM · OTA ECDSA</td></tr>
-        <tr><td>Dane</td><td>PostgreSQL 16, migracje goose (00001–00056)</td></tr>
+        <tr><td>Dane</td><td>PostgreSQL 16, migracje goose (00016–00067)</td></tr>
         <tr><td>Extra</td><td>Nakivo Director — joby, RPO, restore dual-approve</td></tr>
       </tbody>
     </table>
-    <p>Dostęp: allowlist IP, e-mail + hasło + <strong>TOTP</strong>, role <code>admin</code> / <code>operator</code> / <code>readonly</code> / <code>client</code>. Izolacja per <code>tenant</code> / <code>branch</code>.</p>
+    <p>Dostęp: allowlist IP, e-mail + hasło + <strong>TOTP</strong>, role <code>admin</code> / <code>operator</code> / <code>client</code>. Izolacja per <code>tenant</code> / <code>branch</code>.</p>
 
     <h2>2. Network</h2>
     <table>
       <thead><tr><th>Funkcja</th><th>Opis</th></tr></thead>
       <tbody>
         <tr><td>Discovery / mapa / checki</td><td>CIDR, ICMP/TCP/HTTP/SMB/POP3/IMAP/SQL, SNMP OID</td></tr>
+        <tr><td>Mapy user/smart · duplikaty</td><td><code>#/siec/mapy</code>, check_summary chips, <code>#/siec/duplikaty</code></td></tr>
         <tr><td>SNMP v3 + traps + Syslog</td><td>Creds AES-GCM, UDP traps, kolektor Syslog</td></tr>
         <tr><td>NetFlow / IPFIX / sFlow</td><td>UDP v5 / IPFIX v10 / sFlow v5 → agregaty dzienne</td></tr>
         <tr><td>MIB Browser</td><td>JSON + importer SMIv2 <code>.mib</code> (sample IF-MIB w seedzie)</td></tr>
@@ -65,14 +66,14 @@
     </table>
 
     <h2>3. Inventory · Computers</h2>
-    <p>HW/SW/WU, licencje (regex wzorców + mega seed), MSI/EXE, assets/QR, remote HTML5 + <strong>Cloud Relay</strong> dial-out (<code>ARNET_RELAY_ENABLED</code>).</p>
+    <p>HW/SW/WU, licencje seats (regex wzorców) + <strong>klucz produktu AR-… per klient</strong>, MSI/EXE, assets z QR/Code128/protokół PDF, remote HTML5 + <strong>Cloud Relay</strong> dial-out (<code>ARNET_RELAY_ENABLED</code>), profile agentów.</p>
 
     <h2>4. Users / SmartTime</h2>
     <ul>
       <li>Czas, aplikacje, WWW (DNS + Chromium/Firefox + <strong>UIA active-tab</strong>), wydruki, e-mail, łącze, screenshoty.</li>
       <li>Blokady: Hosts/NRPT/HTML + WFP + <strong>PAC / lokalny proxy</strong> + <strong>deny-default + allowlist</strong>.</li>
-      <li>AD LDAP sync + drzewo; <strong>RSoP / LGPO lokalne</strong> (<code>#/users/ad-rsop</code>) — bez zapisu na DC.</li>
-      <li>SmartTime: kategorie, scoring, digest, trend.</li>
+      <li>AD LDAP sync + drzewo/OU; <strong>RSoP / LGPO lokalne</strong> (<code>#/users/ad-rsop</code>) — bez zapisu na DC.</li>
+      <li>Smart groups / merge tożsamości; SmartTime: kategorie, scoring <strong>per użytkownik</strong>, digest, trend.</li>
     </ul>
 
     <h2>5. DataGuard</h2>
@@ -84,16 +85,17 @@
     <h2>7. Mobile MDM</h2>
     <p>Tokeny <code>arnet-mob-…</code>, enroll/heartbeat, lock/wipe/unlock + companion <code>agent-android/</code> w repo (listing Play poza hostingiem).</p>
 
-    <h2>8. Alarmowanie / OTA / Licencje</h2>
+    <h2>8. Alarmowanie / OTA / Licencje / Regulacje</h2>
     <ul>
       <li>Reguły event→akcja: SMTP, webhook, SMS, tray, plik, SNMP trap, Notification API</li>
       <li>OTA podpisane + Windows Update plany</li>
-      <li>Licencje seats vs regex z <code>software_patterns</code> (mega katalog 00054)</li>
+      <li>Licencje seats + klucz produktu <code>AR-…</code> (enroll <code>LICENSE_KEY</code>, reveal admin)</li>
+      <li>Regulacje prawne: <code>#/regulacje</code> (RODO/monitoring/NIS2 + ACK + PDF)</li>
     </ul>
 
-    <h2>9. Honesty — poza zakresem marketingowym</h2>
+    <h2>9. Honesty — świadomie poza zakresem</h2>
     <table>
-      <thead><tr><th>Axence / marketing</th><th>Odpowiednik Ar-Net</th></tr></thead>
+      <thead><tr><th>Poza zakresem</th><th>Odpowiednik Ar-Net</th></tr></thead>
       <tbody>
         <tr><td>GPO write na DC</td><td>RSoP + lokalne LGPO/registry</td></tr>
         <tr><td>Google Play listing</td><td><code>agent-android/</code> w monorepo</td></tr>
@@ -106,12 +108,22 @@
     <h2>10. Szybki start</h2>
     <ol>
       <li>Zaloguj się (hasło + TOTP).</li>
-      <li><code>#/klienci</code> → klient/oddział; enroll agentów Windows / token Mobile.</li>
-      <li><code>#/siec/netflow</code> — kolektory; <code>#/siec/mib-browser</code> — MIB.</li>
-      <li><code>#/users/blokady</code> — PAC / deny-default; polityka UIA.</li>
-      <li><code>#/users/ad-rsop</code> — RSoP / szablony LGPO.</li>
-      <li>Migracje: goose up przez <strong>00056</strong>.</li>
+      <li><code>#/klienci</code> → klient/oddział; <code>#/o-programie</code> — klucz <code>AR-…</code>; enroll agentów Windows / token Mobile.</li>
+      <li><code>#/siec/mapy</code> · <code>#/siec/netflow</code> · <code>#/siec/mib-browser</code>.</li>
+      <li><code>#/users/blokady</code> — PAC / deny-default; <code>#/users/smart-groups</code>.</li>
+      <li><code>#/users/ad-rsop</code> — RSoP / szablony LGPO; <code>#/regulacje</code>.</li>
+      <li>Migracje: goose up przez <strong>00067</strong>.</li>
     </ol>
+
+    <h2>11. Podręczniki (repo <code>docs/</code>)</h2>
+    <p>Pełne instrukcje operacyjne w paczce / repozytorium — indeks <code>docs/README.md</code>:</p>
+    <ul>
+      <li><strong>INSTALL-GUIDE</strong> — instalacja panelu, TLS/Caddy, pierwsze logowanie, MFA, allowlista</li>
+      <li><strong>AGENT-INSTALL</strong> — MSI/ZIP, <code>LICENSE_KEY</code> (<code>AR-…</code>), enroll, weryfikacja</li>
+      <li><strong>ADMIN-GUIDE</strong> — klienci, licencje, agenci/OTA, mapa, Users, HelpDesk, DataGuard, Regulacje, raporty</li>
+      <li><strong>HOWTO</strong> — scenariusze „jak zrobić X”</li>
+      <li><strong>SECURITY-GUIDE</strong> — mTLS, role, TOTP, secretbox</li>
+    </ul>
 
     <footer>
       <strong>Ar-Net / </strong>

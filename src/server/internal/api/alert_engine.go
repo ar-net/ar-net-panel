@@ -32,7 +32,7 @@ func (s *Server) RunAlertNotify(ctx context.Context) (int, error) {
 	return n, nil
 }
 
-// notifyLiveMetricThresholds raises Axence-style WMI load alerts from heartbeat live_*_pct.
+// notifyLiveMetricThresholds raises WMI load alerts from heartbeat live_*_pct.
 // alert_rules.threshold is percent (default 90 when 0). Dedupes open alerts for 30 minutes.
 func (s *Server) notifyLiveMetricThresholds(ctx context.Context) int {
 	type metric struct {
@@ -112,7 +112,7 @@ func (s *Server) liveMetricThreshold(ctx context.Context, eventType, tenantID st
 	return th
 }
 
-// notifyProductivityDigest sends a daily Axence-style productivity alert (work time + top apps)
+// notifyProductivityDigest sends a daily productivity alert (work time + top apps)
 // for tenants with productivity_digest enabled on activity_policies. Runs after 07:00 Europe/Warsaw.
 func (s *Server) notifyProductivityDigest(ctx context.Context) int {
 	if s.Notify == nil {
@@ -457,7 +457,7 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 	}
 }
 
-// enqueueCorrective queues signed agent commands from alert_rules actions (Axence corrective set).
+// enqueueCorrective queues signed agent commands from alert_rules actions (corrective set).
 func (s *Server) enqueueCorrective(ctx context.Context, details map[string]any, restart, run, reboot, shutdown, eventLog, serviceCtrl bool) {
 	if s.CmdSigner == nil || s.Store == nil || details == nil {
 		return

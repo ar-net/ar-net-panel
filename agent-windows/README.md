@@ -71,6 +71,9 @@ powershell -ExecutionPolicy Bypass -File .\Install-ArNetAgent.ps1 `
 # TLS publiczny: -ServerCaFile ''
 ```
 
+Spersonalizowany ZIP z panelu (`…/clients/{id}/agent-installer.zip`) zawiera `install-config.json`
+i `Install-Client.cmd` — wtedy `-ServerUrl` / `-LicenseKey` nie są wymagane.
+
 Skrypt: kopiuje exe, tworzy ProgramData (ACL), `agent.json`, usługę, czeka na rejestrację
 i sprawdza brak nasłuchu na portach. Token usuwany z `agent.json` po udanej rejestracji.
 

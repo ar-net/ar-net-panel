@@ -241,8 +241,8 @@
     render();
   }
 
-  // ---------- shell (Axence-like module groups) ----------
-  // Mirrors Axence nVision 6 modules (+ Alarmowanie / Backup / Platforma SaaS).
+  // ---------- shell (module groups) ----------
+  // Six product modules (+ Alarmowanie / Backup / Platforma SaaS).
   // HelpDesk = one nav entry; sub-tabs inside the module (like Users).
   // Primary items stay visible; `more` collapses under „Więcej…” until opened or route-active.
   const NAV_GROUPS_OPS = [
@@ -503,7 +503,7 @@
       for (const [id, label, hint] of NAV_ADMIN) nodes.push(navLink(id, label, routeFull, hint));
     }
     if (!isClient()) nodes.push(navLink("ustawienia", "Ustawienia", routeFull, "Opcje · raporty · konto"));
-    return h("nav", { class: "nav axence-nav", "aria-label": "Moduły" }, ...nodes);
+    return h("nav", { class: "nav module-nav", "aria-label": "Moduły" }, ...nodes);
   }
 
   const MENUBAR_MODULES = [
@@ -628,7 +628,7 @@
     const logout = h("button", { class: "btn sm", onclick: async () => { try { await api("POST", "/auth/logout"); } catch (_) { /* ignore */ } state.me = null; location.hash = ""; showLogin("Wylogowano."); } }, "Wyloguj");
     const roleBadge = h("span", { class: isClient() ? "badge info" : "badge cyan" }, roleLabel());
     const mspSwitch = (!isClient() && !me.tenant_id) ? h("select", {
-      class: "ctx-tenant", title: "Kontekst klienta SaaS — izolacja danych (jak Atlas w Axence). HelpDesk/Users/Sieć filtrują po wybranym kliencie.",
+      class: "ctx-tenant", title: "Kontekst klienta SaaS — izolacja danych per tenant. HelpDesk/Users/Sieć filtrują po wybranym kliencie.",
       onchange: (ev) => {
         state.contextTenant = ev.target.value || "";
         if (state.contextTenant) localStorage.setItem("arnet_ctx_tenant", state.contextTenant);
@@ -849,7 +849,7 @@
   }
   ["click", "keydown"].forEach((ev) => document.addEventListener(ev, resetIdle, { passive: true }));
 
-  // Browser notification + optional beep for critical alerts (Axence Alarmowanie).
+  // Browser notification + optional beep for critical alerts (Alarmowanie).
   let _lastCriticalAlertId = null;
   function playAlertBeep() {
     if (localStorage.getItem("arnet_alert_sound") === "0") return;
@@ -964,7 +964,7 @@
     const wcfg = loadWidgetCfg();
     const adminStrip = isAdmin() ? h("section", { class: "card admin-strip" },
       h("h2", {}, "Administracja MSP"),
-      h("p", { class: "muted" }, "Jak zarządzanie uprawnieniami administratorów w Axence — klienci, loginy, audyt, IP."),
+      h("p", { class: "muted" }, "Zarządzanie uprawnieniami administratorów — klienci, loginy, audyt, IP."),
       h("div", { class: "row-actions" },
         h("a", { class: "btn sm", href: "#/klienci" }, "Klienci i oddziały"),
         h("a", { class: "btn sm", href: "#/uzytkownicy" }, "Loginy panelu"),
@@ -1000,7 +1000,7 @@
     if (wcfg.net !== false) widgets.push(h("section", { class: "card widget-card" }, h("h2", {}, "Sieć — alerty", h("a", { class: "btn sm", href: "#/siec" }, "Otwórz")),
       h("p", { class: "value" }, String(net.alerts || 0)),
       h("p", { class: "muted" }, `${net.down || 0} down · ${net.up || 0} up · ${(net.sites || 0)} lokalizacji`),
-      h("p", { class: "note" }, "Checki ICMP/TCP/HTTP/SNMP — jak monitorowanie serwisów w nVision.")));
+      h("p", { class: "note" }, "Checki ICMP/TCP/HTTP/SNMP — monitorowanie serwisów sieciowych.")));
     if (wcfg.ota !== false) widgets.push(h("section", { class: "card widget-card" }, h("h2", {}, "Agenci OTA", h("a", { class: "btn sm", href: "#/aktualizacje/ota" }, "Otwórz")),
       h("p", { class: "value" }, String(o.agents_outdated || 0)),
       h("p", { class: "muted" }, o.ota && o.ota.latest_version ? "najnowszy: " + o.ota.latest_version : "brak release"),
@@ -1029,7 +1029,7 @@
         featureTile("#/produkt", "O produkcie", "Zakres Ar-Net Control Panel")));
     const content = h("div", { class: "stack overview-page" },
       moduleBanner("AdminCenter · Przegląd",
-        "Stan na " + fmtDate(o.generated_at) + (o.demo ? " · dane przykładowe" : "") + ctxNote + ". Dashboard jak w Axence AdminCenter — KPI, widgety i skróty do modułów.",
+        "Stan na " + fmtDate(o.generated_at) + (o.demo ? " · dane przykładowe" : "") + ctxNote + ". Dashboard Ar-Net — KPI, widgety i skróty do modułów.",
         ["Agenci", "Sieć", "WU", "DataGuard", "Raporty"],
         [h("a", { class: "btn primary sm", href: "#/computers" }, "Computers"),
          h("a", { class: "btn sm", href: "#/siec" }, "Sieć"),
@@ -1165,7 +1165,7 @@
   }
   async function act(fn) { try { await fn(); render(); } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); } }
 
-  // ---------- Users (Axence-like: Windows accounts on agents) ----------
+  // ---------- Users (Windows accounts on agents) ----------
   function userStatusBadge(u) {
     if (u.disabled === true) return h("span", { class: "badge" }, "wyłączone");
     if (u.locked === true) return h("span", { class: "badge warn" }, "zablokowane");
@@ -1238,7 +1238,7 @@
   function activityBanner(tabs, extra) {
     return h("div", { class: "stack" },
       moduleBanner("Users · Activity",
-        "Jak Axence Users/SmartTime: czas pracy, aplikacje, WWW (DNS), wydruki, łącze, screenshoty, e-mail, blokady. WWW od agenta ≥ 0.9.0 · SmartTime extras ≥ 0.10.3.",
+        "Users / SmartTime: czas pracy, aplikacje, WWW (DNS), wydruki, łącze, screenshoty, e-mail, blokady. WWW od agenta ≥ 0.9.0 · SmartTime extras ≥ 0.10.3.",
         ["Czas", "Aplikacje", "WWW", "Blokady", "Screenshoty"],
         [h("a", { class: "btn sm", href: "#/users/www" }, "Strony WWW"),
          h("a", { class: "btn sm", href: "#/users/polityka" }, "Polityka"),
@@ -1260,19 +1260,61 @@
       return /^[0-9a-f-]{36}$/i.test(id) ? id : "";
     } catch (_) { return ""; }
   }
+  function activityAccountParam() {
+    try {
+      const q = new URLSearchParams((location.hash.split("?")[1] || ""));
+      return String(q.get("account") || "").trim();
+    } catch (_) { return ""; }
+  }
+  function activitySetAccountParam(account) {
+    const base = (location.hash.split("?")[0] || "#/users/podsumowanie");
+    const q = new URLSearchParams((location.hash.split("?")[1] || ""));
+    if (account) q.set("account", account); else q.delete("account");
+    const qs = q.toString();
+    location.hash = base + (qs ? "?" + qs : "");
+  }
   function activityQS(from, to, extra) {
     const q = [];
     if (from) q.push("from=" + encodeURIComponent(from));
     if (to) q.push("to=" + encodeURIComponent(to));
     const aid = (extra && extra.agent_id) || activityAgentParam();
     if (aid) q.push("agent_id=" + encodeURIComponent(aid));
+    const acct = (extra && extra.account != null) ? extra.account : activityAccountParam();
+    if (acct) q.push("account=" + encodeURIComponent(acct));
     if (extra && extra.host) q.push("host=" + encodeURIComponent(extra.host));
     return q.length ? "?" + q.join("&") : "";
   }
-  function activityRangeBar(fromEl, toEl, onApply, collectBtn) {
+  function fmtProdLevel(level) {
+    const m = { productive: "produktywne", neutral: "neutralne", unproductive: "nieproduktywne", unclassified: "bez kategorii" };
+    return m[level] || level || "—";
+  }
+  async function activityAccountSelect(onChange) {
+    const sel = h("select", { class: "sm", onchange: () => {
+      activitySetAccountParam(sel.value || "");
+      if (onChange) onChange(sel.value || "");
+    }});
+    sel.appendChild(h("option", { value: "" }, "Wszyscy użytkownicy"));
+    const cur = activityAccountParam();
+    try {
+      const def = activityDateDefaults();
+      const r = await api("GET", "/activity/accounts" + activityQS(def.from, def.to, { account: "" }));
+      (r.accounts || []).forEach((a) => {
+        const v = a.account || "";
+        if (!v || lookGarbledAccount(v)) return;
+        sel.appendChild(h("option", { value: v, selected: v === cur ? true : null }, fmtAccountLabel(v)));
+      });
+      if (cur && ![...sel.options].some((o) => o.value === cur)) {
+        sel.appendChild(h("option", { value: cur, selected: true }, fmtAccountLabel(cur)));
+      }
+    } catch (_) { /* ignore */ }
+    if (cur) sel.value = cur;
+    return sel;
+  }
+  function activityRangeBar(fromEl, toEl, onApply, collectBtn, accountSel) {
     return h("div", { class: "row-actions mt" },
       h("label", {}, "Od ", fromEl),
       h("label", {}, "Do ", toEl),
+      accountSel ? h("label", {}, "Użytkownik ", accountSel) : null,
       h("button", { class: "btn sm", type: "button", onclick: onApply }, "Filtruj"),
       collectBtn || null);
   }
@@ -1325,6 +1367,7 @@
       const fromEl = inp({ type: "date", value: def.from });
       const toEl = inp({ type: "date", value: def.to });
       const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
+      const acctSel = await activityAccountSelect(() => load());
       const collect = can("operator")
         ? h("button", { class: "btn sm primary", type: "button", onclick: () => queueActivityCollect() }, "Zbierz teraz")
         : null;
@@ -1334,7 +1377,7 @@
       shell(h("div", { class: "stack" },
         activityBanner(tabs, [csvBtn, collect].filter(Boolean)),
         pageHead("Podsumowanie aktywności", "Per konto Windows · zakres dat · klient Atlas"),
-        activityRangeBar(fromEl, toEl, () => load()),
+        activityRangeBar(fromEl, toEl, () => load(), null, acctSel),
         body));
       async function load() {
         body.replaceChildren(h("div", { class: "boot" }, "Ładowanie…"));
@@ -1345,8 +1388,12 @@
           const users = rawUsers.filter((u) => !lookGarbledAccount(u.account));
           const garbled = rawUsers.length - users.length;
           const aid = activityAgentParam();
+          const acct = activityAccountParam();
           body.replaceChildren(
-            h("p", { class: "note" }, aid ? ("Host " + aid.slice(0, 8) + "…") : ("Zakres " + fromEl.value + " → " + toEl.value)),
+            h("p", { class: "note" },
+              (aid ? ("Host " + aid.slice(0, 8) + "… · ") : "") +
+              (acct ? ("Użytkownik " + fmtAccountLabel(acct) + " · ") : "") +
+              ("Zakres " + fromEl.value + " → " + toEl.value)),
             h("div", { class: "kpis" },
               kpi("Użytkownicy", String(users.length), "konta w okresie", "ok"),
               kpi("Czas aktywny", fmtSec(w.active_seconds), "łącznie", "ok"),
@@ -1359,7 +1406,8 @@
             h("section", { class: "card" }, h("h2", {}, "Per konto użytkownika"),
               table(["Konto", "Host", "Aktywny", "Przerwy", "Aplikacje", "Wydruki", "Koszt ~"],
                 users.map((u) => h("tr", {},
-                  h("td", { class: "mono" }, fmtAccountLabel(u.account)),
+                  h("td", { class: "mono" },
+                    h("a", { href: "#/users/podsumowanie?account=" + encodeURIComponent(u.account || "") }, fmtAccountLabel(u.account))),
                   h("td", { class: "mono" }, (u.hostnames && u.hostnames.length)
                     ? (u.hostnames.length === 1
                       ? (u.agent_id
@@ -1393,13 +1441,14 @@
       const fromEl = inp({ type: "date", value: def.from });
       const toEl = inp({ type: "date", value: def.to });
       const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
+      const acctSel = await activityAccountSelect(() => load());
       shell(h("div", { class: "stack" },
         activityBanner(tabs, [can("operator") ? h("button", { class: "btn sm", type: "button", onclick: () => {
           const rows = (body._csvRows || []);
           downloadClientCSV("work_time.csv", ["Start", "Koniec", "Host", "Konto", "Aktywny_s", "Idle_s"], rows);
         } }, "CSV") : null]),
-        pageHead("Czas pracy", "Sesje aktywności / przerw"),
-        activityRangeBar(fromEl, toEl, () => load()),
+        pageHead("Czas pracy", "Sesje aktywności / przerw · filtr per użytkownik Windows"),
+        activityRangeBar(fromEl, toEl, () => load(), null, acctSel),
         body));
       async function load() {
         body.replaceChildren(h("div", { class: "boot" }, "Ładowanie…"));
@@ -1425,22 +1474,25 @@
       const fromEl = inp({ type: "date", value: def.from });
       const toEl = inp({ type: "date", value: def.to });
       const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
+      const acctSel = await activityAccountSelect(() => load());
       const collect = can("operator")
         ? h("button", { class: "btn sm primary", type: "button", onclick: () => queueActivityCollect() }, "Zbierz teraz")
         : null;
       shell(h("div", { class: "stack" },
         activityBanner(tabs, [can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport("app_usage", "csv") }, "CSV") : null]),
-        pageHead("Aplikacje", "Czas aktywny vs running"),
-        activityRangeBar(fromEl, toEl, () => load(), collect),
+        pageHead("Aplikacje", "Czas aktywny vs running · kategoria produktywności"),
+        activityRangeBar(fromEl, toEl, () => load(), collect, acctSel),
         body));
       async function load() {
         body.replaceChildren(h("div", { class: "boot" }, "Ładowanie…"));
         try {
           const r = await api("GET", "/activity/apps" + activityQS(fromEl.value, toEl.value));
           body.replaceChildren(h("section", { class: "card" },
-            table(["Dzień", "Host", "Konto", "Exe", "Aktywny", "Running", "Elev"], (r.apps || []).map((a) => h("tr", {},
+            table(["Dzień", "Host", "Konto", "Exe", "Kategoria", "Poziom", "Aktywny", "Running", "Elev"], (r.apps || []).map((a) => h("tr", {},
               h("td", {}, a.day), h("td", { class: "mono" }, a.hostname || "—"), h("td", {}, fmtAccountLabel(a.account)),
-              h("td", {}, a.display_name || a.exe_name), h("td", {}, fmtMs(a.active_ms)), h("td", {}, fmtMs(a.running_ms)),
+              h("td", {}, a.display_name || a.exe_name),
+              h("td", {}, a.category || "—"), h("td", {}, fmtProdLevel(a.level)),
+              h("td", {}, fmtMs(a.active_ms)), h("td", {}, fmtMs(a.running_ms)),
               h("td", {}, a.elevated ? "tak" : "—"))), "Brak danych.")));
         } catch (e) { body.replaceChildren(errorCard(e)); }
       }
@@ -1455,6 +1507,7 @@
       const toEl = inp({ type: "date", value: def.to });
       const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
       const pagesBody = h("div", { class: "stack" });
+      const acctSel = await activityAccountSelect(() => load());
       const collect = can("operator")
         ? h("button", { class: "btn sm primary", type: "button", onclick: () => queueActivityCollect() }, "Zbierz teraz")
         : null;
@@ -1463,8 +1516,8 @@
         : null;
       shell(h("div", { class: "stack" },
         activityBanner(tabs, [csv]),
-        pageHead("Odwiedzone strony WWW", "DNS + Chromium visit_duration / Firefox / Opera / Arc · per domena + URL"),
-        activityRangeBar(fromEl, toEl, () => load(), collect),
+        pageHead("Odwiedzone strony WWW", "DNS + Chromium · per użytkownik · kategorie produktywności"),
+        activityRangeBar(fromEl, toEl, () => load(), collect, acctSel),
         body, pagesBody));
       async function loadPages(host) {
         pagesBody.replaceChildren(h("div", { class: "boot" }, "Ładowanie URL…"));
@@ -1490,16 +1543,18 @@
         try {
           const r = await api("GET", "/activity/websites" + activityQS(fromEl.value, toEl.value));
           const list = r.websites || [];
+          const acct = activityAccountParam();
           body.replaceChildren(
             h("p", { class: "note" },
-              `Zakres ${r.from ? String(r.from).slice(0, 10) : fromEl.value} → ${r.to ? String(r.to).slice(0, 10) : toEl.value} · ${list.length} domen. ` +
-              "Kliknij domenę, aby zobaczyć listę URL."),
+              `Zakres ${r.from ? String(r.from).slice(0, 10) : fromEl.value} → ${r.to ? String(r.to).slice(0, 10) : toEl.value}` +
+              (acct ? (" · " + fmtAccountLabel(acct)) : "") +
+              ` · ${list.length} domen. Kliknij domenę, aby zobaczyć listę URL.`),
             h("section", { class: "card" },
-              table(["Dzień", "Host", "Konto", "Domena", "Tytuł", "URL", "Wizyty", "Ostatnio", ""], list.map((w) => h("tr", {},
+              table(["Dzień", "Host", "Konto", "Domena", "Kategoria", "Poziom", "Tytuł", "Wizyty", "Ostatnio", ""], list.map((w) => h("tr", {},
                 h("td", {}, w.day), h("td", { class: "mono" }, w.hostname || "—"), h("td", {}, fmtAccountLabel(w.account)),
                 h("td", { class: "mono" }, w.host),
+                h("td", {}, w.category || "—"), h("td", {}, fmtProdLevel(w.level)),
                 h("td", {}, w.last_title || "—"),
-                h("td", { class: "mono" }, w.last_url ? String(w.last_url).slice(0, 80) : "—"),
                 h("td", {}, String(w.visits)), h("td", {}, fmtDate(w.last_seen_at)),
                 h("td", {}, h("button", { class: "btn sm", type: "button", onclick: () => loadPages(w.host) }, "URL")))),
                 "Brak odwiedzin w zakresie — włącz politykę websites, kliknij „Zbierz teraz”.")));
@@ -1688,7 +1743,7 @@
         ].filter(Boolean)),
         activityRangeBar(fromEl, toEl, () => load()),
         h("div", { class: "row-actions mt" }, h("label", {}, "Typ ", kindSel)),
-        pageHead("Naruszenia blokad", "Jak Axence Users → Naruszenia: próby WWW, aplikacji (i pliki/USB gdy egzekwowane)."),
+        pageHead("Naruszenia blokad", "Naruszenia: próby WWW, aplikacji (i pliki/USB gdy egzekwowane)."),
         h("div", { class: "form-row" }, field("viol-kind", "Typ", kindSel),
           h("button", { class: "btn sm", type: "button", onclick: () => load() }, "Odśwież")),
         body));
@@ -1906,7 +1961,7 @@
         ...(clients.clients || []).map((c) => h("option", { value: c.id, selected: c.id === tid ? true : null }, c.name)));
       const htmlArea = h("textarea", {
         rows: "14", class: "mono", style: "width:100%;min-height:14rem;font-size:12px",
-        placeholder: "Wklej HTML strony blokady (jak w Axence)…",
+        placeholder: "Wklej HTML strony blokady…",
       }, pol.block_page_html || defaultBlockPageHTML());
       const pacBox = h("input", { type: "checkbox", checked: pol.pac_enabled === true ? true : null });
       const denyBox = h("input", { type: "checkbox", checked: pol.web_deny_default === true ? true : null });
@@ -1975,7 +2030,7 @@
       });
       const addList = can("admin") ? h("button", { class: "btn primary", onclick: async () => {
         if (!tenantOpts.length) { info("Brak klientów", h("p", {}, "Dodaj klienta.")); return; }
-        const a = await ask("Lista filtrowania WWW (jak Axence)", listFields(null), "Dodaj");
+        const a = await ask("Lista filtrowania WWW", listFields(null), "Dodaj");
         if (!a) return;
         try {
           await api("POST", "/activity/web-filter-lists", payloadFromAsk(a));
@@ -1989,7 +2044,7 @@
         if (!tenantOpts.length) return;
         const url = lists.cert_pl_example || "https://hole.cert.pl/domains/v2/domains.txt";
         const a = await ask("Lista CERT.pl (dynamiczna)", [
-          { text: "Wstawi przykładową listę ostrzeżeń CERT Polska (jak w Axence). Plik .txt odświeżany automatycznie." },
+          { text: "Wstawi przykładową listę ostrzeżeń CERT Polska. Plik .txt odświeżany automatycznie." },
           { name: "tenant_id", label: "Klient", options: tenantOpts, value: tid },
           { name: "name", label: "Nazwa", value: "CERT.pl — lista ostrzeżeń" },
           { name: "external_url", label: "URL", value: url },
@@ -2056,7 +2111,7 @@
         pageHead("Blokady WWW / aplikacji", "Listy per klient (tenant) · static/dynamic · hosts → LAN :80/:443 · agent ≥ 0.10.23"),
         h("section", { class: "card" },
           h("h2", {}, "Strona blokady WWW"),
-          h("p", { class: "note" }, "Jak w Axence: HTML zamiast zablokowanej witryny. Polityka i listy są powiązane z wybranym ", h("strong", {}, "klientem"), " — komputery tego klienta dostają tylko jego reguły. Placeholdery: ", h("code", {}, "{{host}}"), ", ", h("code", {}, "{{url}}"), "."),
+          h("p", { class: "note" }, "HTML zamiast zablokowanej witryny. Polityka i listy są powiązane z wybranym ", h("strong", {}, "klientem"), " — komputery tego klienta dostają tylko jego reguły. Placeholdery: ", h("code", {}, "{{host}}"), ", ", h("code", {}, "{{url}}"), "."),
           h("div", { class: "form-row" }, field("blk-tenant", "Klient (zakres list i polityki)", tenantSel)),
           htmlArea,
           h("div", { class: "row-actions", style: "margin-top:.75rem" }, useDefault, savePage)),
@@ -2129,9 +2184,14 @@
 
   function viewActivityProductivity(tabs) {
     return loadInto(async () => {
+      const def = activityDateDefaults();
+      const fromEl = inp({ type: "date", value: def.from });
+      const toEl = inp({ type: "date", value: def.to });
+      const scoreBody = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
+      const acctSel = await activityAccountSelect(() => loadScore());
       let clients = { clients: [] }, data = { categories: [], rules: [] };
       try { clients = await api("GET", "/clients"); } catch (_) { /* ignore */ }
-      try { data = await api("GET", "/activity/productivity"); } catch (_) { /* ignore */ }
+      try { data = await api("GET", "/activity/productivity" + activityQS(fromEl.value, toEl.value)); } catch (_) { /* ignore */ }
       const tidProd = state.contextTenant || (state.me && state.me.tenant_id) || "";
       const tenantNameProd = (id) => {
         const c = (clients.clients || []).find((x) => x.id === id);
@@ -2140,7 +2200,7 @@
       const addCat = can("admin") ? h("button", { class: "btn", onclick: async () => {
         if (!tidProd) { info("Wybierz klienta", h("p", {}, "Ustaw kontekst Atlas.")); return; }
         const a = await ask("Kategoria produktywności", [
-          { name: "name", label: "Nazwa", placeholder: "Social media" },
+          { name: "name", label: "Nazwa (własna)", placeholder: "Social media / Biuro / Dev" },
           { name: "level", label: "Poziom", options: [["productive", "Produktywne"], ["neutral", "Neutralne"], ["unproductive", "Nieproduktywne"]], value: "neutral" },
           totpField,
         ], "Zapisz");
@@ -2171,53 +2231,68 @@
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Dodaj regułę") : null;
-      const sc = data.score || {};
-      const bl = sc.by_level || {};
-      const users = sc.users || [];
-      const pct = sc.productive_pct != null ? Number(sc.productive_pct).toFixed(1) : "—";
       const fmtMin = (ms) => String(Math.round((ms || 0) / 60000)) + " min";
+      async function loadScore() {
+        scoreBody.replaceChildren(h("div", { class: "boot" }, "Ładowanie…"));
+        try {
+          data = await api("GET", "/activity/productivity" + activityQS(fromEl.value, toEl.value));
+          const sc = data.score || {};
+          const bl = sc.by_level || {};
+          const users = sc.users || [];
+          const pct = sc.productive_pct != null ? Number(sc.productive_pct).toFixed(1) : "—";
+          const acct = activityAccountParam();
+          scoreBody.replaceChildren(
+            h("div", { class: "kpis" },
+              kpi("Użytkownicy", String(users.length), acct ? fmtAccountLabel(acct) : "konta z usage", "ok"),
+              kpi("Produktywne", pct + "%", (sc.from || "") + " → " + (sc.to || ""), Number(pct) >= 50 ? "ok" : "warn"),
+              kpi("Nieproduktywne", fmtMin(bl.unproductive), "wg reguł", (bl.unproductive || 0) > 0 ? "warn" : "ok"),
+              kpi("Bez kategorii", fmtMin(bl.unclassified), "brak reguły", "ok")),
+            h("section", { class: "card" }, h("h2", {}, `Score per użytkownik (${users.length})`),
+              table(["Konto", "Produktywne %", "Czas aktywny", "Produktywne", "Neutralne", "Nieproduktywne", "Bez kat.", "Top"],
+                users.map((u) => {
+                  const ub = u.by_level || {};
+                  const up = u.productive_pct != null ? Number(u.productive_pct).toFixed(1) + "%" : "—";
+                  const top = (u.top || []).slice(0, 3).map((t) => t.label).join(", ") || "—";
+                  return h("tr", {},
+                    h("td", { class: "mono" },
+                      h("a", { href: "#/users/produktywnosc?account=" + encodeURIComponent(u.account || "") }, u.account || "(nieznane)")),
+                    h("td", {}, up),
+                    h("td", {}, fmtMs(u.total_ms)),
+                    h("td", {}, fmtMin(ub.productive)),
+                    h("td", {}, fmtMin(ub.neutral)),
+                    h("td", {}, fmtMin(ub.unproductive)),
+                    h("td", {}, fmtMin(ub.unclassified)),
+                    h("td", { class: "muted small", title: top }, top));
+                }),
+                "Brak usage — włącz Activity na agentach.")),
+            h("section", { class: "card" }, h("h2", {}, "Top usage"),
+              table(["Nazwa", "Typ", "Poziom", "Czas"], (sc.top || []).map((t) => h("tr", {},
+                h("td", {}, t.label), h("td", {}, t.kind), h("td", {}, fmtProdLevel(t.level)),
+                h("td", {}, fmtMs(t.active_ms)))), "Brak usage.")));
+        } catch (e) { scoreBody.replaceChildren(errorCard(e)); }
+      }
       shell(h("div", { class: "stack" },
-        activityBanner(tabs, [can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport("productivity_summary", "csv") }, "CSV") : null]),
-        pageHead("Produktywność", "Score 7 dni per użytkownik Windows (usage × reguły)"),
-        h("div", { class: "kpis" },
-          kpi("Użytkownicy", String(users.length), "konta z usage (7 dni)", "ok"),
-          kpi("Produktywne (łącznie)", pct + "%", "udział active time", Number(pct) >= 50 ? "ok" : "warn"),
-          kpi("Nieproduktywne", fmtMin(bl.unproductive), "łącznie wg reguł", (bl.unproductive || 0) > 0 ? "warn" : "ok"),
-          kpi("Bez kategorii", fmtMin(bl.unclassified), "brak reguły", "ok")),
-        h("section", { class: "card" }, h("h2", {}, `Score per użytkownik (${users.length})`),
-          table(["Konto", "Produktywne %", "Czas aktywny", "Produktywne", "Neutralne", "Nieproduktywne", "Bez kat.", "Top"],
-            users.map((u) => {
-              const ub = u.by_level || {};
-              const up = u.productive_pct != null ? Number(u.productive_pct).toFixed(1) + "%" : "—";
-              const top = (u.top || []).slice(0, 3).map((t) => t.label).join(", ") || "—";
-              return h("tr", {},
-                h("td", { class: "mono" }, u.account || "(nieznane)"),
-                h("td", {}, up),
-                h("td", {}, fmtMs(u.total_ms)),
-                h("td", {}, fmtMin(ub.productive)),
-                h("td", {}, fmtMin(ub.neutral)),
-                h("td", {}, fmtMin(ub.unproductive)),
-                h("td", {}, fmtMin(ub.unclassified)),
-                h("td", { class: "muted small", title: top }, top));
-            }),
-            "Brak usage — włącz Activity na agentach.")),
-        h("section", { class: "card" }, h("h2", {}, "Top usage łącznie (7 dni)"),
-          table(["Nazwa", "Typ", "Poziom", "Czas"], (sc.top || []).map((t) => h("tr", {},
-            h("td", {}, t.label), h("td", {}, t.kind), h("td", {}, t.level),
-            h("td", {}, fmtMs(t.active_ms)))), "Brak usage.")),
+        activityBanner(tabs, [
+          can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport("productivity_summary", "csv") }, "CSV") : null,
+          h("a", { class: "btn sm", href: "#/users/productywnosc-trend" }, "Trend"),
+        ].filter(Boolean)),
+        pageHead("Produktywność", "Kategorie własne · score per użytkownik Windows (usage × reguły)"),
+        activityRangeBar(fromEl, toEl, () => loadScore(), null, acctSel),
+        scoreBody,
         h("section", { class: "card" }, h("h2", {}, `Kategorie (${(data.categories || []).length})`, addCat),
           table(["Nazwa", "Poziom", "Klient"], (data.categories || []).map((c) => h("tr", {},
-            h("td", {}, c.name), h("td", {}, c.level), h("td", {}, tenantNameProd(c.tenant_id)))),
-            "Brak kategorii.")),
+            h("td", {}, c.name), h("td", {}, fmtProdLevel(c.level)), h("td", {}, tenantNameProd(c.tenant_id)))),
+            "Brak kategorii — dodaj własne (produktywne / neutralne / nieproduktywne).")),
         h("section", { class: "card" }, h("h2", {}, `Reguły (${(data.rules || []).length})`, addRule),
           table(["Typ", "Wzorzec", "Kategoria", "Poziom", ""], (data.rules || []).map((r) => h("tr", {},
-            h("td", {}, r.kind), h("td", { class: "mono" }, r.pattern), h("td", {}, r.category), h("td", {}, r.level),
+            h("td", {}, r.kind), h("td", { class: "mono" }, r.pattern), h("td", {}, r.category), h("td", {}, fmtProdLevel(r.level)),
             h("td", {}, can("admin") ? h("button", { class: "btn sm", onclick: async () => {
               const a = await ask("Usuń regułę", [totpField], "Usuń");
               if (!a) return;
               try { await api("DELETE", "/activity/productivity/rules/" + encodeURIComponent(r.id), { totp_code: a.totp_code }); render(); }
               catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
             } }, "Usuń") : null))), "Brak reguł."))));
+      await loadScore();
     });
   }
 
@@ -2514,7 +2589,7 @@
     return h("span", { class: "row-actions" }, setPw, reveal);
   }
 
-  // ---------- Computers (Axence-like inventory) ----------
+  // ---------- Computers (inventory) ----------
   function viewComputers() {
     return loadInto(async () => {
       const [r, hu] = await Promise.all([
@@ -2583,12 +2658,12 @@
       shell(h("div", { class: "stack" },
         moduleBanner("Inventory · Computers",
           `${live.length} komputerów · ${on} online` + (revokedN ? ` · ${revokedN} odwołanych` : "") + (kb ? ` · ${kb} brakujących KB` : "") +
-          ". Jak okno komputera w Axence Inventory: sprzęt, oprogramowanie, historia, usługi/SMART, DataGuard na hoście, remote desktop.",
+          ". Szczegóły komputera: sprzęt, oprogramowanie, historia, usługi/SMART, DataGuard na hoście, remote desktop.",
           ["HW/SW", "Historia", "SMART", "WU", "Remote", "BitLocker"],
           [h("a", { class: "btn sm", href: "#/agenci" }, "Agenci / OTA"),
            h("a", { class: "btn sm", href: "#/licencje" }, "Licencje"),
            h("a", { class: "btn sm", href: "#/aktualizacje" }, "Aktualizacje WU")]),
-        h("p", { class: "note" }, "Inwentaryzacja komputerów (jak Axence): odwołane hosty zostają na liście. Wpis bez rejestracji usuwasz w Agenci."),
+        h("p", { class: "note" }, "Inwentaryzacja komputerów: odwołane hosty zostają na liście. Wpis bez rejestracji usuwasz w Agenci."),
         h("div", { class: "toolbar filters" }, q, st),
         h("section", { class: "card" }, box)));
     });
@@ -2721,19 +2796,42 @@
             sk ? h("p", { class: "muted" }, "Pominięte: " + res.skipped.map((x) => `${x.hostname} (${x.reason})`).join("; ")) : null,
             h("p", { class: "muted" }, res.note || ""));
         }).then((ok) => ok && setTimeout(render, 800)) }, `Aktualizuj wymagających (${counts.out})`) : null;
+      const tidBanner = effectiveTenantId();
+      const clientBannerName = (() => {
+        if (!tidBanner) return "";
+        const c = (state._clientsCache || []).find((x) => x.id === tidBanner);
+        return (c && c.name) || tidBanner.slice(0, 8);
+      })();
+      const bannerDl = can("admin") ? (
+        tidBanner
+          ? [
+              h("a", {
+                class: "btn sm primary",
+                href: "/api/v1/clients/" + encodeURIComponent(tidBanner) + "/agent-installer.msi",
+                download: true,
+                title: "Spersonalizowany MSI z server_url + LICENSE_KEY",
+              }, "Instalator " + (clientBannerName || "klienta") + " · MSI"),
+              h("a", {
+                class: "btn sm",
+                href: "/api/v1/clients/" + encodeURIComponent(tidBanner) + "/agent-installer.zip",
+                download: true,
+                title: "Spersonalizowany ZIP z server_url + LICENSE_KEY",
+              }, "Instalator " + (clientBannerName || "klienta") + " · ZIP"),
+            ]
+          : [
+              h("a", { class: "btn sm", href: "#/agenci", title: "Wybierz klienta w Atlas, aby pobrać spersonalizowany instalator", onclick: (ev) => { ev.preventDefault(); ensureClientsCache(); info("Instalator klienta", h("p", {}, "Wybierz klienta w przełączniku Atlas (pasek u góry), potem pobierz MSI/ZIP z karty poniżej.")); } }, "Instalator (wybierz klienta)"),
+            ]
+      ) : [];
       const parts = [moduleBanner("Platforma · Agenci",
           `${counts.all} hostów · ${counts.on} online · ${counts.out} do aktualizacji` + (r.latest_package ? ` · paczka ${r.latest_package}` : "") +
-          ". Odpowiednik widoku „Agenty” w nVision: enroll, status, OTA, revoke.",
+          (clientBannerName ? ` · instalator: ${clientBannerName}` : "") +
+          ". Widok agentów: enroll, status, OTA, revoke.",
           ["Licencja klienta", "Heartbeat", "OTA", "Revoke"],
           [h("a", { class: "btn sm", href: "#/computers" }, "Computers"),
            h("a", { class: "btn sm", href: "#/o-programie" }, "O programie"),
            h("a", { class: "btn sm", href: "#/aktualizacje/ota" }, "OTA / Aktualizacje"),
-           ...(can("admin") ? [
-             updateOutdated,
-             h("a", { class: "btn sm", href: "/api/v1/agent-packages/latest", download: true }, "ZIP"),
-             h("a", { class: "btn sm", href: "/api/v1/agent-packages/latest.msi", download: true }, "MSI"),
-           ] : [])]),
-        pageHead("Lista agentów", "Filtruj status, instaluj po LICENSE_KEY klienta, aktualizuj wymagających")];
+           ...(can("admin") ? [updateOutdated, ...bannerDl] : [])]),
+        pageHead("Lista agentów", "Filtruj status, instaluj spersonalizowanym MSI/ZIP klienta, aktualizuj wymagających")];
       if (dlCard) parts.push(dlCard);
       parts.push(h("section", { class: "card" }, h("div", { class: "filters" }, q, st), box));
       if (can("admin")) {
@@ -2751,6 +2849,10 @@
     });
   }
   async function agentDownloadCard() {
+    ensureClientsCache();
+    const tid = effectiveTenantId();
+    const clientMeta = tid ? ((state._clientsCache || []).find((x) => x.id === tid) || {}) : {};
+    const clientName = clientMeta.name || "";
     let pkg = { items: [], ca_available: false, server_pin: "", note: "" };
     try { pkg = await api("GET", "/agent-packages"); } catch (_) { /* brak paczki / endpointu */ }
     const items = pkg.items || [];
@@ -2765,61 +2867,82 @@
     const zipDir = zipName.replace(/\.zip$/i, "");
     const pinArg = pin ? ` SERVER_PIN=${pin}` : "";
     const pinPs = pin ? ` -ServerPin ${pin}` : "";
-    if (!latestZip && !latestMsi) {
+
+    let bundle = null;
+    if (tid) {
+      try { bundle = await api("GET", "/clients/" + encodeURIComponent(tid) + "/agent-installer"); } catch (_) { bundle = null; }
+    }
+    const msiHref = tid
+      ? ((bundle && bundle.download_msi) || ("/api/v1/clients/" + encodeURIComponent(tid) + "/agent-installer.msi"))
+      : "";
+    const zipHref = tid
+      ? ((bundle && bundle.download_zip) || ("/api/v1/clients/" + encodeURIComponent(tid) + "/agent-installer.zip"))
+      : "";
+    const labelClient = clientName || (bundle && bundle.license && bundle.license.tenant_name) || "klienta";
+
+    if (!latestZip && !latestMsi && !tid) {
       return h("section", { class: "card" },
         h("h2", {}, "Pobieranie agenta Windows"),
         h("div", { class: "empty" }, "Brak paczki na serwerze (/opt/arnet/downloads). Wgraj ZIP (build.sh) i/lub MSI (build.ps1 -Msi)."));
     }
+
+    const clientButtons = tid
+      ? h("div", { class: "row-actions" },
+          h("a", { class: "btn primary", href: msiHref, download: true, title: "/api/v1/clients/{id}/agent-installer.msi" },
+            "Instalator " + labelClient + " · MSI"),
+          h("a", { class: "btn", href: zipHref, download: true, title: "/api/v1/clients/{id}/agent-installer.zip" },
+            "Instalator " + labelClient + " · ZIP"),
+          pkg.ca_available ? h("a", { class: "btn", href: "/api/v1/agent-packages/caddy-local-root.crt" }, "Pobierz tylko CA") : null)
+      : h("div", { class: "row-actions" },
+          h("p", { class: "note" }, "Wybierz klienta w przełączniku Atlas, aby pobrać spersonalizowany MSI/ZIP (z LICENSE_KEY i server_url)."),
+          pkg.ca_available ? h("a", { class: "btn", href: "/api/v1/agent-packages/caddy-local-root.crt" }, "Pobierz tylko CA") : null);
+
+    const baseButtons = (latestMsi || latestZip)
+      ? h("details", { class: "mt" },
+          h("summary", {}, "Pakiet bazowy (bez klucza) — tylko admin / OTA"),
+          h("p", { class: "muted" }, "Surowy MSI/ZIP z ", h("code", {}, "/api/v1/agent-packages"),
+            " — bez LICENSE_KEY klienta. Do OTA, rebuildów i ręcznej instalacji z tokenem enroll."),
+          latestMsi
+            ? h("p", {}, "MSI ", h("b", { class: "mono" }, latestMsi.name), " · ", sizeOf(latestMsi))
+            : h("p", { class: "muted" }, "MSI niedostępne — zbuduj: ", h("code", {}, ".\\scripts\\build.ps1 -Msi"), "."),
+          latestZip
+            ? h("p", {}, "ZIP ", h("b", { class: "mono" }, latestZip.name), " · ", sizeOf(latestZip))
+            : null,
+          h("div", { class: "row-actions" },
+            latestMsi ? h("a", { class: "btn sm", href: "/api/v1/agent-packages/latest.msi", download: true }, "Pakiet bazowy · MSI") : null,
+            latestZip ? h("a", { class: "btn sm", href: "/api/v1/agent-packages/latest", download: true }, "Pakiet bazowy · ZIP") : null))
+      : null;
+
     const steps = [
       h("h3", {}, "Instalacja — krok po kroku"),
       h("ol", { class: "install-steps" },
-        h("li", {}, "Wygeneruj token poniżej — skopiuj ", h("code", {}, "arnet-enr-…"), " (jednorazowy, ≤ 24 h)."),
-        h("li", {}, "Pobierz MSI (zalecane) lub ZIP przyciskami powyżej."),
-        h("li", {}, "Na komputerze Windows uruchom PowerShell / cmd ", h("b", {}, "jako Administrator"), "."),
-        h("li", {}, "Zainstaluj jedną z metod poniżej (wstaw swój token zamiast ", h("code", {}, "arnet-enr-XXXX"), ")."),
+        h("li", {}, "Wybierz klienta w Atlas (pasek u góry) — instalator będzie spersonalizowany pod ten tenant."),
+        h("li", {}, "Pobierz ", h("b", {}, "Instalator klienta · MSI"), " (zalecane) lub ZIP przyciskami powyżej."),
+        h("li", {}, "Na komputerze Windows uruchom jako Administrator — w spersonalizowanej paczce są już ", h("code", {}, "server_url"), " i ", h("code", {}, "LICENSE_KEY"), "."),
+        h("li", {}, "Opcjonalnie: legacy enroll token poniżej (arnet-enr-…) zamiast LICENSE_KEY."),
         h("li", {}, "Sprawdź panel → Agenci (heartbeat ~60 s). Katalog: ", h("code", {}, "C:\\Program Files\\ArNet\\Agent"), ".")),
     ];
-    if (latestMsi) {
+    if (tid && bundle) {
       steps.push(
-        h("h3", {}, "A) MSI — kreator (zalecane)"),
-        h("p", { class: "muted" }, "URL, CA, pin i klucz wydawcy są już w instalatorze. W kreatorze wklej tylko token."),
-        h("div", { class: "secret mono" },
-`# Pobierz: ${msiName}
-# Dwuklik lub:
-msiexec /i "${msiName}"`),
-        h("h3", {}, "B) MSI — silent (bez UI)"),
-        h("div", { class: "secret mono" },
-`msiexec /i "${msiName}" /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr-XXXX${pinArg}
-
-# Aktualizacja (bez ponownej rejestracji) — bez ENROLL_TOKEN:
-msiexec /i "${msiName}" /qn SERVER_URL=${srv}${pinArg}
-
-# Odinstalowanie:
-msiexec /x "${msiName}" /qn`));
-    }
-    if (latestZip) {
+        h("h3", {}, "A) Instalator klienta — MSI (zalecane)"),
+        h("p", { class: "muted" }, bundle.personalized
+          ? "Paczka ma wbudowany klucz i URL — gotowa do instalacji bez ręcznego wpisywania LICENSE_KEY."
+          : "Najpierw wygeneruj klucz (Licencje → Edytuj → rotate), potem pobierz ponownie."),
+        h("div", { class: "secret mono" }, bundle.msi_command ||
+`# Pobierz spersonalizowany MSI z panelu, potem:
+msiexec /i "ArNetAgent-${labelClient}-x64.msi"`),
+        h("h3", {}, "B) Instalator klienta — ZIP / PowerShell"),
+        h("div", { class: "secret mono" }, bundle.powershell ||
+`# Rozpakuj ZIP klienta i uruchom Install-Client.cmd / Install-ArNetAgent.ps1`));
+    } else if (latestMsi || latestZip) {
       steps.push(
-        h("h3", {}, latestMsi ? "C) ZIP + PowerShell" : "A) ZIP + PowerShell"),
-        h("div", { class: "secret mono" },
-`# Rozpakuj ${zipName}, potem:
-cd $env:USERPROFILE\\Downloads\\${zipDir}\\${zipDir}
-# (jesli katalog jest jednopoziomowy: cd ...\\${zipDir})
-
+        h("h3", {}, "Pakiet bazowy — przykłady (wymaga LICENSE_KEY / tokena)"),
+        latestMsi ? h("div", { class: "secret mono" },
+`msiexec /i "${msiName}" /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr-XXXX${pinArg}`) : null,
+        latestZip ? h("div", { class: "secret mono" },
+`cd $env:USERPROFILE\\Downloads\\${zipDir}
 powershell -ExecutionPolicy Bypass -File .\\Install-ArNetAgent.ps1 \`
-  -ServerUrl ${srv} \`
-  -EnrollToken arnet-enr-XXXX \`
-  -ServerCaFile .\\caddy-local-root.crt \`
-  -SourceExe .\\ArNetAgent.exe${pinPs}
-
-# Klucz wydawcy OTA (jesli jest w paczce — Install robi to sam):
-# .\\Set-UpdatePublisherKey.ps1 -PublicKeyFile .\\update-publisher.pem
-
-# Aktualizacja bez tokena:
-powershell -ExecutionPolicy Bypass -File .\\Install-ArNetAgent.ps1 \`
-  -ServerUrl ${srv} -ServerCaFile .\\caddy-local-root.crt -SourceExe .\\ArNetAgent.exe${pinPs}
-
-# Odinstalowanie:
-powershell -ExecutionPolicy Bypass -File .\\Uninstall-ArNetAgent.ps1`));
+  -ServerUrl ${srv} -EnrollToken arnet-enr-XXXX -ServerCaFile .\\caddy-local-root.crt -SourceExe .\\ArNetAgent.exe${pinPs}`) : null);
     }
     steps.push(
       h("h3", {}, "Diagnostyka"),
@@ -2829,23 +2952,21 @@ powershell -ExecutionPolicy Bypass -File .\\Uninstall-ArNetAgent.ps1`));
 Get-Service ArNetAgent
 # Logi: Podglad zdarzen → Dzienniki aplikacji Windows → zrodlo ArNetAgent`),
       pin ? h("p", { class: "muted mono" }, "ServerPin: " + pin) : null,
-      h("p", { class: "note" }, "Wymagania: wyjscie TCP 8443 do panelu, host w allowliscie agentow. Paczka zawiera caddy-local-root.crt",
-        latestMsi || latestZip ? " i update-publisher.pem (OTA)." : "."));
+      h("p", { class: "note" }, "Wymagania: wyjście TCP 8443 do panelu, host w allowliście agentów. Preferuj instalator klienta (per tenant), nie pakiet bazowy."));
+
     return h("section", { class: "card" },
-      h("h2", {}, "Pobieranie agenta Windows"),
+      h("h2", {}, tid ? ("Instalator klienta — " + labelClient) : "Pobieranie agenta Windows"),
       h("div", { class: "stack" },
-        latestMsi
-          ? h("p", {}, "MSI ", h("b", { class: "mono" }, latestMsi.name), " · ", sizeOf(latestMsi),
-              " · ", h("code", {}, "C:\\Program Files\\ArNet\\Agent"), " · CA + pin + klucz wydawcy w paczce.")
-          : h("p", { class: "muted" }, "MSI niedostępne — zbuduj na Windows: ", h("code", {}, ".\\scripts\\build.ps1 -Msi"), "."),
-        latestZip
-          ? h("p", {}, "ZIP ", h("b", { class: "mono" }, latestZip.name), " · ", sizeOf(latestZip),
-              " · ", h("code", {}, "Install-ArNetAgent.ps1"), " (także OTA / self_update).")
-          : null,
-        h("div", { class: "row-actions" },
-          latestMsi ? h("a", { class: "btn primary", href: "/api/v1/agent-packages/latest.msi" }, "Pobierz MSI") : null,
-          latestZip ? h("a", { class: "btn" + (latestMsi ? "" : " primary"), href: "/api/v1/agent-packages/latest" }, "Pobierz ZIP") : null,
-          pkg.ca_available ? h("a", { class: "btn", href: "/api/v1/agent-packages/caddy-local-root.crt" }, "Pobierz tylko CA") : null),
+        tid
+          ? h("p", {}, "Spersonalizowany instalator dla ", h("b", {}, labelClient),
+              ": zawiera ", h("code", {}, "server_url"), " + ", h("code", {}, "LICENSE_KEY"),
+              " (+ CA/pin). Endpointy: ",
+              h("code", { class: "mono" }, "/api/v1/clients/{id}/agent-installer.msi"),
+              " · ",
+              h("code", { class: "mono" }, "/api/v1/clients/{id}/agent-installer.zip"), ".")
+          : h("p", { class: "note" }, "Aby pobrać instalator z kluczem klienta, ustaw kontekst Atlas. Poniżej pakiet bazowy tylko dla admina."),
+        clientButtons,
+        baseButtons,
         ...steps));
   }
   async function openRemoteDesktop(agentId, hostname, viewOnly) {
@@ -2985,7 +3106,7 @@ Get-Service ArNetAgent
             h("a", { class: "btn sm", href: "#/" + base + "/" + encodeURIComponent(d.id) + "/skrypty" }, "Skrypty"),
             h("button", { class: "btn sm", type: "button", onclick: async () => {
               const a = await ask("Restart hosta — " + d.hostname, [
-                { text: "Jak Axence: restart komputera. Opóźnienie 30 s (anuluj lokalnie: shutdown /a)." },
+                { text: "Restart komputera. Opóźnienie 30 s (anuluj lokalnie: shutdown /a)." },
                 totpField,
               ], "Restart");
               if (!a) return;
@@ -2996,7 +3117,7 @@ Get-Service ArNetAgent
             } }, "Restart"),
             h("button", { class: "btn sm danger", type: "button", onclick: async () => {
               const a = await ask("Wyłącz hosta — " + d.hostname, [
-                { text: "Shutdown Windows (Axence). Opóźnienie 60 s." },
+                { text: "Shutdown Windows. Opóźnienie 60 s." },
                 totpField,
               ], "Wyłącz");
               if (!a) return;
@@ -3320,7 +3441,7 @@ Get-Service ArNetAgent
         try { se = await api("GET", "/system-errors?agent_id=" + encodeURIComponent(id) + "&hours=168"); } catch (_) { /* ignore */ }
         body = h("section", { class: "card" },
           h("h2", {}, "Event Log · System / Application (7 dni)"),
-          h("p", { class: "muted" }, "Error + Critical — odpowiednik Axence Event Log poza Security."),
+          h("p", { class: "muted" }, "Error + Critical z Event Log (Application/System, poza Security)."),
           table(["Czas", "Log", "Źródło", "ID", "Poziom", "Komunikat"], (se.items || []).map((e) => h("tr", {},
             h("td", {}, fmtDate(e.time_created)), h("td", {}, e.log_name), h("td", { class: "mono" }, e.provider),
             h("td", { class: "mono" }, String(e.event_id)),
@@ -3442,12 +3563,12 @@ Get-Service ArNetAgent
             h("td", {}, c.revoked_at ? h("span", { class: "badge" }, "odwołany") : c.superseded_at ? h("span", { class: "badge" }, "zastąpiony") : h("span", { class: "badge ok" }, "aktywny")))),
             "Brak certyfikatów."));
       } else if (tab === "skrypty") {
-        const outBox = h("pre", { class: "mono script-out", style: "max-height:320px;overflow:auto;white-space:pre-wrap" }, "Wybierz skrypt z biblioteki Axence lub wklej własny (cmd / PowerShell).");
+        const outBox = h("pre", { class: "mono script-out", style: "max-height:320px;overflow:auto;white-space:pre-wrap" }, "Wybierz skrypt z biblioteki wbudowanej lub wklej własny (cmd / PowerShell).");
         let lib = { scripts: [] };
         try { lib = await api("GET", "/scripts"); } catch (_) { /* ignore */ }
         const scripts = lib.scripts || [];
         const sel = h("select", { style: "min-width:280px" },
-          h("option", { value: "" }, "— biblioteka Axence / własne —"),
+          h("option", { value: "" }, "— biblioteka wbudowana / własne —"),
           ...scripts.map((s) => h("option", { value: s.slug }, (s.builtin ? "★ " : "") + s.name + " (" + s.engine + ")")));
         const eng = h("select", {},
           h("option", { value: "cmd" }, "cmd"),
@@ -3463,7 +3584,7 @@ Get-Service ArNetAgent
         };
         const runBtn = can("operator") && d.status !== "revoked" ? h("button", { class: "btn primary", type: "button", onclick: async () => {
           const a = await ask("Uruchom skrypt — " + d.hostname, [
-            { text: "Jak Axence Remote PowerShell / remote command. Podpisana komenda run_script (agent ≥ 0.11.0)." },
+            { text: "Zdalny PowerShell / cmd. Podpisana komenda run_script (agent ≥ 0.11.0)." },
             totpField,
           ], "Uruchom");
           if (!a) return;
@@ -3499,8 +3620,8 @@ Get-Service ArNetAgent
         } }, "Zapisz w bibliotece klienta") : null;
         body = h("div", { class: "stack" },
           h("section", { class: "card" },
-            h("h2", {}, "Biblioteka skryptów (jak Axence)"),
-            h("p", { class: "note" }, "Gotowe polecenia z dokumentacji Axence (systeminfo, ipconfig, tasklist, BitLocker, DNS…) + własne skrypty per klient SaaS."),
+            h("h2", {}, "Biblioteka skryptów"),
+            h("p", { class: "note" }, "Gotowe polecenia operatorskie (systeminfo, ipconfig, tasklist, BitLocker, DNS…) + własne skrypty per klient SaaS."),
             h("div", { class: "row-actions", style: "flex-wrap:wrap;gap:8px" }, sel, eng, runBtn, addLib),
             h("label", {}, "Treść"), bodyArea,
             h("h3", {}, "Podgląd / wynik"), outBox),
@@ -3596,7 +3717,7 @@ Get-Service ArNetAgent
         const r = await api("GET", "/product-licenses");
         const items = r.items || [];
         wrap.replaceChildren(
-          h("p", { class: "note" }, "Jeden klucz produktu (AR-…) na klienta — pula agentów jak w Axence. Instalator z LICENSE_KEY przypina host do tenanta."),
+          h("p", { class: "note" }, "Jeden klucz produktu (AR-…) na klienta — pula agentów. Instalator z LICENSE_KEY przypina host do tenanta."),
           table(["Klient", "Klucz", "Agenty", "Moduły", "Status", ""], items.map((l) => h("tr", {},
             h("td", {}, l.tenant_name || l.organization || "—"),
             h("td", { class: "mono" }, l.license_key_masked || "—"),
@@ -3635,18 +3756,22 @@ Get-Service ArNetAgent
               h("button", { class: "btn sm", type: "button", onclick: async () => {
                 try {
                   const b = await api("GET", "/clients/" + encodeURIComponent(l.tenant_id) + "/agent-installer");
-                  const keyShown = (b.license && b.license.license_key) || (b.key_fresh && b.agent_json && b.agent_json.license_key);
+                  const msiHref = b.download_msi || ("/api/v1/clients/" + encodeURIComponent(l.tenant_id) + "/agent-installer.msi");
+                  const zipHref = b.download_zip || ("/api/v1/clients/" + encodeURIComponent(l.tenant_id) + "/agent-installer.zip");
                   info("Instalator klienta · " + (l.tenant_name || ""),
                     h("p", {}, "Agenty: " + l.agents_used + " / " + (l.agent_seats || "∞") + " · klucz: " + (b.license && b.license.license_key_masked)),
-                    keyShown
-                      ? h("div", {}, h("p", { class: "muted" }, "LICENSE_KEY:"), h("div", { class: "secret mono" }, keyShown))
-                      : h("p", { class: "muted" }, b.note || "Użyj „Podgląd klucza” albo rotate."),
-                    h("p", { class: "muted" }, "Silent MSI:"),
+                    h("p", { class: "muted" }, b.note || "Spersonalizowane MSI/ZIP mają już server_url i license_key."),
+                    b.personalized
+                      ? h("p", { class: "muted" }, "Pobrany plik jest gotowy do instalacji bez ręcznego wpisywania klucza.")
+                      : h("p", { class: "muted" }, "Najpierw wygeneruj nowy klucz (Edytuj → rotate), potem pobierz paczkę."),
+                    h("p", { class: "muted" }, "Silent MSI (po pobraniu paczki klienta):"),
                     h("div", { class: "secret mono" }, b.msi_command || ""),
-                    h("p", { class: "muted" }, "PowerShell:"),
+                    h("p", { class: "muted" }, "ZIP / PowerShell:"),
                     h("div", { class: "secret mono" }, b.powershell || ""),
-                    h("p", {}, h("a", { class: "btn sm", href: b.download_msi || "/api/v1/agent-packages/latest.msi", download: true }, "Pobierz MSI"),
-                      " ", h("a", { class: "btn sm", href: b.download_zip || "/api/v1/agent-packages/latest", download: true }, "Pobierz ZIP")));
+                    h("p", { class: "row-actions" },
+                      h("a", { class: "btn sm primary", href: msiHref, download: true }, "Pobierz MSI dla klienta"),
+                      " ",
+                      h("a", { class: "btn sm", href: zipHref, download: true }, "Pobierz ZIP dla klienta")));
                 } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
               } }, "Instalator"),
               h("button", { class: "btn sm", type: "button", onclick: async () => {
@@ -3723,6 +3848,8 @@ Get-Service ArNetAgent
                 info("Klucz licencji", h("div", { class: "secret mono" }, res.license_key || "—"));
               } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
             } }, "Podgląd klucza") : null,
+            lic && lic.tenant_id ? h("a", { class: "btn sm primary", href: "/api/v1/clients/" + encodeURIComponent(lic.tenant_id) + "/agent-installer.msi", download: true }, "Pobierz MSI dla klienta") : null,
+            lic && lic.tenant_id ? h("a", { class: "btn sm", href: "/api/v1/clients/" + encodeURIComponent(lic.tenant_id) + "/agent-installer.zip", download: true }, "Pobierz ZIP dla klienta") : null,
             h("a", { class: "btn sm", href: "#/agenci" }, "Zarządzaj licencjami / instalatorami")) : null),
         h("section", { class: "card" },
           h("h2", {}, "Zalogowany użytkownik"),
@@ -3849,7 +3976,7 @@ Get-Service ArNetAgent
           h("li", {}, collLine(!!coll.sflow_enabled, "sFlow v5", coll.sflow_env || "ARNET_SFLOW_LISTEN"))));
       shell(h("div", { class: "stack" },
         moduleBanner("Network",
-          "Jak Axence Network: lokalizacje i mapa, discovery, checki, alerty oraz głęboka telemetria (syslog, traps, NetFlow, MIB).",
+          "Network: lokalizacje i mapa, discovery, checki, alerty oraz głęboka telemetria (syslog, traps, NetFlow, MIB).",
           ["Discovery", "Mapa", "Kolektory", "SNMP", "Alerty"],
           [h("a", { class: "btn sm primary", href: "#/siec" }, "Otwórz mapę sieci")]),
         h("div", { class: "kpis" },
@@ -4213,7 +4340,7 @@ Get-Service ArNetAgent
       const srv = `https://${host}:8443`;
       shell(h("div", { class: "stack" },
         moduleBanner("Network · Sieć",
-          "Jak moduł Network w Axence: lokalizacje (oddziały/CIDR), discovery, mapa interaktywna, checki (PING/TCP/HTTP/SNMP), trendy ifIn/ifOut, alerty. SNMP v3 / traps / NetFlow — wdrażane.",
+          "Moduł Network: lokalizacje (oddziały/CIDR), discovery, mapa interaktywna, checki (PING/TCP/HTTP/SNMP), trendy ifIn/ifOut, alerty. SNMP v3 / traps / NetFlow — wdrażane.",
           ["Discovery", "Mapa", "Checki", "SNMP", "Alerty"],
           [create, addDev,
            h("a", { class: "btn sm", href: "#/network" }, "Centrum modułu"),
@@ -4457,7 +4584,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           ];
       shell(h("div", { class: "stack" },
         moduleBanner("Alarmowanie",
-          "Jak Axence Alarmowanie: zdarzenia bezpieczeństwa i systemowe, workflow alertów, kanały powiadomień oraz raporty operacyjne.",
+          "Alarmowanie: zdarzenia bezpieczeństwa i systemowe, workflow alertów, kanały powiadomień oraz raporty operacyjne.",
           ["Security", "Alerty", "SMTP", "Raporty"],
           [h("a", { class: "btn sm primary", href: "#/zdarzenia" }, "Otwórz zdarzenia")]),
         alarmowanieModuleTabs("alarmowanie"),
@@ -4465,7 +4592,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           kpiLink("#/zdarzenia", "Alerty otwarte", String(openN), ackN ? ackN + " potwierdzone" : "workflow alertów", openN > 0 ? "hot" : "ok"),
           kpiLink("#/zdarzenia", "Zdarzenia 24 h", String(ev.total || 0), "Security Event Log", ""),
           isClient() ? null : kpiLink("#/powiadomienia", "Powiadomienia", String(rulesN) + " reguł", "SMTP / webhook", ""),
-          kpiLink("#/raporty", "Raporty", "CSV/PDF", "szablony Axence-like", "")),
+          kpiLink("#/raporty", "Raporty", "CSV/PDF", "szablony raportów", "")),
         moduleLanding("Alarmowanie — przejścia",
           "Zdarzenia i alerty to codzienna praca operatora; powiadomienia i raporty to konfiguracja oraz eksport.",
           tiles)));
@@ -4524,7 +4651,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           "Brak zdarzeń dla wybranych filtrów. Telemetria Event Log pochodzi z agentów Windows (F2/F3).", true)));
       const sysItems = sysErr.items || [];
       const sysTable = h("section", { class: "card" }, h("h2", {}, `System / Application Error (${sysItems.length})`),
-        h("p", { class: "muted" }, "Event Log Error+Critical z agentów (jak Axence — poza Security)."),
+        h("p", { class: "muted" }, "Event Log Error+Critical z agentów (Application/System, poza Security)."),
         h("div", { class: "scroll" }, table(["Czas", "Klient", "Host", "Log", "Źródło", "ID", "Poziom", "Komunikat"], sysItems.map((e) => h("tr", {},
           h("td", {}, fmtDate(e.time_created)), h("td", {}, e.client || "—"), h("td", { class: "mono" }, e.host),
           h("td", {}, e.log_name), h("td", { class: "mono" }, e.provider), h("td", { class: "mono" }, String(e.event_id)),
@@ -4559,7 +4686,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       else body = nakivoJobsPane(r);
       shell(h("div", { class: "stack" },
         moduleBanner("Backup · Nakivo",
-          "Własny dodatek Ar-Net (nie Axence). Sync Directora, joby, RPO, punkty przywracania i wykonanie restore po dual-approve.",
+          "Moduł Backup Ar-Net. Sync Directora, joby, RPO, punkty przywracania i wykonanie restore po dual-approve.",
           ["Director", "Joby", "RPO", "Restore"],
           [h("a", { class: "btn sm primary", href: "#/przywracanie" }, "Przywracanie"),
            h("a", { class: "btn sm", href: "#/raporty" }, "Raporty"),
@@ -4732,12 +4859,15 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
 
   function reportFiltersCard() {
     const def = reportRangeDefaults();
+    const acct = activityAccountParam();
     return h("section", { class: "card" },
       h("h2", {}, "Zakres i format"),
-      h("p", { class: "note" }, "Daty stosują się do raportów czasowych (Activity, USB, alerty, sieć itd.). Puste = domyślne okno serwera."),
+      h("p", { class: "note" }, "Daty i konto Windows stosują się do raportów Activity (WWW, app, czas, produktywność). Puste konto = wszyscy użytkownicy."),
       h("div", { class: "form-row row-actions", style: "flex-wrap:wrap;gap:.75rem;align-items:end" },
         h("label", {}, "Od", h("input", { type: "date", id: "report-from", value: def.from })),
         h("label", {}, "Do", h("input", { type: "date", id: "report-to", value: def.to })),
+        h("label", {}, "Użytkownik Windows",
+          h("input", { type: "text", id: "report-account", placeholder: "MAPY\\jan.kowalski", value: acct || "" })),
         h("label", {}, "Format",
           h("select", { id: "report-format" },
             h("option", { value: "csv" }, "CSV"),
@@ -4762,7 +4892,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport(kind, selectedReportFormat()) }, "Pobierz") : null)));
       shell(h("div", { class: "stack" },
         moduleBanner("Alarmowanie · Raporty",
-          "Szablony jak wbudowane raporty Axence (Inventory/Network/DataGuard/Users) — CSV/PDF ad-hoc oraz cykliczne (cron + e-mail).",
+          "Szablony raportów (Inventory/Network/DataGuard/Users) — CSV/PDF ad-hoc oraz cykliczne (cron + e-mail).",
           ["KB", "OTA", "Sieć", "USB", "WWW", "Cron"],
           [h("a", { class: "btn sm", href: "#/alarmowanie" }, "Centrum modułu"),
            h("a", { class: "btn sm", href: "#/ustawienia/raporty" }, "Harmonogramy"),
@@ -4835,7 +4965,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       } }, "Dodaj politykę") : null;
       shell(h("div", { class: "stack" },
         moduleBanner("DataGuard",
-          "Jak Axence DataGuard: audyt USB, polityki audit/block, file-audit, BitLocker/Firewall. ACL R/W/X i klasy urządzeń — osobne zakładki.",
+          "DataGuard: audyt USB, polityki audit/block, file-audit, BitLocker/Firewall. ACL R/W/X i klasy urządzeń — osobne zakładki.",
           ["USB audit", "File-audit", "ACL", "BitLocker", "Firewall"],
           [h("a", { class: "btn sm", href: "#/dataguard/acls" }, "ACL R/W/X"),
            h("a", { class: "btn sm", href: "#/dataguard/device-policy" }, "Klasy urządzeń"),
@@ -5105,7 +5235,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       } }, "Deploy bulk (kontekst)") : null;
       shell(h("div", { class: "stack" },
         moduleBanner("Inventory · Dystrybucja MSI",
-          "Paczki operatorskie, katalog kiosk i deploy na hosty wybranego klienta (jak Axence Inventory).",
+          "Paczki operatorskie, katalog kiosk i deploy na hosty wybranego klienta.",
           ["MSI", "kiosk", "bulk"],
           [h("a", { class: "btn sm", href: "#/licencje" }, "Licencje"),
            h("a", { class: "btn sm", href: "#/computers" }, "Computers")]),
@@ -5504,7 +5634,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   const SETTINGS_REDIRECT = {
     allowlist: "bezpieczenstwo", klienci: "klienci", uzytkownicy: "uzytkownicy", audyt: "audyt",
   };
-  // Axence Main → Options tabs (+ our system/reports/account).
+  // Panel options tabs (+ system/reports/account).
   const TABS = [
     ["ogolne", "Ogólne"],
     ["monitorowanie", "Monitorowanie"],
@@ -5638,7 +5768,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     shell(h("div", { class: "stack" },
       pageHead("Ustawienia", isClient()
         ? "Konto portalu klienta."
-        : "Odpowiednik Axence Główne → Opcje: ogólne, monitoring, akcje, konserwacja, komunikaty, agent/tray, aktywność, zasoby. HelpDesk: osobny moduł w menu."),
+        : "Ustawienia panelu: ogólne, monitoring, akcje, konserwacja, komunikaty, agent/tray, aktywność, zasoby. HelpDesk: osobny moduł w menu."),
       tabs, body));
     const fns = {
       ogolne: tabOptionsGeneral, monitorowanie: tabOptionsMonitoring, akcje: tabOptionsActions,
@@ -5659,7 +5789,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     for (const [sec, vals] of Object.entries(patch)) {
       next[sec] = { ...(cur[sec] || {}), ...vals };
     }
-    const a = await ask("Zapisz opcje (jak Axence → Opcje)", [totpField], "Zapisz");
+    const a = await ask("Zapisz opcje panelu", [totpField], "Zapisz");
     if (!a) return;
     try {
       await api("PUT", "/settings/options", { options: next, totp_code: a.totp_code || "" });
@@ -5676,7 +5806,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     const idle = inp({ type: "number", min: "5", max: "240", value: String(g.logout_idle_min || 15) });
     const sys = await api("GET", "/system/info").catch(() => ({}));
     body.replaceChildren(
-      h("section", { class: "card" }, h("h2", {}, "Ogólne (Axence)"),
+      h("section", { class: "card" }, h("h2", {}, "Ogólne"),
         h("p", { class: "note" }, "Ikony w drzewie map / wylogowanie przy bezczynności. Twardy limit sesji panelu: ",
           h("b", {}, String(sys.session_idle_min || 15) + " min"), " (konfiguracja serwera)."),
         h("div", { class: "form-row" },
@@ -5701,7 +5831,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     const dns = inp({ type: "number", min: "1", max: "1440", value: String(m.dns_resolve_minutes || 15) });
     const maxIn = inp({ type: "number", min: "1", max: "500", value: String(m.max_agent_inbound || 50) });
     body.replaceChildren(
-      h("section", { class: "card" }, h("h2", {}, "Monitorowanie (Axence)"),
+      h("section", { class: "card" }, h("h2", {}, "Monitorowanie"),
         h("p", { class: "note" }, "Domyślne porty TCP do discovery / checków. Limit połączeń agentów — wskazówka operacyjna (faktyczny limit to Caddy/worker)."),
         field("opt-svc", "Serwisy TCP (przecinki)", svc),
         h("label", { class: "chip" }, allIf, " Wykrywaj serwisy na każdym interfejsie"),
@@ -5720,8 +5850,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
 
   async function tabOptionsActions(body) {
     body.replaceChildren(
-      h("section", { class: "card" }, h("h2", {}, "Akcje (Axence)"),
-        h("p", { class: "note" }, "Jak Axence: e-mail / webhook przy alercie oraz zdalne skrypty (Remote PowerShell). Biblioteka: Computers → Skrypty."),
+      h("section", { class: "card" }, h("h2", {}, "Akcje"),
+        h("p", { class: "note" }, "E-mail / webhook przy alercie oraz zdalne skrypty (Remote PowerShell). Biblioteka: Computers → Skrypty."),
         h("div", { class: "row-actions" },
           h("a", { class: "btn primary", href: "#/powiadomienia" }, "SMTP / webhooki / reguły"),
           h("a", { class: "btn sm", href: "#/computers" }, "Skrypty na hostach"),
@@ -5736,7 +5866,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     const al = inp({ type: "number", min: "7", max: "3650", value: String(m.retain_alerts_days || 180) });
     const aud = inp({ type: "number", min: "30", max: "3650", value: String(m.retain_audit_days || 365) });
     body.replaceChildren(
-      h("section", { class: "card" }, h("h2", {}, "Konserwacja (Axence)"),
+      h("section", { class: "card" }, h("h2", {}, "Konserwacja"),
         h("p", { class: "note" }, "Retencja danych (polityka). Faktyczne czyszczenie: worker / cron — wartości zapisujemy jako cel operacyjny. Backup: ",
           h("code", {}, "arnetctl backup"), "."),
         h("div", { class: "form-row" },
@@ -5767,7 +5897,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     const notice = h("textarea", { rows: "4", style: "width:100%" },
       u.notice_text_pl || "Ta stacja jest monitorowana przez Ar-Net Control Panel. Aktywność, WWW, aplikacje, USB i zdalny dostęp mogą być rejestrowane.");
     body.replaceChildren(
-      h("section", { class: "card" }, h("h2", {}, "Agent / tray (jak Axence)"),
+      h("section", { class: "card" }, h("h2", {}, "Agent / tray"),
         h("p", { class: "note" }, "Ikona w zasobniku systemu (ArNetAgentTray, agent ≥ 0.11.0), balloon przy logowaniu i toasty blokad / pulpitu zdalnego."),
         h("div", { class: "form-row" },
           h("label", { class: "chip" }, showTray, " Pokaż ikonę tray"),
@@ -5796,7 +5926,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     const dg = h("textarea", { rows: "3", style: "width:100%" }, b.dataguard_message || "");
     const fe = h("textarea", { rows: "3", style: "width:100%" }, b.file_ext_message || "");
     body.replaceChildren(
-      h("section", { class: "card" }, h("h2", {}, "Komunikaty blokady (Axence)"),
+      h("section", { class: "card" }, h("h2", {}, "Komunikaty blokady"),
         h("p", { class: "note" }, "HTML strony WWW (hosts → adres LAN hosta :80, agent ≥ 0.10.14). Per-klient nadpisanie: Users → Blokady. App/DataGuard/file-ext → tray ≥ 0.11.0."),
         h("h3", {}, "Zablokowana strona WWW (HTML)"), web,
         h("h3", {}, "Zablokowana aplikacja"), app,
@@ -5826,7 +5956,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     const doms = h("textarea", { rows: "4", class: "mono", style: "width:100%", placeholder: "grupa|domena.com" },
       (u.domain_groups || []).map((g) => (g.name || "") + "|" + (g.patterns || g.pattern || "")).join("\n"));
     body.replaceChildren(
-      h("section", { class: "card" }, h("h2", {}, "Aktywność użytkowników (Axence)"),
+      h("section", { class: "card" }, h("h2", {}, "Aktywność użytkowników"),
         h("p", { class: "note" }, "Sieci lokalne → klasyfikacja łącza LAN/Internet u agenta. Grupy app/domen — definicje jak w SmartTime (produktywność też w Users → Produktywność)."),
         field("opt-lan", "Sieci lokalne (CIDR, po linii)", nets),
         field("opt-proxy", "Porty proxy (przecinki)", proxy),
@@ -5858,7 +5988,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     const cats = h("textarea", { rows: "5", class: "mono", style: "width:100%", placeholder: "Nazwa|.ext1,.ext2" },
       (inv.extension_categories || []).map((c) => (c.name || "") + "|" + (c.exts || "")).join("\n"));
     body.replaceChildren(
-      h("section", { class: "card" }, h("h2", {}, "Zasoby / Inventory (Axence)"),
+      h("section", { class: "card" }, h("h2", {}, "Zasoby / Inventory"),
         h("p", { class: "note" }, "Katalogi wyłączone ze skanowania zasobów oraz kategorie rozszerzeń wykrywanych przez agentów."),
         field("opt-excl", "Wykluczone ścieżki (po linii)", paths),
         field("opt-ext", "Kategorie rozszerzeń (Nazwa|.ext,…)", cats),
@@ -6050,6 +6180,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       }
       const fromEl = document.getElementById("report-from");
       const toEl = document.getElementById("report-to");
+      const acctEl = document.getElementById("report-account");
       const res = await fetch("/api/v1/reports", {
         method: "POST", credentials: "same-origin",
         headers,
@@ -6058,6 +6189,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           tenant_id: state.contextTenant || undefined,
           from: (opts && opts.from) || (fromEl && fromEl.value) || "",
           to: (opts && opts.to) || (toEl && toEl.value) || "",
+          account: (opts && opts.account) || (acctEl && acctEl.value) || activityAccountParam() || "",
         }),
       });
       if (!res.ok) {
@@ -6360,7 +6492,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     body.replaceChildren(h("section", { class: "card" }, h("h2", {}, "Informacje o systemie"), h("table", {}, h("tbody", {},
       row("Wersja", s.version), row("Wersja schematu DB", s.schema_version), row("Tryb demo", s.demo ? "tak" : "nie"), row("Adres publiczny", s.public_url || "—"),
       row("Sesja: bezczynność / maks.", `${s.session_idle_min} min / ${s.session_max_h} h`), row("Blokada konta", `po ${s.lockout_after} próbach na ${s.lockout_min} min`)))),
-      h("section", { class: "card" }, h("h2", {}, "Moduły (Ar-Net ↔ Axence)"), h("ul", {},
+      h("section", { class: "card" }, h("h2", {}, "Moduły Ar-Net Control Panel"), h("ul", {},
         ["Network — mapa, discovery, checki, SNMP OID, alerty",
           "Inventory — HW/SW, SMART, WU, licencje, MSI, remote HTML5, Zasoby IT",
           "Users/SmartTime — czas pracy, app/WWW, druk, screenshoty, e-mail, blokady, digest",
@@ -6375,7 +6507,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   function viewInventoryLanding() {
     shell(h("div", { class: "stack" },
       moduleBanner("Inventory",
-        "Jak Axence Inventory: komputery, licencje, dystrybucja pakietów, rejestr zasobów i aktualizacje.",
+        "Inventory: komputery, licencje, dystrybucja pakietów, rejestr zasobów i aktualizacje.",
         ["Computers", "Licencje", "MSI", "Assets", "WU"],
         [h("a", { class: "btn sm primary", href: "#/computers" }, "Computers")]),
       moduleLanding("Inventory — centrum modułu",
@@ -6515,7 +6647,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     if (needCtx) ensureClientsCache();
     shell(h("div", { class: "stack" },
       moduleBanner("HelpDesk",
-        "Jak Axence HelpDesk: tickety, SLA, KB, chat, komunikaty — dane izolowane per klient.",
+        "HelpDesk: tickety, SLA, KB, chat, komunikaty — dane izolowane per klient.",
         ["Tickety", "SLA", "KB", "Chat"],
         [h("a", { class: "btn sm", href: "#/users" }, "Users / SmartTime"),
          h("a", { class: "btn sm", href: "#/computers" }, "Computers")]),
@@ -7057,7 +7189,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       } }, "Ingest e-mail") : null;
       shell(h("div", { class: "stack" },
         moduleBanner("HelpDesk · Poczta",
-          "Skrzynki IMAP (konfiguracja) + ręczne / webhook tworzenie ticketów z e-mail (jak Axence mail→ticket).",
+          "Skrzynki IMAP (konfiguracja) + ręczne / webhook tworzenie ticketów z e-mail (mail→ticket).",
           ["IMAP", "Ingest", "Tenant"],
           [h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Tickety")]),
         pageHead("Poczta HelpDesk", `${inboxes.length} skrzynek`, h("span", { class: "row-actions" }, addBtn, ingestBtn)),
@@ -7737,28 +7869,46 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   // ---------- SmartTime Productivity Trend ----------
   function viewProductivityTrend() {
     return loadInto(async () => {
-      const days = Number(new URLSearchParams(location.hash.split("?")[1] || "").get("days") || 30);
-      const res = await api("GET", "/activity/productivity-trend?days=" + days).catch(() => ({ trend: [] }));
+      const qs = new URLSearchParams(location.hash.split("?")[1] || "");
+      const days = Number(qs.get("days") || 30);
+      const acct = activityAccountParam();
+      const acctSel = await activityAccountSelect(() => {
+        const nq = new URLSearchParams(location.hash.split("?")[1] || "");
+        nq.set("days", String(days));
+        location.hash = "#/users/productywnosc-trend?" + nq.toString();
+        render();
+      });
+      const trendQS = "days=" + days + (acct ? "&account=" + encodeURIComponent(acct) : "");
+      const res = await api("GET", "/activity/productivity-trend?" + trendQS).catch(() => ({ trend: [] }));
       const trend = res.trend || [];
-      const dayBtns = [7, 14, 30, 90].map((d) => h("a", { class: "btn sm" + (days === d ? " active" : ""), href: "#/users/productywnosc-trend?days=" + d }, d + " dni"));
-      const maxScore = Math.max(...trend.map((p) => p.avg_score || 0), 1);
-      const maxHours = Math.max(...trend.map((p) => p.total_hours || 0), 1);
+      const dayBtns = [7, 14, 30, 90].map((d) => {
+        const href = "#/users/productywnosc-trend?days=" + d + (acct ? "&account=" + encodeURIComponent(acct) : "");
+        return h("a", { class: "btn sm" + (days === d ? " active" : ""), href }, d + " dni");
+      });
+      const maxScore = Math.max(...trend.map((p) => p.productive_pct || p.avg_score || 0), 1);
       shell(h("div", { class: "stack" },
-        moduleBanner("Users · SmartTime Trend", "Produktywność i czas pracy na osi czasu.", [], []),
-        pageHead("Trend produktywności", `Ostatnie ${days} dni`, h("span", { class: "row-actions" }, ...dayBtns)),
+        moduleBanner("Users · SmartTime Trend", "Score produktywności (reguły × usage) per dzień · filtr użytkownika Windows.",
+          ["Score", "Per user"],
+          [h("a", { class: "btn sm", href: "#/users/produktywnosc" }, "Kategorie")]),
+        pageHead("Trend produktywności",
+          `Ostatnie ${days} dni` + (acct ? " · " + fmtAccountLabel(acct) : ""),
+          h("span", { class: "row-actions" }, ...dayBtns)),
+        h("div", { class: "row-actions" }, h("label", {}, "Użytkownik ", acctSel)),
         h("section", { class: "card" },
           trend.length === 0 ? h("p", { class: "muted" }, "Brak danych dla wybranego zakresu.") :
             h("div", { class: "chart-container", style: "overflow-x:auto" },
               h("table", { class: "data-table", style: "width:100%" },
                 h("thead", {}, h("tr", {},
-                  h("th", {}, "Dzień"), h("th", {}, "Godz. aktywne"), h("th", { style: "min-width:200px" }, "Aktywność %"), h("th", {}, "Pasek"))),
+                  h("th", {}, "Dzień"), h("th", {}, "Godz. aktywne"), h("th", {}, "Produktywne %"), h("th", {}, "Pasek"))),
                 h("tbody", {}, ...trend.map((p) => {
-                  const barWidth = Math.round((p.avg_score / maxScore) * 200);
-                  const scoreClass = p.avg_score >= 70 ? "ok" : p.avg_score >= 40 ? "warn" : "err";
+                  const score = Number(p.productive_pct != null ? p.productive_pct : p.avg_score) || 0;
+                  const hours = Number(p.total_hours) || 0;
+                  const barWidth = Math.round((score / maxScore) * 200);
+                  const scoreClass = score >= 70 ? "ok" : score >= 40 ? "warn" : "err";
                   return h("tr", {},
                     h("td", { class: "mono" }, p.day),
-                    h("td", {}, p.total_hours.toFixed(1) + " h"),
-                    h("td", {}, h("span", { class: "badge " + scoreClass }, p.avg_score.toFixed(1))),
+                    h("td", {}, hours.toFixed(1) + " h"),
+                    h("td", {}, h("span", { class: "badge " + scoreClass }, score.toFixed(1))),
                     h("td", {}, h("div", { style: `height:10px;width:${barWidth}px;background:var(--accent);border-radius:3px` })));
                 })))))));
     });

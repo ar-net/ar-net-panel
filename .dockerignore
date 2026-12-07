@@ -1,4 +1,8 @@
 # Kontekst budowania obrazu: TYLKO źródła i binarka. Nigdy sekrety, .env, backupy.
+# Parent dirs must be re-included before /** or BuildKit may send a tiny context.
 *
+!src/
+!src/server/
 !src/server/**
+!bin/
 !bin/arnet-server

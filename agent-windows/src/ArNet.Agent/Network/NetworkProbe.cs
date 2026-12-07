@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text.Json;
+using Lextm.SharpSnmpLib.Messaging;
 
 namespace ArNet.Agent.Network;
 
@@ -287,18 +288,22 @@ public static class NetworkProbe
                 };
             }
 
-            var discovery = Lextm.SharpSnmpLib.Messaging.Messenger.GetNextDiscovery(Lextm.SharpSnmpLib.SnmpType.GetRequestPdu);
+            var discovery = Messenger.GetNextDiscovery(Lextm.SharpSnmpLib.SnmpType.GetRequestPdu);
             var report = discovery.GetResponse(3000, endpoint);
             var variables = oidStrings.Take(12).Select(o => new Lextm.SharpSnmpLib.Variable(new Lextm.SharpSnmpLib.ObjectIdentifier(o))).ToList();
-            var result = Lextm.SharpSnmpLib.Messaging.Messenger.Get(
+            // SharpSnmpLib has no Messenger.Get overload for v3 — use GetRequestMessage + discovery report.
+            var request = new GetRequestMessage(
                 Lextm.SharpSnmpLib.VersionCode.V3,
-                endpoint,
+                Messenger.NextMessageId,
+                Messenger.NextRequestId,
                 new Lextm.SharpSnmpLib.OctetString(username),
-                privacy,
+                Lextm.SharpSnmpLib.OctetString.Empty,
                 variables,
-                4000,
-                Lextm.SharpSnmpLib.Messaging.Messenger.MaxMessageSize,
+                privacy,
+                Messenger.MaxMessageSize,
                 report);
+            var reply = request.GetResponse(4000, endpoint);
+            var result = reply.Pdu().Variables;
 
             var values = new Dictionary<string, string>();
             string? descr = null, uptime = null, ifNumber = null;
@@ -454,7 +459,7 @@ public static class NetworkProbe
         return null;
     }
 
-    // ---- SNMP interface counter polling (ifIn/ifOut trends for Axence parity) ----
+    // ---- SNMP interface counter polling (ifIn/ifOut trends for Ar-Net parity) ----
 
     /// <summary>
     /// Polls a device for interface traffic counters (ifInOctets / ifOutOctets).

@@ -1,5 +1,5 @@
 -- +goose Up
--- Axence-style static / dynamic WWW filter lists (Users → Blokady).
+-- panel-style static / dynamic WWW filter lists (Users → Blokady).
 
 CREATE TABLE IF NOT EXISTS activity_web_filter_lists (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS activity_web_filter_lists (
   list_type text NOT NULL CHECK (list_type IN ('static', 'dynamic')),
   action text NOT NULL DEFAULT 'block' CHECK (action IN ('block', 'allow')),
   enabled boolean NOT NULL DEFAULT true,
-  -- Static: one domain/IP per line; * wildcards allowed (Axence parity).
+  -- Static: one domain/IP per line; * wildcards allowed (Ar-Net parity).
   patterns_text text NOT NULL DEFAULT '',
   -- Dynamic: external .txt URL; server caches parsed patterns.
   external_url text NOT NULL DEFAULT '',

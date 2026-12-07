@@ -1,5 +1,5 @@
 -- +goose Up
--- SNMP ifIn/ifOut interface traffic counters (Axence Network parity — trendy przepustowości).
+-- SNMP ifIn/ifOut interface traffic counters (Ar-Net Network parity — trendy przepustowości).
 -- Sampler polls devices that have snmp_community configured every 5 min; keeps 7 days.
 
 CREATE TABLE IF NOT EXISTS snmp_interface_counters (

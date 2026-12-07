@@ -1,5 +1,5 @@
 -- +goose Up
--- Allow SNMP interface polling + signed corrective actions (Axence alarm corrective).
+-- Allow SNMP interface polling + signed corrective actions (Ar-Net alarm corrective).
 ALTER TABLE commands DROP CONSTRAINT IF EXISTS commands_type_check;
 ALTER TABLE commands ADD CONSTRAINT commands_type_check CHECK (type = ANY (ARRAY[
   'wu_scan'::text, 'wu_install'::text, 'collect_inventory'::text, 'collect_events'::text,

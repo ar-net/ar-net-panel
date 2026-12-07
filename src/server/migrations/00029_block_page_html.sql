@@ -1,5 +1,5 @@
 -- +goose Up
--- Axence-style blocked-website landing page (HTML served locally by the agent).
+-- panel-style blocked-website landing page (HTML served locally by the agent).
 
 ALTER TABLE activity_policies
   ADD COLUMN IF NOT EXISTS block_page_html text NOT NULL DEFAULT '';

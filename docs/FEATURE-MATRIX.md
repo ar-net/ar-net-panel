@@ -2,9 +2,9 @@
 
 **Zakres produktu:** Network · Inventory · Users · DataGuard · SmartTime · Alarmowanie · HelpDesk · OTA · Mobile.
 **Agent docelowy:** ≥ **0.12.1** (tray **0.12.1**) · Panel ≥ **0.14.2** · Migracje goose: **00016–00067**.  
-**Ostatnia fala:** Axence full coverage — licencje per klient, ribbon, user/smart maps, check_summary chips, agent profiles, smart groups/merge, AD OU, QR/Code128/protokół, Regulacje.
+**Ostatnia fala:** full coverage 0.14.x — licencje per klient, ribbon, user/smart maps, check_summary chips, agent profiles, smart groups/merge, AD OU, QR/Code128/protokół, Regulacje.
 
-Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie; marketing Axence ≠ odpowiednik produktowy)
+Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie; nie w monorepo)
 
 ---
 
@@ -43,6 +43,7 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Historia zmian HW/SW | OK | SW add/remove/**zmiana wersji** + MB/CPU/RAM/dyski + SMART status/predict_failure |
 | Licencje / seats | OK | Seats vs substring **lub regex** z `software_patterns` (`pattern_id`, 00051); opcjonalny `license_key` |
 | Licencja produktu per klient | OK | `tenant_licenses` AR-… · enroll `license_key` · `#/o-programie` · reveal |
+| Paczki agenta per klient (MSI/ZIP) | OK | `GET /clients/{id}/agent-installer.(msi\|zip)` — osadzony `server_url` + `license_key` (revealable); ZIP: `install-config.json`; MSI: patch placeholderów WiX |
 | Profile agentów | OK | `agent_profiles` + bindings · `#/platforma/profile-agentow` |
 | Smart groups / merge Users | OK | `user_smart_groups` · `activity_user_identities` · `#/users/smart-groups` · `#/users/merge` |
 | Etykiety QR / Code128 / protokół | OK | `/assets/{id}/qr` PNG · `/barcode` · `/protocol.pdf` · druk etykiet |
@@ -70,14 +71,15 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Nagłówki e-mail | OK | Outlook COM / .eml / Thunderbird profile+Sent mbox (≥ 0.10.29) |
 | Użycie łącza LAN/Internet | OK | NIC + TcpTable share + top procesy per-PID (≥ 0.10.27); bez ConnTrack/DPI |
 | Screenshoty aktywności | OK | JPEG periodyczne (policy) |
-| Kategorie produktywności | OK | CRUD + score 7 dni **per użytkownik Windows** (usage × reguły) w UI/API/CSV |
+| Kategorie produktywności | OK | CRUD kategorii własnych (productive/neutral/unproductive) + reguły app/WWW; score **per użytkownik Windows** (`?account=`) w UI/API/CSV |
 | Digest dzienny produktywności | OK | `productivity_digest` (≥07:00 PL); top apps + top konta Windows |
-| Dane w WWW | OK | Zakładki Users Activity |
-| Dostęp przełożonych / własne dane | OK | `client` + tenant/branch; `windows_accounts` filtruje Activity + CSV/raporty; Users wymusza wybór klienta (MSP) |
+| Odwiedzone strony per user | OK | `/activity/websites` + pages z `account` + kolumny level/category; filtr UI + raport `visited_websites` |
+| Dane w WWW | OK | Zakładki Users Activity + picker użytkownika Windows (`/activity/accounts`) |
+| Dostęp przełożonych / własne dane | OK | `client` + tenant/branch; `windows_accounts` + `?account=` / raport `account`; Users wymusza wybór klienta (MSP) |
 | Synchronizacja AD (LDAP read-only) | OK | `adldap.Fetch` + sync → `ad_users`/`ad_groups`/`ad_group_members`; UI Konektory AD |
 | RSoP / lokalne LGPO | OK | `collect_gpresult` → `agent_rsop`; szablony `local_policy_templates` + `apply_local_policy` (registry/LGPO na hoście); UI `#/users/ad-rsop`; **bez zapisu na DC** |
 | AD tree UI | OK | `handleADTree` → grupy + członkowie z cache LDAP; UI **users/ad-tree** |
-| SmartTime trend produktywności | OK | `handleProductivityTrend` → 30-day per-day score + UI bar chart (users/productywnosc-trend) |
+| SmartTime trend produktywności | OK | `handleProductivityTrend` → per-day **productive_pct** (usage × reguły) + filtr `account` + UI bar chart |
 
 ## 4. DataGuard
 
@@ -144,7 +146,7 @@ Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 | 0.10.29 | Chromium visit_duration; Arc/Yandex; WFP static suffix; Thunderbird headers; Partial WWW/block → OK |
 | 0.12.0 | **Wave A-G parity:** Syslog UDP/TCP + SNMP trap; SNMP v3 creds; check smb/pop3/imap/sql; service change alerts; MIB Browser UI; network uptime report; startup items + file_scan + uninstall_msi; asset attachments + QR codes; offline scanner; AD tree; SmartTime trend; DataGuard device classes; HelpDesk categories + attachments + IMAP poller + KPI; alert actions write_to_file/send_snmp_trap/desktop_notify/sms; browser Notification API; migracje 00039-00041 |
 
-## Świadomie poza zakresem (marketing Axence ≠ monorepo)
+## Świadomie poza zakresem monorepo
 
 Nadal **nie** obiecujemy: zapisu GPO na Domain Controller · oficjalnego listingu Google Play · kernel-mode WFP callout / pełnego TLS MITM wszystkich domen bez CA · sniffera DPI line-rate · pełnego kompilatora MIB RFC 2578.
 
@@ -152,4 +154,4 @@ Nadal **nie** obiecujemy: zapisu GPO na Domain Controller · oficjalnego listing
 
 ---
 
-Dokumentacja produktu: [PRODUKT.md](PRODUKT.md) · katalog funkcji (jak Axence): [FUNKCJE.md](FUNKCJE.md) · audyt: [AUDYT-FUNKCJONALNY.md](AUDYT-FUNKCJONALNY.md) · parytet: [AXENCE-AUDIT.md](AXENCE-AUDIT.md) · skrypty: [SCRIPTS.md](SCRIPTS.md) · oferta WWW: [`website/arnet/`](../website/arnet/).
+Dokumentacja: [README.md](README.md) · [ADMIN-GUIDE.md](ADMIN-GUIDE.md) · [PRODUKT.md](PRODUKT.md) · [FUNKCJE.md](FUNKCJE.md) · [AUDYT-FUNKCJONALNY.md](AUDYT-FUNKCJONALNY.md) · [FEATURE-AUDIT.md](FEATURE-AUDIT.md) · [SCRIPTS.md](SCRIPTS.md) · oferta WWW: [`website/arnet/`](../website/arnet/).

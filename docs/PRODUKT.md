@@ -1,21 +1,27 @@
 # Ar-Net Control Panel — dokumentacja produktu
 
-**Wersja panelu:** ≥ 0.13.0 · **Agent Windows:** ≥ 0.12.1 · **Data:** 2026-12-07  
-**Zakres:** Network · Inventory · Users/SmartTime · DataGuard · Alarmowanie · HelpDesk · Nakivo (extra) · Mobile MDM · Cloud Relay  
-**Poza zakresem (marketing):** GPO write na DC · listing Google Play · kernel MITM/DPI sniffer · pełny RFC 2578 MIB — w monorepo są odpowiedniki produktowe (LGPO, agent-android, PAC/proxy, UIA, SMIv2 importer, IPFIX/sFlow, Relay dial-out).  
+**Wersja panelu:** ≥ **0.14.2** · **Agent Windows:** ≥ **0.12.1** · **Data:** 2026-12-07  
+**Zakres:** Network · Inventory · Users/SmartTime · DataGuard · Alarmowanie · HelpDesk · Licencje produktu · Profile agentów · Regulacje · Nakivo (extra) · Mobile MDM · Cloud Relay  
+**Poza zakresem:** GPO write na DC · listing Google Play · kernel MITM/DPI sniffer · pełny RFC 2578 MIB — w monorepo są odpowiedniki produktowe (LGPO, agent-android, PAC/proxy, UIA, SMIv2 importer, IPFIX/sFlow, Relay dial-out).  
 
 **Publicznie (bez logowania):** `/dokumentacja` · `/changelog` (theme Ar-Net / PDC) · PDF przez druk z przeglądarki.  
 **Oferta WWW (osobny katalog):** [`website/arnet/`](../website/arnet/) → docelowo [ar-net.info](https://ar-net.info/).
 
+**Indeks dokumentacji:** [README.md](README.md) (ścieżka onboarding od zera).
+
 Powiązane dokumenty:
 
-- [FUNKCJE.md](FUNKCJE.md) — **katalog funkcji w stylu Axence** (moduły + opisy)  
+- [INSTALL-GUIDE.md](INSTALL-GUIDE.md) — instrukcja instalacji panelu  
+- [AGENT-INSTALL.md](AGENT-INSTALL.md) — instalacja agenta (`AR-…` / MSI/ZIP)  
+- [ADMIN-GUIDE.md](ADMIN-GUIDE.md) — podręcznik administratora  
+- [HOWTO.md](HOWTO.md) — scenariusze „jak zrobić X”  
+- [SECURITY-GUIDE.md](SECURITY-GUIDE.md) — instrukcja bezpieczeństwa  
+- [FUNKCJE.md](FUNKCJE.md) — katalog funkcji (moduły + opisy)  
 - [CHANGELOG.md](CHANGELOG.md) — historia zmian (aktualizuj przy każdym wdrożeniu)  
-- [FEATURE-MATRIX.md](FEATURE-MATRIX.md) — macierz funkcji i statusów wdrożenia 
-- [AUDYT-FUNKCJONALNY.md](AUDYT-FUNKCJONALNY.md) — wynik audytu API/UI/agentów
-- [AXENCE-AUDIT.md](AXENCE-AUDIT.md) — parytety z Axence nVision
+- [FEATURE-MATRIX.md](FEATURE-MATRIX.md) — macierz funkcji i statusów wdrożenia  
+- [FEATURE-AUDIT.md](FEATURE-AUDIT.md) — audyt pokrycia funkcji (OK / Partial / Out)  
+- [AUDYT-FUNKCJONALNY.md](AUDYT-FUNKCJONALNY.md) — wynik audytu API/UI/agentów  
 - [SCRIPTS.md](SCRIPTS.md) — biblioteka skryptów (PS1 offline scanner, power, syslog/SNMP cfg)  
-- [PRODUKT.rtf](PRODUKT.rtf) — skrót RTF  
 - [ARCHITEKTURA.md](ARCHITEKTURA.md) — ADR i komponenty  
 - [ZGODNOSC.md](ZGODNOSC.md) — mapowanie NIS2 / ISO 27001  
 - [AGENT-F2.md](AGENT-F2.md) — agent, mTLS, OTA  
@@ -24,16 +30,16 @@ Powiązane dokumenty:
 
 ## 1. Czym jest produkt
 
-Ar-Net Control Panel to konsola MSP utrzymania IT (bez HelpDesk):
+Ar-Net Control Panel to konsola MSP utrzymania IT (Network, Inventory, Users/SmartTime, DataGuard, HelpDesk, Alarmowanie):
 
 | Warstwa | Technologia |
 |---|---|
 | Panel WWW | SPA (vanilla JS), Go API `/api/v1`, TLS przez Caddy |
 | Agenci | Windows .NET 8, mTLS na `:8443`, OTA podpisane ECDSA |
-| Dane | PostgreSQL 16, migracje goose (00001–00025) |
+| Dane | PostgreSQL 16, migracje goose (**00016–00067**) |
 | Extra | Nakivo Director — sync jobów, RPO, restore dual-approve |
 
-Dostęp: allowlist IP (Caddy + panel), logowanie e-mail + hasło + **TOTP obowiązkowe**, RBAC (`admin` / `operator` / `readonly` / `client`).
+Dostęp: allowlist IP (Caddy + panel), logowanie e-mail + hasło + **TOTP obowiązkowe**, RBAC (`admin` / `operator` / `client`).
 
 ---
 
@@ -49,7 +55,9 @@ KPI agentów, sieć, logowania 4625, Backup RPO, widgety KB / USB / licencje / s
 |---|---|
 | Lokalizacje / CIDR | `#/siec` → lokalizacje |
 | Discovery | probe lokalizacji / discovery hosts |
-| Mapa | drag-drop status urządzeń |
+| Mapa lokalizacji | drag-drop status urządzeń |
+| Mapy user / smart | `#/siec/mapy` · `network_maps` |
+| Duplikaty / check chips | `#/siec/duplikaty` · `include=check_summary` |
 | Checki | ICMP, TCP, HTTP, SNMP, **SNMP OID** (community + OID) |
 | Alerty down/latency | lista + ACK |
 
@@ -59,7 +67,7 @@ KPI agentów, sieć, logowania 4625, Backup RPO, widgety KB / USB / licencje / s
 
 Trasa: `#/computers/{id}/…` (alias `#/agenci/{id}/…`).
 
-Zakładki: Podstawowe · Sprzęt · Oprogramowanie · Usługi/SMART · **Logi Error** · Historia · Aktualizacje · Users · Administratorzy · Certyfikaty · Komendy · Remote.
+Zakładki: Podstawowe · Sprzęt · Oprogramowanie · Usługi/SMART · **Logi Error** · Historia · Aktualizacje · Users · Administratorzy · Certyfikaty · Komendy · Skrypty · Remote.
 
 | Funkcja | Uwagi |
 |---|---|
@@ -67,8 +75,9 @@ Zakładki: Podstawowe · Sprzęt · Oprogramowanie · Usługi/SMART · **Logi Er
 | Windows Product ID / klucz | Agent ≥ **0.10.3** (OEM / DigitalProductId / partial WMI) |
 | BitLocker / Firewall / USB | zakładka Sprzęt |
 | WU skan / instalacja | per host + bulk w `#/aktualizacje` |
-| MSI deploy | komendy / MSI packages |
-| Remote HTML5 | soft-KVM (nie HelpDesk) |
+| MSI deploy | komendy / MSI packages · `#/inventory/dystrybucja` |
+| Assets / etykiety | QR PNG, Code128, protokół PDF |
+| Remote HTML5 | soft-KVM + Cloud Relay dial-out |
 
 ### 2.4 Users / SmartTime
 
@@ -85,7 +94,8 @@ Trasa: `#/users/…` — konta Windows + Activity.
 | E-mail | nagłówki Outlook / .eml / Thunderbird | ≥ 0.10.29 |
 | Blokady | app kill + WWW (hosts/NRPT/HTML :80/:443, static+dynamic, WFP ALE exact/suffix) | ≥ 0.10.29 |
 | Naruszenia | rejestr prób WWW/app | ≥ 0.10.22 |
-| Produktywność | kategorie + digest dzienny | ≥ 0.10.1 |
+| Produktywność | kategorie + score **per użytkownik Windows** + digest dzienny | ≥ 0.10.1 |
+| Smart groups / merge | grupy logiczne + scalanie tożsamości | panel 0.14.2 |
 | Polityka | flagi Activity + branch override; listy **per klient (tenant)** | ≥ 0.10.0 |
 
 **OK:** WWW = DNS + Chromium/Firefox + UIA active-tab; PAC + lokalny proxy + WFP deny-default; łącze NIC+TcpTable; live metrics; RSoP/LGPO local; Cloud Relay dial-out.  
@@ -119,8 +129,15 @@ Trasa: `#/users/…` — konta Windows + Activity.
 - Brakujące KB, skan/instalacja bulk, plany w oknie serwisowym, harmonogramy.
 - OTA agentów: podpisane paczki, rollouty canary.
 - Licencje seats vs installed + wzorce nazw.
+- **Licencja produktu per klient (0.14.x):** klucz `AR-…`, pula agentów, enroll `LICENSE_KEY`, reveal (TOTP), UI `#/o-programie`.
+- **Profile agentów:** `#/platforma/profile-agentow` (bindings agent/branch/AD).
+- **Regulacje:** `#/regulacje` — notices RODO/monitoring/NIS2 + ACK + PDF.
 
-### 2.8 Nakivo (extra Ar-Net)
+### 2.8 HelpDesk
+
+Tickety per tenant, SLA/KPI, KB, chat, komunikaty z ACK, skrzynki IMAP → ticket (`#/helpdesk`).
+
+### 2.9 Nakivo (extra Ar-Net)
 
 | Krok | Opis |
 |---|---|
@@ -130,9 +147,9 @@ Trasa: `#/users/…` — konta Windows + Activity.
 
 Klient Director: JSON-RPC `POST /c/router` (nie REST `/c/v1`). Scheduler co 1 min: `RunRestorePlans`.
 
-### 2.9 Administracja MSP
+### 2.10 Administracja MSP
 
-Klienci/oddziały · użytkownicy panelu · audyt (łańcuch hashy) · IP allowlist · system info · produkt.
+Klienci/oddziały · użytkownicy panelu · audyt (łańcuch hashy) · IP allowlist · system info · `#/o-programie` · ribbon Główne/Narzędzia.
 
 ---
 
@@ -170,14 +187,15 @@ Szczegóły: [ZGODNOSC.md](ZGODNOSC.md), [ARCHITEKTURA.md](ARCHITEKTURA.md).
 
 ## 5. Szybki start operatorski
 
-1. Zaloguj się (hasło + TOTP).  
-2. `#/agenci` — token enroll, instalacja MSI/ZIP.  
-3. `#/siec` — lokalizacja + CIDR + checki.  
+1. Zaloguj się (hasło + TOTP) — [INSTALL-GUIDE.md](INSTALL-GUIDE.md).  
+2. `#/klienci` → klient; `#/o-programie` → klucz `AR-…`; MSI/ZIP z `LICENSE_KEY` — [AGENT-INSTALL.md](AGENT-INSTALL.md).  
+3. `#/siec` — lokalizacja + CIDR + checki / mapy.  
 4. `#/users/polityka` — włącz Activity; poczekaj na heartbeat.  
 5. `#/powiadomienia` — SMTP + reguły.  
 6. `#/nakivo/director` — (opcjonalnie) sync i RPO.  
-7. `#/aktualizacje/ota` — utrzymuj agentów ≥ 0.10.3.
+7. `#/aktualizacje/ota` — utrzymuj agentów ≥ **0.12.1**.  
 
+Scenariusze: [HOWTO.md](HOWTO.md) · podręcznik: [ADMIN-GUIDE.md](ADMIN-GUIDE.md).  
 Okno serwisowe WU/restore: zwykle **20:00–02:00** Europe/Warsaw (walidowane w backendzie).
 
 ---
@@ -205,7 +223,7 @@ Wykonano na hoście produkcyjnym `192.168.2.9` (2026-12-05):
 - OTA 0.10.3: **STRAŻ i MAPY** — `agent_version=0.10.3`, status active.  
 - Fałszywy alarm parsera audytu: `GET /system-errors?agent_id=…` zwraca 200 (body `items/since/total`); skrypt czasem oznacza `?` zamiast kodu.
 
-Kryteria „działa”: endpoint 200 + UI ma widok + agent w wymaganej wersji (gdzie dotyczy). Honesty Out (GPO DC / Play / kernel MITM / DPI sniffer / pełny RFC 2578) nie są testowane jako „pełny Axence”.
+Kryteria „działa”: endpoint 200 + UI ma widok + agent w wymaganej wersji (gdzie dotyczy). Pozycje Out (GPO DC / Play / kernel MITM / DPI sniffer / pełny RFC 2578) nie są testowane jako pełny zakres produktu.
 
 Pełny protokół: [AUDYT-FUNKCJONALNY.md](AUDYT-FUNKCJONALNY.md).
 

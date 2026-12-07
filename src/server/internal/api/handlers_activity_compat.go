@@ -163,17 +163,47 @@ func (s *Server) handleProductivityCategories(w http.ResponseWriter, r *http.Req
 			}
 		}
 	}
-	score := s.productivityScore(r.Context(), tid, activityAccounts(r))
+	from, to := activityRange(r)
+	score := s.productivityScore(r.Context(), tid, requestActivityAccounts(r), from, to)
 	writeJSON(w, 200, map[string]any{"categories": cats, "rules": rules, "score": score})
 }
 
-// productivityScore joins last-7d app/WWW usage with productivity rules (substring match),
-// aggregated overall and per Windows account.
-func (s *Server) productivityScore(ctx context.Context, tenantID string, accounts []string) map[string]any {
+// productivityMatcher returns a function matching app/website labels to (level, category name).
+func (s *Server) productivityMatcher(ctx context.Context, tenantID string) func(kind, name string) (level, category string) {
+	var rules []productivityRule
+	if strings.TrimSpace(tenantID) != "" {
+		rq, err := s.Store.DB.Query(ctx, `
+			SELECT r.kind, lower(r.pattern), c.level, c.name
+			FROM productivity_rules r JOIN productivity_categories c ON c.id=r.category_id
+			WHERE r.tenant_id=$1::uuid`, tenantID)
+		if err == nil {
+			for rq.Next() {
+				var rr productivityRule
+				if rq.Scan(&rr.Kind, &rr.Pattern, &rr.Level, &rr.Category) == nil && rr.Pattern != "" {
+					rules = append(rules, rr)
+				}
+			}
+			rq.Close()
+		}
+	}
+	return func(kind, name string) (string, string) {
+		return matchProductivityRule(rules, kind, name)
+	}
+}
+
+// productivityScore joins app/WWW usage with productivity rules (substring match),
+// aggregated overall and per Windows account for [from,to] (default last 7 days).
+func (s *Server) productivityScore(ctx context.Context, tenantID string, accounts []string, from, to time.Time) map[string]any {
+	if to.IsZero() {
+		to = time.Now().UTC()
+	}
+	if from.IsZero() || from.After(to) {
+		from = to.Add(-7 * 24 * time.Hour)
+	}
 	emptyLevel := map[string]any{"productive": 0, "neutral": 0, "unproductive": 0, "unclassified": 0}
 	out := map[string]any{
-		"from":           time.Now().UTC().Add(-7 * 24 * time.Hour).Format("2006-01-02"),
-		"to":             time.Now().UTC().Format("2006-01-02"),
+		"from":           from.Format("2006-01-02"),
+		"to":             to.Format("2006-01-02"),
 		"by_level":       emptyLevel,
 		"productive_pct": 0.0,
 		"total_ms":       0,
@@ -185,38 +215,9 @@ func (s *Server) productivityScore(ctx context.Context, tenantID string, account
 		out["note"] = "Wybierz klienta — score produktywności wymaga scope tenanta."
 		return out
 	}
-	type rule struct{ kind, pattern, level, category string }
-	var rules []rule
-	rq, err := s.Store.DB.Query(ctx, `
-		SELECT r.kind, lower(r.pattern), c.level, c.name
-		FROM productivity_rules r JOIN productivity_categories c ON c.id=r.category_id
-		WHERE r.tenant_id=$1::uuid`, tenantID)
-	if err != nil {
-		return out
-	}
-	for rq.Next() {
-		var rr rule
-		if rq.Scan(&rr.kind, &rr.pattern, &rr.level, &rr.category) == nil && rr.pattern != "" {
-			rules = append(rules, rr)
-		}
-	}
-	rq.Close()
+	matchFull := s.productivityMatcher(ctx, tenantID)
 	match := func(kind, name string) string {
-		name = strings.ToLower(strings.TrimSpace(name))
-		bestLen := -1
-		level := ""
-		for _, rr := range rules {
-			if rr.kind != kind || !strings.Contains(name, rr.pattern) {
-				continue
-			}
-			if len(rr.pattern) > bestLen {
-				bestLen = len(rr.pattern)
-				level = rr.level
-			}
-		}
-		if level == "" {
-			return "unclassified"
-		}
+		level, _ := matchFull(kind, name)
 		return level
 	}
 	type topRow struct {
@@ -258,8 +259,8 @@ func (s *Server) productivityScore(ctx context.Context, tenantID string, account
 		SELECT COALESCE(NULLIF(account,''), '(nieznane)'),
 			COALESCE(NULLIF(display_name,''), exe_name), SUM(active_ms)::bigint
 		FROM activity_app_usage
-		WHERE day >= (CURRENT_DATE - 7) AND tenant_id=$1::uuid
-		GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 2000`, tenantID)
+		WHERE day >= $2::date AND day <= $3::date AND tenant_id=$1::uuid
+		GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 2000`, tenantID, from, to)
 	if err == nil {
 		defer aq.Close()
 		for aq.Next() {
@@ -274,8 +275,8 @@ func (s *Server) productivityScore(ctx context.Context, tenantID string, account
 	wq, err := s.Store.DB.Query(ctx, `
 		SELECT COALESCE(NULLIF(account,''), '(nieznane)'), host, SUM(active_seconds)::bigint*1000
 		FROM activity_websites
-		WHERE day >= (CURRENT_DATE - 7) AND tenant_id=$1::uuid
-		GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 2000`, tenantID)
+		WHERE day >= $2::date AND day <= $3::date AND tenant_id=$1::uuid
+		GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 2000`, tenantID, from, to)
 	if err == nil {
 		defer wq.Close()
 		for wq.Next() {
@@ -296,10 +297,7 @@ func (s *Server) productivityScore(ctx context.Context, tenantID string, account
 			byLevel[k] += v
 			total += v
 		}
-		pct := 0.0
-		if total > 0 {
-			pct = float64(u.byLevel["productive"]) * 100 / float64(total)
-		}
+		pct := productivityPct(u.byLevel["productive"], total)
 		sort.Slice(u.tops, func(i, j int) bool { return u.tops[i].ms > u.tops[j].ms })
 		topOut := make([]map[string]any, 0, 8)
 		for i, t := range u.tops {
@@ -326,10 +324,7 @@ func (s *Server) productivityScore(ctx context.Context, tenantID string, account
 	for _, v := range byLevel {
 		total += v
 	}
-	pct := 0.0
-	if total > 0 {
-		pct = float64(byLevel["productive"]) * 100 / float64(total)
-	}
+	pct := productivityPct(byLevel["productive"], total)
 	sort.Slice(allTops, func(i, j int) bool { return allTops[i].ms > allTops[j].ms })
 	topOut := make([]map[string]any, 0, 15)
 	for i, t := range allTops {

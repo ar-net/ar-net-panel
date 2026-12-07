@@ -4,7 +4,7 @@ using System.Runtime.Versioning;
 namespace ArNet.Agent.Security;
 
 /// <summary>
-/// Axence-like light agent protection:
+/// Light agent protection:
 /// - automatic start
 /// - service failure recovery (restart)
 /// - failure flag so failed starts still recover

@@ -296,7 +296,7 @@ func (s *Server) handleNetworkDevices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"devices": list})
 }
 
-// handleNetworkDiscovery returns enrolled agents vs discovered hosts without an agent (Axence-style gap list).
+// handleNetworkDiscovery returns enrolled agents vs discovered hosts without an agent (panel-style gap list).
 func (s *Server) handleNetworkDiscovery(w http.ResponseWriter, r *http.Request) {
 	siteID := strings.TrimSpace(r.URL.Query().Get("site_id"))
 	tid, bid := requestScope(r)

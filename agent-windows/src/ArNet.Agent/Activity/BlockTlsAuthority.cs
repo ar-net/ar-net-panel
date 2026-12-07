@@ -8,7 +8,7 @@ namespace ArNet.Agent.Activity;
 
 /// <summary>
 /// Local CA used to terminate HTTPS for hosts-file sinkholed domains so the browser
-/// shows the block HTML page instead of a certificate error (Axence-style substitute).
+/// shows the block HTML page instead of a certificate error (panel-style substitute).
 /// CA is persisted under ProgramData and installed into LocalMachine\Root.
 /// </summary>
 [SupportedOSPlatform("windows")]

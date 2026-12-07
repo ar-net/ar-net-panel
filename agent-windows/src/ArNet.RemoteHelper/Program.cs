@@ -506,6 +506,9 @@ internal static class Program
 
         if (bmp == null) return null;
 
+        // BitBlt / PrintWindow / CopyFromScreen omit the hardware cursor — paint it in.
+        DrawCursorOverlay(bmp, left, top);
+
         if (width > maxW)
         {
             var nh = Math.Max(1, height * maxW / width);
@@ -516,6 +519,42 @@ internal static class Program
         }
         outW = width; outH = height;
         return bmp;
+    }
+
+    /// <summary>
+    /// GDI screen capture never includes the OS mouse pointer. Composite the current
+    /// cursor (with hotspot) into the bitmap in screen-space before any downscale.
+    /// </summary>
+    private static void DrawCursorOverlay(Bitmap bmp, int left, int top)
+    {
+        try
+        {
+            var ci = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
+            if (!GetCursorInfo(ref ci)) return;
+            if ((ci.flags & CURSOR_SHOWING) == 0 || ci.hCursor == IntPtr.Zero) return;
+
+            var x = ci.ptScreenPos.X - left;
+            var y = ci.ptScreenPos.Y - top;
+            if (GetIconInfo(ci.hCursor, out var ii))
+            {
+                x -= (int)ii.xHotspot;
+                y -= (int)ii.yHotspot;
+                if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
+                if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
+            }
+
+            // Skip when fully outside the captured virtual desktop.
+            if (x + 64 < 0 || y + 64 < 0 || x >= bmp.Width || y >= bmp.Height) return;
+
+            using var g = Graphics.FromImage(bmp);
+            var hdc = g.GetHdc();
+            try
+            {
+                DrawIconEx(hdc, x, y, ci.hCursor, 0, 0, 0, IntPtr.Zero, DI_NORMAL);
+            }
+            finally { g.ReleaseHdc(hdc); }
+        }
+        catch { /* cursor overlay is best-effort */ }
     }
 
     private static Bitmap? CaptureBitBlt(int left, int top, int width, int height)
@@ -845,6 +884,32 @@ internal static class Program
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] private static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
     [DllImport("user32.dll")] private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")] private static extern bool GetCursorInfo(ref CURSORINFO pci);
+    [DllImport("user32.dll")] private static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO piconinfo);
+    [DllImport("user32.dll")] private static extern bool DrawIconEx(IntPtr hdc, int xLeft, int yTop, IntPtr hIcon, int cxWidth, int cyWidth, uint istepIfAniCur, IntPtr hbrFlickerFreeDraw, uint diFlags);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr hObject);
+
+    private const int CURSOR_SHOWING = 0x00000001;
+    private const uint DI_NORMAL = 0x0003;
+
+    [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CURSORINFO
+    {
+        public int cbSize;
+        public int flags;
+        public IntPtr hCursor;
+        public POINT ptScreenPos;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ICONINFO
+    {
+        public bool fIcon;
+        public uint xHotspot;
+        public uint yHotspot;
+        public IntPtr hbmMask;
+        public IntPtr hbmColor;
+    }
 
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
 

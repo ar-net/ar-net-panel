@@ -9,7 +9,7 @@ import (
 
 const licenseAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
-// GenerateLicenseKey returns AR-XXXXX-XXXXX-XXXXX-XXXXX (Axence-like product key).
+// GenerateLicenseKey returns AR-XXXXX-XXXXX-XXXXX-XXXXX (panel-style product key).
 func GenerateLicenseKey() string {
 	parts := make([]string, 4)
 	for i := range parts {

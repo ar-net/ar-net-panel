@@ -44,7 +44,7 @@ public sealed class UsbFileAuditor : IDisposable
                 try
                 {
                     if (!d.IsReady) continue;
-                    // Removable USB + network shares (Axence DataGuard: portable + network share ops).
+                    // Removable USB + network shares (Ar-Net DataGuard: portable + network share ops).
                 if (d.DriveType is not (DriveType.Removable or DriveType.Network)) continue;
                     removable.Add(d.RootDirectory.FullName.TrimEnd('\\') + "\\");
                 }

@@ -11,11 +11,11 @@ import (
 	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
 
-// handleScriptLibraryList returns Axence built-in scripts plus tenant custom library.
+// handleScriptLibraryList returns Ar-Net built-in scripts plus tenant custom library.
 func (s *Server) handleScriptLibraryList(w http.ResponseWriter, r *http.Request) {
 	tid, _ := requestScope(r)
-	out := make([]map[string]any, 0, len(AxenceScriptLibrary)+8)
-	for _, b := range AxenceScriptLibrary {
+	out := make([]map[string]any, 0, len(BuiltinScriptLibrary)+8)
+	for _, b := range BuiltinScriptLibrary {
 		out = append(out, map[string]any{
 			"slug": b.Slug, "name": b.Name, "description": b.Description,
 			"engine": b.Engine, "body": b.Body, "builtin": true, "tenant_id": "",
@@ -40,7 +40,7 @@ func (s *Server) handleScriptLibraryList(w http.ResponseWriter, r *http.Request)
 			})
 		}
 	}
-	writeJSON(w, 200, map[string]any{"scripts": nz(out), "axence_parity": true})
+	writeJSON(w, 200, map[string]any{"scripts": nz(out), "builtin_catalog": true})
 }
 
 // handleScriptLibraryCreate stores a custom script for the current SaaS tenant.
@@ -101,7 +101,7 @@ func (s *Server) handleScriptLibraryCreate(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, 201, map[string]any{"id": id, "slug": slug})
 }
 
-// handleScriptRun enqueues a signed run_script command on an agent (Axence remote console).
+// handleScriptRun enqueues a signed run_script command on an agent (Ar-Net remote console).
 func (s *Server) handleScriptRun(w http.ResponseWriter, r *http.Request) {
 	if s.CmdSigner == nil {
 		writeErr(w, 503, "no_signer", "Brak klucza podpisu komend.")
@@ -150,7 +150,7 @@ func (s *Server) handleScriptRun(w http.ResponseWriter, r *http.Request) {
 	body := strings.TrimSpace(req.Body)
 	slug := strings.TrimSpace(req.Slug)
 	if body == "" && slug != "" {
-		for _, b := range AxenceScriptLibrary {
+		for _, b := range BuiltinScriptLibrary {
 			if b.Slug == slug {
 				eng, body = b.Engine, b.Body
 				break
