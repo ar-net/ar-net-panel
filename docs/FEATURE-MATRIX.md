@@ -1,8 +1,8 @@
 # Ar-Net Control Panel — macierz funkcji
 
 **Zakres produktu:** Network · Inventory · Users · DataGuard · SmartTime · Alarmowanie · HelpDesk · OTA · Mobile.
-**Agent docelowy:** ≥ **0.12.1** · Panel ≥ **0.13.0** · Migracje goose: **00016–00055**.  
-**Ostatnia fala (Full Out Wave):** IPFIX/sFlow · MIB SMIv2 · mega SW seed · PAC/proxy/WFP · RSoP/LGPO · agent-android · Cloud Relay · UIA active-tab.
+**Agent docelowy:** ≥ **0.12.1** · Panel ≥ **0.13.0** · Migracje goose: **00016–00056**.  
+**Ostatnia fala:** Full Out Wave + seed **00056** (szablony LGPO PAC/USB/DoH + sample IF-MIB).
 
 Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie; marketing Axence ≠ odpowiednik produktowy)
 

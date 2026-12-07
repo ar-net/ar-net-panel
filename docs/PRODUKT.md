@@ -205,7 +205,7 @@ Wykonano na hoście produkcyjnym `192.168.2.9` (2026-12-05):
 - OTA 0.10.3: **STRAŻ i MAPY** — `agent_version=0.10.3`, status active.  
 - Fałszywy alarm parsera audytu: `GET /system-errors?agent_id=…` zwraca 200 (body `items/since/total`); skrypt czasem oznacza `?` zamiast kodu.
 
-Kryteria „działa”: endpoint 200 + UI ma widok + agent w wymaganej wersji (gdzie dotyczy). Funkcje Out (HelpDesk, NetFlow, …) nie są testowane jako produkt.
+Kryteria „działa”: endpoint 200 + UI ma widok + agent w wymaganej wersji (gdzie dotyczy). Honesty Out (GPO DC / Play / kernel MITM / DPI sniffer / pełny RFC 2578) nie są testowane jako „pełny Axence”.
 
 Pełny protokół: [AUDYT-FUNKCJONALNY.md](AUDYT-FUNKCJONALNY.md).
 

@@ -51,4 +51,4 @@ Panel ma wgląd w zdarzenia bezpieczeństwa, kopie i aktualizacje wielu klientó
 - Przywracanie przez Nakivo nadal wymaga zasady czterech oczu i okna serwisowego.
 - Tryb `internal` TLS = certyfikat własnego CA — trzeba go zaimportować na stacjach administratorów.
 - SIEM/eksport syslog, SSO (Entra ID), WebAuthn — w planie (F6/F7).
-- Poza zakresem produktu: inwentaryzacja oprogramowania, zdalne wsparcie/RMM.
+- Honesty (nie w zakresie marketingu Axence 1:1): zapis GPO na Domain Controller, oficjalny listing Google Play, kernel-mode WFP callout / pełny TLS MITM bez CA użytkownika, sniffer DPI line-rate. Odpowiedniki produktowe: lokalne LGPO/RSoP, `agent-android/` w repo, PAC+proxy+deny-default, UIA enrichment.

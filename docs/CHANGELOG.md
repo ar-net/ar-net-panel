@@ -13,9 +13,10 @@ Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (
 - **`agent-android/`** Kotlin MDM companion (enroll/heartbeat/lock/wipe).
 - **Cloud Relay dial-out** (`ARNET_RELAY_ENABLED`): agent→panel WS; remotedesk via relay when NAT/policy.
 - **UIA active-tab** enrichment (`00055`, `uia_active_tab_enabled`).
+- **Seed 00056:** LGPO templates `arnet-pac-local-proxy`, `arnet-usb-deny-write`, `arnet-doh-off` + sample IF-MIB in `network_mibs`.
 
 ### Docs
-- FUNKCJE / FEATURE-MATRIX / AXENCE-AUDIT / PRODUKT / website `moduly.html`: former Out items → product equivalents + honesty bounds.
+- FUNKCJE / FEATURE-MATRIX / AXENCE-AUDIT / PRODUKT / website / public `/dokumentacja` / README / SECURITY: stale Out claims → product equivalents + honesty bounds.
 
 ## 0.12.6 — 2026-12-07 (license regex + product catalog site)
 

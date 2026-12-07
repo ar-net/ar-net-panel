@@ -49,5 +49,6 @@ worker (ten sam obraz, `arnet-server worker`) ──backend──► PostgreSQL
 | F5 | podpisane komendy, WU install, OTA canary/rollback | **gotowe w 0.5.0** (Authenticode nadal opcjonalne) |
 | Sieć | discovery/ping/TCP/SNMP/mapa (sonda = agent Windows) | **gotowe (MVP)** |
 | Portal klienta | klienci, oddziały, login `client` z podglądem | **gotowe (MVP)** |
-| Poza zakresem | inwentaryzacja oprogramowania, zdalne wsparcie/RMM | wyłączone |
+| Inventory / Remote | HW/SW + remote HTML5 + Cloud Relay dial-out | **gotowe (0.13)** |
+| Poza marketingiem | GPO na DC, Play listing, kernel MITM/DPI sniffer, pełny RFC 2578 | honesty — odpowiedniki w monorepo |
 | F6/F7 | SIEM, SSO, WebAuthn | plan; raporty CSV/PDF + SMTP/webhook — MVP w 0.5.0 |

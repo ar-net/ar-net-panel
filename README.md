@@ -87,17 +87,17 @@ Szczegóły: **INSTALL.md**. Bezpieczeństwo i ograniczenia: **SECURITY.md**.
 
 | Moduł | Zakres Ar-Net |
 |---|---|
-| Network | Discovery, mapa, checki ICMP/TCP/HTTP/SNMP/OID, alerty |
-| Inventory | HW/SW, historia, licencje, MSI, WU, remote desktop |
-| Users / SmartTime | Czas, app, WWW, druk+koszt, łącze, screenshoty, e-mail, blokady, produktywność, digest |
+| Network | Discovery, mapa, checki, SNMP v3/traps/Syslog, NetFlow/IPFIX/sFlow, MIB SMIv2 |
+| Inventory | HW/SW, licencje (mega wzorce), MSI, WU, remote + Cloud Relay |
+| Users / SmartTime | Czas, app, WWW+UIA, PAC/proxy/WFP, RSoP/LGPO, produktywność |
 | HelpDesk | Tickety, SLA, KB, chat, komunikaty — izolacja per klient SaaS |
-| Skrypty (Axence) | Biblioteka remote cmd/PowerShell · `docs/SCRIPTS.md` · Computers → Skrypty |
-| DataGuard | USB audit/block, file-audit USB+shares, BitLocker/Firewall |
-| HelpDesk | **Poza zakresem** |
-| Extra | Nakivo (własny dodatek), MSP multi-tenant |
+| DataGuard | USB, ACL (+ AD), file-audit, BitLocker/Firewall |
+| Mobile | MDM light API + companion `agent-android/` |
+| Skrypty | Biblioteka remote cmd/PowerShell · `docs/SCRIPTS.md` |
+| Extra | Nakivo, MSP multi-tenant |
 
-Szczegóły statusów OK / Partial / Out: **docs/FEATURE-MATRIX.md**.
+Szczegóły OK / Partial / honesty Out: **docs/FEATURE-MATRIX.md** · katalog: **docs/FUNKCJE.md**.
 
 ## Zmiany
 
-Patrz **CHANGELOG.md**. Activity Users od 0.9.0; fala compat 0.10.x (blokady, screenshoty, e-mail, file-audit, SNMP OID, digest).
+Patrz **docs/CHANGELOG.md** (0.13.0 Full Out Wave + seed 00056).

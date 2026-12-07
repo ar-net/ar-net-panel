@@ -83,11 +83,11 @@ Oba hosty na docelowej wersji po audycie (heartbeat potwierdzony).
 
 ## 6. Świadome ograniczenia (nie błędy)
 
-1. **HelpDesk** — poza produktem.  
-2. **WWW Activity** — DNS + Chromium/Firefox history (URL/title/`visit_duration` ≥ 0.10.29); bez DPI/UIA.  
+1. **HelpDesk** — w produkcie (tickety/SLA/KB/chat/broadcast).  
+2. **WWW Activity** — DNS + Chromium/Firefox + opcjonalne **UIA active-tab**; bez sniffera DPI L7.  
 3. **WMI live charts** — heartbeat + sparkline 24h; nie ciągłe wykresy WMI.  
-4. **Nakivo / SMTP / USB** — funkcje gotowe; wymagają konfiguracji / zdarzeń terenowych.  
-5. **AD ACL DataGuard / NetFlow / SNMP v3** — Out.
+4. **Nakivo / SMTP / USB** — gotowe; wymagają konfiguracji / zdarzeń terenowych.  
+5. **Network deep / AD / Mobile** — SNMP v3, NetFlow/IPFIX/sFlow, ACL DataGuard, LGPO/RSoP, `agent-android/` wdrożone; poza marketingiem: GPO na DC, Play listing, kernel MITM.
 
 Szczegóły: [FEATURE-MATRIX.md](FEATURE-MATRIX.md), [PRODUKT.md](PRODUKT.md).
 

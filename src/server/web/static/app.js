@@ -6322,7 +6322,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         pageHead("Rejestr zasobów IT", `Łącznie: ${assets.length}`, h("span", { class: "row-actions" }, addBtn, csvExport, csvImport)),
         h("section", { class: "card" },
           h("div", { class: "row-actions" }, h("h2", {}, "Wzorce oprogramowania"), addPatternBtn),
-          h("p", { class: "note" }, "Globalne wzorce (seed 00040/00046) + per tenant. Pełny katalog Axence = Out."),
+          h("p", { class: "note" }, "Globalne wzorce (seed 00040/00046/00048 + mega 00054) + per tenant. Katalog nadal rosnący."),
           table(["Nazwa", "Publisher RE", "Product RE", "Kategoria", ""],
             (patterns.patterns || []).map((p) => h("tr", {},
               h("td", {}, p.name), h("td", { class: "mono muted" }, p.publisher_regex || "—"),
@@ -6332,7 +6332,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                 try { await api("DELETE", "/assets/software-patterns/" + p.id); render(); }
                 catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
               } }, "Usuń") : null))),
-            "Brak wzorców (uruchom migrację 00040/00046).")),
+            "Brak wzorców (uruchom migracje 00040–00054).")),
         h("section", { class: "card" },
           table(
             ["Tag", "Nazwa", "Kategoria", "Seryjny", "Właściciel", "Lokalizacja", "Klient", "Zaktualizowany"],
@@ -7000,7 +7000,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         return parts.length ? parts.join(" · ") : "—";
       };
       shell(h("div", { class: "stack" },
-        moduleBanner("Mobile · MDM light", "Rejestr urządzeń, tokeny rejestracji (arnet-mob-…), kolejka lock/wipe/unlock na heartbeat. Natywna aplikacja Android = poza zakresem.", ["Android", "iOS", "MDM"], []),
+        moduleBanner("Mobile · MDM", "Rejestr urządzeń, tokeny arnet-mob-…, lock/wipe/unlock. Companion Kotlin: katalog agent-android/ w monorepo (listing Play poza hostingiem).", ["Android", "MDM"], []),
         pageHead("Urządzenia mobilne", String(devices.length), addBtn),
         can("admin") ? h("section", { class: "card" },
           h("h2", {}, "Tokeny rejestracji mobilnej"),
