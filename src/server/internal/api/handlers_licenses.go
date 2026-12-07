@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -22,8 +23,12 @@ func (s *Server) handleLicenseList(w http.ResponseWriter, r *http.Request) {
 	tid, _ := requestScope(r)
 	q := `
 		SELECT l.id::text, l.tenant_id::text, t.name, l.name, l.product_pattern, l.seats,
-			l.notes, COALESCE(l.license_key,''), l.enabled, l.created_at
-		FROM software_licenses l JOIN tenants t ON t.id=l.tenant_id
+			l.notes, COALESCE(l.license_key,''), l.enabled, l.created_at,
+			COALESCE(l.pattern_id::text,''), COALESCE(sp.name,''),
+			COALESCE(sp.publisher_regex,''), COALESCE(sp.product_regex,'')
+		FROM software_licenses l
+		JOIN tenants t ON t.id=l.tenant_id
+		LEFT JOIN software_patterns sp ON sp.id=l.pattern_id
 		WHERE ($1 = '' OR l.tenant_id=$1::uuid)
 		ORDER BY t.name, l.name`
 	rows, err := s.Store.DB.Query(r.Context(), q, tid)
@@ -35,18 +40,25 @@ func (s *Server) handleLicenseList(w http.ResponseWriter, r *http.Request) {
 	var list []map[string]any
 	for rows.Next() {
 		var id, tenantID, tenant, name, pattern, notes, key string
+		var patternID, patternName, pubRe, prodRe string
 		var seats int
 		var enabled bool
 		var created time.Time
-		if err := rows.Scan(&id, &tenantID, &tenant, &name, &pattern, &seats, &notes, &key, &enabled, &created); err != nil {
+		if err := rows.Scan(&id, &tenantID, &tenant, &name, &pattern, &seats, &notes, &key, &enabled, &created,
+			&patternID, &patternName, &pubRe, &prodRe); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
-		installed := s.countSoftwareMatches(r, tenantID, pattern)
+		matchPat := pattern
+		if prodRe != "" {
+			matchPat = prodRe
+		}
+		installed := s.countSoftwareMatches(r, tenantID, matchPat, pubRe)
 		list = append(list, map[string]any{
 			"id": id, "tenant_id": tenantID, "tenant": tenant, "name": name,
 			"product_pattern": pattern, "seats": seats, "notes": notes,
 			"license_key": key, "has_key": key != "", "enabled": enabled,
+			"pattern_id": nzEmpty(patternID), "pattern_name": patternName,
 			"created_at": created, "installed": installed,
 			"compliance": map[string]any{"ok": seats == 0 || installed <= seats, "delta": installed - seats},
 		})
@@ -57,11 +69,18 @@ func (s *Server) handleLicenseList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"licenses": list})
 }
 
-func (s *Server) countSoftwareMatches(r *http.Request, tenantID, pattern string) int {
-	pattern = strings.TrimSpace(strings.ToLower(pattern))
-	if pattern == "" {
+// countSoftwareMatches counts inventory software rows for a tenant.
+// productPattern is case-insensitive regex when it compiles; otherwise substring.
+// publisherPattern (optional) filters publisher the same way.
+func (s *Server) countSoftwareMatches(r *http.Request, tenantID, productPattern, publisherPattern string) int {
+	productPattern = strings.TrimSpace(productPattern)
+	publisherPattern = strings.TrimSpace(publisherPattern)
+	if productPattern == "" && publisherPattern == "" {
 		return 0
 	}
+	prodRe := compileSoftMatch(productPattern)
+	pubRe := compileSoftMatch(publisherPattern)
+
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT COALESCE(i.data->'software', '[]'::jsonb)
 		FROM agents a
@@ -85,12 +104,59 @@ func (s *Server) countSoftwareMatches(r *http.Request, tenantID, pattern string)
 		}
 		for _, app := range apps {
 			name, _ := app["name"].(string)
-			if strings.Contains(strings.ToLower(name), pattern) {
-				n++
+			pub, _ := app["publisher"].(string)
+			if publisherPattern != "" && !softMatch(pubRe, publisherPattern, pub) {
+				continue
 			}
+			if productPattern != "" && !softMatch(prodRe, productPattern, name) {
+				continue
+			}
+			n++
 		}
 	}
 	return n
+}
+
+func compileSoftMatch(pat string) *regexp.Regexp {
+	pat = strings.TrimSpace(pat)
+	if pat == "" {
+		return nil
+	}
+	re, err := regexp.Compile("(?i)" + pat)
+	if err != nil {
+		return nil
+	}
+	return re
+}
+
+func softMatch(re *regexp.Regexp, rawPat, value string) bool {
+	if re != nil {
+		return re.MatchString(value)
+	}
+	return strings.Contains(strings.ToLower(value), strings.ToLower(strings.TrimSpace(rawPat)))
+}
+
+func (s *Server) resolveLicensePattern(r *http.Request, tenantID, patternID, fallbackProduct string) (productPat, publisherPat, resolvedID string, err error) {
+	productPat = strings.TrimSpace(fallbackProduct)
+	if patternID == "" || !reUUID.MatchString(patternID) {
+		return productPat, "", "", nil
+	}
+	var name, pubRe, prodRe, patTenant string
+	err = s.Store.DB.QueryRow(r.Context(), `
+		SELECT name, publisher_regex, product_regex, COALESCE(tenant_id::text,'')
+		FROM software_patterns WHERE id=$1::uuid`, patternID).Scan(&name, &pubRe, &prodRe, &patTenant)
+	if err != nil {
+		return "", "", "", err
+	}
+	if patTenant != "" && tenantID != "" && patTenant != tenantID {
+		return "", "", "", userErr{400, "bad_pattern", "Wzorzec spoza zakresu klienta."}
+	}
+	if strings.TrimSpace(prodRe) != "" {
+		productPat = prodRe
+	} else if productPat == "" {
+		productPat = name
+	}
+	return productPat, pubRe, patternID, nil
 }
 
 func (s *Server) handleLicenseCreate(w http.ResponseWriter, r *http.Request) {
@@ -98,6 +164,7 @@ func (s *Server) handleLicenseCreate(w http.ResponseWriter, r *http.Request) {
 		TenantID       string `json:"tenant_id"`
 		Name           string `json:"name"`
 		ProductPattern string `json:"product_pattern"`
+		PatternID      string `json:"pattern_id"`
 		Seats          int    `json:"seats"`
 		Notes          string `json:"notes"`
 		LicenseKey     string `json:"license_key"`
@@ -113,15 +180,24 @@ func (s *Server) handleLicenseCreate(w http.ResponseWriter, r *http.Request) {
 	if req.Seats < 0 {
 		req.Seats = 0
 	}
+	productPat, _, patternID, perr := s.resolveLicensePattern(r, req.TenantID, strings.TrimSpace(req.PatternID), req.ProductPattern)
+	if perr != nil {
+		s.txErr(w, r, perr)
+		return
+	}
+	if productPat == "" {
+		productPat = req.Name
+	}
 	var id string
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		err := tx.QueryRow(r.Context(), `
-			INSERT INTO software_licenses (tenant_id, name, product_pattern, seats, notes, license_key)
-			VALUES ($1::uuid,$2,$3,$4,$5,$6) RETURNING id::text`,
-			req.TenantID, cleanText(req.Name, 200), cleanText(req.ProductPattern, 200), req.Seats,
-			cleanText(req.Notes, 500), cleanText(req.LicenseKey, 500),
+			INSERT INTO software_licenses (tenant_id, name, product_pattern, seats, notes, license_key, pattern_id)
+			VALUES ($1::uuid,$2,$3,$4,$5,$6, NULLIF($7,'')::uuid) RETURNING id::text`,
+			req.TenantID, cleanText(req.Name, 200), cleanText(productPat, 500), req.Seats,
+			cleanText(req.Notes, 500), cleanText(req.LicenseKey, 500), patternID,
 		).Scan(&id)
-		return audit.Entry{Action: "license.create", ObjectType: "software_license", ObjectID: id}, err
+		return audit.Entry{Action: "license.create", ObjectType: "software_license", ObjectID: id,
+			Details: map[string]any{"pattern_id": patternID}}, err
 	})
 	if err != nil {
 		s.txErr(w, r, err)
@@ -139,6 +215,7 @@ func (s *Server) handleLicensePatch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name           *string `json:"name"`
 		ProductPattern *string `json:"product_pattern"`
+		PatternID      *string `json:"pattern_id"`
 		Seats          *int    `json:"seats"`
 		Notes          *string `json:"notes"`
 		LicenseKey     *string `json:"license_key"`
@@ -149,13 +226,14 @@ func (s *Server) handleLicensePatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
-		var curName, curPat, curNotes, curKey string
+		var curName, curPat, curNotes, curKey, curPatternID, tenantID string
 		var curSeats int
 		var curEnabled bool
 		if err := tx.QueryRow(r.Context(), `
-			SELECT name, product_pattern, seats, notes, COALESCE(license_key,''), enabled
+			SELECT name, product_pattern, seats, notes, COALESCE(license_key,''), enabled,
+			       COALESCE(pattern_id::text,''), tenant_id::text
 			FROM software_licenses WHERE id=$1::uuid`, id).
-			Scan(&curName, &curPat, &curSeats, &curNotes, &curKey, &curEnabled); err != nil {
+			Scan(&curName, &curPat, &curSeats, &curNotes, &curKey, &curEnabled, &curPatternID, &tenantID); err != nil {
 			if err == pgx.ErrNoRows {
 				return audit.Entry{}, userErr{404, "not_found", "Nie znaleziono."}
 			}
@@ -165,7 +243,17 @@ func (s *Server) handleLicensePatch(w http.ResponseWriter, r *http.Request) {
 			curName = cleanText(*req.Name, 200)
 		}
 		if req.ProductPattern != nil {
-			curPat = cleanText(*req.ProductPattern, 200)
+			curPat = cleanText(*req.ProductPattern, 500)
+		}
+		if req.PatternID != nil {
+			prod, _, pid, rerr := s.resolveLicensePattern(r, tenantID, strings.TrimSpace(*req.PatternID), curPat)
+			if rerr != nil {
+				return audit.Entry{}, rerr
+			}
+			curPatternID = pid
+			if prod != "" {
+				curPat = cleanText(prod, 500)
+			}
 		}
 		if req.Seats != nil {
 			curSeats = *req.Seats
@@ -183,10 +271,11 @@ func (s *Server) handleLicensePatch(w http.ResponseWriter, r *http.Request) {
 			curEnabled = *req.Enabled
 		}
 		_, err := tx.Exec(r.Context(), `
-			UPDATE software_licenses SET name=$2, product_pattern=$3, seats=$4, notes=$5, license_key=$6, enabled=$7
-			WHERE id=$1::uuid`, id, curName, curPat, curSeats, curNotes, curKey, curEnabled)
+			UPDATE software_licenses SET name=$2, product_pattern=$3, seats=$4, notes=$5, license_key=$6, enabled=$7,
+			  pattern_id=NULLIF($8,'')::uuid
+			WHERE id=$1::uuid`, id, curName, curPat, curSeats, curNotes, curKey, curEnabled, curPatternID)
 		return audit.Entry{Action: "license.update", ObjectType: "software_license", ObjectID: id,
-			Details: map[string]any{"seats": curSeats, "enabled": curEnabled}}, err
+			Details: map[string]any{"seats": curSeats, "enabled": curEnabled, "pattern_id": curPatternID}}, err
 	})
 	if err != nil {
 		s.txErr(w, r, err)

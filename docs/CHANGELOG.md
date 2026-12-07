@@ -2,6 +2,12 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.12.6 — 2026-12-07 (license pattern regex + alert beep)
+
+### Feature
+- Licenses: optional `pattern_id` → `software_patterns` (00051); seat count uses publisher/product regex (fallback substring).
+- Critical alert beep plays when sound is enabled even without Notification permission.
+
 ## 0.12.5 — 2026-12-07 (NetFlow v5 + HelpDesk receipts + AD LDAP)
 
 ### Feature

@@ -307,6 +307,7 @@
     { title: "Backup", items: [["nakivo", "Nakivo", "Joby · RPO"]] },
     { title: "Platforma", items: [
       ["agenci", "Agenci", "Status agentów"],
+      ["mobile", "Mobile", "MDM light · rejestracja · lock/wipe"],
       ["ustawienia", "Ustawienia", "Konto admina klienta"],
       ["produkt", "O produkcie", "Zakres produktu"],
     ]},
@@ -612,7 +613,8 @@
       mobile: viewMobileDevices,
       "dataguard/acls": viewDataGuardACLs,
     };
-    (views[r] || (String(r).startsWith("helpdesk") ? viewHDTickets : viewOverview))();
+    const routeFull = state.route.split("?")[0];
+    (views[routeFull] || views[r] || (String(r).startsWith("helpdesk") ? viewHDTickets : viewOverview))();
   }
   window.addEventListener("hashchange", render);
 
@@ -646,17 +648,19 @@
   }
   async function checkCriticalAlerts() {
     if (!state.me) return;
-    if (localStorage.getItem("arnet_alert_notify") !== "1") return;
+    const notifyOn = localStorage.getItem("arnet_alert_notify") === "1";
+    const soundOn = localStorage.getItem("arnet_alert_sound") !== "0";
+    if (!notifyOn && !soundOn) return;
     try {
       const res = await api("GET", "/alerts?severity=critical&limit=1").catch(() => null);
       if (!res || !res.alerts || !res.alerts.length) return;
       const latest = res.alerts[0];
       if (latest && latest.id !== _lastCriticalAlertId) {
         _lastCriticalAlertId = latest.id;
-        if ("Notification" in window && Notification.permission === "granted") {
+        if (notifyOn && "Notification" in window && Notification.permission === "granted") {
           new Notification("Ar-Net Alert", { body: latest.title || "Nowy alert krytyczny", icon: "/favicon.ico" });
-          playAlertBeep();
         }
+        if (soundOn) playAlertBeep();
       }
     } catch (_) { /* ignore */ }
   }
@@ -4249,19 +4253,23 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   // ---------- Licencje ----------
   function viewLicenses() {
     return loadInto(async () => {
-      const [lic, clients, pkgs, catalog] = await Promise.all([
+      const [lic, clients, pkgs, catalog, patterns] = await Promise.all([
         api("GET", "/licenses"),
         api("GET", "/clients").catch(() => ({ clients: [] })),
         api("GET", "/msi-packages").catch(() => ({ packages: [] })),
         api("GET", "/msi-catalog").catch(() => ({ catalog: [] })),
+        api("GET", "/assets/software-patterns").catch(() => ({ patterns: [] })),
       ]);
+      const patternOpts = [["", "— ręczny substring/regex —"],
+        ...(patterns.patterns || []).map((p) => [p.id, (p.name || p.id) + (p.product_regex ? " · " + p.product_regex : "")])];
       const add = can("admin") ? h("button", { class: "btn primary", onclick: async () => {
         const tenantOpts = (clients.clients || []).map((c) => [c.id, c.name]);
         if (!tenantOpts.length) { info("Brak klientów", h("p", {}, "Najpierw dodaj klienta w Administracji.")); return; }
         const a = await ask("Nowa licencja", [
           { name: "tenant_id", label: "Klient", options: tenantOpts },
           { name: "name", label: "Nazwa", placeholder: "Microsoft Office" },
-          { name: "product_pattern", label: "Wzorzec nazwy (substring)", placeholder: "microsoft 365" },
+          { name: "pattern_id", label: "Wzorzec z katalogu (opcjonalnie)", options: patternOpts },
+          { name: "product_pattern", label: "Wzorzec nazwy (substring lub regex)", placeholder: "microsoft 365|Office" },
           { name: "seats", label: "Liczba stanowisk (0=bez limitu)", placeholder: "10", value: "0" },
           { name: "license_key", label: "Klucz / SN (opcjonalnie)", placeholder: "XXXXX-…" },
           { name: "notes", label: "Notatki", placeholder: "umowa #…" },
@@ -4270,6 +4278,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         try {
           await api("POST", "/licenses", {
             tenant_id: a.tenant_id, name: a.name, product_pattern: a.product_pattern || a.name,
+            pattern_id: a.pattern_id || "",
             seats: parseInt(a.seats || "0", 10) || 0, license_key: a.license_key || "",
             notes: a.notes || "", totp_code: "",
           });
@@ -4278,16 +4287,19 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       } }, "Dodaj licencję") : null;
       shell(h("div", { class: "stack" },
         moduleBanner("Inventory · Licencje",
-          "Seats vs instalacje, edycja seats/klucza, wzorzec nazwy z registry. MSI operatorskie — dystrybucja pakietów.",
-          ["Seats", "Klucz", "Compliance", "MSI"],
+          "Seats vs instalacje (regex z katalogu wzorców lub ręczny substring). MSI — dystrybucja pakietów.",
+          ["Seats", "Wzorce", "Compliance", "MSI"],
           [h("a", { class: "btn sm", href: "#/computers" }, "Computers"),
            h("a", { class: "btn sm", href: "#/raporty" }, "Raport compliance")]),
-        pageHead("Lista licencji", "Zainstalowane vs zakupione · edycja seats i klucza"),
+        pageHead("Lista licencji", "Zainstalowane vs zakupione · katalog wzorców / regex"),
         h("section", { class: "card" }, h("h2", {}, `Licencje (${(lic.licenses || []).length})`, add),
           table(["Klient", "Nazwa", "Wzorzec", "Seats", "Klucz", "Zainstalowane", "Status", ""], (lic.licenses || []).map((l) => {
             const ok = !l.compliance || l.compliance.ok;
+            const patLabel = l.pattern_name
+              ? (l.pattern_name + (l.product_pattern ? " · " + l.product_pattern : ""))
+              : (l.product_pattern || "—");
             return h("tr", {},
-              h("td", {}, l.tenant), h("td", {}, l.name), h("td", { class: "mono" }, l.product_pattern),
+              h("td", {}, l.tenant), h("td", {}, l.name), h("td", { class: "mono" }, patLabel),
               h("td", {}, String(l.seats || "∞")),
               h("td", { class: "mono muted" }, l.has_key ? "••••" : "—"),
               h("td", {}, String(l.installed || 0)),
@@ -4296,14 +4308,16 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                 can("admin") ? h("button", { class: "btn sm", onclick: async () => {
                   const a = await ask("Edytuj licencję: " + l.name, [
                     { name: "name", label: "Nazwa", value: l.name },
-                    { name: "product_pattern", label: "Wzorzec", value: l.product_pattern || "" },
+                    { name: "pattern_id", label: "Wzorzec z katalogu", options: patternOpts, value: l.pattern_id || "" },
+                    { name: "product_pattern", label: "Wzorzec (substring/regex)", value: l.product_pattern || "" },
                     { name: "seats", label: "Seats (0=∞)", value: String(l.seats || 0) },
                     { name: "license_key", label: "Klucz / SN", value: l.license_key || "", placeholder: "zostaw puste = bez zmiany" },
                     { name: "notes", label: "Notatki", value: l.notes || "" },
                   ], "Zapisz");
                   if (!a) return;
                   const body = {
-                    name: a.name, product_pattern: a.product_pattern, notes: a.notes || "",
+                    name: a.name, product_pattern: a.product_pattern, pattern_id: a.pattern_id || "",
+                    notes: a.notes || "",
                     seats: parseInt(a.seats || "0", 10) || 0, totp_code: "",
                   };
                   if ((a.license_key || "").trim() !== "" || !l.has_key) body.license_key = a.license_key || "";
@@ -6576,11 +6590,21 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       const syncOne = async (c) => {
         try {
           const res = await api("POST", "/ad/connectors/" + c.id + "/sync", {});
-          info("Synchronizacja AD", h("p", {}, "Konektor: ", c.name),
-            h("p", {}, "Użytkownicy: ", String(res.users), " · Grupy: ", String(res.groups),
-              " · Członkostwa: ", String(res.memberships ?? 0)));
+          sessionStorage.setItem("arnet_ad_tree_rev", String(Date.now()));
+          info("Synchronizacja AD zakończona", h("p", {}, "Konektor: ", c.name),
+            h("p", {}, "Zaimportowano — użytkownicy: ", String(res.users), ", grupy: ", String(res.groups),
+              ", członkostwa: ", String(res.memberships ?? 0), "."),
+            h("p", { class: "muted" }, "Drzewo AD i powiązania DataGuard (grupy AD) korzystają z tej pamięci podręcznej."),
+            h("p", { class: "row-actions" },
+              h("a", { class: "btn sm primary", href: "#/users/ad-tree" }, "Otwórz drzewo AD"),
+              h("button", { class: "btn sm", type: "button", onclick: () => render() }, "Odśwież konektory")));
           render();
         } catch (e) { info("Błąd synchronizacji", h("p", { class: "err" }, e.message)); }
+      };
+      const errSnippet = (msg) => {
+        if (!msg) return "—";
+        const short = msg.length > 48 ? msg.slice(0, 45) + "…" : msg;
+        return h("span", { class: "err", title: msg }, short);
       };
       const addBtn = can("admin") ? h("button", { class: "btn primary", onclick: async () => {
         const tenants = (await api("GET", "/clients").catch(() => ({ clients: [] }))).clients || [];
@@ -6611,16 +6635,18 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         ]),
         pageHead("Konektory Active Directory", String(connectors.length), addBtn),
         h("section", { class: "card" },
-          table(["Nazwa", ...(showTenant ? ["Klient"] : []), "Host", "Base DN", "Ostatnia sync", "Błąd", "Akcje"],
+          h("p", { class: "note" }, "Synchronizacja jest jednokierunkowa (odczyt LDAP/LDAPS). Po „Synchronizuj teraz” odśwież widok Drzewo AD, aby zobaczyć nowe grupy i członków."),
+          table(["Nazwa", ...(showTenant ? ["Klient"] : []), "Włączony", "Host", "Base DN", "Ostatnia synchronizacja", "Ostatni błąd", "Akcje"],
             connectors.map((c) => h("tr", {},
               h("td", {}, c.name),
               ...(showTenant ? [h("td", { class: "muted" }, c.tenant || "—")] : []),
+              h("td", {}, c.enabled === false ? h("span", { class: "badge" }, "nie") : h("span", { class: "badge ok" }, "tak")),
               h("td", { class: "mono" }, `${c.host}:${c.port}${c.use_tls ? " TLS" : ""}`),
               h("td", { class: "mono muted", style: "font-size:.85em" }, c.base_dn || "—"),
               h("td", { class: "muted" }, c.last_sync_at ? fmtDate(c.last_sync_at) : "—"),
-              h("td", {}, c.last_error ? h("span", { class: "err", title: c.last_error }, "tak") : "—"),
+              h("td", {}, errSnippet(c.last_error)),
               h("td", { class: "row-actions" },
-                can("admin") ? h("button", { class: "btn sm primary", onclick: () => syncOne(c) }, "Synchronizuj") : null,
+                can("admin") ? h("button", { class: "btn sm primary", onclick: () => syncOne(c), disabled: c.enabled === false ? true : null, title: c.enabled === false ? "Konektor wyłączony" : "POST /ad/connectors/{id}/sync" }, "Synchronizuj teraz") : null,
                 can("admin") ? h("button", { class: "btn sm danger", onclick: async () => {
                   if (!confirm("Usunąć konektor " + c.name + " i zsynchronizowane obiekty AD?")) return;
                   try { await api("DELETE", "/ad/connectors/" + c.id); render(); }
@@ -6633,13 +6659,19 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   // ---------- AD Tree View ----------
   function viewADTree() {
     return loadInto(async () => {
+      const treeRev = sessionStorage.getItem("arnet_ad_tree_rev");
       const res = await api("GET", "/ad/tree").catch(() => ({ groups: [] }));
+      if (treeRev) sessionStorage.removeItem("arnet_ad_tree_rev");
       const groups = res.groups || [];
+      const headActions = h("span", { class: "row-actions" },
+        h("button", { class: "btn sm primary", type: "button", onclick: () => render(), title: "Ponowne GET /ad/tree" }, "Odśwież drzewo"),
+        h("a", { class: "btn sm", href: "#/users/ad-connectors" }, "Konektory AD"));
       shell(h("div", { class: "stack" },
         moduleBanner("Users · Drzewo AD", "Grupy i użytkownicy Active Directory zsynchronizowani przez konektory LDAP.", [], [
           h("a", { class: "btn sm", href: "#/users/ad-connectors" }, "Konektory AD"),
         ]),
-        pageHead("Active Directory — drzewo grup", `${groups.length} grup`, null),
+        pageHead("Active Directory — drzewo grup", `${groups.length} grup`, headActions),
+        treeRev ? h("p", { class: "note" }, "Właśnie zakończono synchronizację LDAP — poniżej aktualna pamięć podręczna z bazy panelu.") : null,
         groups.length === 0 ? h("section", { class: "card" }, h("p", { class: "muted" }, "Brak danych. Skonfiguruj konektor AD i wykonaj synchronizację.")) :
           h("div", { class: "stack" }, ...groups.map((g) => h("section", { class: "card" },
             h("h3", {}, g.name, h("span", { class: "muted", style: "font-weight:normal;font-size:.85em;margin-left:.5rem" }, "(" + g.connector + ")")),
@@ -6799,11 +6831,13 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       const devices = data.devices || [];
       const mobTokens = tokData.tokens || [];
       const queueCmd = async (d, kind) => {
-        const label = kind === "wipe" ? "Wymazanie danych" : kind === "lock" ? "Zablokuj ekran" : "Odblokuj";
-        if (kind === "wipe" && !confirm("Wymazanie zdalne — kontynuować dla " + d.device_id + "?")) return;
+        const label = kind === "wipe" ? "Wymazanie danych" : kind === "lock" ? "Zablokuj ekran" : "Odblokuj ekran";
+        if (kind === "wipe" && !confirm("Wymazanie zdalne (wipe) — kontynuować dla " + d.device_id + "?")) return;
+        if (kind === "lock" && !confirm("Zablokować ekran urządzenia " + d.device_id + "?")) return;
         try {
           await api("POST", "/mobile/devices/" + d.id + "/commands", { kind, message: "Z panelu operatorskiego" });
-          info(label, h("p", {}, "Komenda kolejkowana — urządzenie odbierze ją przy następnym heartbeat (publicznym lub z sesji)."));
+          info(label, h("p", {}, "Komenda dodana do kolejki. Urządzenie wykona ją przy następnym heartbeat (publicznym lub z sesji panelu)."));
+          render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       };
       const showTenant = !(state.me && state.me.tenant_id);
@@ -6898,8 +6932,9 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                     render();
                   } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
                 } }, "Heartbeat") : null,
-                can("operator") ? h("button", { class: "btn sm", onclick: () => queueCmd(d, "lock") }, "Lock") : null,
-                can("operator") ? h("button", { class: "btn sm warn", onclick: () => queueCmd(d, "wipe") }, "Wipe") : null,
+                can("operator") ? h("button", { class: "btn sm", onclick: () => queueCmd(d, "lock") }, "Zablokuj") : null,
+                can("operator") ? h("button", { class: "btn sm", onclick: () => queueCmd(d, "unlock") }, "Odblokuj") : null,
+                can("operator") ? h("button", { class: "btn sm warn", onclick: () => queueCmd(d, "wipe") }, "Wymazaj") : null,
                 can("operator") ? h("button", { class: "btn sm", onclick: async () => {
                   try {
                     const res = await api("GET", "/mobile/devices/" + d.id + "/commands");

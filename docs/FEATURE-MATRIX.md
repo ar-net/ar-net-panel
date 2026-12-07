@@ -38,7 +38,7 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Udziały SMB | OK | `Win32_Share` w inventory (`shares`, agent ≥ 0.10.4) + UI Sprzęt |
 | Konta lokalne | OK | Users / admins |
 | Historia zmian HW/SW | OK | SW add/remove/**zmiana wersji** + MB/CPU/RAM/dyski + SMART status/predict_failure |
-| Licencje / seats | OK | Seats vs substring; edycja seats/wzorca; opcjonalny `license_key` |
+| Licencje / seats | OK | Seats vs substring **lub regex** z `software_patterns` (`pattern_id`, 00051); opcjonalny `license_key` |
 | Dystrybucja MSI/EXE | OK | `deploy_msi` + upload/bulk katalogu operatorskiego; kiosk self-service (`msi_catalog` + `catalog-deploy` dla roli `client`) |
 | Baza wzorców oprogramowania | Partial | Seed globalny (00040/00046/00048) + CRUD per tenant; mega-katalog Axence = Out |
 | Assets (ewidencja majątku, CSV, załączniki) | OK | `assets` tbl + CRUD API + UI detail + załączniki upload/download/delete (`asset_attachments`) + kod QR SVG (`arnet://asset/{uuid}`) |
