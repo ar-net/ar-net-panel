@@ -684,6 +684,57 @@ func (h *Handler) storeInventory(ctx context.Context, a *agentCtx, at *time.Time
 			a.ID, host, str("os_version", 200), ver, guid); err != nil {
 			return err
 		}
+		// Store startup items if provided by agent >= 0.12.0.
+		if startupItems, ok := data["startup_items"]; ok && startupItems != nil {
+			startupJSON, _ := json.Marshal(startupItems)
+			if startupJSON != nil && string(startupJSON) != "null" {
+				// Delete existing snapshot and re-insert.
+				_, _ = tx.Exec(ctx, `DELETE FROM inventory_startup_items WHERE agent_id=$1`, a.ID)
+				var items []map[string]any
+				_ = json.Unmarshal(startupJSON, &items)
+				for _, item := range items {
+					kind, _ := item["kind"].(string)
+					name, _ := item["name"].(string)
+					cmd, _ := item["command"].(string)
+					location, _ := item["location"].(string)
+					userCtx, _ := item["user_context"].(string)
+					enabled, _ := item["enabled"].(bool)
+					_, _ = tx.Exec(ctx, `
+						INSERT INTO inventory_startup_items (agent_id, tenant_id, kind, name, command, location, user_context, enabled)
+						VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+						a.ID, a.TenantID, kind, name, cmd, location, userCtx, enabled)
+				}
+			}
+		}
+		// Store file_scan results if provided.
+		if fileScanResults, ok := data["file_scan_results"]; ok && fileScanResults != nil {
+			fsJSON, _ := json.Marshal(fileScanResults)
+			if fsJSON != nil && string(fsJSON) != "null" {
+				var results []map[string]any
+				_ = json.Unmarshal(fsJSON, &results)
+				_, _ = tx.Exec(ctx, `DELETE FROM file_scan_results WHERE agent_id=$1`, a.ID)
+				for _, res := range results {
+					path, _ := res["path"].(string)
+					kind, _ := res["kind"].(string)
+					if kind == "" {
+						kind = "file"
+					}
+					sizeBytes := int64(0)
+					switch sv := res["size_bytes"].(type) {
+					case float64:
+						sizeBytes = int64(sv)
+					case int64:
+						sizeBytes = sv
+					case int:
+						sizeBytes = int64(sv)
+					}
+					_, _ = tx.Exec(ctx, `
+						INSERT INTO file_scan_results (agent_id, tenant_id, path, kind, size_bytes)
+						VALUES ($1, $2, $3, $4, $5)`,
+						a.ID, a.TenantID, path, kind, sizeBytes)
+				}
+			}
+		}
 		// keep the 20 most recent snapshots per agent
 		_, err := tx.Exec(ctx, `DELETE FROM agent_inventory WHERE agent_id=$1 AND id NOT IN (SELECT id FROM agent_inventory WHERE agent_id=$1 ORDER BY collected_at DESC LIMIT 20)`, a.ID)
 		return err

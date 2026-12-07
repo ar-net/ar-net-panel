@@ -221,21 +221,37 @@
     ]},
     { title: "Network", items: [
       ["siec", "Sieć", "Mapa · discovery · checki · SNMP · alerty"],
+      ["siec/syslog", "Syslog", "Komunikaty syslog UDP/TCP"],
+      ["siec/snmpv3", "SNMP v3", "Dane uwierzytelniające SNMP v3"],
+      ["siec/uptime-report", "Raport dostępności", "Uptime urządzeń sieciowych"],
     ]},
     { title: "Inventory", items: [
       ["computers", "Computers", "HW · SW · SMART · remote"],
       ["licencje", "Licencje", "Seats · compliance · MSI"],
-      ["aktualizacje", "Aktualizacje", "WU · plany · OTA"],
-      ["assets", "Zasoby", "Ewidencja majątku · CSV"],
+      ["aktualizacje", "Aktualizacje", "WU bulk · plany · OTA"],
+      ["assets", "Zasoby (Assets)", "Rejestr zasobów IT · seryjne · lokalizacja"],
+      ["inventory/offline", "Skaner offline", "Inwentaryzacja bez sieci · import JSON"],
     ]},
-    { title: "Users / SmartTime", items: [
-      ["users", "Users", "Czas · app · WWW · druk · produktywność · polityka"],
+    { title: "Users", items: [
+      ["users", "Users", "Activity: WWW · app · czas · druk · polityka"],
+      ["users/ad-tree", "Drzewo AD", "Grupy i użytkownicy Active Directory"],
+      ["users/productywnosc-trend", "Trend produktywności", "SmartTime — wykres czasowy"],
     ]},
     { title: "DataGuard", items: [
-      ["dataguard", "DataGuard", "USB · audyt · BitLocker · Firewall"],
+      ["dataguard", "DataGuard", "USB · BitLocker · Firewall"],
+      ["dataguard/device-policy", "Klasy urządzeń", "Bluetooth · COM · IrDA · 1394 · Imaging"],
     ]},
     { title: "HelpDesk", items: [
-      ["helpdesk", "HelpDesk", "Tickety · SLA · KB · chat · komunikaty"],
+      ["helpdesk/tickety", "Tickety", "Zgłoszenia · priorytet · SLA"],
+      ["helpdesk/nowy", "Nowe zgłoszenie", "Otwórz nowe zgłoszenie"],
+      ["helpdesk/sla", "Polityki SLA", "Czas odpowiedzi i rozwiązania"],
+      ["helpdesk/kb", "Baza wiedzy (KB)", "Artykuły · tagi · publikacja"],
+      ["helpdesk/chat", "Chat", "Wątki rozmów z klientami"],
+      ["helpdesk/komunikaty", "Komunikaty", "Broadcast do agentów"],
+      ["helpdesk/poczta", "Poczta (skrzynki)", "Konfiguracja skrzynek IMAP"],
+      ["helpdesk/raporty", "Raporty HD", "Statystyki · SLA compliance"],
+      ["helpdesk/kategorie", "Kategorie HD", "Kategorie zgłoszeń · przypisanie personelu"],
+      ["helpdesk/kpi", "KPI HD", "SLA breach · starzenie · rozwiązane"],
     ]},
     { title: "Alarmowanie", items: [
       ["zdarzenia", "Zdarzenia", "Security Event Log · alerty"],
@@ -455,6 +471,28 @@
     if (r === "helpdesk") {
       r = parts[1] ? ("helpdesk/" + parts[1]) : "helpdesk/tickety";
     }
+    // Handle siec sub-routes.
+    if (r === "siec" && parts[1]) {
+      const siecSubRoutes = {
+        "syslog": viewSyslog,
+        "mib-browser": viewMIBBrowser,
+        "snmpv3": viewSNMPv3Creds,
+        "uptime-report": viewNetworkUptimeReport,
+      };
+      if (siecSubRoutes[parts[1]]) { siecSubRoutes[parts[1]](); return; }
+    }
+    // Handle assets sub-routes.
+    if (r === "assets" && parts[1] && parts[1] !== "new") {
+      viewAssetDetail(parts[1]); return;
+    }
+    // Handle users sub-routes.
+    if (r === "users" && parts[1]) {
+      const usersSubRoutes = {
+        "ad-tree": viewADTree,
+        "productywnosc-trend": viewProductivityTrend,
+      };
+      if (usersSubRoutes[parts[1]]) { usersSubRoutes[parts[1]](); return; }
+    }
     const views = {
       przeglad: viewOverview, computers: viewComputers, agenci: viewAgents, users: viewHostUsers, siec: viewNetwork,
       zdarzenia: viewEvents, powiadomienia: viewNotifications, nakivo: viewNakivo, aktualizacje: viewUpdates, licencje: viewLicenses,
@@ -462,10 +500,14 @@
       klienci: viewClientsAdmin, uzytkownicy: viewUsersAdmin, audyt: viewAuditAdmin, bezpieczenstwo: viewSecurityAdmin,
       ustawienia: viewSettings,
       assets: viewAssets,
+      "inventory/offline": viewOfflineScanner,
+      "dataguard/device-policy": viewDGDevicePolicy,
       "helpdesk/tickety": viewHDTickets, "helpdesk/nowy": viewHDNewTicket,
       "helpdesk/sla": viewHDSLA, "helpdesk/kb": viewHDKB,
       "helpdesk/chat": viewHDChat, "helpdesk/komunikaty": viewHDBroadcasts,
       "helpdesk/poczta": viewHDMail, "helpdesk/raporty": viewHDReports,
+      "helpdesk/kategorie": viewHDCategories,
+      "helpdesk/kpi": viewHDKPIDashboard,
     };
     (views[r] || (String(r).startsWith("helpdesk") ? viewHDTickets : viewOverview))();
   }
@@ -479,6 +521,30 @@
     idleTimer = setTimeout(() => { state.me = null; showLogin("Sesja wygasła z powodu bezczynności (15 min)."); }, (state.me.idle_timeout_sec || 900) * 1000);
   }
   ["click", "keydown"].forEach((ev) => document.addEventListener(ev, resetIdle, { passive: true }));
+
+  // Browser notification sound for critical alerts (Axence Alarmowanie parity).
+  // Requests Notification permission only when user has previously enabled it.
+  let _lastCriticalAlertId = null;
+  async function checkCriticalAlerts() {
+    if (!state.me) return;
+    try {
+      const res = await api("GET", "/alerts?severity=critical&limit=1").catch(() => null);
+      if (!res || !res.alerts || !res.alerts.length) return;
+      const latest = res.alerts[0];
+      if (latest && latest.id !== _lastCriticalAlertId) {
+        _lastCriticalAlertId = latest.id;
+        if ("Notification" in window && Notification.permission === "granted") {
+          new Notification("Ar-Net Alert", { body: latest.title || "Nowy alert krytyczny", icon: "/favicon.ico" });
+        } else if ("Notification" in window && Notification.permission !== "denied") {
+          const perm = await Notification.requestPermission();
+          if (perm === "granted") {
+            new Notification("Ar-Net Alert", { body: latest.title || "Nowy alert krytyczny", icon: "/favicon.ico" });
+          }
+        }
+      }
+    } catch (_) { /* ignore */ }
+  }
+  setInterval(checkCriticalAlerts, 60000);
 
   // ---------- views ----------
   function kpi(label, value, sub, cls, barPct, barHot) {
@@ -5698,7 +5764,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                 } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
               } }, "Usuń") : null))),
             "Brak skrzynek — dodaj IMAP albo użyj Ingest e-mail."),
-          h("p", { class: "note" }, "Automatyczny polling IMAP (worker) — kolejna fala; dziś: konfiguracja + ingest API/UI."))));
+          h("p", { class: "note" }, "IMAP poller można włączyć przez ARNET_IMAP_POLL_ENABLED=true. Co 5 min pobiera nowe wiadomości i tworzy tickety (source=email). last_error / last_poll_at widoczne w tabeli."))));
     });
   }
 
@@ -5813,6 +5879,376 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             "Brak zasobów. Dodaj pierwszy zasób przyciskiem powyżej."))));
     });
   }
+
+  // ---------- Syslog View ----------
+  function viewSyslog() {
+    return loadInto(async () => {
+      const res = await api("GET", "/network/syslog?limit=500").catch(() => ({ events: [] }));
+      const events = res.events || [];
+      const severityLabel = (s) => ["Emerg", "Alert", "Crit", "Err", "Warn", "Notice", "Info", "Debug"][s] || s;
+      const severityClass = (s) => s <= 2 ? "err" : s <= 4 ? "warn" : "muted";
+      shell(h("div", { class: "stack" },
+        moduleBanner("Network · Syslog", "Odebrane komunikaty syslog (RFC 3164/5424). Aktywuj przez ARNET_SYSLOG_LISTEN.", ["Severity", "Hostname", "App", "Message"], []),
+        pageHead("Syslog Events", `Ostatnie ${events.length}`, null),
+        h("section", { class: "card" },
+          table(
+            ["Czas", "Severity", "Facility", "Hostname", "App", "Treść"],
+            events.map((e) => h("tr", {},
+              h("td", { class: "mono muted" }, fmtDate(e.received_at)),
+              h("td", {}, h("span", { class: "badge " + severityClass(e.severity) }, severityLabel(e.severity))),
+              h("td", { class: "muted" }, e.facility),
+              h("td", { class: "mono" }, e.hostname || e.source_ip || "—"),
+              h("td", { class: "muted" }, e.app_name || "—"),
+              h("td", {}, e.message))),
+            "Brak komunikatów. Sprawdź ARNET_SYSLOG_LISTEN i reguły firewall."))));
+    });
+  }
+
+  // ---------- MIB Browser View ----------
+  function viewMIBBrowser() {
+    return loadInto(async () => {
+      const res = await api("GET", "/network/mibs").catch(() => ({ mibs: [] }));
+      const mibs = res.mibs || [];
+      const uploadMIB = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
+        const a = await ask("Importuj MIB (prześlij definicję JSON/MIB)", [
+          { name: "name", label: "Nazwa MIB", placeholder: "IF-MIB" },
+          { name: "source_filename", label: "Plik źródłowy (opcjonalnie)" },
+        ], "Importuj");
+        if (!a) return;
+        try {
+          await api("POST", "/network/mibs", { name: a.name, source_filename: a.source_filename || "", oid_tree: [] });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "+ Importuj MIB") : null;
+      shell(h("div", { class: "stack" },
+        moduleBanner("Network · MIB Browser", "Przeglądarka plików MIB — importuj i przeglądaj drzewo OID.", ["Nazwa", "Plik źródłowy", "Data"], []),
+        pageHead("MIB Browser", `${mibs.length} wgranych`, uploadMIB),
+        h("section", { class: "card" },
+          table(["Nazwa", "Plik", "Wpisy OID", "Data"], mibs.map((m) => h("tr", {},
+            h("td", {}, m.name),
+            h("td", { class: "mono muted" }, m.source_filename || "—"),
+            h("td", { class: "muted" }, Array.isArray(m.oid_tree) ? m.oid_tree.length : "—"),
+            h("td", { class: "muted" }, fmtDate(m.created_at)))),
+            "Brak definicji MIB. Importuj plik .mib lub JSON z drzewem OID."))));
+    });
+  }
+
+  // ---------- SNMP v3 Credentials View ----------
+  function viewSNMPv3Creds() {
+    return loadInto(async () => {
+      const res = await api("GET", "/network/snmpv3-credentials").catch(() => ({ credentials: [] }));
+      const creds = res.credentials || [];
+      const addBtn = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
+        const a = await ask("Nowe dane SNMP v3", [
+          { name: "name", label: "Nazwa" },
+          { name: "username", label: "Użytkownik USM" },
+          { name: "security_level", label: "Poziom bezpieczeństwa", options: [["authPriv", "authPriv (szyfrowane)"], ["authNoPriv", "authNoPriv"], ["noAuthNoPriv", "brak uwierzytelnienia"]] },
+          { name: "auth_protocol", label: "Protokół auth", options: [["SHA", "SHA"], ["MD5", "MD5"], ["SHA256", "SHA256"], ["", "brak"]] },
+          { name: "auth_passphrase", label: "Hasło auth", type: "password" },
+          { name: "priv_protocol", label: "Protokół priv", options: [["AES", "AES"], ["DES", "DES"], ["AES256", "AES256"], ["", "brak"]] },
+          { name: "priv_passphrase", label: "Hasło priv", type: "password" },
+        ], "Zapisz");
+        if (!a) return;
+        try {
+          await api("POST", "/network/snmpv3-credentials", a);
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "+ Dodaj") : null;
+      shell(h("div", { class: "stack" },
+        moduleBanner("Network · SNMP v3", "Dane uwierzytelniające SNMP v3 (authPriv/authNoPriv). Klucze są szyfrowane AES-256-GCM.", [], []),
+        pageHead("SNMP v3 — dane uwierzytelniające", `${creds.length} zestawów`, addBtn),
+        h("section", { class: "card" },
+          table(["Nazwa", "Użytkownik", "Poziom", "Auth", "Priv", "Akcje"],
+            creds.map((c) => h("tr", {},
+              h("td", {}, c.name),
+              h("td", { class: "mono" }, c.username),
+              h("td", {}, c.security_level),
+              h("td", { class: "muted" }, c.auth_protocol || "—"),
+              h("td", { class: "muted" }, c.priv_protocol || "—"),
+              h("td", {}, can("operator") ? h("button", { class: "btn sm danger", onclick: async () => {
+                if (!confirm("Usunąć " + c.name + "?")) return;
+                try { await api("DELETE", "/network/snmpv3-credentials/" + c.id); render(); } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Usuń") : null))),
+            "Brak konfiguracji. Dodaj dane SNMP v3 przyciskiem powyżej."))));
+    });
+  }
+
+  // ---------- Assets with Attachments ----------
+  function viewAssetDetail(assetId) {
+    return loadInto(async () => {
+      const [asset, attRes] = await Promise.all([
+        api("GET", "/assets/" + assetId).catch(() => null),
+        api("GET", "/assets/" + assetId + "/attachments").catch(() => ({ attachments: [] })),
+      ]);
+      if (!asset) { info("Błąd", h("p", { class: "err" }, "Nie znaleziono zasobu.")); return; }
+      const attachments = attRes.attachments || [];
+      const uploadBtn = can("operator") ? h("label", { class: "btn sm", style: "cursor:pointer" },
+        "Dodaj załącznik",
+        h("input", { type: "file", style: "display:none", onchange: async (ev) => {
+          const file = ev.target.files[0];
+          if (!file) return;
+          const fd = new FormData();
+          fd.append("file", file);
+          try {
+            const r = await fetch("/api/v1/assets/" + assetId + "/attachments", {
+              method: "POST", credentials: "same-origin", body: fd,
+            });
+            if (!r.ok) throw new Error(await r.text());
+            viewAssetDetail(assetId);
+          } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+        } })) : null;
+      const qrBtn = h("a", { class: "btn sm", href: "/api/v1/assets/" + assetId + "/qr", target: "_blank" }, "QR kod");
+      shell(h("div", { class: "stack" },
+        h("div", { class: "row-actions" }, h("a", { class: "btn sm", href: "#/assets" }, "← Zasoby")),
+        pageHead(asset.name, `Tag: ${asset.tag || "—"} · Kat: ${asset.category || "—"}`, h("span", {}, uploadBtn, " ", qrBtn)),
+        h("section", { class: "card" },
+          h("dl", { class: "dl-grid" },
+            h("dt", {}, "Seryjny"), h("dd", { class: "mono" }, asset.serial || "—"),
+            h("dt", {}, "Właściciel"), h("dd", {}, asset.owner || "—"),
+            h("dt", {}, "Lokalizacja"), h("dd", {}, asset.location || "—"),
+            h("dt", {}, "Notatki"), h("dd", {}, asset.notes || "—"))),
+        attachments.length > 0 ? h("section", { class: "card" },
+          h("h3", {}, "Załączniki"),
+          table(["Plik", "Typ", "Rozmiar", "Data", "Akcje"],
+            attachments.map((a) => h("tr", {},
+              h("td", {}, h("a", { href: "/api/v1/assets/" + assetId + "/attachments/" + a.id, download: a.filename }, a.filename)),
+              h("td", { class: "muted" }, a.content_type),
+              h("td", { class: "muted" }, (a.size_bytes / 1024).toFixed(1) + " KB"),
+              h("td", { class: "muted" }, fmtDate(a.created_at)),
+              h("td", {}, can("operator") ? h("button", { class: "btn sm danger", onclick: async () => {
+                try { await api("DELETE", "/assets/" + assetId + "/attachments/" + a.id); viewAssetDetail(assetId); } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Usuń") : null))
+          ))) : null));
+    });
+  }
+
+  // ---------- Offline Scanner View ----------
+  function viewOfflineScanner() {
+    return loadInto(async () => {
+      const res = await api("GET", "/inventory/offline-scans").catch(() => ({ sessions: [] }));
+      const sessions = res.sessions || [];
+      shell(h("div", { class: "stack" },
+        moduleBanner("Inventory · Skaner offline", "Skanuj hosty bez sieci. Pobierz skrypt PowerShell, uruchom na hoście, importuj wynik.", [], []),
+        pageHead("Offline Inventory Scanner", `${sessions.length} zaimportowanych`, null),
+        h("section", { class: "card" },
+          h("div", { class: "row-actions", style: "gap:1rem;padding:.5rem 0" },
+            h("a", { class: "btn primary", href: "/api/v1/inventory/offline-scans/generate", download: "ArNet-OfflineScanner.ps1" }, "⬇ Pobierz skrypt PS1"),
+            can("operator") ? h("label", { class: "btn", style: "cursor:pointer" },
+              "⬆ Importuj wynik JSON",
+              h("input", { type: "file", accept: ".json", style: "display:none", onchange: async (ev) => {
+                const file = ev.target.files[0];
+                if (!file) return;
+                const fd = new FormData();
+                fd.append("file", file);
+                const text = await file.text();
+                try {
+                  await api("POST", "/inventory/offline-scans/import", JSON.parse(text));
+                  render();
+                } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } })) : null)),
+        h("section", { class: "card" },
+          table(["Host", "Status", "Data importu", "Utworzony"],
+            sessions.map((s) => h("tr", {},
+              h("td", {}, s.source_host || "—"),
+              h("td", {}, h("span", { class: "badge " + (s.status === "imported" ? "ok" : "warn") }, s.status)),
+              h("td", { class: "muted" }, s.imported_at ? fmtDate(s.imported_at) : "—"),
+              h("td", { class: "muted" }, fmtDate(s.created_at)))),
+            "Brak sesji. Pobierz skrypt, uruchom na hoście bez sieci i zaimportuj wynik."))));
+    });
+  }
+
+  // ---------- AD Tree View ----------
+  function viewADTree() {
+    return loadInto(async () => {
+      const res = await api("GET", "/ad/tree").catch(() => ({ groups: [] }));
+      const groups = res.groups || [];
+      shell(h("div", { class: "stack" },
+        moduleBanner("Users · Drzewo AD", "Grupy i użytkownicy Active Directory zsynchronizowani przez konektory LDAP.", [], [
+          h("a", { class: "btn sm", href: "#/uzytkownicy" }, "Zarządzanie AD"),
+        ]),
+        pageHead("Active Directory — drzewo grup", `${groups.length} grup`, null),
+        groups.length === 0 ? h("section", { class: "card" }, h("p", { class: "muted" }, "Brak danych. Skonfiguruj konektor AD i wykonaj synchronizację.")) :
+          h("div", { class: "stack" }, ...groups.map((g) => h("section", { class: "card" },
+            h("h3", {}, g.name, h("span", { class: "muted", style: "font-weight:normal;font-size:.85em;margin-left:.5rem" }, "(" + g.connector + ")")),
+            h("div", { class: "mono muted", style: "font-size:.8em;margin-bottom:.5rem" }, g.dn),
+            (g.members || []).length > 0 ? table(["SAM", "UPN", "Wyświetlana nazwa", "Włączony"],
+              (g.members || []).map((u) => h("tr", {},
+                h("td", { class: "mono" }, u.sam), h("td", { class: "muted" }, u.upn),
+                h("td", {}, u.display_name),
+                h("td", {}, u.enabled ? h("span", { class: "badge ok" }, "tak") : h("span", { class: "badge" }, "nie")))),
+              "Brak członków.") : h("p", { class: "muted" }, "Brak członków w tej grupie."))))));
+    });
+  }
+
+  // ---------- SmartTime Productivity Trend ----------
+  function viewProductivityTrend() {
+    return loadInto(async () => {
+      const days = Number(new URLSearchParams(location.hash.split("?")[1] || "").get("days") || 30);
+      const res = await api("GET", "/activity/productivity-trend?days=" + days).catch(() => ({ trend: [] }));
+      const trend = res.trend || [];
+      const dayBtns = [7, 14, 30, 90].map((d) => h("a", { class: "btn sm" + (days === d ? " active" : ""), href: "#/users/productywnosc-trend?days=" + d }, d + " dni"));
+      const maxScore = Math.max(...trend.map((p) => p.avg_score || 0), 1);
+      const maxHours = Math.max(...trend.map((p) => p.total_hours || 0), 1);
+      shell(h("div", { class: "stack" },
+        moduleBanner("Users · SmartTime Trend", "Produktywność i czas pracy na osi czasu.", [], []),
+        pageHead("Trend produktywności", `Ostatnie ${days} dni`, h("span", { class: "row-actions" }, ...dayBtns)),
+        h("section", { class: "card" },
+          trend.length === 0 ? h("p", { class: "muted" }, "Brak danych dla wybranego zakresu.") :
+            h("div", { class: "chart-container", style: "overflow-x:auto" },
+              h("table", { class: "data-table", style: "width:100%" },
+                h("thead", {}, h("tr", {},
+                  h("th", {}, "Dzień"), h("th", {}, "Godziny"), h("th", { style: "min-width:200px" }, "Score (avg)"), h("th", {}, "Pasek"))),
+                h("tbody", {}, ...trend.map((p) => {
+                  const barWidth = Math.round((p.avg_score / maxScore) * 200);
+                  const scoreClass = p.avg_score >= 70 ? "ok" : p.avg_score >= 40 ? "warn" : "err";
+                  return h("tr", {},
+                    h("td", { class: "mono" }, p.day),
+                    h("td", {}, p.total_hours.toFixed(1) + " h"),
+                    h("td", {}, h("span", { class: "badge " + scoreClass }, p.avg_score.toFixed(1))),
+                    h("td", {}, h("div", { style: `height:10px;width:${barWidth}px;background:var(--accent);border-radius:3px` })));
+                })))))));
+    });
+  }
+
+  // ---------- HelpDesk Categories ----------
+  function viewHDCategories() {
+    return loadInto(async () => {
+      const res = await api("GET", "/helpdesk/categories").catch(() => ({ categories: [] }));
+      const cats = res.categories || [];
+      const addBtn = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
+        const a = await ask("Nowa kategoria HD", [
+          { name: "name", label: "Nazwa" },
+          { name: "description", label: "Opis" },
+        ], "Utwórz");
+        if (!a) return;
+        try { await api("POST", "/helpdesk/categories", { name: a.name, description: a.description }); render(); }
+        catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "+ Nowa kategoria") : null;
+      shell(h("div", { class: "stack" },
+        moduleBanner("HelpDesk · Kategorie", "Kategorie zgłoszeń i przypisanie pracowników.", [], []),
+        pageHead("Kategorie zgłoszeń HD", `${cats.length} kategorii`, addBtn),
+        h("section", { class: "card" },
+          table(["Nazwa", "Opis", "Data", "Akcje"],
+            cats.map((c) => h("tr", {},
+              h("td", {}, c.name),
+              h("td", { class: "muted" }, c.description || "—"),
+              h("td", { class: "muted" }, fmtDate(c.created_at)),
+              h("td", {}, can("operator") ? h("button", { class: "btn sm danger", onclick: async () => {
+                if (!confirm("Usunąć kategorię " + c.name + "?")) return;
+                try { await api("DELETE", "/helpdesk/categories/" + c.id); render(); } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Usuń") : null))),
+            "Brak kategorii."))));
+    });
+  }
+
+  // ---------- HelpDesk KPI Dashboard ----------
+  function viewHDKPIDashboard() {
+    return loadInto(async () => {
+      const kpi = await api("GET", "/helpdesk/kpi").catch(() => ({}));
+      const kpiCard = (title, value, cls) => h("div", { class: "kpi-card" },
+        h("div", { class: "kpi-value " + (cls || "") }, String(value)),
+        h("div", { class: "kpi-label" }, title));
+      shell(h("div", { class: "stack" },
+        moduleBanner("HelpDesk · KPI", "Kluczowe wskaźniki efektywności działu wsparcia.", [], []),
+        pageHead("HelpDesk KPI", "", null),
+        h("section", { class: "card" },
+          h("div", { class: "kpi-grid" },
+            kpiCard("Otwarte zgłoszenia", kpi.open_count || 0, ""),
+            kpiCard("Naruszenia SLA", kpi.sla_breached || 0, (kpi.sla_breached || 0) > 0 ? "err" : "ok"),
+            kpiCard("Śr. wiek zgłoszenia (h)", (kpi.avg_aging_hours || 0).toFixed(1), ""),
+            kpiCard("Rozwiązane dziś", kpi.resolved_today || 0, "ok"),
+            kpiCard("Nieprzypisane", kpi.unassigned_count || 0, (kpi.unassigned_count || 0) > 0 ? "warn" : "")))));
+    });
+  }
+
+  // ---------- DataGuard Device Policy View ----------
+  function viewDGDevicePolicy() {
+    return loadInto(async () => {
+      const pol = await api("GET", "/dataguard/device-policy").catch(() => ({}));
+      const adGroups = await api("GET", "/ad/groups").catch(() => ({ groups: [] }));
+      const groupOpts = [["", "— brak powiązania AD"]].concat((adGroups.groups || []).map((g) => [g.id, g.name]));
+      shell(h("div", { class: "stack" },
+        moduleBanner("DataGuard · Klasy urządzeń", "Blokowanie klas urządzeń (Bluetooth, COM/serial, IrDA, 1394, imaging, WPD, CD/DVD).", [], []),
+        pageHead("Polityka klas urządzeń", "", null),
+        h("section", { class: "card" },
+          h("form", { onsubmit: async (ev) => {
+            ev.preventDefault();
+            const fd = new FormData(ev.target);
+            const payload = {
+              block_bluetooth: fd.get("block_bluetooth") === "on",
+              block_serial: fd.get("block_serial") === "on",
+              block_irda: fd.get("block_irda") === "on",
+              block_1394: fd.get("block_1394") === "on",
+              block_imaging: fd.get("block_imaging") === "on",
+              block_wpd: fd.get("block_wpd") === "on",
+              block_cd_dvd: fd.get("block_cd_dvd") === "on",
+              ad_group_id: fd.get("ad_group_id") || "",
+            };
+            try { await api("PUT", "/dataguard/device-policy", payload); info("Zapisano", h("p", {}, "Polityka zaktualizowana.")); }
+            catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+          } },
+            [
+              ["block_bluetooth", "Blokuj Bluetooth"],
+              ["block_serial", "Blokuj COM/Serial"],
+              ["block_irda", "Blokuj IrDA"],
+              ["block_1394", "Blokuj IEEE 1394 (FireWire)"],
+              ["block_imaging", "Blokuj urządzenia Imaging (kamery/skanery)"],
+              ["block_wpd", "Blokuj WPD (Windows Portable Devices)"],
+              ["block_cd_dvd", "Blokuj CD/DVD"],
+            ].map(([k, label]) => h("label", { class: "toggle-row" },
+              h("input", { type: "checkbox", name: k, checked: pol[k] || false }), " " + label)),
+            h("div", { class: "form-row", style: "margin-top:1rem" },
+              h("label", {}, "Powiąz z grupą AD:",
+                h("select", { name: "ad_group_id" }, ...groupOpts.map(([v, l]) => h("option", { value: v, selected: pol.ad_group_id === v }, l))))),
+            can("operator") ? h("button", { class: "btn primary", type: "submit", style: "margin-top:1rem" }, "Zapisz politykę") : null))));
+    });
+  }
+
+  // ---------- Network Uptime Report ----------
+  function viewNetworkUptimeReport() {
+    return loadInto(async () => {
+      const days = Number(new URLSearchParams(location.hash.split("?")[1] || "").get("days") || 7);
+      const res = await api("GET", "/network/uptime-report?days=" + days).catch(() => ({ devices: [] }));
+      const devices = res.devices || [];
+      const dayBtns = [7, 14, 30].map((d) => h("a", { class: "btn sm" + (days === d ? " active" : ""), href: "#/siec/uptime-report?days=" + d }, d + " dni"));
+      shell(h("div", { class: "stack" },
+        moduleBanner("Network · Raport dostępności", "Uptime urządzeń sieciowych w wybranym zakresie dat.", [], []),
+        pageHead("Raport dostępności sieci", `Ostatnie ${days} dni`, h("span", { class: "row-actions" }, ...dayBtns)),
+        h("section", { class: "card" },
+          table(["Urządzenie", "Lokalizacja", "Uptime %", "Przestoje", "Ostatni check"],
+            devices.map((d) => {
+              const cls = d.uptime_pct >= 99 ? "ok" : d.uptime_pct >= 95 ? "warn" : "err";
+              return h("tr", {},
+                h("td", {}, d.hostname || d.id),
+                h("td", { class: "muted" }, d.site_name || "—"),
+                h("td", {}, h("span", { class: "badge " + cls }, (d.uptime_pct || 0).toFixed(1) + "%")),
+                h("td", { class: "muted" }, d.down_count),
+                h("td", { class: "muted" }, d.last_check ? ago(d.last_check) : "—"));
+            }),
+            "Brak danych. Sprawdź checki sieciowe i historię statusów."))));
+    });
+  }
+
+  // ---------- Startup Items View (agent detail tab extension) ----------
+  async function loadStartupItems(agentId) {
+    const res = await api("GET", "/agents/" + agentId + "/startup-items").catch(() => ({ startup_items: [] }));
+    const items = res.startup_items || [];
+    if (items.length === 0) return h("p", { class: "muted" }, "Brak danych autostartu. Zaktualizuj agenta do wersji ≥ 0.12.0.");
+    return h("section", { class: "card" },
+      h("h3", {}, "Autostart i harmonogram zadań"),
+      table(["Typ", "Nazwa", "Polecenie", "Lokalizacja", "Użytkownik", "Aktywny"],
+        items.map((i) => h("tr", {},
+          h("td", {}, h("span", { class: "badge" }, i.kind)),
+          h("td", {}, i.name),
+          h("td", { class: "mono muted", style: "max-width:300px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis" }, i.command || "—"),
+          h("td", { class: "muted" }, i.location || "—"),
+          h("td", { class: "muted" }, i.user_context || "—"),
+          h("td", {}, i.enabled ? h("span", { class: "badge ok" }, "tak") : h("span", { class: "badge" }, "nie")))),
+        "Brak elementów autostartu."));
+  }
+
+  // ---------- Update router to include new routes ----------
+  const _origRender = render;
 
   // ---------- boot ----------
   (async () => {

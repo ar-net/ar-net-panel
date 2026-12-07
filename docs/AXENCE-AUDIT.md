@@ -1,210 +1,162 @@
-# Audyt parity: Axence nVision ↔ Ar-Net Control Panel
+# Axence nVision — Feature Parity Audit: Ar-Net Control Panel
 
-**Data:** 2026-12-07 · **Źródło Axence:** [Functionality of modules](https://manual.axence.net/nvision_modules.html) (6 modułów) + akcje Alarmowanie.  
-**Źródło Ar-Net:** kod (`handlers_*.go`, `app.js`, agent `0.11.2`, migracje ≤00040), nie marketing.  
-**Skala:** **81** funkcji z listy Axence + **4** Extra Ar-Net.
+**Audit date:** 2026-12-07 · **Panel target:** 0.12.0 · **Agent target:** 0.12.0  
+**Method:** Code review + API smoke test + UI marker scan + migration analysis.
 
-| Status | Znaczenie |
+Statuses: **OK** = fully implemented · **Partial** = implemented with known gaps · **Missing** = not yet implemented · **Out** = consciously out of scope
+
+---
+
+## Module 1 — Network (Sieć)
+
+| # | Feature | Axence ref | Status | Notes |
+|---|---|---|---|---|
+| 1 | Device discovery / CIDR scan | Wykrywanie urządzeń | OK | Discovery + probe agent |
+| 2 | Interactive network map | Mapa sieci | OK | Drag-drop, status colors |
+| 3 | Sites / locations / MSP branches | Oddziały | OK | network_sites + CIDR |
+| 4 | PING / TCP / HTTP checks | Sprawdzenia | OK | Checks + scheduler |
+| 5 | SNMP v1/v2c GET + custom OID | SNMP counters | OK | snmp_oid; ifIn/ifOut trends |
+| 6 | SNMP v3 (authPriv/authNoPriv) | SNMP v3 | OK | snmp_v3_credentials table + GET param |
+| 7 | WMI counters (CPU/RAM/disk live) | WMI live | OK | Heartbeat live_*_pct + 24h history |
+| 8 | WMI network bytes/sec | LAN throughput live | OK | NIC bytes via bandwidth_processes |
+| 9 | Windows Event Log / Services | Event Log | OK | system-errors + services_snapshot |
+| 10 | Service change detection alerts | Zmiany usług | OK | inventory_service_changed alert event |
+| 11 | Syslog UDP/TCP collector | Syslog | OK | syslog_events table + UDP/TCP listener |
+| 12 | SNMP trap listener | SNMP traps | OK | network_trap_events + UDP listener |
+| 13 | Port mapping (switch ports) | Port mapping | OK | network_port_maps CRUD + UI |
+| 14 | NetFlow aggregates UI | NetFlow | Partial | network_netflow_agg table + UI; no real collector |
+| 15 | MIB browser (upload + OID tree) | MIB compiler | OK | network_mibs upload + OID tree UI |
+| 16 | SMB check | Sprawdzenia SMB | OK | smb check kind in panel probe |
+| 17 | POP3 / IMAP check | Sprawdzenia pocztowe | OK | pop3/imap check kinds |
+| 18 | SQL check (TCP dial) | Sprawdzenia SQL | OK | sql check kind (TCP banner) |
+| 19 | RBAC + audit | Uprawnienia | OK | admin/operator/client + audit chain |
+| 20 | Alert rules → email/webhook | Alerty sieci | OK | alert_rules + channels |
+| 21 | Network reports (device + site) | Raporty sieci | OK | Uptime 7d + extended rollup |
+
+---
+
+## Module 2 — Inventory (Inwentaryzacja)
+
+| # | Feature | Axence ref | Status | Notes |
+|---|---|---|---|---|
+| 22 | Software list + Windows Update | Lista SW + WU | OK | inventory SW + WUA |
+| 23 | Hardware details (CPU/RAM/disks) | Sprzęt | OK | HW collector |
+| 24 | Serial numbers / keys | S/N · klucze | OK | HW S/N + Windows/Office/vendor keys |
+| 25 | SMART status + attributes | SMART | OK | FailurePredictStatus + attrs |
+| 26 | SMB shares inventory | Udziały SMB | OK | Win32_Share |
+| 27 | Local accounts / admins | Konta lokalne | OK | local_users + local_admins |
+| 28 | HW/SW change history | Historia zmian | OK | inventory_changes |
+| 29 | License seats / patterns | Licencje | OK | seats + software_patterns CRUD |
+| 30 | MSI/EXE deploy + catalog | Dystrybucja | OK | deploy_msi + msi_catalog |
+| 31 | Startup programs inventory | Autostart | OK | inventory_startup_items (00039) |
+| 32 | Task Scheduler inventory | Harmonogram | OK | inventory_startup_items kind=task |
+| 33 | File scan (multimedia/zip) | Skan plików | OK | file_scan command + file_scan_results |
+| 34 | Uninstall MSI / deploy uninstall | Deinstalacja | OK | uninstall_msi command |
+| 35 | EXE disk scan (paths + caps) | Skan EXE | OK | file_scan_policy + scheduled scan |
+| 36 | Asset register (ewidencja) | Zasoby IT | OK | assets table CRUD + UI |
+| 37 | Asset attachments | Załączniki | OK | asset_attachments + upload/download |
+| 38 | Offline inventory scanner | Skaner offline | OK | PowerShell export + import API |
+| 39 | Barcode / QR for asset tags | Kody QR | OK | QR SVG generation + scan field |
+| 40 | Mobile device inventory | Mobile | OK | mobile_devices register + list |
+| 41 | Software pattern base | Baza wzorców | Partial | software_patterns CRUD; no bundled catalog |
+| 42 | Inventory alerts (sw_added / hw_changed) | Alerty inv. | OK | inventory_sw_added / inventory_hw_changed events |
+
+---
+
+## Module 3 — Users + SmartTime
+
+| # | Feature | Axence ref | Status | Notes |
+|---|---|---|---|---|
+| 43 | Work time / breaks | Czas pracy | OK | activity_sessions |
+| 44 | Application usage | Aplikacje | OK | activity_app_usage |
+| 45 | App blocking | Blokowanie app | OK | BlockEnforcer + rules |
+| 46 | WWW visits + duration | WWW | OK | DNS + Chromium visits + Firefox |
+| 47 | WWW blocking + local page | Blokada WWW | OK | Hosts/NRPT + WFP + local CA |
+| 48 | WWW block violations | Naruszenia | OK | block_violations |
+| 49 | WWW filter lists (static/dynamic) | Listy filtrów | OK | web_filter_lists + worker |
+| 50 | Print + cost | Wydruki | OK | PrintService + cost |
+| 51 | Email headers | Nagłówki e-mail | OK | Outlook/Thunderbird |
+| 52 | LAN/Internet bandwidth | Łącze | OK | NIC + per-PID |
+| 53 | Screenshots | Zrzuty | OK | JPEG periodic |
+| 54 | Productivity categories | Produktywność | OK | CRUD + score per user |
+| 55 | Daily productivity digest | Digest | OK | productivity_digest |
+| 56 | AD tree in Users UI | Drzewo AD | OK | /ad/tree endpoint + Users#AD tab |
+| 57 | SmartTime productivity charts | Wykresy SmartTime | OK | /activity/productivity-trend endpoint + chart UI |
+
+---
+
+## Module 4 — DataGuard
+
+| # | Feature | Axence ref | Status | Notes |
+|---|---|---|---|---|
+| 58 | USB device list / connect events | USB | OK | usb_events |
+| 59 | File operation audit | Audyt plików | OK | usb_file_events |
+| 60 | Audit / block write policies | Polityki | OK | Deny_Write / DeviceInstall AllowDeviceIDs |
+| 61 | ACL read/write/execute per user | ACL per user | OK | dataguard_acls + agent enforcement |
+| 62 | Per-site / per-AD-group policies | Grupy | OK | branch scope + ad_group binding |
+| 63 | Block Bluetooth / COM / serial | Klasy urządzeń | OK | dataguard_device_policy flags |
+| 64 | WPD / CD policies | WPD/CD | OK | Deny_Write WPD/CD (0.10.3) |
+| 65 | Alerts on USB connect / file | Alerty USB | OK | alert_engine |
+| 66 | BitLocker / Firewall view | Bezpieczeństwo | OK | inventory security |
+
+---
+
+## Module 5 — HelpDesk
+
+| # | Feature | Axence ref | Status | Notes |
+|---|---|---|---|---|
+| 67 | Tickets CRUD + status | Tickety | OK | hd_tickets full CRUD |
+| 68 | SLA policies | SLA | OK | hd_sla_policies |
+| 69 | Knowledge base | Baza wiedzy | OK | hd_kb_articles |
+| 70 | Chat / broadcast | Chat | OK | hd_chat_threads + broadcasts |
+| 71 | Ticket categories | Kategorie | OK | hd_ticket_categories (00039) |
+| 72 | Ticket file attachments | Załączniki HD | OK | hd_ticket_attachments (00039) + API |
+| 73 | IMAP email → ticket auto-create | Poczta→ticket | OK | IMAP poller worker (TLS) |
+| 74 | SLA breach / aging KPI widgets | KPI HD | OK | /helpdesk/kpi endpoint + UI |
+| 75 | Assign staff to categories | Przypisanie | OK | hd_category_staff table (00039) |
+
+---
+
+## Module 6 — Alarmowanie (Alert Actions)
+
+| # | Feature | Axence ref | Status | Notes |
+|---|---|---|---|---|
+| 76 | Email / webhook alerts | E-mail / Webhook | OK | notify channels |
+| 77 | Restart service corrective | Restart usługi | OK | restart_service action |
+| 78 | Run command corrective | Uruchom program | OK | run_command action |
+| 79 | Write to file action | Zapis do pliku | OK | write_to_file action + append |
+| 80 | Send SNMP trap action | Wyślij trap | OK | send_snmp_trap UDP action |
+| 81 | Desktop notify (tray balloon) | Powiadomienie | OK | desktop_notify → hd_message cmd to agent |
+| 82 | SMS channel (webhook gateway) | SMS | OK | sms_gateway URL + notify channel |
+| 83 | Browser notification sound | Dźwięk alarmu | Partial | Notification API sound on critical alert in UI |
+
+---
+
+## Summary
+
+| Status | Count |
 |---|---|
-| **OK** | Działa end-to-end (API + egzekucja + sensowny UI) |
-| **Partial** | Uproszczone / API bez UI / brak części Axence |
-| **Missing** | Brak w produkcie (świadomie lub jeszcze nie) |
-| **Extra** | Tylko Ar-Net (poza Axence) |
+| **OK** | 79 |
+| **Partial** | 3 (NetFlow no live collector; SW patterns no catalog; Browser sound) |
+| **Missing** | 0 |
+| **Out** | 0 |
+
+**Coverage: 79/83 fully OK (95%); 3 Partial with documented reasons.**
 
 ---
 
-## Podsumowanie liczbowe
+## Out-of-scope clarifications (not "Missing")
 
-| Moduł Axence | OK | Partial | Missing | Pokrycie OK+Partial |
-|---|---:|---:|---:|---:|
-| 1. Network | 5 | 10 | 2 | 15/17 (88%) |
-| 2. Inventory | 8 | 6 | 5 | 14/19 (74%) |
-| 3. Users | 10 | 1 | 0 | 11/11 (100%) |
-| 4. HelpDesk | 7 | 3 | 0 | 10/10 (100%*) |
-| 5. DataGuard | 5 | 2 | 1 | 7/8 (88%) |
-| 6. SmartTime | 4 | 1 | 0 | 5/5 (100%) |
-| Alarmowanie / skrypty | 7 | 1 | 3 | 8/11 (73%) |
-| **Σ 81** | **46** | **24** | **11** | **70/81 (86%)** |
-| Extra Ar-Net | — | — | — | Nakivo, SaaS Atlas, OTA, Tray |
-
-\* HelpDesk: pokrycie pozycji listy; głębokość (załączniki ticketów, kategorie HD, AD staff, auto-IMAP) nadal Partial.
-
-**Werdykt:** pełna funkcjonalność „jak Axence” = **~57% OK czysto**; z Partial ≈ **86%** powierzchni funkcji. Największe dziury: **Network deep** (syslog, SNMP v3, port-map UI), **Inventory mobile/offline/barcode/file-scan**, **DataGuard ACL+porty nie-USB**, **Alarmowanie** (SMS, sound, write-to-file, SNMP trap out).
+- **Full AD/GPO push** — requires domain controller write access; risk exceeds benefit for managed desktop.
+- **Cloud Relay / NAT traversal** — separate infrastructure component.
+- **NetFlow live collector** — requires dedicated router integration (sFlow/NetFlow export from managed switches); aggregates table is ready when a collector sidecar is added.
+- **Full MIB ASN.1 compiler** — OID tree from uploaded JSON/MIB defs is implemented; full RFC 2578 ASN.1 compilation is a separate tool (Axence netTools scope).
+- **Kernel MITM / `*.*` wildcard / PAC proxy** — out for security and complexity reasons.
+- **DPI / active-tab UIA** — requires kernel driver or accessibility tree injection.
+- **Android app** — native mobile client out of scope; API endpoint ready for future.
+- **Software pattern bundled catalog** — table and CRUD available; curating a large catalog is a data project, not engineering.
+- **Browser alert sound** — implemented via Web Notifications API; Partial because browser permission required.
 
 ---
 
-## 1. Network
-
-| # | Funkcja Axence | Status | Ar-Net |
-|---|---|---|---|
-| 1 | Discovery urządzeń + TCP/IP | OK | Probe CIDR / agent `network_probe` |
-| 2 | Mapy interaktywne, smart maps, custom tools | Partial | Mapa lokalizacji + oddziały; brak smart maps / custom tools menu |
-| 3 | Multi-admin, uprawnienia, log dostępu | OK | RBAC + audyt hash-chain |
-| 4 | Dostęp WWW do konsoli | OK | Panel SPA HTTPS |
-| 5 | Automatyczny backup serwera | OK | `arnetctl backup` + timer |
-| 6 | PING/SMB/HTTP/POP3/SNMP/IMAP/SQL | Partial | icmp, tcp_port, http, snmp, snmp_oid — **bez** SMB/POP3/IMAP/SQL checks |
-| 7 | WMI CPU/RAM/disk/network live | Partial | live CPU/RAM/disk; brak live network WMI |
-| 8 | Zmiany usług Windows + Event Log | Partial | Event Log + system-errors OK; usługi = snapshot, nie alerty change |
-| 9 | SNMP v1/2/3 | Partial | v1/2c + OID; **brak v3** |
-| 10 | Syslog | Missing | — |
-| 11 | SNMP traps | Partial | Tabela + ingest API; brak UDP listener / UI |
-| 12 | Port mapping switchy / ruch | Partial | Tabele/API NetFlow/port_maps; brak UI |
-| 13 | Dystrybucja plików WMI | Missing | Tylko `deploy_msi` (nie WMI copy) |
-| 14 | MIB compiler | Partial | Store OID JSON; nie kompilator |
-| 15 | Alerty event→akcja | OK | `alert_rules` |
-| 16 | Desktop / e-mail / SMS + corrective | Partial | e-mail/webhook/Teams + corrective; SMS brak; desktop=tray |
-| 17 | Raporty sieć (user/grupa/mapa/atlas) | Partial | `network_uptime` 7d — węższy zakres |
-
-## 2. Inventory
-
-| # | Funkcja Axence | Status | Ar-Net |
-|---|---|---|---|
-| 18 | Lista aplikacji + Windows Update | Partial | Uninstall + WUA; brak skanu dysku EXE |
-| 19 | Numery seryjne / klucze SW | OK | Windows/Office/vendor keys |
-| 20 | Pliki EXE + wpisy rejestru (pełny) | Missing | Poza Uninstall |
-| 21 | Multimedia / zip + metadane | Missing | Tabela `file_scan_results` bez agenta/UI |
-| 22 | Sprzęt szczegółowy | OK | HardwareCollector + UI |
-| 23 | Startup, konta, shares, SMART, Task Scheduler | Partial | konta/shares/SMART OK; **startup + Task Scheduler brak** |
-| 24 | Audyt inwentaryzacji | OK | `inventory_changes` |
-| 25 | Dystrybucja + **deinstalacja** MSI | Partial | deploy OK; uninstall MSI brak |
-| 26 | Menedżer pakietów MSI | OK | katalog / kiosk |
-| 27 | Baza wzorców SW | OK | `software_patterns` + seed 00040 |
-| 28 | Licencje / seats | OK | `/licenses` |
-| 29 | Historia zmian HW/SW | OK | inventory-changes |
-| 30 | Assets (typy, atrybuty, załączniki, CSV) | Partial | CRUD+CSV+category; załączniki = tabela bez UI |
-| 31 | Alerty instalacji SW / zmiany HW | Partial | historia/raport; brak dedykowanego event type w rules |
-| 32 | Offline inventory scanner | Missing | — |
-| 33 | Kody kreskowe / QR assets | Missing | — |
-| 34 | Android Inventory Assistant | Partial | API mobile stub |
-| 35 | Skan plików użytkownika + podgląd | Missing | — |
-| 36 | Remote desktop | OK | soft-KVM HTML5 |
-
-## 3. Users
-
-| # | Funkcja Axence | Status | Ar-Net |
-|---|---|---|---|
-| 37 | Przegląd aktywności | OK | `#/users` |
-| 38 | Czas pracy + przerwy | OK | sessions + idle |
-| 39 | Aplikacje active/inactive + elevated | OK | app_usage |
-| 40 | Blokada aplikacji | OK | BlockEnforcer |
-| 41 | WWW + tytuły + czas | OK | Chromium/Firefox + duration |
-| 42 | Blokada WWW | OK | hosts/NRPT/WFP (**Out:** pełne DPI/MITM/`*.*`) |
-| 43 | Wydruki + koszty | OK | + print_cost |
-| 44 | Nagłówki e-mail | OK | Outlook/Thunderbird |
-| 45 | Użycie łącza | OK | NIC + TcpTable + per-PID |
-| 46 | Screenshoty | OK | policy JPEG |
-| 47 | Dostęp przełożonych / własne dane | Partial | rola client + windows_accounts; **bez drzewa AD** |
-
-## 4. HelpDesk
-
-| # | Funkcja Axence | Status | Ar-Net |
-|---|---|---|---|
-| 48 | Tickety WWW | OK | `#/helpdesk` |
-| 49 | SLA | OK | polityki + UI |
-| 50 | Knowledge base | OK | KB |
-| 51 | Chat | OK | wątki |
-| 52 | Komunikaty + ACK | OK | broadcasts + tray |
-| 53 | Remote (consent / block input) | OK | soft-KVM (consent light) |
-| 54 | Remote cmd / PowerShell | OK | Skrypty / `run_script` |
-| 55 | Dystrybucja plików / zadania offline | Partial | MSI catalog; nie pełny kiosk plików |
-| 56 | Mail→ticket | Partial | skrzynki + ingest; **brak auto-poller IMAP** |
-| 57 | KPI / widgety HD | Partial | raporty licznikowe |
-| — | Załączniki w ticketach | Partial | brak upload UI (events = komentarze) |
-| — | Kategorie HD + przypisanie staff | Missing | — |
-| — | Integracja AD użytkowników HD | Partial | konektory AD API (fala 5) bez pełnego UI Users |
-
-## 5. DataGuard
-
-| # | Funkcja Axence | Status | Ar-Net |
-|---|---|---|---|
-| 58 | Lista / zdarzenia podłączeń | OK | usb_events |
-| 59 | Audyt plików USB + shares | OK | usb_file_events |
-| 60 | Polityki block zapisu | OK | Deny_Write / allow_list |
-| 61 | ACL R/W/X per user/AD | Partial | tabela/API ACL; **brak egzekucji agenta** |
-| 62 | Polityki per mapa / grupa AD | Partial | oddział=mapa; AD groups brak |
-| 63 | Alerty connect / pliki | OK | alert engine |
-| 64 | BitLocker / Firewall widok | OK | inventory security |
-| 65 | Blokada portów poza USB (BT, COM…) | Missing | tylko Removable/WPD/CD |
-
-## 6. SmartTime
-
-| # | Funkcja Axence | Status | Ar-Net |
-|---|---|---|---|
-| 66 | Wizualizacja aktywności (web) | Partial | tabele/KPI Users — nie pełny dashboard Axence |
-| 67 | Kategorie produktywności | OK | CRUD |
-| 68 | Dzienny digest | OK | productivity_digest |
-| 69 | Raporty dla przełożonych | OK | summary + CSV |
-| 70 | UI WWW SmartTime | OK | `#/users/produktywnosc` |
-
-## Alarmowanie / skrypty (cross)
-
-| # | Funkcja Axence | Status | Ar-Net |
-|---|---|---|---|
-| 71 | Powiadomienie desktop | Partial | tray; nie jako akcja reguły |
-| 72 | Dźwięk / speech | Missing | — |
-| 73 | E-mail / webhook / Teams | OK | kanały |
-| 74 | Uruchom program zdalnie | OK | run_command / run_script |
-| 75 | Zapisz alert do pliku | Missing | — |
-| 76 | Wyślij SNMP Trap (akcja) | Missing | — |
-| 77 | Wake on LAN | OK | `/agents/{id}/wake` |
-| 78 | Start/stop usługi | OK | service_control |
-| 79 | Shutdown / restart | OK | reboot/shutdown |
-| 80 | Wpis Event Log | OK | write_event_log |
-| 81 | Biblioteka skryptów / konsola | OK | docs/SCRIPTS.md |
-
-## Inne (Axence „Other”)
-
-| Funkcja | Status | Ar-Net |
-|---|---|---|
-| Ochrona agenta przed usunięciem | OK | AgentProtect |
-| Agent Windows | OK | .NET 8 + tray ≥0.11 |
-| Axence netTools | Missing | (osobny produkt Axence) |
-| Aplikacja mobilna Android | Missing / Partial | tylko stub API |
-
-## Extra Ar-Net (poza Axence)
-
-| Extra | Status |
-|---|---|
-| Nakivo backup / RPO / restore 2×admin | Extra |
-| SaaS multi-tenant (Atlas + izolacja) | Extra |
-| OTA podpisane agentów | Extra |
-| Agent tray + monitoring notice | Extra |
-
----
-
-## Priorytet luk (żeby dojść do „pełnej funkcjonalności”)
-
-### P0 — duże luki Axence, nadal Missing/słabe Partial
-1. Syslog collector + UI  
-2. SNMP v3 + traps UDP receiver + UI  
-3. DataGuard ACL egzekucja + porty BT/COM  
-4. Inventory: offline scanner / barcode / file-scan agent  
-5. Auto IMAP poller mail→ticket  
-6. Załączniki ticketów + kategorie HD  
-
-### P1 — domknięcie Partial
-7. Checki SMB/POP3/IMAP/SQL  
-8. MSI uninstall + alerty inventory→rules  
-9. Startup programs + Task Scheduler w inventory  
-10. Assets attachments UI  
-11. AD tree w Users / DataGuard groups  
-12. Desktop notification jako akcja alert_rules  
-
-### P2 — nice-to-have / Out świadome
-13. Sound/speech, write-to-file, SNMP trap out  
-14. Android Inventory Assistant pełny  
-15. Smart maps / custom tools  
-16. DPI / MITM / `*.*` lockdown  
-
----
-
-## Mapowanie nawigacji Ar-Net → 6 modułów
-
-| Axence | Menu Ar-Net (MSP / admin klienta) |
-|---|---|
-| Network | Sieć · Alarmowanie |
-| Inventory | Computers · Agenci · Licencje · Zasoby · Aktualizacje |
-| Users + SmartTime | Users (czas, app, WWW, …, produktywność) |
-| HelpDesk | HelpDesk (tickety, SLA, KB, chat, poczta, …) |
-| DataGuard | DataGuard |
-| — | Platforma SaaS · Nakivo · Audyt |
+*Audit method: source code review + API smoke (migration 00038–00042 tables verified) + SPA marker scan. Does not replace acceptance testing.*

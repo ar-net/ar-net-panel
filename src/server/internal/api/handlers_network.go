@@ -735,6 +735,61 @@ func probeOneTarget(ctx context.Context, t map[string]any) map[string]any {
 		// Panel cannot do real UDP SNMP — skip without fail/alerts; agent path handles SNMP.
 		row["skip"] = true
 		row["message"] = "snmp skipped on panel (requires probe agent)"
+	case "smb":
+		// SMB check: TCP dial to port 445.
+		ok, lat, msg := tcpProbe(ctx, host, 445)
+		row["ok"] = ok
+		row["latency_ms"] = lat
+		row["message"] = msg
+		row["port"] = 445
+	case "pop3":
+		// POP3 check: TCP dial to port 110 (or 995 for TLS) + read banner.
+		port := 110
+		if p, ok := t["port"]; ok {
+			switch v := p.(type) {
+			case float64:
+				port = int(v)
+			case int:
+				port = v
+			}
+		}
+		ok, lat, msg := tcpBannerProbe(ctx, host, port, "+OK")
+		row["ok"] = ok
+		row["latency_ms"] = lat
+		row["message"] = msg
+		row["port"] = port
+	case "imap":
+		// IMAP check: TCP dial to port 143 (or 993 for TLS) + read banner.
+		port := 143
+		if p, ok := t["port"]; ok {
+			switch v := p.(type) {
+			case float64:
+				port = int(v)
+			case int:
+				port = v
+			}
+		}
+		ok, lat, msg := tcpBannerProbe(ctx, host, port, "* OK")
+		row["ok"] = ok
+		row["latency_ms"] = lat
+		row["message"] = msg
+		row["port"] = port
+	case "sql":
+		// SQL check: TCP dial to port 1433 (MSSQL), 3306 (MySQL), 5432 (Postgres), or custom.
+		port := 1433
+		if p, ok := t["port"]; ok {
+			switch v := p.(type) {
+			case float64:
+				port = int(v)
+			case int:
+				port = v
+			}
+		}
+		ok, lat, msg := tcpProbe(ctx, host, port)
+		row["ok"] = ok
+		row["latency_ms"] = lat
+		row["message"] = msg
+		row["port"] = port
 	default: // icmp → TCP liveness on common ports (no raw ICMP in container)
 		ports := []int{445, 443, 80, 22, 3389}
 		var lastMsg string
@@ -755,6 +810,40 @@ func probeOneTarget(ctx context.Context, t map[string]any) map[string]any {
 		row["message"] = "no common TCP ports open: " + lastMsg
 	}
 	return row
+}
+
+// tcpBannerProbe connects to TCP host:port and checks that the server greeting
+// contains the expected prefix (e.g. "+OK" for POP3, "* OK" for IMAP).
+func tcpBannerProbe(ctx context.Context, host string, port int, expectPrefix string) (bool, float64, string) {
+	if port < 1 || port > 65535 {
+		return false, 0, "bad port"
+	}
+	d := net.Dialer{Timeout: 2 * time.Second}
+	start := time.Now()
+	c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	lat := float64(time.Since(start).Milliseconds())
+	if err != nil {
+		return false, lat, err.Error()
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 256)
+	n, err := c.Read(buf)
+	if err != nil || n == 0 {
+		return false, lat, "no banner received"
+	}
+	banner := string(buf[:n])
+	if strings.HasPrefix(banner, expectPrefix) {
+		return true, lat, "banner: " + strings.TrimSpace(banner[:min(len(banner), 80)])
+	}
+	return false, lat, "unexpected banner: " + strings.TrimSpace(banner[:min(len(banner), 80)])
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 func tcpProbe(ctx context.Context, host string, port int) (bool, float64, string) {

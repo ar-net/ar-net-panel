@@ -6,7 +6,11 @@ package api
 // handlers_ops.go, handlers_clients.go etc.
 
 import (
+	"fmt"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -825,4 +829,143 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return s
+}
+
+// ---------- Ticket file attachments ----------
+
+func (s *Server) handleHDTicketAttachmentList(w http.ResponseWriter, r *http.Request) {
+	ticketID := chi.URLParam(r, "id")
+	if !reUUID.MatchString(ticketID) {
+		writeErr(w, 404, "not_found", "Nie znaleziono.")
+		return
+	}
+	tid, _ := requestScope(r)
+	var exists bool
+	_ = s.Store.DB.QueryRow(r.Context(), `SELECT true FROM hd_tickets WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)`, ticketID, tid).Scan(&exists)
+	if !exists {
+		writeErr(w, 404, "not_found", "Nie znaleziono ticketa.")
+		return
+	}
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT id::text, filename, content_type, size_bytes, created_at
+		FROM hd_ticket_attachments WHERE ticket_id=$1::uuid ORDER BY created_at`, ticketID)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var id, filename, ct string
+		var size int64
+		var createdAt time.Time
+		if rows.Scan(&id, &filename, &ct, &size, &createdAt) == nil {
+			list = append(list, map[string]any{"id": id, "filename": filename, "content_type": ct, "size_bytes": size, "created_at": createdAt})
+		}
+	}
+	writeJSON(w, 200, map[string]any{"attachments": nz(list)})
+}
+
+func (s *Server) handleHDTicketAttachmentUpload(w http.ResponseWriter, r *http.Request) {
+	ticketID := chi.URLParam(r, "id")
+	if !reUUID.MatchString(ticketID) {
+		writeErr(w, 404, "not_found", "Nie znaleziono.")
+		return
+	}
+	tid, _ := requestScope(r)
+	var exists bool
+	_ = s.Store.DB.QueryRow(r.Context(), `SELECT true FROM hd_tickets WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)`, ticketID, tid).Scan(&exists)
+	if !exists {
+		writeErr(w, 404, "not_found", "Nie znaleziono ticketa.")
+		return
+	}
+	const maxUpload = 20 << 20
+	if err := r.ParseMultipartForm(maxUpload); err != nil {
+		writeErr(w, 400, "bad_form", "Błąd formularza.")
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeErr(w, 400, "bad_file", "Plik jest wymagany.")
+		return
+	}
+	defer file.Close()
+
+	uploadDir := s.hdAttachmentDir()
+	if err := os.MkdirAll(uploadDir, 0750); err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	safeFilename := filepath.Base(filepath.Clean(header.Filename))
+	if safeFilename == "." || safeFilename == "/" {
+		safeFilename = "attachment"
+	}
+	storagePath := filepath.Join(uploadDir, "ticket_"+ticketID+"_"+fmt.Sprintf("%d", time.Now().UnixNano())+"_"+safeFilename)
+	out, err := os.Create(storagePath)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	written, err := io.Copy(out, io.LimitReader(file, maxUpload))
+	out.Close()
+	if err != nil {
+		os.Remove(storagePath)
+		s.internalErr(w, r, err)
+		return
+	}
+	ct := header.Header.Get("Content-Type")
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	var attID string
+	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		e := tx.QueryRow(r.Context(), `
+			INSERT INTO hd_ticket_attachments (ticket_id, filename, content_type, size_bytes, storage_path, uploaded_by)
+			VALUES ($1::uuid, $2, $3, $4, $5, NULLIF($6,'')::uuid) RETURNING id::text`,
+			ticketID, safeFilename, ct, written, storagePath, current(r).User.ID).Scan(&attID)
+		return audit.Entry{Action: "helpdesk.ticket_attach", ObjectType: "hd_ticket_attachment", ObjectID: attID}, e
+	})
+	if err != nil {
+		os.Remove(storagePath)
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"id": attID, "filename": safeFilename, "size_bytes": written})
+}
+
+func (s *Server) handleHDTicketAttachmentDownload(w http.ResponseWriter, r *http.Request) {
+	attID := chi.URLParam(r, "attID")
+	ticketID := chi.URLParam(r, "id")
+	if !reUUID.MatchString(attID) || !reUUID.MatchString(ticketID) {
+		writeErr(w, 404, "not_found", "Nie znaleziono.")
+		return
+	}
+	tid, _ := requestScope(r)
+	var filename, ct, storagePath string
+	err := s.Store.DB.QueryRow(r.Context(), `
+		SELECT a.filename, a.content_type, a.storage_path
+		FROM hd_ticket_attachments a
+		JOIN hd_tickets t ON t.id=a.ticket_id
+		WHERE a.id=$1::uuid AND a.ticket_id=$2::uuid AND ($3='' OR t.tenant_id=$3::uuid)`,
+		attID, ticketID, tid).Scan(&filename, &ct, &storagePath)
+	if err != nil {
+		writeErr(w, 404, "not_found", "Nie znaleziono pliku.")
+		return
+	}
+	f, err := os.Open(storagePath)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Disposition", "attachment; filename=\""+strings.ReplaceAll(filename, "\"", "")+"\"")
+	io.Copy(w, f)
+}
+
+func (s *Server) hdAttachmentDir() string {
+	if s.Cfg != nil && s.Cfg.UploadDir != "" {
+		return filepath.Join(s.Cfg.UploadDir, "hd-attachments")
+	}
+	return filepath.Join(os.TempDir(), "arnet-hd-attachments")
 }

@@ -88,6 +88,9 @@ public static class InventoryCollector
         WindowsKeyCollector.Enrich(d);
         OfficeKeyCollector.Enrich(d);
         VendorKeyCollector.Enrich(d);
+        // Startup programs + Task Scheduler items (Axence Inventory parity).
+        if (OperatingSystem.IsWindows())
+            d["startup_items"] = StartupItemsCollector.Collect();
         // Promote CPU name for dashboard metrics.
         if (d["hardware"] is Dictionary<string, object?> hw &&
             hw.TryGetValue("cpu", out var cpuObj) && cpuObj is Dictionary<string, object?> cpu &&

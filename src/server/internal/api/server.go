@@ -188,11 +188,16 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/network/netflow", s.handleNetworkNetflow)
 					r.Get("/network/mibs", s.handleNetworkMIBs)
 					r.Get("/network/port-maps", s.handleNetworkPortMaps)
+					r.Get("/network/syslog", s.handleSyslogEvents)
+					r.Get("/network/snmpv3-credentials", s.handleSNMPv3CredList)
+					r.Get("/network/uptime-report", s.handleNetworkUptimeReport)
 					// ---------- AD integration (read) ----------
 					r.Get("/ad/connectors", s.handleADConnectorList)
 					r.Get("/ad/users", s.handleADUsers)
 					r.Get("/ad/groups", s.handleADGroups)
+					r.Get("/ad/tree", s.handleADTree)
 					r.Get("/dataguard/acls", s.handleDataGuardACLList)
+					r.Get("/dataguard/device-policy", s.handleDGDevicePolicyGet)
 					// ---------- Mobile devices (read) ----------
 					r.Get("/mobile/devices", s.handleMobileDeviceList)
 					r.Get("/updates/schedules", s.handleUpdateScheduleList)
@@ -226,11 +231,22 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/helpdesk/kb/{id}", s.handleHDKBGet)
 					r.Get("/helpdesk/broadcasts", s.handleHDBroadcastList)
 					r.Get("/helpdesk/chat", s.handleHDChatList)
+					r.Get("/helpdesk/categories", s.handleHDCategoryList)
+					r.Get("/helpdesk/kpi", s.handleHDKPI)
 					// ---------- Assets (read) ----------
 					r.Get("/assets", s.handleAssetList)
 					r.Get("/assets/export.csv", s.handleAssetsCSVExport)
 					r.Get("/assets/software-patterns", s.handleSoftwarePatternList)
 					r.Get("/assets/{id}", s.handleAssetGet)
+					r.Get("/assets/{id}/attachments", s.handleAssetAttachmentList)
+					r.Get("/assets/{id}/attachments/{attID}", s.handleAssetAttachmentDownload)
+					r.Get("/assets/{id}/qr", s.handleAssetQR)
+					// ---------- Inventory extended (read) ----------
+					r.Get("/agents/{id}/startup-items", s.handleInventoryStartupItems)
+					r.Get("/inventory/file-scan-policy", s.handleFileScanPolicyGet)
+					r.Get("/inventory/offline-scans", s.handleOfflineScanList)
+					// ---------- SmartTime / Users extended ----------
+					r.Get("/activity/productivity-trend", s.handleProductivityTrend)
 					r.Get("/helpdesk/mail/inboxes", s.handleHDMailInboxList)
 					r.Group(func(r chi.Router) {
 						r.Use(requireRole(auth.RoleOperator))
@@ -248,9 +264,27 @@ func (s *Server) PanelHandler() http.Handler {
 						// ---------- Assets (write — operator+) ----------
 						r.Post("/assets", s.handleAssetCreate)
 						r.Post("/assets/import", s.handleAssetsCSVImport)
+						r.Post("/assets/{id}/attachments", s.handleAssetAttachmentUpload)
+						r.Delete("/assets/{id}/attachments/{attID}", s.handleAssetAttachmentDelete)
+						// ---------- Inventory extended (write) ----------
+						r.Put("/inventory/file-scan-policy", s.handleFileScanPolicyPut)
+						r.Post("/inventory/offline-scans/import", s.handleOfflineScanImport)
+						r.Get("/inventory/offline-scans/generate", s.handleOfflineScannerGenerate)
+						// ---------- HelpDesk categories + attachments (write) ----------
+						r.Post("/helpdesk/categories", s.handleHDCategoryCreate)
+						r.Delete("/helpdesk/categories/{id}", s.handleHDCategoryDelete)
+						r.Post("/helpdesk/tickets/{id}/attachments", s.handleHDTicketAttachmentUpload)
+						r.Get("/helpdesk/tickets/{id}/attachments", s.handleHDTicketAttachmentList)
+						r.Get("/helpdesk/tickets/{id}/attachments/{attID}", s.handleHDTicketAttachmentDownload)
 						r.Post("/helpdesk/mail/inboxes", s.handleHDMailInboxCreate)
 						r.Post("/helpdesk/mail/ingest", s.handleHDMailIngest)
 						r.Post("/helpdesk/mail/inboxes/{id}/delete", s.handleHDMailInboxDelete)
+						// ---------- Network extras (write) ----------
+						r.Post("/network/syslog/ingest", s.handleSyslogIngest)
+						r.Post("/network/snmpv3-credentials", s.handleSNMPv3CredCreate)
+						r.Delete("/network/snmpv3-credentials/{id}", s.handleSNMPv3CredDelete)
+						// ---------- DataGuard device policy (write) ----------
+						r.Put("/dataguard/device-policy", s.handleDGDevicePolicyPut)
 					})
 					r.Group(func(r chi.Router) {
 						r.Use(requireRole(auth.RoleOperator))

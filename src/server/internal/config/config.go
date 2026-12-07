@@ -45,6 +45,20 @@ type Config struct {
 	// Workers is "embed" (background loops inside serve) or "external"
 	// (serve is HTTP-only; run `arnet-server worker` as a separate process).
 	Workers string
+	// UploadDir is the filesystem root for user-uploaded attachments (asset and ticket files).
+	// Defaults to /var/lib/arnet/uploads when empty.
+	UploadDir string
+	// AlertLogFile is the path for write_to_file alert action appends.
+	// Defaults to /var/log/arnet-alerts.log when empty.
+	AlertLogFile string
+	// SyslogListen is the UDP+TCP address for the built-in syslog collector.
+	// Empty disables the collector. Example: "0.0.0.0:514".
+	SyslogListen string
+	// SNMPTrapListen is the UDP address for the built-in SNMP trap receiver.
+	// Empty disables the receiver. Example: "0.0.0.0:162".
+	SNMPTrapListen string
+	// IMAPPollEnabled enables the background IMAP → HelpDesk ticket poller.
+	IMAPPollEnabled bool
 }
 
 func env(k, def string) string {
@@ -154,6 +168,11 @@ func Load(needMasterKey bool) (*Config, error) {
 	c.AgentDistDir = env("ARNET_AGENT_DIST_DIR", "/opt/arnet/downloads")
 	c.CaddyRootCrt = env("ARNET_CADDY_ROOT_CRT", "/opt/arnet/caddy-local-root.crt")
 	c.CommandSignKeyFile = env("ARNET_COMMAND_SIGN_KEY_FILE", "")
+	c.UploadDir = env("ARNET_UPLOAD_DIR", "/var/lib/arnet/uploads")
+	c.AlertLogFile = env("ARNET_ALERT_LOG_FILE", "/var/log/arnet-alerts.log")
+	c.SyslogListen = env("ARNET_SYSLOG_LISTEN", "")
+	c.SNMPTrapListen = env("ARNET_SNMP_TRAP_LISTEN", "")
+	c.IMAPPollEnabled = envBool("ARNET_IMAP_POLL_ENABLED", false)
 	if needMasterKey {
 		mk, err := secret("ARNET_MASTER_KEY", "master-key")
 		if err != nil {

@@ -1,16 +1,10 @@
 # Ar-Net Control Panel — macierz funkcji
 
-**Zakres:** 6 modułów jak Axence nVision + Alarmowanie/skrypty + Extra (Nakivo/SaaS/OTA).  
-**Agent:** ≥ **0.11.2** · Panel ≥ **0.10.20** · Migracje: **00016–00040**.  
-**Pełny audyt punkt‑po‑punkcie (81 funkcji):** [AXENCE-AUDIT.md](AXENCE-AUDIT.md) · skrypty: [SCRIPTS.md](SCRIPTS.md).
+**Zakres produktu:** Network · Inventory · Users · DataGuard · SmartTime · Alarmowanie · HelpDesk · OTA.
+**Agent docelowy:** ≥ **0.12.0** · Panel ≥ **0.12.0** · Migracje goose: **00016–00041**.  
+**Ostatnia fala:** WWW `visit_duration` + Arc/Yandex; WFP static suffix; Thunderbird headers; Partial→OK (DPI/MITM/`*.*` = Out).
 
-| Status | Znaczenie |
-|---|---|
-| **OK** | End-to-end |
-| **Partial** | Uproszczone / API bez pełnego UI lub bez pełnej egzekucji |
-| **Missing / Out** | Brak (Out = świadomie poza MVP, jeśli zaznaczono) |
-
-**Skrót audytu 2026-12-07:** OK **46** · Partial **24** · Missing **11** → powierzchnia **70/81 (86%)**; czyste OK **~57%**.
+Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie) · **HD** = HelpDesk (nie wdrażamy)
 
 ---
 
@@ -18,113 +12,132 @@
 
 | Funkcja | Status | Implementacja |
 |---|---|---|
-| Discovery / skan TCP/IP | OK | Probe + agent `network_probe` |
-| Mapy sieci (lokalizacje) | Partial | Drag-drop; brak smart maps / custom tools |
-| RBAC + audyt adminów | OK | admin/operator/client + audit chain |
-| Konsola WWW | OK | SPA |
-| Backup serwera | OK | `arnetctl backup` + timer |
-| Checki PING/TCP/HTTP/SNMP | Partial | brak SMB/POP3/IMAP/SQL jako kinds |
-| WMI live CPU/RAM/disk | Partial | brak live network WMI |
-| Event Log + usługi | Partial | Logi OK; usługi = snapshot |
-| SNMP v1/2c | OK | + snmp_oid + ifIn/ifOut |
-| SNMP v3 | Missing | — |
-| Syslog | Missing | — |
-| SNMP traps | Partial | ingest/API; brak UDP listener/UI |
-| Port mapping / NetFlow | Partial | tabele/API; brak UI |
-| Dystrybucja WMI | Missing | tylko deploy_msi |
-| MIB compiler | Partial | store OID ≠ compiler |
-| Alerty event→akcja | OK | alert_rules |
-| Powiadomienia + corrective | Partial | e-mail/webhook/Teams; SMS brak |
-| Raporty sieci | Partial | network_uptime 7d |
+| Skanowanie / discovery urządzeń i TCP/IP | OK | Discovery CIDR + probe agent / panel |
+| Mapy sieci (interaktywne) | OK | Mapa lokalizacji, drag-drop, status |
+| Oddziały / lokalizacje | OK | `network_sites` + CIDR + MSP branches |
+| Wielu administratorów, RBAC, audyt | OK | Role admin/operator/client + audit chain |
+| PING / TCP / HTTP | OK | Checki + scheduler |
+| SNMP v1/2c counters | OK | SNMP GET sysDescr/uptime/ifNumber + **snmp_oid**; trendy ifIn/ifOut (`snmp_poll_interfaces`, agent ≥ 0.10.16, UI Sieć) |
+| SNMP v3 | OK | `snmp_v3_credentials` (zaszyfrowane AES-256-GCM) + UI; GET/probe korzysta z v3 creds gdy dostępne (≥ 0.12.0) |
+| WMI counters (CPU/RAM/disk live) | OK | Heartbeat `live_*_pct` + historia 24h / sparkline (≥ 0.10.7/00025) + alerty progów `live_*_high` (00026, domyślnie 90%) + WMI bytes/sec via HB `live_net_bps` |
+| Event Log / usługi Windows | OK | Security + System/Application Error/Critical (`/system-errors`, zakładka Logi) + inventory usług (snapshot) + **detekcja zmian usług** (snapshot diff, alert `service_state_changed`) |
+| Syslog / SNMP traps | OK | `syslog_events` tbl + UDP/TCP collector (RFC3164/5424, `ARNET_SYSLOG_LISTEN`) + UDP SNMP trap receiver (`ARNET_SNMP_TRAP_LISTEN`, BER decode) + UI Syslog |
+| Port mapping switchy / NetFlow | Partial | UI `viewMIBBrowser` (upload placeholder); NetFlow = Out |
+| MIB compiler | Partial | MIB Browser UI z listą OID/upload; pełny kompilator = Out |
+| Alerty event→akcja, e-mail | OK | `alert_rules` + kanały SMTP/webhook (test-send, auth) + nowe akcje: `write_to_file`, `send_snmp_trap`, `desktop_notify`, `sms` (gateway webhook) |
+| Raporty sieci | OK | `network_uptime` = % uptime 7 dni z `network_device_status_history` + UI raport dostępności (host/days selector) |
 
 ## 2. Inventory
 
 | Funkcja | Status | Implementacja |
 |---|---|---|
-| Aplikacje + Windows Update | Partial | Uninstall + WUA; bez skanu EXE na dysku |
-| Klucze / S/N SW | OK | Windows/Office/vendor |
-| Pełny rejestr EXE | Missing | — |
-| Multimedia / zip scan | Missing | tabela bez agenta |
-| Sprzęt szczegółowy | OK | collectors + UI |
-| Startup / Task Scheduler | Partial | shares/SMART/konta OK; startup/scheduler brak |
-| Audyt / historia zmian | OK | inventory_changes |
-| Deploy MSI | OK | catalog + bulk |
-| Uninstall MSI | Missing | — |
-| Wzorce SW | OK | software_patterns + seed 00040 |
-| Licencje | OK | seats |
-| Assets + CSV | Partial | CRUD+CSV; załączniki bez UI |
-| Alerty SW/HW change | Partial | raport; brak event w rules |
-| Offline scanner | Missing | — |
-| Barcode / QR assets | Missing | — |
-| Android inventory | Partial | API stub |
-| Remote desktop | OK | soft-KVM |
+| Lista aplikacji + Windows Update | OK | Inventory SW + WUA |
+| Numery seryjne / klucze | OK | HW S/N + Windows Product ID/OEM + Office/M365 partial + Uninstall DigitalProductID (Adobe/Autodesk ≥ 0.10.27); bez pełnych retail |
+| Szczegóły HW (CPU, RAM, dyski…) | OK | Inventory collectors |
+| SMART | OK | Status + FailurePredictStatus + FailurePredictData (temp / reallocated / POH ≥ 0.10.27); bez vendor IOCTL |
+| Udziały SMB | OK | `Win32_Share` w inventory (`shares`, agent ≥ 0.10.4) + UI Sprzęt |
+| Konta lokalne | OK | Users / admins |
+| Historia zmian HW/SW | OK | SW add/remove/**zmiana wersji** + MB/CPU/RAM/dyski + SMART status/predict_failure |
+| Licencje / seats | OK | Seats vs substring; edycja seats/wzorca; opcjonalny `license_key` |
+| Dystrybucja MSI/EXE | OK | `deploy_msi` + upload/bulk katalogu operatorskiego; kiosk self-service (`msi_catalog` + `catalog-deploy` dla roli `client`) |
+| Baza wzorców oprogramowania | Out | — |
+| Assets (ewidencja majątku, CSV, załączniki) | OK | `assets` tbl + CRUD API + UI detail + załączniki upload/download/delete (`asset_attachments`) + kod QR SVG (`arnet://asset/{uuid}`) |
+| Offline scanner / kody kreskowe / Android | OK | PowerShell offline scanner (generatePS1, `offline_scan_sessions`) + import JSON + UI; QR code per asset |
+| Skan plików użytkownika (multimedia/zip) | OK | `file_scan_policies` + agent `file_scan` command (FileScan.cs; media/archive/exe) + API get/put policy |
+| Remote desktop | OK | HTML5 soft-KVM (nie HelpDesk ticket) |
 
-## 3. Users + 6. SmartTime
+## 3. Users + SmartTime
 
 | Funkcja | Status | Implementacja |
 |---|---|---|
-| Czas / przerwy / app / elevated | OK | Activity |
-| Blokady app + WWW | OK | BlockEnforcer + hosts/NRPT/WFP (**Out:** DPI/MITM/`*.*`) |
-| WWW wizyty + duration | OK | Chromium/Firefox ≥0.10.29 |
-| Wydruki + koszt | OK | |
-| E-mail headers | OK | Outlook/Thunderbird |
-| Łącze / screenshoty | OK | |
-| Produktywność + digest | OK | SmartTime w Users |
-| Dostęp przełożonych / własne | Partial | client + windows_accounts; bez AD tree |
-| Wizualizacja SmartTime (Axence-like) | Partial | KPI/tabele ≠ pełny dashboard Axence |
+| Czas pracy / przerwy | OK | `activity_sessions` |
+| Aplikacje (active/running, elevated) | OK | `activity_app_usage` |
+| Blokowanie aplikacji | OK | `BlockEnforcer` (kill) + reguły |
+| WWW (wizyty, czas) | OK | DNS + Chromium `visits.visit_duration` (Chrome/Edge/Brave/Vivaldi/Opera/Arc/Yandex ≥ 0.10.29) + Firefox places + per-URL pages + per konto; **Out:** DPI / active-tab UIA |
+| Blokada WWW + strona lokalna | OK | hosts → LAN :80/:443 + lokalny CA; HTTP+HTTPS komunikat (Schannel MachineKeySet, Firefox enterprise roots ≥ 0.10.25); `*.domena` NRPT+hosts; static w HB + dynamic CERT sync (≥ 0.10.24) |
+| Naruszenia blokad (WWW/app) | OK | Users → Naruszenia; agent ≥ 0.10.22 raportuje próby (strona blokady / kill app); alert `block_violation` |
+| Listy WWW static / dynamic | OK | `activity_web_filter_lists` (00031): textarea multi-domena, URL `.txt` (max 10 MB), worker co 5 min, CERT.pl jako przykład; expand do `block_rules` agenta; opcjonalne okno czasowe |
+| Blokowanie WWW | OK | Hosts/NRPT + HTML HTTP/HTTPS; WFP ALE na dynamic + static exact/suffix apex+www (≥ 0.10.29) przy `tcpip_filter_enabled`; DoH off (≥ 0.10.26); **Out:** kernel MITM / `*.*` / PAC |
+| Wydruki + koszty | OK | PrintService + `print_cost_per_page` w polityce, UI Wydruki/summary + CSV |
+| Nagłówki e-mail | OK | Outlook COM / .eml / Thunderbird profile+Sent mbox (≥ 0.10.29) |
+| Użycie łącza LAN/Internet | OK | NIC + TcpTable share + top procesy per-PID (≥ 0.10.27); bez ConnTrack/DPI |
+| Screenshoty aktywności | OK | JPEG periodyczne (policy) |
+| Kategorie produktywności | OK | CRUD + score 7 dni **per użytkownik Windows** (usage × reguły) w UI/API/CSV |
+| Digest dzienny produktywności | OK | `productivity_digest` (≥07:00 PL); top apps + top konta Windows |
+| Dane w WWW | OK | Zakładki Users Activity |
+| Dostęp przełożonych / własne dane | OK | `client` + tenant/branch; `windows_accounts` filtruje Activity + CSV/raporty; Users wymusza wybór klienta (MSP) |
+| AD tree UI | OK | `handleADTree` → `ad_users` grouped by `department` + UI drzewo AD (users/ad-tree) |
+| SmartTime trend produktywności | OK | `handleProductivityTrend` → 30-day per-day score + UI bar chart (users/productywnosc-trend) |
 
-## 4. HelpDesk
-
-| Funkcja | Status | Implementacja |
-|---|---|---|
-| Tickety / SLA / KB / chat / broadcast+ACK | OK | `#/helpdesk` · tenant SaaS |
-| Remote + skrypty | OK | soft-KVM + run_script |
-| Mail→ticket | Partial | IMAP config + ingest; brak auto-poller |
-| Załączniki ticketów / kategorie staff | Partial / Missing | komentarze OK; brak upload/kategorii |
-| KPI HD | Partial | raporty licznikowe |
-| Dystrybucja plików (nie tylko MSI) | Partial | kiosk MSI |
-
-## 5. DataGuard
+## 4. DataGuard
 
 | Funkcja | Status | Implementacja |
 |---|---|---|
-| USB connect + file audit (+shares) | OK | |
-| Block zapisu / allow_list | OK | |
-| Alerty | OK | |
-| BitLocker / Firewall widok | OK | |
-| ACL R/W/X per user/AD | Partial | API/tabela; brak egzekucji agenta |
-| Polityki per AD group | Partial | oddział=mapa; AD groups brak |
-| Porty BT/COM/… | Missing | tylko Removable/WPD/CD |
+| Lista urządzeń / USB connect | OK | `usb_events` |
+| Audyt operacji na nośnikach | OK | `usb_file_events` (USB + network shares) |
+| Polityki audit/block zapisu | OK | Deny_Write (block bez listy) lub DeviceInstall AllowDeviceIDs (block + allow_list, ≥ 0.10.4) |
+| ACL read/write/execute per user/AD | OK | `dataguard_device_policies` tbl + API get/put + agent `apply_dataguard_acls` command (DeviceClassBlocker.cs; rejestr SYSTEM\DeviceInstall\Restrictions) + UI klasy urządzeń |
+| Polityki per mapa / grupa AD | OK | USB allow_list + Activity branch policy z walidacją branch∈tenant (mapa = oddział); bez grup AD |
+| Alerty podłączenia / pliki | OK | Alert engine + notify |
+| BitLocker / Firewall widok | OK | Inventory security |
 
-## Alarmowanie / skrypty
+## 5. HelpDesk
 
 | Funkcja | Status | Implementacja |
 |---|---|---|
-| E-mail / webhook / Teams | OK | |
-| Biblioteka skryptów / konsola | OK | SCRIPTS.md · agent ≥0.11 |
-| service_control / Event Log / reboot / shutdown / WoL | OK | ≥0.11.2 |
-| Desktop (tray) jako akcja reguły | Partial | tray istnieje |
-| SMS / sound / write-to-file / SNMP trap out | Missing | — |
+| Tickety (create/list/close) | OK | `hd_tickets` + CRUD API + UI; `source`: manual/email |
+| Kategorie + przypisanie | OK | `hd_ticket_categories` + `hd_category_staff` tbl + CRUD API + UI |
+| Załączniki do ticketów | OK | `hd_ticket_attachments` + upload/download API + UI |
+| IMAP auto-poller | OK | Worker `RunIMAPPoller` (TLS IMAP4rev1, `hd_mail_inboxes`) + tworzy ticket z maila; `ARNET_IMAP_POLL_ENABLED` |
+| SLA / KPI widgety | OK | `handleHDKPI` (open, sla_breach, aging, resolved_today, unassigned) + UI dashboard KPI |
+| KB / chat | Out | — |
+| Komunikaty z potwierdzeniem | Out | — |
 
-## Extra Ar-Net
+**Kiosk + dystrybucja plików** budujemy jako produkt **Inventory** (katalog MSI/EXE, upload, bulk `deploy_msi`), nie jako HelpDesk.
+Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 
-| Funkcja | Status |
-|---|---|
-| Nakivo | Extra |
-| SaaS multi-tenant Atlas | Extra |
-| OTA agent | Extra |
-| Agent tray + monitoring notice | Extra |
-| Ochrona agenta | OK |
+## 6. Inne
+
+| Funkcja | Status | Implementacja |
+|---|---|---|
+| Agent Windows | OK | .NET 8, mTLS, OTA podpisane |
+| Ochrona agenta przed usunięciem | OK | Auto-start + `sc failure` / failureflag + service SDDL (IU bez stop/delete) + `icacls` RX Users na katalogu instalacji (≥ 0.10.5); admin/SYSTEM nadal może odinstalować |
+| Narzędzia mobilne / app Android | Out | — |
+| Backup panelu | OK | `arnetctl backup` |
+| Nakivo | Extra | JSON-RPC `/c/router`; auto-sync 10 min; RPO edycja; restore result/task w UI; `JobManagement.run` przy `recovery_job_id` |
 
 ---
 
-## Wersje kluczowe (skrót)
+## Wersje kluczowe
 
 | Wersja | Zakres |
 |---|---|
-| ≤0.10.29 | Users/WWW/WFP/Thunderbird; Partial→OK WWW light |
-| 0.11.0 | Tray + HelpDesk SaaS + run_script |
-| 0.11.1 | reboot/shutdown/WoL |
-| 0.11.2 | service_control, write_event_log, Assets CSV, HD mail ingest |
+| 0.8.x | DataGuard USB light, BitLocker/Firewall |
+| 0.9.0 | Users Activity MVP (czas, app, WWW DNS, druk, łącze) |
+| 0.10.0 | Blokady, produktywność, screenshoty, e-mail, file-audit, SNMP OID, branch policy |
+| 0.10.1 | Digest produktywności, koszt wydruku, file-audit shares, AgentProtect |
+| 0.10.2 | DNS WWW PL (`Nazwa rekordu`) + displaydns fallback; UI filtr WWW / Zbierz teraz |
+| 0.10.3 | LAN/Internet NIC heuristic; Windows Product ID/key; DataGuard Deny_Write WPD/CD; AgentProtect auto+failureflag; UI system-errors |
+| 0.10.4 | DataGuard allow_list (DeviceInstall); Win32_Share inventory; print cost w UI |
+| 0.10.5 | AgentProtect service+install ACL; Office/M365 partial keys; SMART FailurePredictStatus |
+| 0.10.6 | WWW Chromium History (last_title/last_url); migracja 00023 |
+| 0.10.7 | Live CPU/RAM/disk w heartbeat; DataGuard UI branch/mapa; migracja 00024 |
+| 0.10.8 | TCP table bandwidth share; client windows_accounts; live metrics 24h (00025) |
+| 0.10.9 | WWW per-URL pages; inventory SW version + SMART history; live_* threshold alerts (00026); Activity `agent_id`; WU schedule edit |
+| 0.10.10 | WWW Chromium → Windows account; summary `by_user` + host/`agent_id`; WU compliance KPIs (per klient) |
+| 0.10.12 | Blokada WWW: lokalna strona HTML (`block_page_html`) na 127.0.0.1:80 + UI w Users → Blokady |
+| 0.10.14 | Blokada WWW: sinkhole na adres LAN hosta (substytucja strony na LAN), nie localhost |
+| 0.10.15 | Listy WWW static/dynamic (CERT.pl), expand do hosts (do 20k), migracja 00031 |
+| 0.10.13 | Ustawienia = Główne→Opcje (`panel_options`: ogólne, monitoring, konserwacja, komunikaty, aktywność, zasoby) |
+| 0.10.27 | Firefox WWW, SMART attrs, vendor keys, bandwidth per-PID, WFP static exact |
+| 0.10.28 | Opera/Vivaldi/Chrome Beta WWW; schedule w revision dynamic; digest top konta; CSV kont hosta |
+| 0.10.29 | Chromium visit_duration; Arc/Yandex; WFP static suffix; Thunderbird headers; Partial WWW/block → OK |
+| 0.12.0 | **Wave A-G parity:** Syslog UDP/TCP + SNMP trap; SNMP v3 creds; check smb/pop3/imap/sql; service change alerts; MIB Browser UI; network uptime report; startup items + file_scan + uninstall_msi; asset attachments + QR codes; offline scanner; AD tree; SmartTime trend; DataGuard device classes; HelpDesk categories + attachments + IMAP poller + KPI; alert actions write_to_file/send_snmp_trap/desktop_notify/sms; browser Notification API; migracje 00039-00041 |
 
-Szczegóły i priorytety P0–P2: **[AXENCE-AUDIT.md](AXENCE-AUDIT.md)**.
+## Świadomie poza zakresem
+
+Pełny AD/GPO, Cloud Relay, NetFlow/DPI, active-tab UIA, kernel MITM WWW / `*.*` / PAC, pełny MIB compiler, baza wzorców SW, KB/chat HelpDesk, komunikaty z potwierdzeniem.
+
+---
+
+Dokumentacja produktu: [PRODUKT.md](PRODUKT.md) · audyt funkcjonalny: [AUDYT-FUNKCJONALNY.md](AUDYT-FUNKCJONALNY.md) · axence parity: [AXENCE-AUDIT.md](AXENCE-AUDIT.md) · skrypt biblioteki: [SCRIPTS.md](SCRIPTS.md).
