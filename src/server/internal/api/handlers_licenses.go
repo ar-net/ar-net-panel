@@ -519,6 +519,15 @@ func (s *Server) handleAgentDeployMSI(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not_found", "Pakiet nie istnieje w downloads.")
 		return
 	}
+	vis, err := s.agentVisible(r, id)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	if !vis {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
 	cmdID, err := s.enqueueDeployMSI(r, id, pkg, req.Args, st.Size())
 	if err != nil {
 		s.txErr(w, r, err)
@@ -560,6 +569,15 @@ func (s *Server) handleAgentsDeployMSIBulk(w http.ResponseWriter, r *http.Reques
 			skipped = append(skipped, map[string]string{"agent_id": id, "reason": "bad_id"})
 			continue
 		}
+		vis, verr := s.agentVisible(r, id)
+		if verr != nil {
+			skipped = append(skipped, map[string]string{"agent_id": id, "reason": verr.Error()})
+			continue
+		}
+		if !vis {
+			skipped = append(skipped, map[string]string{"agent_id": id, "reason": "not_found"})
+			continue
+		}
 		cmdID, err := s.enqueueDeployMSI(r, id, pkg, req.Args, st.Size())
 		if err != nil {
 			skipped = append(skipped, map[string]string{"agent_id": id, "reason": err.Error()})
@@ -577,12 +595,22 @@ func (s *Server) handleAgentsDeployMSIBulk(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleMSICatalog(w http.ResponseWriter, r *http.Request) {
 	tid, _ := requestScope(r)
-	rows, err := s.Store.DB.Query(r.Context(), `
-		SELECT id::text, pkg_name, display_name, description, version, default_args, enabled, created_at
-		FROM msi_catalog
-		WHERE enabled
-		  AND (tenant_id IS NULL OR ($1='' OR tenant_id=$1::uuid))
-		ORDER BY display_name, pkg_name`, tid)
+	var rows pgx.Rows
+	var err error
+	if tid == "" {
+		// Unscoped kiosk/MSP list: global catalog entries only (tenant-specific rows need a client context).
+		rows, err = s.Store.DB.Query(r.Context(), `
+			SELECT id::text, pkg_name, display_name, description, version, default_args, enabled, created_at
+			FROM msi_catalog
+			WHERE enabled AND tenant_id IS NULL
+			ORDER BY display_name, pkg_name`)
+	} else {
+		rows, err = s.Store.DB.Query(r.Context(), `
+			SELECT id::text, pkg_name, display_name, description, version, default_args, enabled, created_at
+			FROM msi_catalog
+			WHERE enabled AND (tenant_id IS NULL OR tenant_id=$1::uuid)
+			ORDER BY display_name, pkg_name`, tid)
+	}
 	if err != nil {
 		writeJSON(w, 200, map[string]any{"catalog": []any{}, "note": "Tabela msi_catalog nie istnieje — uruchom migracje."})
 		return

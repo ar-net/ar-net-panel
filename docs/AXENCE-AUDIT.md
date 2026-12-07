@@ -3,7 +3,7 @@
 **Audit date:** 2026-12-07 · **Panel target:** 0.12.1 · **Agent target:** 0.12.1  
 **Method:** Code review + API smoke test + UI marker scan + migration analysis.
 
-> **Honesty note:** 0.13.0 Full Out Wave: IPFIX/sFlow UDP, SMIv2 `.mib` importer, mega SW seed, PAC/proxy/WFP deny-default, RSoP/LGPO local, `agent-android/`, Cloud Relay dial-out, UIA active-tab. Still out of marketing scope: DC GPO write, Play listing, kernel MITM/DPI sniffer, full RFC 2578 MIB.
+> **Honesty note:** 0.13.1: Full Out Wave + reports parity (alerts/HD SLA/inventory snapshot…) + SPA module landings (Network/Inventory/HelpDesk/Alarmowanie) + per-tenant gates (broadcast/MSI/skrypty). Still out of marketing scope: DC GPO write, Play listing, kernel MITM/DPI sniffer, full RFC 2578 MIB.
 
 Statuses: **OK** = fully implemented · **Partial** = implemented with known gaps · **Missing** = not yet implemented · **Out** = consciously out of scope
 

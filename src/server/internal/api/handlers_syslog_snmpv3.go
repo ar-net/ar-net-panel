@@ -947,8 +947,10 @@ func (s *Server) handleProductivityTrend(w http.ResponseWriter, r *http.Request)
 
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT date_trunc('day', s.started_at)::date AS day,
-		       SUM(s.duration_sec)/3600.0 AS total_hours,
-		       AVG(s.productivity_score) AS avg_score
+		       SUM(s.active_seconds)/3600.0 AS total_hours,
+		       CASE WHEN SUM(s.active_seconds + s.idle_seconds) > 0
+		            THEN 100.0 * SUM(s.active_seconds)::float8 / SUM(s.active_seconds + s.idle_seconds)::float8
+		            ELSE 0 END AS avg_score
 		FROM activity_sessions s
 		JOIN agents a ON a.id=s.agent_id
 		WHERE ($1='' OR a.tenant_id=$1::uuid)
@@ -1140,10 +1142,10 @@ func (s *Server) handleNetworkUptimeReport(w http.ResponseWriter, r *http.Reques
 		SELECT d.id::text, d.hostname, s.name AS site_name,
 		       COUNT(*) FILTER (WHERE h.status='up') * 100.0 / NULLIF(COUNT(*),0) AS uptime_pct,
 		       COUNT(*) FILTER (WHERE h.status='down') AS down_count,
-		       MAX(h.checked_at) AS last_check
+		       MAX(h.observed_at) AS last_check
 		FROM network_devices d
 		JOIN network_sites s ON s.id=d.site_id
-		LEFT JOIN network_device_status_history h ON h.device_id=d.id AND h.checked_at >= now() - ($1||' days')::interval
+		LEFT JOIN network_device_status_history h ON h.device_id=d.id AND h.observed_at >= now() - ($1||' days')::interval
 		WHERE ($2='' OR s.tenant_id=$2::uuid)
 		GROUP BY d.id, d.hostname, s.name
 		ORDER BY uptime_pct ASC NULLS LAST`, days, tid)

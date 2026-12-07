@@ -16,7 +16,10 @@ import (
 
 // Build writes a report file under outDir and returns its path.
 // Optional accounts filters Activity-related kinds to Windows SAM accounts (client self-scope).
-func Build(ctx context.Context, db *pgxpool.Pool, outDir, kind, format, tenantID string, accounts ...string) (string, error) {
+func Build(ctx context.Context, db *pgxpool.Pool, outDir, kind, format, tenantID string, params Params, accounts ...string) (string, error) {
+	if !ValidKind(kind) {
+		return "", fmt.Errorf("unknown report kind %q", kind)
+	}
 	if err := os.MkdirAll(outDir, 0o750); err != nil {
 		return "", err
 	}
@@ -30,35 +33,45 @@ func Build(ctx context.Context, db *pgxpool.Pool, outDir, kind, format, tenantID
 	var err error
 	switch kind {
 	case "patch_compliance":
-		rows, err = patchRows(ctx, db, tenantID)
+		rows, err = patchRows(ctx, db, tenantID, params)
 	case "backup_rpo":
-		rows, err = backupRows(ctx, db, tenantID)
+		rows, err = backupRows(ctx, db, tenantID, params)
 	case "network_uptime":
-		rows, err = networkRows(ctx, db, tenantID)
+		rows, err = networkRows(ctx, db, tenantID, params)
 	case "license_compliance":
-		rows, err = licenseRows(ctx, db, tenantID)
+		rows, err = licenseRowsEnriched(ctx, db, tenantID, params)
 	case "agent_outdated":
-		rows, err = agentOutdatedRows(ctx, db, tenantID)
+		rows, err = agentOutdatedRows(ctx, db, tenantID, params)
 	case "security_summary":
-		rows, err = securityRows(ctx, db, tenantID)
+		rows, err = securityRows(ctx, db, tenantID, params)
 	case "inventory_changes":
-		rows, err = inventoryChangeRows(ctx, db, tenantID)
+		rows, err = inventoryChangeRows(ctx, db, tenantID, params)
 	case "usb_events":
-		rows, err = usbEventRows(ctx, db, tenantID)
+		rows, err = usbEventRows(ctx, db, tenantID, params)
 	case "visited_websites":
-		rows, err = visitedWebsiteRows(ctx, db, tenantID, accounts)
+		rows, err = visitedWebsiteRows(ctx, db, tenantID, params, accounts)
 	case "app_usage":
-		rows, err = appUsageRows(ctx, db, tenantID, accounts)
+		rows, err = appUsageRows(ctx, db, tenantID, params, accounts)
 	case "work_time":
-		rows, err = workTimeRows(ctx, db, tenantID, accounts)
+		rows, err = workTimeRows(ctx, db, tenantID, params, accounts)
 	case "print_audit":
-		rows, err = printAuditRows(ctx, db, tenantID, accounts)
+		rows, err = printAuditRows(ctx, db, tenantID, params, accounts)
 	case "email_headers":
-		rows, err = emailHeaderRows(ctx, db, tenantID, accounts)
+		rows, err = emailHeaderRows(ctx, db, tenantID, params, accounts)
 	case "productivity_summary":
-		rows, err = productivitySummaryRows(ctx, db, tenantID, accounts)
+		rows, err = productivitySummaryRows(ctx, db, tenantID, params, accounts)
 	case "usb_file_audit":
-		rows, err = usbFileAuditRows(ctx, db, tenantID)
+		rows, err = usbFileAuditRows(ctx, db, tenantID, params)
+	case "alerts_summary":
+		rows, err = alertsSummaryRows(ctx, db, tenantID, params)
+	case "helpdesk_sla":
+		rows, err = helpdeskSLARows(ctx, db, tenantID, params)
+	case "inventory_snapshot":
+		rows, err = inventorySnapshotRows(ctx, db, tenantID, params)
+	case "block_violations":
+		rows, err = blockViolationsRows(ctx, db, tenantID, params)
+	case "bandwidth_summary":
+		rows, err = bandwidthSummaryRows(ctx, db, tenantID, params, accounts)
 	default:
 		return "", fmt.Errorf("unknown report kind %q", kind)
 	}
@@ -79,7 +92,7 @@ func Build(ctx context.Context, db *pgxpool.Pool, outDir, kind, format, tenantID
 	return path, w.Error()
 }
 
-func patchRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]string, error) {
+func patchRows(ctx context.Context, db *pgxpool.Pool, tenantID string, _ Params) ([][]string, error) {
 	rows := [][]string{{"hostname", "agent_version", "kb", "title", "severity", "installed", "detected_at"}}
 	q, err := db.Query(ctx, `
 		SELECT a.hostname, COALESCE(a.agent_version,''), p.kb, p.title, p.severity, p.installed::text, p.detected_at::text
@@ -101,7 +114,7 @@ func patchRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]stri
 	return rows, q.Err()
 }
 
-func backupRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]string, error) {
+func backupRows(ctx context.Context, db *pgxpool.Pool, tenantID string, _ Params) ([][]string, error) {
 	rows := [][]string{{"tenant", "job_name", "last_status", "last_success_at", "rpo_minutes", "in_rpo"}}
 	q, err := db.Query(ctx, `
 		SELECT COALESCE(t.name,'—'), j.name, COALESCE(j.last_status,''), COALESCE(j.last_success_at::text,''), j.rpo_minutes::text,
@@ -129,17 +142,17 @@ type statusEvt struct {
 	status string
 }
 
-func networkRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]string, error) {
-	rows := [][]string{{"site", "ip", "hostname", "status", "uptime_7d_pct", "last_seen"}}
-	windowStart := time.Now().UTC().Add(-7 * 24 * time.Hour)
+func networkRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	rows := [][]string{{"site", "ip", "hostname", "status", "uptime_pct", "last_seen"}}
+	windowStart, windowEnd := p.Window(7)
 	hist := map[string][]statusEvt{}
 	hq, err := db.Query(ctx, `
 		SELECT h.device_id::text, h.observed_at, h.status
 		FROM network_device_status_history h
 		JOIN network_devices d ON d.id=h.device_id
 		JOIN network_sites s ON s.id=d.site_id
-		WHERE h.observed_at >= $2 AND ($1='' OR s.tenant_id=$1::uuid)
-		ORDER BY h.device_id, h.observed_at`, tenantID, windowStart)
+		WHERE h.observed_at >= $2 AND h.observed_at <= $3 AND ($1='' OR s.tenant_id=$1::uuid)
+		ORDER BY h.device_id, h.observed_at`, tenantID, windowStart, windowEnd)
 	if err == nil {
 		defer hq.Close()
 		for hq.Next() {
@@ -158,7 +171,7 @@ func networkRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]st
 		return nil, err
 	}
 	defer q.Close()
-	now := time.Now().UTC()
+	now := windowEnd
 	windowSec := now.Sub(windowStart).Seconds()
 	if windowSec < 1 {
 		windowSec = 1
@@ -233,27 +246,7 @@ func formatUptimePct(evts []statusEvt, windowStart, now time.Time, current strin
 	return fmt.Sprintf("%.1f", pct)
 }
 
-func licenseRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]string, error) {
-	rows := [][]string{{"tenant", "license", "pattern", "seats", "enabled"}}
-	q, err := db.Query(ctx, `
-		SELECT t.name, l.name, l.product_pattern, l.seats::text, l.enabled::text
-		FROM software_licenses l JOIN tenants t ON t.id=l.tenant_id
-		WHERE ($1='' OR l.tenant_id=$1::uuid) ORDER BY t.name, l.name`, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	defer q.Close()
-	for q.Next() {
-		var tenant, name, pattern, seats, en string
-		if err := q.Scan(&tenant, &name, &pattern, &seats, &en); err != nil {
-			return nil, err
-		}
-		rows = append(rows, []string{tenant, name, pattern, seats, en})
-	}
-	return rows, q.Err()
-}
-
-func agentOutdatedRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]string, error) {
+func agentOutdatedRows(ctx context.Context, db *pgxpool.Pool, tenantID string, _ Params) ([][]string, error) {
 	rows := [][]string{{"tenant", "hostname", "agent_version", "status", "last_heartbeat"}}
 	latest := ""
 	_ = db.QueryRow(ctx, `SELECT COALESCE(MAX(agent_version),'') FROM agents WHERE status<>'revoked'`).Scan(&latest)
@@ -282,17 +275,20 @@ func agentOutdatedRows(ctx context.Context, db *pgxpool.Pool, tenantID string) (
 	return rows, q.Err()
 }
 
-func securityRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]string, error) {
+func securityRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	from, to := p.Window(7)
 	rows := [][]string{{"time", "hostname", "event_id", "account", "ip", "status"}}
+	branch := strings.TrimSpace(p.BranchID)
 	q, err := db.Query(ctx, `
 		SELECT e.time_created::text, a.hostname, e.event_id::text,
 			COALESCE(e.details->>'TargetUserName', e.details->>'account', ''),
 			COALESCE(e.details->>'IpAddress', ''),
 			CASE WHEN e.event_id=4625 THEN 'failed' WHEN e.event_id=4624 THEN 'success' ELSE e.event_id::text END
 		FROM security_events e JOIN agents a ON a.id=e.agent_id
-		WHERE e.event_id IN (4624,4625) AND e.time_created > now() - interval '7 days'
+		WHERE e.event_id IN (4624,4625) AND e.time_created >= $2 AND e.time_created <= $3
 		  AND ($1='' OR a.tenant_id=$1::uuid)
-		ORDER BY e.time_created DESC LIMIT 5000`, tenantID)
+		  AND ($4='' OR a.branch_id=$4::uuid)
+		ORDER BY e.time_created DESC LIMIT 5000`, tenantID, from, to, branch)
 	if err != nil {
 		return nil, err
 	}
@@ -307,14 +303,17 @@ func securityRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]s
 	return rows, q.Err()
 }
 
-func inventoryChangeRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]string, error) {
+func inventoryChangeRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	from, to := p.Window(30)
+	branch := strings.TrimSpace(p.BranchID)
 	rows := [][]string{{"time", "hostname", "category", "change", "item", "summary"}}
 	q, err := db.Query(ctx, `
 		SELECT c.observed_at::text, a.hostname, c.category, c.change_type, c.item_key, COALESCE(c.summary,'')
 		FROM inventory_changes c JOIN agents a ON a.id=c.agent_id
-		WHERE c.observed_at > now() - interval '30 days'
+		WHERE c.observed_at >= $2 AND c.observed_at <= $3
 		  AND ($1='' OR a.tenant_id=$1::uuid)
-		ORDER BY c.observed_at DESC LIMIT 5000`, tenantID)
+		  AND ($4='' OR a.branch_id=$4::uuid)
+		ORDER BY c.observed_at DESC LIMIT 5000`, tenantID, from, to, branch)
 	if err != nil {
 		return nil, err
 	}
@@ -329,15 +328,18 @@ func inventoryChangeRows(ctx context.Context, db *pgxpool.Pool, tenantID string)
 	return rows, q.Err()
 }
 
-func usbEventRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]string, error) {
+func usbEventRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	from, to := p.Window(30)
+	branch := strings.TrimSpace(p.BranchID)
 	rows := [][]string{{"time", "hostname", "device", "class", "action"}}
 	q, err := db.Query(ctx, `
 		SELECT e.observed_at::text, COALESCE(a.hostname,'—'),
 			COALESCE(NULLIF(e.device_name,''), e.device_id), e.device_class, e.action
 		FROM usb_events e LEFT JOIN agents a ON a.id=e.agent_id
-		WHERE e.observed_at > now() - interval '30 days'
+		WHERE e.observed_at >= $2 AND e.observed_at <= $3
 		  AND ($1='' OR e.tenant_id=$1::uuid OR a.tenant_id=$1::uuid)
-		ORDER BY e.observed_at DESC LIMIT 5000`, tenantID)
+		  AND ($4='' OR a.branch_id=$4::uuid)
+		ORDER BY e.observed_at DESC LIMIT 5000`, tenantID, from, to, branch)
 	if err != nil {
 		// table may not exist yet on old DBs — return header only
 		if strings.Contains(err.Error(), "usb_events") {
@@ -376,13 +378,16 @@ func accountAllowedReport(account string, accounts []string) bool {
 	return false
 }
 
-func visitedWebsiteRows(ctx context.Context, db *pgxpool.Pool, tenantID string, accounts []string) ([][]string, error) {
+func visitedWebsiteRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params, accounts []string) ([][]string, error) {
+	from, to := p.Window(30)
+	branch := strings.TrimSpace(p.BranchID)
 	rows := [][]string{{"day", "hostname", "account", "host", "visits", "active_seconds"}}
 	q, err := db.Query(ctx, `
 		SELECT w.day::text, COALESCE(a.hostname,'—'), w.account, w.host, w.visits::text, w.active_seconds::text
 		FROM activity_websites w LEFT JOIN agents a ON a.id=w.agent_id
-		WHERE w.day > (CURRENT_DATE - 30) AND ($1='' OR w.tenant_id=$1::uuid)
-		ORDER BY w.day DESC, w.visits DESC LIMIT 5000`, tenantID)
+		WHERE w.day >= $2::date AND w.day <= $3::date AND ($1='' OR w.tenant_id=$1::uuid)
+		  AND ($4='' OR a.branch_id=$4::uuid)
+		ORDER BY w.day DESC, w.visits DESC LIMIT 5000`, tenantID, from.Format("2006-01-02"), to.Format("2006-01-02"), branch)
 	if err != nil {
 		if strings.Contains(err.Error(), "activity_websites") {
 			return rows, nil
@@ -403,13 +408,16 @@ func visitedWebsiteRows(ctx context.Context, db *pgxpool.Pool, tenantID string, 
 	return rows, q.Err()
 }
 
-func appUsageRows(ctx context.Context, db *pgxpool.Pool, tenantID string, accounts []string) ([][]string, error) {
+func appUsageRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params, accounts []string) ([][]string, error) {
+	from, to := p.Window(30)
+	branch := strings.TrimSpace(p.BranchID)
 	rows := [][]string{{"day", "hostname", "account", "exe", "active_ms", "running_ms"}}
 	q, err := db.Query(ctx, `
 		SELECT u.day::text, COALESCE(a.hostname,'—'), u.account, u.exe_name, u.active_ms::text, u.running_ms::text
 		FROM activity_app_usage u LEFT JOIN agents a ON a.id=u.agent_id
-		WHERE u.day > (CURRENT_DATE - 30) AND ($1='' OR u.tenant_id=$1::uuid)
-		ORDER BY u.day DESC, u.active_ms DESC LIMIT 5000`, tenantID)
+		WHERE u.day >= $2::date AND u.day <= $3::date AND ($1='' OR u.tenant_id=$1::uuid)
+		  AND ($4='' OR a.branch_id=$4::uuid)
+		ORDER BY u.day DESC, u.active_ms DESC LIMIT 5000`, tenantID, from.Format("2006-01-02"), to.Format("2006-01-02"), branch)
 	if err != nil {
 		if strings.Contains(err.Error(), "activity_app_usage") {
 			return rows, nil
@@ -430,14 +438,17 @@ func appUsageRows(ctx context.Context, db *pgxpool.Pool, tenantID string, accoun
 	return rows, q.Err()
 }
 
-func workTimeRows(ctx context.Context, db *pgxpool.Pool, tenantID string, accounts []string) ([][]string, error) {
+func workTimeRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params, accounts []string) ([][]string, error) {
+	from, to := p.Window(30)
+	branch := strings.TrimSpace(p.BranchID)
 	rows := [][]string{{"started_at", "ended_at", "hostname", "account", "active_seconds", "idle_seconds"}}
 	q, err := db.Query(ctx, `
 		SELECT s.started_at::text, s.ended_at::text, COALESCE(a.hostname,'—'), s.account,
 			s.active_seconds::text, s.idle_seconds::text
 		FROM activity_sessions s LEFT JOIN agents a ON a.id=s.agent_id
-		WHERE s.started_at > now() - interval '30 days' AND ($1='' OR s.tenant_id=$1::uuid)
-		ORDER BY s.started_at DESC LIMIT 5000`, tenantID)
+		WHERE s.started_at >= $2 AND s.started_at <= $3 AND ($1='' OR s.tenant_id=$1::uuid)
+		  AND ($4='' OR a.branch_id=$4::uuid)
+		ORDER BY s.started_at DESC LIMIT 5000`, tenantID, from, to, branch)
 	if err != nil {
 		if strings.Contains(err.Error(), "activity_sessions") {
 			return rows, nil
@@ -458,7 +469,9 @@ func workTimeRows(ctx context.Context, db *pgxpool.Pool, tenantID string, accoun
 	return rows, q.Err()
 }
 
-func printAuditRows(ctx context.Context, db *pgxpool.Pool, tenantID string, accounts []string) ([][]string, error) {
+func printAuditRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params, accounts []string) ([][]string, error) {
+	from, to := p.Window(30)
+	branch := strings.TrimSpace(p.BranchID)
 	rows := [][]string{{"time", "hostname", "account", "printer", "document", "pages", "est_cost"}}
 	q, err := db.Query(ctx, `
 		SELECT p.observed_at::text, COALESCE(a.hostname,'—'), p.account, p.printer, p.document_name, p.pages::text,
@@ -466,8 +479,9 @@ func printAuditRows(ctx context.Context, db *pgxpool.Pool, tenantID string, acco
 				SELECT print_cost_per_page FROM activity_policies ap WHERE ap.tenant_id=p.tenant_id LIMIT 1
 			), 0.05), 4)::text
 		FROM activity_prints p LEFT JOIN agents a ON a.id=p.agent_id
-		WHERE p.observed_at > now() - interval '30 days' AND ($1='' OR p.tenant_id=$1::uuid)
-		ORDER BY p.observed_at DESC LIMIT 5000`, tenantID)
+		WHERE p.observed_at >= $2 AND p.observed_at <= $3 AND ($1='' OR p.tenant_id=$1::uuid)
+		  AND ($4='' OR a.branch_id=$4::uuid)
+		ORDER BY p.observed_at DESC LIMIT 5000`, tenantID, from, to, branch)
 	if err != nil {
 		if strings.Contains(err.Error(), "activity_prints") {
 			return rows, nil
@@ -488,14 +502,17 @@ func printAuditRows(ctx context.Context, db *pgxpool.Pool, tenantID string, acco
 	return rows, q.Err()
 }
 
-func emailHeaderRows(ctx context.Context, db *pgxpool.Pool, tenantID string, accounts []string) ([][]string, error) {
+func emailHeaderRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params, accounts []string) ([][]string, error) {
+	from, to := p.Window(30)
+	branch := strings.TrimSpace(p.BranchID)
 	rows := [][]string{{"time", "hostname", "account", "direction", "from", "to", "subject"}}
 	q, err := db.Query(ctx, `
 		SELECT e.observed_at::text, COALESCE(a.hostname,'—'), e.account, e.direction,
 			e.mail_from, e.mail_to, e.subject
 		FROM activity_emails e LEFT JOIN agents a ON a.id=e.agent_id
-		WHERE e.observed_at > now() - interval '30 days' AND ($1='' OR e.tenant_id=$1::uuid)
-		ORDER BY e.observed_at DESC LIMIT 5000`, tenantID)
+		WHERE e.observed_at >= $2 AND e.observed_at <= $3 AND ($1='' OR e.tenant_id=$1::uuid)
+		  AND ($4='' OR a.branch_id=$4::uuid)
+		ORDER BY e.observed_at DESC LIMIT 5000`, tenantID, from, to, branch)
 	if err != nil {
 		if strings.Contains(err.Error(), "activity_emails") {
 			return rows, nil
@@ -516,7 +533,7 @@ func emailHeaderRows(ctx context.Context, db *pgxpool.Pool, tenantID string, acc
 	return rows, q.Err()
 }
 
-func productivitySummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID string, accounts []string) ([][]string, error) {
+func productivitySummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID string, _ Params, accounts []string) ([][]string, error) {
 	rows := [][]string{{"section", "account", "label", "kind", "level", "active_ms", "productive_pct"}}
 	type rule struct{ kind, pattern, level string }
 	var rules []rule
@@ -640,13 +657,16 @@ func productivitySummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID str
 	return rows, nil
 }
 
-func usbFileAuditRows(ctx context.Context, db *pgxpool.Pool, tenantID string) ([][]string, error) {
+func usbFileAuditRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	from, to := p.Window(30)
+	branch := strings.TrimSpace(p.BranchID)
 	rows := [][]string{{"time", "hostname", "device", "operation", "path", "bytes", "account"}}
 	q, err := db.Query(ctx, `
 		SELECT e.observed_at::text, COALESCE(a.hostname,'—'), e.device_id, e.operation, e.path, e.bytes::text, e.account
 		FROM usb_file_events e LEFT JOIN agents a ON a.id=e.agent_id
-		WHERE e.observed_at > now() - interval '30 days' AND ($1='' OR e.tenant_id=$1::uuid)
-		ORDER BY e.observed_at DESC LIMIT 5000`, tenantID)
+		WHERE e.observed_at >= $2 AND e.observed_at <= $3 AND ($1='' OR e.tenant_id=$1::uuid)
+		  AND ($4='' OR a.branch_id=$4::uuid)
+		ORDER BY e.observed_at DESC LIMIT 5000`, tenantID, from, to, branch)
 	if err != nil {
 		if strings.Contains(err.Error(), "usb_file_events") {
 			return rows, nil

@@ -1,0 +1,268 @@
+package reports
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func alertsSummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	from, to := p.Window(30)
+	rows := [][]string{{"time", "kind", "severity", "status", "hostname", "title"}}
+	q, err := db.Query(ctx, `
+		SELECT a.created_at::text, a.kind, a.severity, a.status::text,
+			COALESCE(g.hostname,'—'), COALESCE(a.title,'')
+		FROM alerts a
+		LEFT JOIN agents g ON g.id=a.agent_id
+		WHERE a.created_at >= $2 AND a.created_at <= $3
+		  AND ($1='' OR a.tenant_id=$1::uuid)
+		  AND ($4='' OR g.branch_id=$4::uuid OR g.id IS NULL)
+		ORDER BY a.created_at DESC LIMIT 5000`, tenantID, from, to, strings.TrimSpace(p.BranchID))
+	if err != nil {
+		return nil, err
+	}
+	defer q.Close()
+	for q.Next() {
+		var at, kind, sev, st, host, title string
+		if err := q.Scan(&at, &kind, &sev, &st, &host, &title); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{at, kind, sev, st, host, title})
+	}
+	return rows, q.Err()
+}
+
+func helpdeskSLARows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	from, to := p.Window(90)
+	rows := [][]string{{"created_at", "ticket_id", "subject", "status", "priority", "resolve_due_at", "resolved_at", "sla_breached"}}
+	q, err := db.Query(ctx, `
+		SELECT t.created_at::text, t.id::text, t.subject, t.status, t.priority,
+			COALESCE(t.resolve_due_at::text,''), COALESCE(t.resolved_at::text,''),
+			(t.resolve_due_at IS NOT NULL AND COALESCE(t.resolved_at, now()) > t.resolve_due_at)::text
+		FROM hd_tickets t
+		WHERE t.created_at >= $2 AND t.created_at <= $3
+		  AND ($1='' OR t.tenant_id=$1::uuid)
+		ORDER BY t.created_at DESC LIMIT 5000`, tenantID, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer q.Close()
+	for q.Next() {
+		var created, id, subj, st, prio, due, resolved, breached string
+		if err := q.Scan(&created, &id, &subj, &st, &prio, &due, &resolved, &breached); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{created, id, subj, st, prio, due, resolved, breached})
+	}
+	return rows, q.Err()
+}
+
+func inventorySnapshotRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	rows := [][]string{{"hostname", "tenant", "branch", "agent_version", "status", "last_heartbeat", "os_version", "software_count"}}
+	q, err := db.Query(ctx, `
+		SELECT a.hostname, COALESCE(t.name,'—'), COALESCE(b.name,'—'),
+			COALESCE(a.agent_version,''), a.status, COALESCE(a.last_heartbeat_at::text,''),
+			COALESCE(a.os_version,''),
+			jsonb_array_length(COALESCE(i.data->'software','[]'::jsonb))::text
+		FROM agents a
+		LEFT JOIN tenants t ON t.id=a.tenant_id
+		LEFT JOIN branches b ON b.id=a.branch_id
+		LEFT JOIN LATERAL (
+			SELECT data FROM agent_inventory WHERE agent_id=a.id ORDER BY collected_at DESC LIMIT 1
+		) i ON true
+		WHERE a.status<>'revoked'
+		  AND ($1='' OR a.tenant_id=$1::uuid)
+		  AND ($2='' OR a.branch_id=$2::uuid)
+		ORDER BY t.name, a.hostname`, tenantID, strings.TrimSpace(p.BranchID))
+	if err != nil {
+		return nil, err
+	}
+	defer q.Close()
+	for q.Next() {
+		var host, tenant, branch, ver, st, hb, os, sw string
+		if err := q.Scan(&host, &tenant, &branch, &ver, &st, &hb, &os, &sw); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{host, tenant, branch, ver, st, hb, os, sw})
+	}
+	return rows, q.Err()
+}
+
+func blockViolationsRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	from, to := p.Window(30)
+	rows := [][]string{{"time", "hostname", "account", "kind", "target", "detail", "url", "count"}}
+	q, err := db.Query(ctx, `
+		SELECT v.observed_at::text, COALESCE(a.hostname,'—'), v.account, v.kind, v.target,
+			COALESCE(v.detail,''), COALESCE(v.url,''), v.count::text
+		FROM activity_block_violations v
+		LEFT JOIN agents a ON a.id=v.agent_id
+		WHERE v.observed_at >= $2 AND v.observed_at <= $3
+		  AND ($1='' OR v.tenant_id=$1::uuid)
+		  AND ($4='' OR a.branch_id=$4::uuid)
+		ORDER BY v.observed_at DESC LIMIT 5000`, tenantID, from, to, strings.TrimSpace(p.BranchID))
+	if err != nil {
+		if strings.Contains(err.Error(), "activity_block_violations") {
+			return rows, nil
+		}
+		return nil, err
+	}
+	defer q.Close()
+	for q.Next() {
+		var at, host, acct, kind, target, detail, url, cnt string
+		if err := q.Scan(&at, &host, &acct, &kind, &target, &detail, &url, &cnt); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{at, host, acct, kind, target, detail, url, cnt})
+	}
+	return rows, q.Err()
+}
+
+func bandwidthSummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params, accounts []string) ([][]string, error) {
+	from, to := p.Window(30)
+	rows := [][]string{{"day", "hostname", "account", "bytes_in_inet", "bytes_out_inet", "bytes_in_lan", "bytes_out_lan"}}
+	q, err := db.Query(ctx, `
+		SELECT b.day::text, COALESCE(a.hostname,'—'), b.account,
+			b.bytes_in_internet::text, b.bytes_out_internet::text,
+			b.bytes_in_local::text, b.bytes_out_local::text
+		FROM activity_bandwidth b
+		LEFT JOIN agents a ON a.id=b.agent_id
+		WHERE b.day >= $2::date AND b.day <= $3::date
+		  AND ($1='' OR b.tenant_id=$1::uuid)
+		  AND ($4='' OR a.branch_id=$4::uuid)
+		ORDER BY b.day DESC, b.bytes_out_internet DESC LIMIT 5000`,
+		tenantID, from.Format("2006-01-02"), to.Format("2006-01-02"), strings.TrimSpace(p.BranchID))
+	if err != nil {
+		if strings.Contains(err.Error(), "activity_bandwidth") {
+			return rows, nil
+		}
+		return nil, err
+	}
+	defer q.Close()
+	for q.Next() {
+		var day, host, acct, bi, bo, bli, blo string
+		if err := q.Scan(&day, &host, &acct, &bi, &bo, &bli, &blo); err != nil {
+			return nil, err
+		}
+		if !accountAllowedReport(acct, accounts) {
+			continue
+		}
+		rows = append(rows, []string{day, host, acct, bi, bo, bli, blo})
+	}
+	return rows, q.Err()
+}
+
+func licenseRowsEnriched(ctx context.Context, db *pgxpool.Pool, tenantID string, _ Params) ([][]string, error) {
+	rows := [][]string{{"tenant", "license", "pattern", "seats", "installed", "delta", "compliant", "enabled"}}
+	q, err := db.Query(ctx, `
+		SELECT l.tenant_id::text, t.name, l.name, l.product_pattern, l.seats::text, l.enabled::text,
+			COALESCE(l.pattern_id::text,''), COALESCE(sp.product_regex,''), COALESCE(sp.publisher_regex,'')
+		FROM software_licenses l
+		JOIN tenants t ON t.id=l.tenant_id
+		LEFT JOIN software_patterns sp ON sp.id=l.pattern_id
+		WHERE ($1='' OR l.tenant_id=$1::uuid)
+		ORDER BY t.name, l.name`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer q.Close()
+	type licRow struct {
+		tenantID, tenant, name, pattern, seats, enabled, patternID, prodRe, pubRe string
+	}
+	var pending []licRow
+	for q.Next() {
+		var r licRow
+		if err := q.Scan(&r.tenantID, &r.tenant, &r.name, &r.pattern, &r.seats, &r.enabled, &r.patternID, &r.prodRe, &r.pubRe); err != nil {
+			return nil, err
+		}
+		pending = append(pending, r)
+	}
+	if err := q.Err(); err != nil {
+		return nil, err
+	}
+	for _, r := range pending {
+		matchPat := r.pattern
+		if r.prodRe != "" {
+			matchPat = r.prodRe
+		}
+		installed := countSoftwareMatchesCtx(ctx, db, r.tenantID, matchPat, r.pubRe)
+		seatsN := 0
+		fmt.Sscanf(r.seats, "%d", &seatsN)
+		delta := installed - seatsN
+		compliant := "true"
+		if seatsN > 0 && installed > seatsN {
+			compliant = "false"
+		}
+		rows = append(rows, []string{
+			r.tenant, r.name, matchPat, r.seats,
+			fmt.Sprintf("%d", installed), fmt.Sprintf("%d", delta), compliant, r.enabled,
+		})
+	}
+	return rows, nil
+}
+
+func countSoftwareMatchesCtx(ctx context.Context, db *pgxpool.Pool, tenantID, productPattern, publisherPattern string) int {
+	productPattern = strings.TrimSpace(productPattern)
+	publisherPattern = strings.TrimSpace(publisherPattern)
+	if productPattern == "" && publisherPattern == "" {
+		return 0
+	}
+	prodRe := compileSoftMatchReport(productPattern)
+	pubRe := compileSoftMatchReport(publisherPattern)
+	invRows, err := db.Query(ctx, `
+		SELECT COALESCE(i.data->'software', '[]'::jsonb)
+		FROM agents a
+		JOIN LATERAL (
+			SELECT data FROM agent_inventory WHERE agent_id=a.id ORDER BY collected_at DESC LIMIT 1
+		) i ON true
+		WHERE a.status<>'revoked' AND a.tenant_id=$1::uuid`, tenantID)
+	if err != nil {
+		return 0
+	}
+	defer invRows.Close()
+	n := 0
+	for invRows.Next() {
+		var raw []byte
+		if err := invRows.Scan(&raw); err != nil || len(raw) == 0 {
+			continue
+		}
+		var apps []map[string]any
+		if json.Unmarshal(raw, &apps) != nil {
+			continue
+		}
+		for _, app := range apps {
+			name, _ := app["name"].(string)
+			pub, _ := app["publisher"].(string)
+			if publisherPattern != "" && !softMatchReport(pubRe, publisherPattern, pub) {
+				continue
+			}
+			if productPattern != "" && !softMatchReport(prodRe, productPattern, name) {
+				continue
+			}
+			n++
+		}
+	}
+	return n
+}
+
+func compileSoftMatchReport(pat string) *regexp.Regexp {
+	pat = strings.TrimSpace(pat)
+	if pat == "" {
+		return nil
+	}
+	re, err := regexp.Compile("(?i)" + pat)
+	if err != nil {
+		return nil
+	}
+	return re
+}
+
+func softMatchReport(re *regexp.Regexp, rawPat, value string) bool {
+	if re != nil {
+		return re.MatchString(value)
+	}
+	return strings.Contains(strings.ToLower(value), strings.ToLower(strings.TrimSpace(rawPat)))
+}

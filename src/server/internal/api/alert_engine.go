@@ -957,7 +957,7 @@ func (s *Server) RunReportSchedules(ctx context.Context) (int, error) {
 		if !cronDue(cron, now) {
 			continue
 		}
-		path, err := reports.Build(ctx, s.Store.DB, "/tmp/arnet-reports", kind, format, tid)
+		path, err := reports.Build(ctx, s.Store.DB, "/tmp/arnet-reports", kind, format, tid, reports.Params{})
 		if err != nil {
 			slog.Warn("report schedule build", "id", id, "err", err)
 			continue

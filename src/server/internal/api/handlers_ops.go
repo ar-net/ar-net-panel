@@ -1106,8 +1106,9 @@ func (s *Server) handleAlertStatus(status string) http.HandlerFunc {
 			writeErr(w, 404, "not_found", "Nie znaleziono.")
 			return
 		}
+		tid, bid := requestScope(r)
 		err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
-			err := store.SetAlertStatusTx(r.Context(), tx, id, status, current(r).User.ID)
+			err := store.SetAlertStatusTx(r.Context(), tx, id, status, current(r).User.ID, tid, bid)
 			return audit.Entry{Action: "alert." + status, ObjectType: "alert", ObjectID: id}, err
 		})
 		if err != nil {

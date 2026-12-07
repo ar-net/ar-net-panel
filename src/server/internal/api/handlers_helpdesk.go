@@ -641,9 +641,9 @@ func (s *Server) handleHDBroadcastCreate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	tid, _ := requestScope(r)
-	if tid == "" {
-		tid = strings.TrimSpace(req.TenantID)
+	tid, ok := requireRequestTenant(w, r, req.TenantID)
+	if !ok {
+		return
 	}
 
 	msg := trunc(strings.TrimSpace(req.Message), 2000)

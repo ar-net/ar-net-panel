@@ -2,6 +2,17 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.13.1 — 2026-12-07 (Reports / SPA Axence / per-tenant)
+
+### Feature
+- Report kinds: `alerts_summary`, `helpdesk_sla`, `inventory_snapshot`, `block_violations`, `bandwidth_summary` (+ params from/to/branch); migration `00057`.
+- Fixes: network uptime report `observed_at`; productivity trend `active_seconds`/`idle_seconds`.
+- SPA Axence layout: module landings `#/network`, `#/inventory`, `#/helpdesk`, `#/alarmowanie`; Dystrybucja MSI; Skrypty hub; denser nav-tree.
+- Per-tenant harden: broadcasts, MSI deploy, script run, alert ack, MSI catalog unscoped = globals only; UI `requireContextTenant` gates.
+
+### Docs
+- FEATURE-MATRIX / FUNKCJE: reports + console layout + SaaS gates.
+
 ## 0.13.0 — 2026-12-07 (Full Out Scope Wave)
 
 ### Feature

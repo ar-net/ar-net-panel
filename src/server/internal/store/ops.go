@@ -612,10 +612,21 @@ func (s *Store) ListAlerts(ctx context.Context, status, tenantID, branchID strin
 	})
 }
 
-// SetAlertStatusTx acks or closes an alert.
-func SetAlertStatusTx(ctx context.Context, tx pgx.Tx, id, status, userID string) error {
-	tag, err := tx.Exec(ctx, `UPDATE alerts SET status=$2::alert_status, ack_by=COALESCE(ack_by,$3::uuid), closed_at=CASE WHEN $2='closed' THEN now() ELSE closed_at END
-		WHERE id=$1 AND status<>'closed'`, id, status, userID)
+// SetAlertStatusTx acks or closes an alert, optionally limited to tenant/branch scope.
+func SetAlertStatusTx(ctx context.Context, tx pgx.Tx, id, status, userID, tenantID, branchID string) error {
+	q := `UPDATE alerts a SET status=$2::alert_status, ack_by=COALESCE(a.ack_by,$3::uuid),
+		closed_at=CASE WHEN $2='closed' THEN now() ELSE a.closed_at END
+		WHERE a.id=$1::uuid AND a.status<>'closed'`
+	args := []any{id, status, userID}
+	if tenantID != "" {
+		args = append(args, tenantID)
+		q += fmt.Sprintf(` AND a.tenant_id=$%d::uuid`, len(args))
+	}
+	if branchID != "" {
+		args = append(args, branchID)
+		q += fmt.Sprintf(` AND EXISTS (SELECT 1 FROM agents g WHERE g.id=a.agent_id AND g.branch_id=$%d::uuid)`, len(args))
+	}
+	tag, err := tx.Exec(ctx, q, args...)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}

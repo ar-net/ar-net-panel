@@ -26,6 +26,20 @@ func tenantScope(u *store.User) (tenantID, branchID string) {
 	return "", ""
 }
 
+// requireRequestTenant resolves tenant from request scope and an optional body field.
+// Mutations that target one client must call this; unscoped MSP staff may pass tenant_id in JSON.
+func requireRequestTenant(w http.ResponseWriter, r *http.Request, bodyTenantID string) (string, bool) {
+	tid, _ := requestScope(r)
+	if tid == "" {
+		tid = strings.TrimSpace(bodyTenantID)
+	}
+	if tid == "" {
+		writeErr(w, 400, "tenant_required", "Wybierz klienta.")
+		return "", false
+	}
+	return tid, true
+}
+
 // requestScope applies MSP context switch via X-ArNet-Tenant when the user is unscoped staff.
 func requestScope(r *http.Request) (tenantID, branchID string) {
 	tid, bid := tenantScope(current(r).User)

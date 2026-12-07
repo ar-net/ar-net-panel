@@ -121,13 +121,16 @@ func (s *Server) handleScriptRun(w http.ResponseWriter, r *http.Request) {
 	if !s.reauth(w, r, req.TotpCode) {
 		return
 	}
+	tid, ok := requireRequestTenant(w, r, "")
+	if !ok {
+		return
+	}
 	agentID := strings.TrimSpace(req.AgentID)
 	if agentID == "" || !reUUID.MatchString(agentID) {
 		writeErr(w, 400, "bad_request", "agent_id wymagane.")
 		return
 	}
 	u := current(r)
-	tid, _ := requestScope(r)
 	var agentTenant string
 	_ = s.Store.DB.QueryRow(r.Context(), `SELECT COALESCE(tenant_id::text,'') FROM agents WHERE id=$1::uuid AND status<>'revoked'`, agentID).Scan(&agentTenant)
 	if agentTenant == "" {

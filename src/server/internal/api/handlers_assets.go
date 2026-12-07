@@ -374,6 +374,7 @@ func (s *Server) handleSoftwarePatternDelete(w http.ResponseWriter, r *http.Requ
 }
 
 // handleAssetsCSVExport downloads tenant-scoped assets as CSV (Axence inventory export style).
+// Tenant comes from the session or X-ArNet-Tenant / tenant_id query (withTenantOverride).
 func (s *Server) handleAssetsCSVExport(w http.ResponseWriter, r *http.Request) {
 	tid, bid := requestScope(r)
 	rows, err := s.Store.DB.Query(r.Context(), `
@@ -410,12 +411,8 @@ func (s *Server) handleAssetsCSVImport(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
 		return
 	}
-	tid, _ := requestScope(r)
-	if tid == "" {
-		tid = strings.TrimSpace(req.TenantID)
-	}
-	if tid == "" {
-		writeErr(w, 400, "tenant_required", "Wybierz klienta.")
+	tid, ok := requireRequestTenant(w, r, req.TenantID)
+	if !ok {
 		return
 	}
 	lines := strings.Split(strings.ReplaceAll(req.CSV, "\r\n", "\n"), "\n")

@@ -1,8 +1,8 @@
 # Ar-Net Control Panel — macierz funkcji
 
 **Zakres produktu:** Network · Inventory · Users · DataGuard · SmartTime · Alarmowanie · HelpDesk · OTA · Mobile.
-**Agent docelowy:** ≥ **0.12.1** · Panel ≥ **0.13.0** · Migracje goose: **00016–00056**.  
-**Ostatnia fala:** Full Out Wave + seed **00056** (szablony LGPO PAC/USB/DoH + sample IF-MIB).
+**Agent docelowy:** ≥ **0.12.1** · Panel ≥ **0.13.1** · Migracje goose: **00016–00057**.  
+**Ostatnia fala:** Reports parity + SPA landings Axence-like + per-tenant gates (broadcast/MSI/skrypty).
 
 Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie; marketing Axence ≠ odpowiednik produktowy)
 
@@ -25,7 +25,8 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Port mapping switchy / NetFlow | OK | Port-maps CRUD UI; agregaty dzienne + POST ingest; kolektory UDP **NetFlow v5** (`ARNET_NETFLOW_LISTEN`), **IPFIX v10** (`ARNET_IPFIX_LISTEN`), **sFlow v5** (`ARNET_SFLOW_LISTEN`); status w UI `#/siec/netflow` |
 | MIB compiler | OK / Partial | MIB Browser: JSON `oid_tree` + **importer SMIv2 subset** (`.mib`/`.txt` → `OBJECT-TYPE`/`MODULE-IDENTITY`); OID search + ifDescr; pełny RFC 2578 compiler = poza produktem (netTools) |
 | Alerty event→akcja, e-mail | OK | `alert_rules` + kanały SMTP/webhook (test-send, auth) + nowe akcje: `write_to_file`, `send_snmp_trap`, `desktop_notify`, `sms` (gateway webhook) |
-| Raporty sieci | OK | `network_uptime` = % uptime 7 dni z `network_device_status_history` + UI raport dostępności (host/days selector) |
+| Raporty sieci | OK | `network_uptime` + UI `#/siec/uptime-report` (`observed_at`); hub `#/raporty` / `#/network` landing |
+| Raporty / podsumowania (CSV/PDF) | OK | 20 kinds w `reports` (m.in. alerts/HD SLA/inventory snapshot/block/bandwidth); params from/to/branch; schedules; SPA daty + HelpDesk SLA |
 
 ## 2. Inventory
 
@@ -39,7 +40,7 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Konta lokalne | OK | Users / admins |
 | Historia zmian HW/SW | OK | SW add/remove/**zmiana wersji** + MB/CPU/RAM/dyski + SMART status/predict_failure |
 | Licencje / seats | OK | Seats vs substring **lub regex** z `software_patterns` (`pattern_id`, 00051); opcjonalny `license_key` |
-| Dystrybucja MSI/EXE | OK | `deploy_msi` + upload/bulk katalogu operatorskiego; kiosk self-service (`msi_catalog` + `catalog-deploy` dla roli `client`) |
+| Dystrybucja MSI/EXE | OK | `deploy_msi` + upload/bulk + kiosk; UI `#/inventory/dystrybucja`; deploy wymaga widoczności agenta (tenant); Atlas gate |
 | Baza wzorców oprogramowania | OK | Seed globalny 00040/00046/00048 + **mega seed 00054** (setki wzorców Office/Adobe/CAD/ERP/PL-EU) + CRUD per tenant; katalog nadal rosnący |
 | Assets (ewidencja majątku, CSV, załączniki) | OK | `assets` tbl + CRUD API + UI detail + załączniki upload/download/delete (`asset_attachments`) + kod QR SVG (`arnet://asset/{uuid}`) |
 | Offline scanner / kody kreskowe / Android | OK | PowerShell offline scanner (generatePS1, `offline_scan_sessions`) + import JSON + UI; QR code per asset |

@@ -187,7 +187,8 @@ Wspólna warstwa powiadomień dla Network, Inventory, Users i DataGuard.
 | Reguły alertów | Warunki na zdarzeniach i metrykach → jedna lub wiele akcji. |
 | Kanały | SMTP, webhook, SMS gateway, powiadomienie pulpitu agenta, zapis do pliku, SNMP trap. |
 | Przeglądarka | Notification API + opcjonalny dźwięk (także bez zgody Notification). |
-| Audyt | Historia alertów, ACK, raporty CSV/PDF. |
+| Audyt | Historia alertów, ACK; centrum `#/alarmowanie`. |
+| Raporty / podsumowania | Hub `#/raporty` (CSV/PDF + harmonogramy): m.in. patch, uptime, licencje, WWW/app/czas, produktywność, USB, **alerty**, **HelpDesk SLA**, **snapshot inventory**, naruszenia blokad, łącze. Filtry dat/oddział; Activity `#/users/podsumowanie`. |
 
 ---
 

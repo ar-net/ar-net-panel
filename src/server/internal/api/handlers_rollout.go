@@ -399,17 +399,43 @@ func (s *Server) handleUpdatePlanDispatch(w http.ResponseWriter, r *http.Request
 	writeJSON(w, 200, map[string]any{"ok": true, "queued": queued})
 }
 
+func parseReportTimeParams(r *http.Request, fromStr, toStr, branchID string) reports.Params {
+	_, scopeBranch := requestScope(r)
+	p := reports.Params{BranchID: strings.TrimSpace(branchID)}
+	if p.BranchID == "" {
+		p.BranchID = scopeBranch
+	}
+	if t, err := time.Parse("2006-01-02", strings.TrimSpace(fromStr)); err == nil {
+		p.From = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+	}
+	if t, err := time.Parse("2006-01-02", strings.TrimSpace(toStr)); err == nil {
+		p.To = time.Date(t.Year(), t.Month(), t.Day(), 23, 59, 59, int(time.Second-time.Nanosecond), time.UTC)
+	}
+	return p
+}
+
 func (s *Server) handleReportCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Kind     string `json:"kind"`
 		Format   string `json:"format"`
 		TenantID string `json:"tenant_id"`
+		From     string `json:"from"`
+		To       string `json:"to"`
+		BranchID string `json:"branch_id"`
 	}
 	if !decode(w, r, &req) {
 		return
 	}
+	if !reports.ValidKind(req.Kind) {
+		writeErr(w, 400, "bad_kind", "Nieznany typ raportu.")
+		return
+	}
 	if req.Format == "" {
 		req.Format = "csv"
+	}
+	if req.Format != "csv" && req.Format != "pdf" {
+		writeErr(w, 400, "bad_format", "format: csv|pdf")
+		return
 	}
 	scopeTid, _ := requestScope(r)
 	if scopeTid != "" {
@@ -423,18 +449,22 @@ func (s *Server) handleReportCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	// empty tenant_id = MSP all-tenants report (Build filters with '')
 	uid := current(r).User.ID
-	jobTenant := req.TenantID
-	if jobTenant == "" {
-		_ = s.Store.DB.QueryRow(r.Context(), `SELECT id::text FROM tenants WHERE slug='default'`).Scan(&jobTenant)
+	var jobTenant any
+	if strings.TrimSpace(req.TenantID) != "" {
+		jobTenant = req.TenantID
 	}
+	rp := parseReportTimeParams(r, req.From, req.To, req.BranchID)
+	paramsJSON, _ := json.Marshal(map[string]any{
+		"from": req.From, "to": req.To, "branch_id": rp.BranchID,
+	})
 	var jobID string
-	err := s.Store.DB.QueryRow(r.Context(), `INSERT INTO report_jobs (tenant_id, kind, format, requested_by) VALUES ($1::uuid,$2,$3,$4::uuid) RETURNING id::text`,
-		jobTenant, req.Kind, req.Format, uid).Scan(&jobID)
+	err := s.Store.DB.QueryRow(r.Context(), `INSERT INTO report_jobs (tenant_id, kind, format, params, requested_by) VALUES ($1::uuid,$2,$3,$4::jsonb,$5::uuid) RETURNING id::text`,
+		jobTenant, req.Kind, req.Format, paramsJSON, uid).Scan(&jobID)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
 	}
-	path, err := reports.Build(r.Context(), s.Store.DB, "/tmp/arnet-reports", req.Kind, req.Format, req.TenantID, activityAccounts(r)...)
+	path, err := reports.Build(r.Context(), s.Store.DB, "/tmp/arnet-reports", req.Kind, req.Format, req.TenantID, rp, activityAccounts(r)...)
 	if err != nil {
 		_, _ = s.Store.DB.Exec(r.Context(), `UPDATE report_jobs SET status='failed', error=$2, finished_at=now() WHERE id=$1::uuid`, jobID, err.Error())
 		writeErr(w, 500, "report_failed", err.Error())
@@ -492,6 +522,10 @@ func (s *Server) handleReportScheduleCreate(w http.ResponseWriter, r *http.Reque
 	if !decode(w, r, &req) {
 		return
 	}
+	if !reports.ValidKind(req.Kind) {
+		writeErr(w, 400, "bad_kind", "Nieznany typ raportu.")
+		return
+	}
 	scopeTid, _ := requestScope(r)
 	if scopeTid != "" {
 		req.TenantID = scopeTid
@@ -502,6 +536,10 @@ func (s *Server) handleReportScheduleCreate(w http.ResponseWriter, r *http.Reque
 	}
 	if req.Format == "" {
 		req.Format = "csv"
+	}
+	if req.Format != "csv" && req.Format != "pdf" {
+		writeErr(w, 400, "bad_format", "format: csv|pdf")
+		return
 	}
 	if req.CronExpr == "" {
 		req.CronExpr = "0 7 * * 1"
@@ -520,7 +558,8 @@ func (s *Server) handleReportScheduleCreate(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handleReportScheduleDelete(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	tag, err := s.Store.DB.Exec(r.Context(), `DELETE FROM report_schedules WHERE id=$1::uuid`, id)
+	tid, _ := requestScope(r)
+	tag, err := s.Store.DB.Exec(r.Context(), `DELETE FROM report_schedules WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)`, id, tid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
