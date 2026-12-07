@@ -167,12 +167,9 @@ body.console-mode .feature-tile { border-radius: var(--radius); }
 .nav a.active-parent { color: var(--text); background: rgba(59, 199, 255, .05); }
 .nav a.nav-nested { padding-left: 18px; font-size: 12px; font-weight: 500; color: var(--muted); }
 .nav a.nav-nested.active { color: var(--text); font-weight: 600; }
-.nav-more-toggle {
-  display: block; width: calc(100% - 8px); margin: 2px 4px 4px; padding: 4px 10px;
-  border: 0; border-radius: 6px; background: transparent; color: var(--muted);
-  font: 600 11px/1.2 var(--font-body); text-align: left; cursor: pointer;
-}
-.nav-more-toggle:hover, .nav-more-toggle.open { color: var(--accent); background: rgba(59, 199, 255, .05); }
+/* Legacy toggle removed — left nav is always fully expanded (.nav-more-always). */
+.nav-more-toggle { display: none !important; }
+.nav-more-always { margin-top: 0; }
 .nav-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav .soon, .soon {
   font-size: 9.5px; color: var(--warn); border: 1px solid rgba(255, 197, 61, .35);

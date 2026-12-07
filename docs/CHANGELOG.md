@@ -1,5 +1,9 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.19 — Left nav always fully expanded (2026-12-08)
+
+- Remove „Więcej / Mniej” collapse from the module sidebar; tree + secondary links always visible.
+
 ## 0.15.18 — KB categories/ratings + approval workflow templates (2026-12-08)
 
 - Knowledge base categories (filter in SPA + `/baza-wiedzy`) and helpful yes/no ratings (public).

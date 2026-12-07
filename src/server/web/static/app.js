@@ -475,13 +475,8 @@
     }, ...kids);
   }
 
-  function navMoreOpen(title, routeFull, more) {
-    const key = "arnet_nav_more_" + title;
-    if ((more || []).some(([id]) => navMatch(routeFull, id))) return true;
-    return localStorage.getItem(key) === "1";
-  }
-
   function buildNav(routeFull) {
+    // Always fully expanded: items + tree + more — no collapse / "Więcej" toggle.
     const groups = isClient() ? NAV_GROUPS_CLIENT : NAV_GROUPS_OPS;
     const nodes = [];
     for (const g of groups) {
@@ -494,23 +489,8 @@
           ...g.tree.map(([id, label, hint, badge]) => navLink(id, label, routeFull, hint, badge, true))));
       }
       if (g.more && g.more.length) {
-        const open = navMoreOpen(g.title, routeFull, g.more);
-        nodes.push(h("button", {
-          type: "button",
-          class: "nav-more-toggle" + (open ? " open" : ""),
-          "aria-expanded": open ? "true" : "false",
-          onclick: (ev) => {
-            ev.preventDefault();
-            const key = "arnet_nav_more_" + g.title;
-            localStorage.setItem(key, open ? "0" : "1");
-            render();
-          },
-        }, open ? "▾ Mniej" : "▸ Więcej (" + g.more.length + ")"));
-        if (open) {
-          for (const [id, label, hint, badge] of g.more) {
-            nodes.push(navLink(id, label, routeFull, hint, badge, true));
-          }
-        }
+        nodes.push(h("div", { class: "nav-tree nav-more-always", role: "group" },
+          ...g.more.map(([id, label, hint, badge]) => navLink(id, label, routeFull, hint, badge, true))));
       }
     }
     if (!isClient() && isAdmin()) {
