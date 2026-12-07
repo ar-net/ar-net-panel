@@ -472,6 +472,10 @@ func (s *Server) handleMSIPackageDelete(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) enqueueDeployMSI(r *http.Request, agentID, pkg, args string, size int64) (string, error) {
+	return s.enqueueDeployMSIBatch(r, agentID, pkg, args, size, "")
+}
+
+func (s *Server) enqueueDeployMSIBatch(r *http.Request, agentID, pkg, args string, size int64, batchID string) (string, error) {
 	d, err := s.Store.GetAgentDetail(r.Context(), agentID)
 	if err != nil {
 		return "", err
@@ -479,17 +483,21 @@ func (s *Server) enqueueDeployMSI(r *http.Request, agentID, pkg, args string, si
 	if store.CompareVersions(d.AgentVersion, "0.7.0") < 0 {
 		return "", userErr{409, "agent_too_old", "Wymagany agent ≥ 0.7.0 do deploy_msi (" + d.Hostname + ")."}
 	}
+	if strings.TrimSpace(batchID) == "" {
+		batchID = newDeployBatchID()
+	}
 	uid := current(r).User.ID
 	var cmdID string
 	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		var e error
 		cmdID, e = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, agentID, "deploy_msi", map[string]any{
-			"package": pkg,
-			"args":    cleanText(args, 400),
-			"size":    size,
+			"package":  pkg,
+			"args":     cleanText(args, 400),
+			"size":     size,
+			"batch_id": batchID,
 		}, 2*time.Hour, &uid, &uid)
 		return audit.Entry{Action: "agent.deploy_msi", ObjectType: "agent", ObjectID: agentID,
-			Details: map[string]any{"package": pkg, "hostname": d.Hostname}}, e
+			Details: map[string]any{"package": pkg, "hostname": d.Hostname, "batch_id": batchID}}, e
 	})
 	return cmdID, err
 }
@@ -561,6 +569,7 @@ func (s *Server) handleAgentsDeployMSIBulk(w http.ResponseWriter, r *http.Reques
 		writeErr(w, 404, "not_found", "Pakiet nie istnieje w downloads.")
 		return
 	}
+	batchID := newDeployBatchID()
 	queued := []map[string]string{}
 	skipped := []map[string]string{}
 	for _, id := range req.AgentIDs {
@@ -578,7 +587,7 @@ func (s *Server) handleAgentsDeployMSIBulk(w http.ResponseWriter, r *http.Reques
 			skipped = append(skipped, map[string]string{"agent_id": id, "reason": "not_found"})
 			continue
 		}
-		cmdID, err := s.enqueueDeployMSI(r, id, pkg, req.Args, st.Size())
+		cmdID, err := s.enqueueDeployMSIBatch(r, id, pkg, req.Args, st.Size(), batchID)
 		if err != nil {
 			skipped = append(skipped, map[string]string{"agent_id": id, "reason": err.Error()})
 			continue
@@ -586,7 +595,7 @@ func (s *Server) handleAgentsDeployMSIBulk(w http.ResponseWriter, r *http.Reques
 		queued = append(queued, map[string]string{"agent_id": id, "command_id": cmdID})
 	}
 	writeJSON(w, 200, map[string]any{
-		"ok": true, "package": pkg, "queued": queued, "skipped": skipped,
+		"ok": true, "package": pkg, "batch_id": batchID, "queued": queued, "skipped": skipped,
 		"note": fmt.Sprintf("Zlecono %d, pominięto %d", len(queued), len(skipped)),
 	})
 }

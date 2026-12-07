@@ -11,6 +11,7 @@ var AllowedKinds = []string{
 	"email_headers", "productivity_summary", "usb_file_audit",
 	"alerts_summary", "helpdesk_sla", "inventory_snapshot",
 	"block_violations", "bandwidth_summary",
+	"asset_relations", "asset_ops", "login_audit", "network_map_uptime",
 }
 
 var allowedKindSet map[string]struct{}
@@ -71,16 +72,25 @@ func KindTitle(kind string) string {
 		return "Alerty"
 	case "helpdesk_sla":
 		return "HelpDesk SLA"
+	case "asset_relations":
+		return "Relacje zasobów (CMDB)"
+	case "asset_ops":
+		return "Operacje zasobów / ticket↔asset"
+	case "login_audit":
+		return "Audyt logowań (Users)"
+	case "network_map_uptime":
+		return "Uptime mapy sieci"
 	default:
 		return kind
 	}
 }
 
-// Params optional date range and branch filter for report SQL.
+// Params optional date range and branch/map filter for report SQL.
 type Params struct {
-	From     time.Time
-	To       time.Time
-	BranchID string
+	From          time.Time
+	To            time.Time
+	BranchID      string
+	NetworkMapID  string
 }
 
 // Window returns UTC [from, to]; zero To defaults to now, zero From defaults to defaultDays before To.

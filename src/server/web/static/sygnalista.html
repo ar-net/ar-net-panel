@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>Zgłoszenia naruszeń — Ar-Net</title>
+  <link rel="stylesheet" href="/docs-public.css"/>
+  <style>
+    .wb-wrap { max-width: 720px; margin: 2rem auto; padding: 0 1.25rem 3rem; }
+    .wb-wrap h1 { font-size: 1.75rem; margin: 0 0 .5rem; }
+    .wb-wrap .lead { color: #4a5568; margin-bottom: 1.5rem; }
+    .wb-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 1.25rem 1.4rem; margin-bottom: 1.25rem; }
+    .wb-card h2 { font-size: 1.05rem; margin: 0 0 .75rem; }
+    .wb-policy { white-space: pre-wrap; line-height: 1.5; color: #2d3748; font-size: .95rem; }
+    label { display: block; font-size: .85rem; font-weight: 600; margin: .75rem 0 .3rem; }
+    input, textarea, select { width: 100%; box-sizing: border-box; padding: .55rem .65rem; border: 1px solid #cbd5e0; border-radius: 6px; font: inherit; }
+    textarea { min-height: 140px; resize: vertical; }
+    .btn { display: inline-block; margin-top: 1rem; background: #1a365d; color: #fff; border: 0; border-radius: 6px; padding: .65rem 1.1rem; font-weight: 600; cursor: pointer; }
+    .btn:disabled { opacity: .55; cursor: default; }
+    .msg { margin-top: .85rem; font-size: .92rem; }
+    .msg.ok { color: #276749; }
+    .msg.err { color: #c53030; }
+    .note { font-size: .82rem; color: #718096; margin-top: .75rem; }
+  </style>
+</head>
+<body>
+  <div class="wb-wrap">
+    <h1 id="wb-title">Zgłoszenia naruszeń</h1>
+    <p class="lead">Kanał poufnych zgłoszeń (whistleblower). Retaliacja wobec zgłaszającego jest zabroniona.</p>
+    <section class="wb-card">
+      <h2>Polityka</h2>
+      <div class="wb-policy" id="wb-policy">Ładowanie…</div>
+    </section>
+    <section class="wb-card">
+      <h2>Formularz zgłoszenia</h2>
+      <form id="wb-form">
+        <label for="subject">Temat *</label>
+        <input id="subject" name="subject" maxlength="255" required placeholder="Krótki opis sprawy"/>
+        <label for="category">Kategoria</label>
+        <select id="category" name="category">
+          <option value="other">Inne</option>
+          <option value="compliance">Zgodność / prawo</option>
+          <option value="security">Bezpieczeństwo IT</option>
+          <option value="hr">HR / mobbing</option>
+          <option value="finance">Finanse / nadużycia</option>
+        </select>
+        <label for="body">Treść *</label>
+        <textarea id="body" name="body" required placeholder="Opisz zdarzenie, daty, miejsca, osoby (opcjonalnie)"></textarea>
+        <label for="contact_email">E-mail kontaktowy (opcjonalnie)</label>
+        <input id="contact_email" name="contact_email" type="email" maxlength="200" placeholder="moze pozostac puste — anonimowo"/>
+        <button class="btn" type="submit" id="wb-submit">Wyślij zgłoszenie</button>
+        <div class="msg" id="wb-msg"></div>
+        <p class="note">Zgłoszenie trafia do operatorów panelu. Nie używaj tego kanału do awarii IT — skorzystaj z HelpDesk.</p>
+      </form>
+    </section>
+  </div>
+  <script>
+    (function () {
+      var params = new URLSearchParams(location.search);
+      var slug = params.get("slug") || "default";
+      var policyEl = document.getElementById("wb-policy");
+      var titleEl = document.getElementById("wb-title");
+      var msg = document.getElementById("wb-msg");
+      fetch("/api/v1/public/whistleblower/policy?slug=" + encodeURIComponent(slug))
+        .then(function (r) { return r.json(); })
+        .then(function (p) {
+          if (p.title) titleEl.textContent = p.title;
+          policyEl.textContent = p.body_md || "Brak opublikowanej polityki — możesz mimo to wysłać zgłoszenie.";
+        })
+        .catch(function () {
+          policyEl.textContent = "Nie udało się wczytać polityki. Formularz nadal działa.";
+        });
+      document.getElementById("wb-form").addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        msg.textContent = "";
+        msg.className = "msg";
+        var btn = document.getElementById("wb-submit");
+        btn.disabled = true;
+        fetch("/api/v1/public/whistleblower/reports", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            slug: slug,
+            subject: document.getElementById("subject").value,
+            body: document.getElementById("body").value,
+            category: document.getElementById("category").value,
+            contact_email: document.getElementById("contact_email").value
+          })
+        }).then(function (r) {
+          return r.json().then(function (j) {
+            if (!r.ok) throw new Error((j && (j.error || j.message)) || ("HTTP " + r.status));
+            return j;
+          });
+        }).then(function () {
+          msg.className = "msg ok";
+          msg.textContent = "Zgłoszenie przyjęte. Dziękujemy.";
+          document.getElementById("wb-form").reset();
+        }).catch(function (e) {
+          msg.className = "msg err";
+          msg.textContent = e.message || "Błąd wysyłki";
+        }).finally(function () { btn.disabled = false; });
+      });
+    })();
+  </script>
+</body>
+</html>

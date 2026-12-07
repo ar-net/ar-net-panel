@@ -275,6 +275,9 @@ func (s *Server) handleNetworkMapCreate(w http.ResponseWriter, r *http.Request) 
 	filter := []byte("{}")
 	if len(req.Filter) > 0 {
 		filter = req.Filter
+	} else if kind == "smart" && strings.Contains(strings.ToLower(name), "agent") {
+		// Default smart map named like "Podłączone agenty" → agents by OS.
+		filter = []byte(`{"source":"agents","group_by":"os","include_agents":true}`)
 	}
 	var branch any
 	if reUUID.MatchString(req.BranchID) {

@@ -1,0 +1,489 @@
+package api
+
+// handlers_smart_maps_dist.go — smart map detail (devices + connected agents),
+// device display naming helpers, and MSI distribution task aggregation.
+// Kept separate from wave2 handlers to avoid merge conflicts.
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/ar-net/ar-net-panel/server/internal/store"
+)
+
+func looksLikeIP(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	return net.ParseIP(s) != nil
+}
+
+// preferDeviceName returns nVision-style primary label: hostname/DNS over bare IP.
+func preferDeviceName(hostname, ip, agentHostname string) string {
+	h := strings.TrimSpace(hostname)
+	ah := strings.TrimSpace(agentHostname)
+	ip = strings.TrimSpace(ip)
+	if ah != "" && !looksLikeIP(ah) {
+		// Prefer agent hostname when device hostname missing or is just IP/gateway placeholder.
+		if h == "" || looksLikeIP(h) || strings.EqualFold(h, "gateway") {
+			return ah
+		}
+	}
+	if h != "" && !looksLikeIP(h) {
+		return h
+	}
+	if ah != "" {
+		return ah
+	}
+	if h != "" {
+		return h
+	}
+	return ip
+}
+
+func classifyDeviceGroup(deviceType, hostname, vendor, sysdescr string) string {
+	blob := strings.ToLower(strings.Join([]string{deviceType, hostname, vendor, sysdescr}, " "))
+	switch {
+	case strings.Contains(blob, "firewall") || strings.Contains(blob, "forti") ||
+		strings.Contains(blob, "pfsense") || strings.Contains(blob, "opnsense"):
+		return "Firewall"
+	case deviceType == "router" || strings.Contains(blob, "router") || strings.Contains(blob, "gateway"):
+		return "Firewall"
+	case strings.Contains(blob, "nas") || strings.Contains(blob, "synology") ||
+		strings.Contains(blob, "qnap") || strings.Contains(blob, "true nas") || strings.Contains(blob, "storage"):
+		return "NAS"
+	case deviceType == "switch" || strings.Contains(blob, "switch") || strings.Contains(blob, "catalyst"):
+		return "Switch"
+	case deviceType == "printer" || strings.Contains(blob, "printer") || strings.Contains(blob, "mfp") ||
+		strings.Contains(blob, "laserjet") || strings.Contains(blob, "kyocera") || strings.Contains(blob, "xerox"):
+		return "Printer"
+	case strings.Contains(blob, "server") || deviceType == "server":
+		return "Server"
+	default:
+		if deviceType != "" && deviceType != "unknown" && deviceType != "host" {
+			return strings.ToUpper(deviceType[:1]) + deviceType[1:]
+		}
+		return "Host"
+	}
+}
+
+func classifyOSGroup(os string) string {
+	s := strings.ToLower(os)
+	switch {
+	case strings.Contains(s, "windows 11"):
+		return "Windows 11"
+	case strings.Contains(s, "windows 10"):
+		return "Windows 10"
+	case strings.Contains(s, "windows server 2025"):
+		return "Windows Server 2025"
+	case strings.Contains(s, "windows server 2022"):
+		return "Windows Server 2022"
+	case strings.Contains(s, "windows server 2019"):
+		return "Windows Server 2019"
+	case strings.Contains(s, "windows server"):
+		return "Windows Server"
+	case strings.Contains(s, "windows"):
+		return "Windows"
+	case strings.Contains(s, "linux") || strings.Contains(s, "ubuntu") || strings.Contains(s, "debian"):
+		return "Linux"
+	case strings.TrimSpace(os) == "":
+		return "Nieznany OS"
+	default:
+		// Keep short caption for rare OSes.
+		if len(os) > 40 {
+			return strings.TrimSpace(os[:40]) + "…"
+		}
+		return strings.TrimSpace(os)
+	}
+}
+
+// attachDeviceLatencies sets last_latency_ms from the best ICMP/PING check (or any check).
+func (s *Server) attachDeviceLatencies(r *http.Request, devices []map[string]any) {
+	if len(devices) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(devices))
+	idx := map[string]int{}
+	for i, d := range devices {
+		id, _ := d["id"].(string)
+		if id == "" {
+			continue
+		}
+		idx[id] = i
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return
+	}
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT DISTINCT ON (c.device_id)
+			c.device_id::text, c.last_latency_ms
+		FROM network_checks c
+		WHERE c.device_id = ANY($1::uuid[]) AND c.enabled AND c.last_latency_ms IS NOT NULL
+		ORDER BY c.device_id,
+			CASE WHEN lower(c.kind) IN ('icmp','ping') THEN 0 ELSE 1 END,
+			c.last_run_at DESC NULLS LAST`, ids)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var lat *float64
+		if err := rows.Scan(&id, &lat); err != nil || lat == nil {
+			continue
+		}
+		if i, ok := idx[id]; ok {
+			devices[i]["last_latency_ms"] = *lat
+		}
+	}
+}
+
+func (s *Server) enrichDeviceDisplay(r *http.Request, devices []map[string]any) {
+	s.annotateDevicesWithAgents(r, devices)
+	for _, d := range devices {
+		ip, _ := d["ip"].(string)
+		host, _ := d["hostname"].(string)
+		agentHost, _ := d["agent_hostname"].(string)
+		name := preferDeviceName(host, ip, agentHost)
+		d["display_name"] = name
+		dtype, _ := d["device_type"].(string)
+		vendor, _ := d["vendor"].(string)
+		snmp, _ := d["snmp_sysdescr"].(string)
+		d["group"] = classifyDeviceGroup(dtype, host+" "+name, vendor, snmp)
+	}
+	s.attachDeviceLatencies(r, devices)
+}
+
+// handleNetworkMapGet returns one user/smart map with members and optional agents.
+// Smart maps with filter.source=agents (or include_agents) get connected-agent nodes
+// grouped by OS (Windows 10/11…).
+func (s *Server) handleNetworkMapGet(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono mapy.")
+		return
+	}
+	tid, bid := requestScope(r)
+	var name, kind, vis, branch, desc string
+	var filter, layout []byte
+	var created, updated time.Time
+	var owner string
+	err := s.Store.DB.QueryRow(r.Context(), `
+		SELECT m.id::text, m.tenant_id::text, m.name, m.kind, m.visibility, COALESCE(m.branch_id::text,''),
+		       m.description, m.filter_jsonb, m.layout_jsonb, m.created_at, m.updated_at
+		FROM network_maps m
+		WHERE m.id=$1::uuid AND ($2='' OR m.tenant_id=$2::uuid)
+		  AND ($3='' OR m.branch_id IS NULL OR m.branch_id=$3::uuid)`, id, tid, bid).
+		Scan(&id, &owner, &name, &kind, &vis, &branch, &desc, &filter, &layout, &created, &updated)
+	if err == pgx.ErrNoRows {
+		writeErr(w, 404, "not_found", "Nie znaleziono mapy.")
+		return
+	}
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+
+	var filt map[string]any
+	_ = json.Unmarshal(filter, &filt)
+	if filt == nil {
+		filt = map[string]any{}
+	}
+	source, _ := filt["source"].(string)
+	includeAgents := kind == "smart" && (source == "agents" || source == "connected_agents")
+	if v, ok := filt["include_agents"].(bool); ok && v {
+		includeAgents = true
+	}
+	groupBy, _ := filt["group_by"].(string)
+	if groupBy == "" {
+		if includeAgents {
+			groupBy = "os"
+		} else {
+			groupBy = "device_type"
+		}
+	}
+
+	// Device members
+	drows, err := s.Store.DB.Query(r.Context(), `
+		SELECT d.id::text, d.site_id::text, host(d.ip), COALESCE(d.mac::text,''), d.hostname, d.vendor,
+		       d.device_type, d.status, d.last_seen_at, d.snmp_sysdescr
+		FROM network_map_members mm
+		JOIN network_devices d ON d.id = mm.device_id
+		WHERE mm.map_id=$1::uuid
+		ORDER BY d.ip
+		LIMIT 2000`, id)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer drows.Close()
+	var devices []map[string]any
+	for drows.Next() {
+		var did, site, ip, mac, host, vendor, dtype, status, snmp string
+		var last *time.Time
+		if err := drows.Scan(&did, &site, &ip, &mac, &host, &vendor, &dtype, &status, &last, &snmp); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		devices = append(devices, map[string]any{
+			"id": did, "site_id": site, "ip": ip, "mac": mac, "hostname": host, "vendor": vendor,
+			"device_type": dtype, "status": status, "last_seen_at": last, "snmp_sysdescr": snmp,
+			"node_kind": "device",
+		})
+	}
+	if devices == nil {
+		devices = []map[string]any{}
+	}
+	s.enrichDeviceDisplay(r, devices)
+	s.attachCheckSummaries(r, devices)
+
+	var agents []map[string]any
+	if includeAgents || kind == "smart" {
+		list, aerr := s.Store.ListAgents(r.Context(), owner, branch)
+		if aerr == nil {
+			for _, a := range list {
+				if a.Status == "revoked" {
+					continue
+				}
+				// Connected agents map: prefer online; still include recent offline for context.
+				if source == "agents" || source == "connected_agents" {
+					if !a.Online && a.Status != "active" {
+						continue
+					}
+				}
+				node := map[string]any{
+					"id": a.ID, "agent_id": a.ID, "hostname": a.Hostname, "display_name": preferDeviceName(a.Hostname, a.LastIP, ""),
+					"ip": a.LastIP, "last_ip": a.LastIP, "os": a.OS, "os_group": classifyOSGroup(a.OS),
+					"agent_version": a.AgentVersion, "status": a.Status, "online": a.Online,
+					"has_agent": true, "node_kind": "agent", "group": classifyOSGroup(a.OS),
+					"client": a.Client, "branch": a.Branch,
+				}
+				agents = append(agents, node)
+			}
+		}
+	}
+	if agents == nil {
+		agents = []map[string]any{}
+	}
+
+	// Build groups for UI smart boxes.
+	groups := map[string][]map[string]any{}
+	groupOrder := []string{}
+	addToGroup := func(g string, node map[string]any) {
+		if _, ok := groups[g]; !ok {
+			groupOrder = append(groupOrder, g)
+			groups[g] = []map[string]any{}
+		}
+		groups[g] = append(groups[g], node)
+	}
+	if includeAgents && (groupBy == "os" || source == "agents" || source == "connected_agents") {
+		for _, a := range agents {
+			g, _ := a["group"].(string)
+			addToGroup(g, a)
+		}
+	} else {
+		for _, d := range devices {
+			g, _ := d["group"].(string)
+			addToGroup(g, d)
+		}
+		if includeAgents {
+			for _, a := range agents {
+				g := "Agenty"
+				if groupBy == "os" {
+					g, _ = a["group"].(string)
+				}
+				addToGroup(g, a)
+			}
+		}
+	}
+	var groupList []map[string]any
+	for _, g := range groupOrder {
+		groupList = append(groupList, map[string]any{
+			"name": g, "count": len(groups[g]), "nodes": groups[g],
+		})
+	}
+	if groupList == nil {
+		groupList = []map[string]any{}
+	}
+
+	writeJSON(w, 200, map[string]any{
+		"id": id, "tenant_id": owner, "name": name, "kind": kind, "visibility": vis,
+		"branch_id": branch, "description": desc,
+		"filter": json.RawMessage(filter), "layout": json.RawMessage(layout),
+		"created_at": created, "updated_at": updated,
+		"devices": devices, "agents": agents, "groups": groupList,
+		"group_by": groupBy, "include_agents": includeAgents,
+		"members": len(devices) + len(agents),
+	})
+}
+
+// handleMSIDistributionTasks aggregates deploy_msi commands into distribution tasks
+// (progress %, state) for the Inventory distribution UI.
+func (s *Server) handleMSIDistributionTasks(w http.ResponseWriter, r *http.Request) {
+	tid, bid := requestScope(r)
+	limit := 80
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT c.id::text,
+		       COALESCE(NULLIF(c.payload->>'batch_id',''), c.id::text) AS batch_id,
+		       COALESCE(c.payload->>'package','') AS package,
+		       c.status::text,
+		       c.created_at,
+		       c.finished_at,
+		       a.id::text, a.hostname, COALESCE(host(a.last_ip),'')
+		FROM commands c
+		JOIN agents a ON a.id = c.agent_id
+		WHERE c.type = 'deploy_msi'
+		  AND ($1 = '' OR a.tenant_id = $1::uuid)
+		  AND ($2 = '' OR a.branch_id = $2::uuid)
+		  AND c.created_at > now() - interval '90 days'
+		ORDER BY c.created_at DESC
+		LIMIT 4000`, tid, bid)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+
+	type hostRow struct {
+		CommandID string     `json:"command_id"`
+		AgentID   string     `json:"agent_id"`
+		Hostname  string     `json:"hostname"`
+		IP        string     `json:"ip"`
+		Status    string     `json:"status"`
+		Finished  *time.Time `json:"finished_at,omitempty"`
+	}
+	type taskAcc struct {
+		BatchID   string
+		Package   string
+		Created   time.Time
+		Hosts     []hostRow
+		Queued    int
+		Running   int
+		Succeeded int
+		Failed    int
+		Other     int
+	}
+	order := []string{}
+	byBatch := map[string]*taskAcc{}
+
+	for rows.Next() {
+		var cmdID, batchID, pkg, status, agentID, hostname, ip string
+		var created time.Time
+		var finished *time.Time
+		if err := rows.Scan(&cmdID, &batchID, &pkg, &status, &created, &finished, &agentID, &hostname, &ip); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		acc, ok := byBatch[batchID]
+		if !ok {
+			if len(order) >= limit {
+				continue
+			}
+			acc = &taskAcc{BatchID: batchID, Package: pkg, Created: created, Hosts: []hostRow{}}
+			byBatch[batchID] = acc
+			order = append(order, batchID)
+		}
+		if created.Before(acc.Created) {
+			acc.Created = created
+		}
+		if pkg != "" {
+			acc.Package = pkg
+		}
+		acc.Hosts = append(acc.Hosts, hostRow{
+			CommandID: cmdID, AgentID: agentID, Hostname: hostname, IP: ip, Status: status, Finished: finished,
+		})
+		switch status {
+		case "queued", "delivered":
+			acc.Queued++
+		case "running":
+			acc.Running++
+		case "succeeded":
+			acc.Succeeded++
+		case "failed", "expired", "cancelled":
+			acc.Failed++
+		default:
+			acc.Other++
+		}
+	}
+
+	var tasks []map[string]any
+	for _, bidKey := range order {
+		acc := byBatch[bidKey]
+		total := len(acc.Hosts)
+		done := acc.Succeeded + acc.Failed
+		progress := 0
+		if total > 0 {
+			progress = (done * 100) / total
+			if acc.Running > 0 && progress > 99 {
+				progress = 99
+			}
+			if done == total {
+				progress = 100
+			}
+		}
+		state := "completed"
+		stateLabel := "Ukończone"
+		inProgress := acc.Queued + acc.Running
+		if inProgress > 0 {
+			state = "in_progress"
+			stateLabel = "W trakcie"
+		} else if acc.Failed > 0 && acc.Succeeded == 0 {
+			state = "failed"
+			stateLabel = "Niepowodzenie"
+		} else if acc.Failed > 0 {
+			state = "partial"
+			stateLabel = "Częściowo"
+		}
+		name := acc.Package
+		if name == "" {
+			name = "Paczka"
+		}
+		tasks = append(tasks, map[string]any{
+			"id": acc.BatchID, "name": name, "package": acc.Package,
+			"created_at": acc.Created, "progress": progress, "state": state, "state_label": stateLabel,
+			"total": total, "succeeded": acc.Succeeded, "failed": acc.Failed,
+			"queued": acc.Queued, "running": acc.Running,
+			"hosts": acc.Hosts,
+		})
+	}
+	if tasks == nil {
+		tasks = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"tasks": tasks, "count": len(tasks)})
+}
+
+// newDeployBatchID returns a fresh batch id for bulk / single deploy grouping.
+func newDeployBatchID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return hex.EncodeToString([]byte(time.Now().UTC().Format("20060102150405.000000000")))
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// ensure list agents annotation also exposes agent hostname for display preference.
+func annotateAgentHostname(d map[string]any, a store.AgentRow) {
+	d["has_agent"] = true
+	d["agent_id"] = a.ID
+	d["agent_online"] = a.Online
+	d["agent_hostname"] = a.Hostname
+	d["agent_os"] = a.OS
+	if prefer := preferDeviceName(strMap(d, "hostname"), strMap(d, "ip"), a.Hostname); prefer != "" {
+		d["display_name"] = prefer
+	}
+}
+
+func strMap(m map[string]any, k string) string {
+	v, _ := m[k].(string)
+	return v
+}

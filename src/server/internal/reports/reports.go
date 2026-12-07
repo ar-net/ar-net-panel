@@ -61,6 +61,14 @@ func CollectRows(ctx context.Context, db *pgxpool.Pool, kind, tenantID string, p
 		return blockViolationsRows(ctx, db, tenantID, params)
 	case "bandwidth_summary":
 		return bandwidthSummaryRows(ctx, db, tenantID, params, accounts)
+	case "asset_relations":
+		return assetRelationsRows(ctx, db, tenantID, params)
+	case "asset_ops":
+		return assetOpsRows(ctx, db, tenantID, params)
+	case "login_audit":
+		return securityRows(ctx, db, tenantID, params)
+	case "network_map_uptime":
+		return networkMapUptimeRows(ctx, db, tenantID, params)
 	default:
 		return nil, fmt.Errorf("unknown report kind %q", kind)
 	}
@@ -717,6 +725,94 @@ func compareVer(a, b string) int {
 		}
 	}
 	return 0
+}
+
+func assetRelationsRows(ctx context.Context, db *pgxpool.Pool, tenantID string, _ Params) ([][]string, error) {
+	rows := [][]string{{"from_tag", "from_name", "relation", "to_kind", "to_name", "label", "created_at"}}
+	q, err := db.Query(ctx, `
+		SELECT COALESCE(fa.tag,''), fa.name, r.relation_type,
+			CASE
+			  WHEN r.to_asset_id IS NOT NULL THEN 'asset'
+			  WHEN r.to_user_id IS NOT NULL THEN 'user'
+			  WHEN r.to_license_id IS NOT NULL THEN 'license'
+			  ELSE 'other'
+			END,
+			COALESCE(ta.name, u.email, sl.name, ''),
+			COALESCE(r.label,''), r.created_at::text
+		FROM asset_relations r
+		JOIN assets fa ON fa.id=r.from_asset_id
+		LEFT JOIN assets ta ON ta.id=r.to_asset_id
+		LEFT JOIN users u ON u.id=r.to_user_id
+		LEFT JOIN software_licenses sl ON sl.id=r.to_license_id
+		WHERE ($1='' OR fa.tenant_id=$1::uuid OR r.tenant_id=$1::uuid)
+		ORDER BY fa.name, r.relation_type
+		LIMIT 5000`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer q.Close()
+	for q.Next() {
+		var fromTag, fromName, rel, toKind, toName, label, at string
+		if err := q.Scan(&fromTag, &fromName, &rel, &toKind, &toName, &label, &at); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{fromTag, fromName, rel, toKind, toName, label, at})
+	}
+	return rows, q.Err()
+}
+
+func assetOpsRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	from, to := p.Window(90)
+	rows := [][]string{{"ticket_number", "ticket_subject", "ticket_status", "asset_tag", "asset_name", "linked_at", "note"}}
+	q, err := db.Query(ctx, `
+		SELECT t.number::text, t.subject, t.status, COALESCE(a.tag,''), a.name,
+		       ta.linked_at::text, COALESCE(ta.note,'')
+		FROM hd_ticket_assets ta
+		JOIN hd_tickets t ON t.id=ta.ticket_id
+		JOIN assets a ON a.id=ta.asset_id
+		WHERE ta.linked_at >= $2 AND ta.linked_at <= $3
+		  AND ($1='' OR t.tenant_id=$1::uuid OR a.tenant_id=$1::uuid)
+		ORDER BY ta.linked_at DESC
+		LIMIT 5000`, tenantID, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer q.Close()
+	for q.Next() {
+		var num, subject, status, tag, name, at, note string
+		if err := q.Scan(&num, &subject, &status, &tag, &name, &at, &note); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{num, subject, status, tag, name, at, note})
+	}
+	return rows, q.Err()
+}
+
+func networkMapUptimeRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	mapID := strings.TrimSpace(p.NetworkMapID)
+	rows := [][]string{{"map", "hostname", "ip", "status", "last_seen"}}
+	q, err := db.Query(ctx, `
+		SELECT m.name, COALESCE(d.hostname,''), host(d.ip), d.status,
+		       COALESCE(d.last_seen_at::text,'')
+		FROM network_maps m
+		JOIN network_map_members mm ON mm.map_id=m.id
+		JOIN network_devices d ON d.id=mm.device_id
+		WHERE ($1='' OR m.tenant_id=$1::uuid)
+		  AND ($2='' OR m.id=$2::uuid)
+		ORDER BY m.name, d.hostname
+		LIMIT 5000`, tenantID, mapID)
+	if err != nil {
+		return nil, err
+	}
+	defer q.Close()
+	for q.Next() {
+		var mapName, host, ip, st, seen string
+		if err := q.Scan(&mapName, &host, &ip, &st, &seen); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{mapName, host, ip, st, seen})
+	}
+	return rows, q.Err()
 }
 
 // WriteTempPDF writes a minimal PDF table to a temp file and returns its path.

@@ -289,7 +289,7 @@ func (s *Server) handleNetworkDevices(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []map[string]any{}
 	}
-	s.annotateDevicesWithAgents(r, list)
+	s.enrichDeviceDisplay(r, list)
 	if strings.Contains(r.URL.Query().Get("include"), "check_summary") {
 		s.attachCheckSummaries(r, list)
 	}
@@ -404,20 +404,17 @@ func (s *Server) annotateDevicesWithAgents(r *http.Request, devices []map[string
 		ip, _ := d["ip"].(string)
 		host, _ := d["hostname"].(string)
 		if a, ok := byIP[ip]; ok {
-			d["has_agent"] = true
-			d["agent_id"] = a.ID
-			d["agent_online"] = a.Online
+			annotateAgentHostname(d, a)
 			continue
 		}
 		if host != "" {
 			if a, ok := byHost[strings.ToLower(host)]; ok {
-				d["has_agent"] = true
-				d["agent_id"] = a.ID
-				d["agent_online"] = a.Online
+				annotateAgentHostname(d, a)
 				continue
 			}
 		}
 		d["has_agent"] = false
+		d["display_name"] = preferDeviceName(host, ip, "")
 	}
 }
 
@@ -446,7 +443,8 @@ func (s *Server) handleNetworkMap(w http.ResponseWriter, r *http.Request) {
 	_ = s.seedSiteDevices(r.Context(), siteID, cidrs)
 
 	devs, err := s.Store.DB.Query(r.Context(), `
-		SELECT id::text, host(ip), hostname, device_type, status FROM network_devices WHERE site_id=$1::uuid ORDER BY ip`, siteID)
+		SELECT id::text, host(ip), hostname, device_type, status, COALESCE(vendor,''), COALESCE(snmp_sysdescr,'')
+		FROM network_devices WHERE site_id=$1::uuid ORDER BY ip`, siteID)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -454,17 +452,21 @@ func (s *Server) handleNetworkMap(w http.ResponseWriter, r *http.Request) {
 	defer devs.Close()
 	var devices []map[string]any
 	for devs.Next() {
-		var id, ip, host, dtype, st string
-		if err := devs.Scan(&id, &ip, &host, &dtype, &st); err != nil {
+		var id, ip, host, dtype, st, vendor, snmp string
+		if err := devs.Scan(&id, &ip, &host, &dtype, &st, &vendor, &snmp); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
-		devices = append(devices, map[string]any{"id": id, "ip": ip, "hostname": host, "device_type": dtype, "status": st})
+		devices = append(devices, map[string]any{
+			"id": id, "ip": ip, "hostname": host, "device_type": dtype, "status": st,
+			"vendor": vendor, "snmp_sysdescr": snmp, "node_kind": "device",
+		})
 	}
 	if devices == nil {
 		devices = []map[string]any{}
 	}
-	s.annotateDevicesWithAgents(r, devices)
+	s.enrichDeviceDisplay(r, devices)
+	s.attachCheckSummaries(r, devices)
 	writeJSON(w, 200, map[string]any{"site_id": siteID, "layout": nodes, "devices": devices})
 }
 

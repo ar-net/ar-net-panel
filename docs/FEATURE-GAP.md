@@ -155,11 +155,11 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 
 ### Fala 2 — Compliance + CMDB + HD context (≈ 4–6 tyg., P0–P1)
 
-1. Asset relations + typy/atrybuty + bulk duplicate.  
-2. Ticket↔asset + My assets (client).  
-3. Whistleblower page (public + tenant policy PDF/ACK — spójne z `#/regulacje`).  
-4. Alert quiet hours.  
-5. Report kinds: asset relations/ops, login audit, scope po `network_map_id`.
+1. Asset relations + typy/atrybuty + bulk duplicate. → **partial 2026-12-07**: relations CRUD + duplicate + report; typy/atrybuty schema = later.  
+2. Ticket↔asset + My assets (client). → **done 2026-12-07** (`hd_ticket_assets`, `/assets/mine`).  
+3. Whistleblower page (public + tenant policy PDF/ACK — spójne z `#/regulacje`). → **done 2026-12-07** (`/sygnalista`, policy + inbox; ACK via compliance notice seed).  
+4. Alert quiet hours. → **done 2026-12-07** (`alert_rules.quiet_hours`).  
+5. Report kinds: asset relations/ops, login audit, scope po `network_map_id`. → **done 2026-12-07**.
 
 ### Fala 3 — Remote / HelpDesk depth (≈ 4–8 tyg.)
 
@@ -203,6 +203,48 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Świadome Out | Udokumentowane; nie liczyć jako dług |
 
 Po Falach 2–3 oczekiwane przesunięcie głębokości w stronę **~80%+** na ścieżkach MSP (ticket context, assets NIS2, whistleblower, RD/IM, DataGuard temp).
+
+---
+
+## 8. Mapy / Agenty / Dystrybucja (analiza vs UI nVision)
+
+Porównanie z zrzutami ekranu (mapa urządzeń · mapa „Podłączone agenty” · okno „Zadania dystrybucji”). W produkcie Ar-Net **bez** brandu referencyjnego.
+
+### 8.1 Mapa urządzeń (grupy Firewall / NAS / Switch / Printer)
+
+| Element nVision | Ar-Net przed luką | Gap | Pri |
+|---|---|---|---|
+| Węzeł: ikona + **latency ms** + badge protokołu (SNMP) | Mapa lokalizacji: kropka + `hostname \|\| ip`; chips tylko w tabeli urządzeń | Latency + svc-chips na węźle mapy | P1 |
+| Etykieta: **hostname/DNS** nad IP (IP jako secondary) | Często samo IP / `gateway` gdy brak PTR | Preferencja hostname/DNS (agent → device → IP) | P0 |
+| Smart boxy po typie urządzenia | Brak grupowania wizualnego po `device_type` | Grupy smart map (Firewall/NAS/Switch/Printer/…) | P1 |
+| Toolbar edycji mapy | Drag + siatka + zapis układu lokalizacji | OK (partial vs bogaty toolbar) | P3 |
+
+### 8.2 Mapa „Podłączone agenty” (grupy Windows 10 / 11)
+
+| Element nVision | Ar-Net przed luką | Gap | Pri |
+|---|---|---|---|
+| Osobna smart mapa agentów online | Discovery „agenci vs hosty” + `#/agenci`; mapy user/smart tylko `device_id` | Węzły agentów na smart map + filtr `source=agents` | P0 |
+| Grupowanie po OS (Win10 / Win11) | `agents.os_version` w API, brak UI mapy | `group_by=os` na mapie agentów | P0 |
+| Hostname + IP + latency na chipie | Lista agentów: hostname/OS/IP; bez latency na mapie | Spójny chip jak na mapie sieci | P1 |
+
+### 8.3 Zadania dystrybucji (MSI/EXE)
+
+| Element nVision | Ar-Net przed luką | Gap | Pri |
+|---|---|---|---|
+| Lista zadań z postępem % i stanem | `#/inventory/dystrybucja`: paczki + bulk `deploy_msi`; brak listy zadań | Agregacja komend `deploy_msi` (batch) + UI postępu | P0 |
+| Grupy „W trakcie” / „Ukończone” | Status per command w DB (`queued`…`succeeded`) | Widok zadań z progress barem | P0 |
+| OTA canary/staged | `#/aktualizacje/ota` + `agent-rollouts` | Osobny tor (nie mieszać z MSI) | — |
+
+### 8.4 Status wdrożenia (ta fala Network polish)
+
+| Item | Status |
+|---|---|
+| FEATURE-GAP sekcja 8 | done |
+| `display_name` + hostname preference na mapie/liście | done (ta fala) |
+| svc-chips + latency na węzłach mapy lokalizacji | done (ta fala) |
+| Smart map detail: agenci + grupowanie OS / device_type | done (ta fala) |
+| UI „Zadania dystrybucji” + API batch `deploy_msi` | done (ta fala) |
+| Packet-loss % / custom tools na mapie | nadal partial / missing (P2–P3) |
 
 ---
 

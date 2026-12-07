@@ -320,6 +320,7 @@
       ["skrypty", "Skrypty", "Biblioteka centralna · run"],
       ["platforma/profile-agentow", "Profile agentów", "Activity / DataGuard bindings"],
       ["regulacje", "Regulacje", "RODO · monitoring · ACK"],
+      ["sygnalista", "Sygnalista", "Whistleblower · polityka · zgłoszenia"],
       ["mobile", "Mobile", "Android / MDM light"],
       ["o-programie", "O programie", "Licencja · seats · wersja"],
       ["produkt", "O produkcie", "Zakres produktu"],
@@ -339,6 +340,7 @@
       ["inventory/dystrybucja", "Dystrybucja MSI", "Paczki · instalacja"],
       ["aktualizacje", "Aktualizacje", "KB / OTA"],
       ["assets", "Zasoby", "Ewidencja majątku"],
+      ["moje-zasoby", "Moje zasoby", "Przypisane do konta"],
     ]},
     { title: "Users / SmartTime", items: [
       ["users", "Users", "Activity pracowników · polityki"],
@@ -565,6 +567,60 @@
     return h("span", { class: "svc-chip-row" },
       ["ping", "dns", "http", "snmp", "rdp", "ssh", "smb"].map((k) => svcChip(k, s[k])));
   }
+  /** Primary label like nVision: hostname/DNS first, IP only as fallback. */
+  function deviceDisplayName(d) {
+    if (!d) return "—";
+    if (d.display_name) return d.display_name;
+    const host = (d.hostname || d.agent_hostname || "").trim();
+    const ip = (d.ip || d.last_ip || "").trim();
+    if (host && host !== ip && !/^\d{1,3}(\.\d{1,3}){3}$/.test(host) && host.toLowerCase() !== "gateway") return host;
+    if ((d.agent_hostname || "").trim()) return d.agent_hostname.trim();
+    return host || ip || "—";
+  }
+  function deviceSecondaryIP(d) {
+    const ip = (d && (d.ip || d.last_ip) || "").trim();
+    const primary = deviceDisplayName(d);
+    if (!ip || ip === primary) return "";
+    return ip;
+  }
+  function latencyLabel(d) {
+    if (d == null || d.last_latency_ms == null || d.last_latency_ms === "") return null;
+    const n = Math.round(Number(d.last_latency_ms));
+    if (Number.isNaN(n)) return null;
+    return n + " ms";
+  }
+  function mapNodeMeta(d) {
+    const lat = latencyLabel(d);
+    const chips = d && d.services ? svcChipRow(d.services) : null;
+    const active = chips || lat
+      ? h("div", { class: "net-node-meta" },
+          lat ? h("span", { class: "net-latency" }, lat) : null,
+          chips)
+      : null;
+    const ip = deviceSecondaryIP(d);
+    return [
+      active,
+      h("div", { class: "net-label" }, deviceDisplayName(d)),
+      ip ? h("div", { class: "net-ip mono" }, ip) : null,
+    ].filter(Boolean);
+  }
+  function osGroupLabel(os) {
+    const s = String(os || "").toLowerCase();
+    if (s.includes("windows 11")) return "Windows 11";
+    if (s.includes("windows 10")) return "Windows 10";
+    if (s.includes("windows server 2022")) return "Windows Server 2022";
+    if (s.includes("windows server 2019")) return "Windows Server 2019";
+    if (s.includes("windows server")) return "Windows Server";
+    if (s.includes("windows")) return "Windows";
+    if (!s) return "Nieznany OS";
+    return String(os).slice(0, 40);
+  }
+  function distProgressBar(pct, state) {
+    const p = Math.max(0, Math.min(100, Number(pct) || 0));
+    return h("div", { class: "dist-progress " + (state || ""), title: p + "%" },
+      h("div", { class: "dist-progress-fill", style: "width:" + p + "%" }),
+      h("span", { class: "dist-progress-label" }, p + "%"));
+  }
 
   function statusContextLabel(me) {
     if (me.tenant_name) {
@@ -785,6 +841,8 @@
     }
     if (r === "platforma" && parts[1] === "profile-agentow") { viewAgentProfiles(); return; }
     if (r === "regulacje") { viewRegulacje(parts[1]); return; }
+    if (r === "sygnalista") { viewSygnalista(parts[1]); return; }
+    if (r === "moje-zasoby") { viewMyAssets(); return; }
     // Handle assets sub-routes.
     if (r === "assets" && parts[1] && parts[1] !== "new") {
       viewAssetDetail(parts[1]); return;
@@ -812,6 +870,8 @@
       network: viewNetworkLanding,
       alarmowanie: viewAlarmowanieLanding,
       assets: viewAssets,
+      "moje-zasoby": viewMyAssets,
+      sygnalista: viewSygnalista,
       "inventory/offline": viewOfflineScanner,
       "inventory/dystrybucja": viewInventoryDystrybucja,
       skrypty: viewSkryptyHub,
@@ -4263,14 +4323,15 @@ Get-Service ArNetAgent
         mapDevs.forEach((d) => {
           const pos = mapNodes[d.id];
           const gw = isGateway(d);
+          const titleBits = [deviceDisplayName(d), d.ip && d.ip !== deviceDisplayName(d) ? d.ip : "", gw ? "gateway" : "", d.has_agent ? "agent" : "bez agenta", canEditMap ? "przeciągnij" : ""].filter(Boolean);
           const node = h("div", {
             class: "net-node" + (d.has_agent ? " has-agent" : "") + (gw ? " gateway" : "") + (canEditMap ? "" : " locked"),
             "data-id": d.id,
-            title: (d.hostname || d.ip) + (gw ? " (gateway)" : "") + (d.has_agent ? " · agent" : " · bez agenta") + (canEditMap ? " — przeciągnij (siatka)" : ""),
+            title: titleBits.join(" · "),
             style: `left:${pos.x}%;top:${pos.y}%`,
           },
             h("div", { class: "net-dot " + (d.status === "up" ? "ok" : d.status === "down" ? "hot" : "") + (d.has_agent ? " agent" : "") }),
-            h("div", { class: "mono net-label" }, d.hostname || d.ip));
+            ...mapNodeMeta(d));
           nodeEls[d.id] = node;
           mapBox.appendChild(node);
         });
@@ -4390,8 +4451,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               h("span", { class: "muted" }, "Drzewo: " + ((netTree.sites || []).length) + " lokalizacji · " +
                 ((netTree.maps_private || []).length + (netTree.maps_public || []).length) + " map"));
           })(),
-          table(["IP", "Host", "Usługi", "Agent", "Status", "Ostatnio", ""], (devices.devices || []).filter((d) => !selected || d.site_id === selected).map((d) => h("tr", {},
-            h("td", { class: "mono" }, d.ip), h("td", {}, d.hostname || "—"),
+          table(["Nazwa", "IP", "Latency", "Usługi", "Agent", "Status", "Ostatnio", ""], (devices.devices || []).filter((d) => !selected || d.site_id === selected).map((d) => h("tr", {},
+            h("td", {}, deviceDisplayName(d)),
+            h("td", { class: "mono" }, d.ip || "—"),
+            h("td", { class: "mono muted" }, latencyLabel(d) || "—"),
             h("td", {}, svcChipRow(d.services)),
             h("td", {}, d.has_agent ? h("span", { class: "badge ok" }, "tak") : h("span", { class: "badge warn" }, "nie")),
             h("td", {}, h("span", { class: "badge " + (d.status === "up" ? "ok" : d.status === "down" ? "hot" : "warn") }, d.status)),
@@ -4399,7 +4462,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             h("td", {}, h("span", { class: "row-actions" },
               h("button", { class: "btn sm", onclick: () => showDeviceChecks(d) }, "Checki"),
               can("operator") ? h("button", { class: "btn sm danger", onclick: async () => {
-                const a = await ask("Usuń urządzenie " + (d.hostname || d.ip), [totpField], "Usuń");
+                const a = await ask("Usuń urządzenie " + deviceDisplayName(d), [totpField], "Usuń");
                 if (!a) return;
                 try {
                   await api("DELETE", "/network/devices/" + encodeURIComponent(d.id), { totp_code: a.totp_code || "" });
@@ -4848,6 +4911,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     ["bandwidth_summary", "Łącze / bandwidth", "Ruch LAN i Internet per dzień"],
     ["alerts_summary", "Alerty", "Otwarte i historyczne alerty panelu"],
     ["helpdesk_sla", "HelpDesk SLA", "Zgłoszenia i naruszenia resolve_due"],
+    ["asset_relations", "Relacje zasobów (CMDB)", "Zależności asset↔asset/user/license"],
+    ["asset_ops", "Operacje zasobów / ticket↔asset", "Powiązania HelpDesk ↔ Assets"],
+    ["login_audit", "Audyt logowań (Users)", "4624/4625 — dedykowany kind"],
+    ["network_map_uptime", "Uptime mapy sieci", "Urządzenia z network_maps"],
   ];
 
   function reportRangeDefaults() {
@@ -6301,15 +6368,31 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         { name: "channel_id", label: "Kanał e-mail / webhook / Teams", options: chOpts },
         { name: "actions", label: "Akcje (przecinki)", placeholder: "create_alert, email, desktop_notify, sms, write_to_file, send_snmp_trap, reboot_host…", value: "create_alert, email" },
         { name: "threshold", label: "Próg (KB count / % live CPU·RAM·dysk)", placeholder: "0 = domyślnie 90% dla live_*", value: "0" },
+        { name: "quiet_start", label: "Cicha godzina od (HH:MM, puste = brak)", placeholder: "22:00" },
+        { name: "quiet_end", label: "Cicha godzina do (HH:MM)", placeholder: "06:00" },
+        { name: "quiet_days", label: "Dni ciche (0=Nd…6=Sb, przecinki)", placeholder: "0,1,2,3,4,5,6", value: "0,1,2,3,4,5,6" },
         totpField,
       ], "Utwórz");
       if (!a) return;
       const actions = String(a.actions || "create_alert, email").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+      const parseHM = (s) => {
+        const m = String(s || "").trim().match(/^(\d{1,2}):(\d{2})$/);
+        if (!m) return null;
+        return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+      };
+      const qs = parseHM(a.quiet_start), qe = parseHM(a.quiet_end);
+      let quiet_hours = {};
+      if (qs != null && qe != null) {
+        quiet_hours = {
+          start_min: qs, end_min: qe, tz: "Europe/Warsaw",
+          days: String(a.quiet_days || "0,1,2,3,4,5,6").split(",").map((x) => parseInt(x.trim(), 10)).filter((n) => !Number.isNaN(n)),
+        };
+      }
       try {
         await api("POST", "/alert-rules", {
           name: a.name, event_type: a.event_type, tenant_id: a.tenant_id || "",
           channel_id: a.channel_id || "", actions: actions.length ? actions : ["create_alert", "email"],
-          threshold: parseInt(a.threshold, 10) || 0, totp_code: a.totp_code || "",
+          threshold: parseInt(a.threshold, 10) || 0, quiet_hours, totp_code: a.totp_code || "",
         });
         tabNotify(body);
       } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
@@ -6348,14 +6431,21 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           "Brak kanałów — dodaj SMTP (host, port, login, hasło, from/to).")),
       h("section", { class: "card" }, h("h2", {}, "Reguły alertów (zdarzenie→akcja)", addRule),
         h("p", { class: "note" }, "Akcje: create_alert, email, webhook, teams, restart_service, service_control, run_command, reboot_host, shutdown_host, write_event_log. Skrypty: Computers → Skrypty. Agent ≥ 0.11.2."),
-        table(["Nazwa", "Zdarzenie", "Klient", "Kanał", "Próg", ""], (rules.rules || []).map((rule) => h("tr", {},
+        table(["Nazwa", "Zdarzenie", "Klient", "Kanał", "Próg", "Ciche godziny", ""], (rules.rules || []).map((rule) => {
+          const qh = rule.quiet_hours || {};
+          const fmtMin = (m) => (m == null || m === "") ? "" : (String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0"));
+          const qLabel = (qh.start_min != null && qh.end_min != null && (qh.start_min || qh.end_min))
+            ? (fmtMin(qh.start_min) + "–" + fmtMin(qh.end_min)) : "—";
+          return h("tr", {},
           h("td", {}, rule.name), h("td", { class: "mono" }, rule.event_type),
           h("td", {}, rule.tenant || "—"), h("td", { class: "mono muted" }, rule.channel_id ? rule.channel_id.slice(0, 8) + "…" : "—"),
           h("td", {}, String(rule.threshold || 0)),
+          h("td", { class: "muted" }, qLabel),
           h("td", {}, can("admin") ? h("button", { class: "btn sm", onclick: async () => {
             try { await api("DELETE", "/alert-rules/" + encodeURIComponent(rule.id), { totp_code: "" }); tabNotify(body); }
             catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-          } }, "Usuń") : null))), "Brak reguł — używane są subskrypcje kanałów.")));
+          } }, "Usuń") : null));
+        }), "Brak reguł — używane są subskrypcje kanałów.")));
   }
 
   async function tabReports(body) {
@@ -6966,15 +7056,42 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           viewHDTicketDetail(ticketId);
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Kategoria / przypisanie") : null;
+      const linkedAssets = await api("GET", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/assets").catch(() => ({ assets: [] }));
+      const linkAssetBtn = can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+        const all = await api("GET", "/assets").catch(() => ({ assets: [] }));
+        const opts = (all.assets || []).map((a) => [a.id, (a.tag ? a.tag + " · " : "") + a.name]);
+        if (!opts.length) { info("Brak zasobów", h("p", {}, "Najpierw dodaj zasób w Inventory → Zasoby.")); return; }
+        const a = await ask("Powiąż zasób z ticketem", [
+          { name: "asset_id", label: "Zasób", options: opts },
+          { name: "note", label: "Notatka", placeholder: "opcjonalnie" },
+        ], "Powiąż");
+        if (!a) return;
+        try {
+          await api("POST", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/assets", { asset_id: a.asset_id, note: a.note || "" });
+          viewHDTicketDetail(ticketId);
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "+ Zasób") : null;
       hdShell("tickety", "Ticket #" + (t.number || ""), t.subject || "",
         fileInput,
         h("div", { class: "row-actions" },
-          h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "← Lista"), statusBtn, assignCatBtn, uploadBtn),
+          h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "← Lista"), statusBtn, assignCatBtn, uploadBtn, linkAssetBtn),
         h("section", { class: "card" },
           h("p", {}, hdStatusBadge(t.status), " ", hdPriorityBadge(t.priority), " · ", t.tenant_name || "—", " · ", t.requester_email || "—"),
           h("p", { class: "muted" }, "Kategoria: ", t.category_name || "—", " · Przypisany: ", t.assignee_email || "—"),
           h("p", { class: "muted" }, "Utworzono: " + fmtDate(t.created_at) + " · SLA: " + (t.sla_name || "—")),
           h("pre", { class: "mono", style: "white-space:pre-wrap" }, t.body || "(brak treści)")),
+        h("section", { class: "card" }, h("h2", {}, "Powiązane zasoby", linkAssetBtn),
+          table(["Tag", "Nazwa", "Kategoria", "Właściciel", ""], (linkedAssets.assets || []).map((a) => h("tr", {},
+            h("td", { class: "mono" }, a.tag || "—"),
+            h("td", {}, h("a", { href: "#/assets/" + encodeURIComponent(a.id) }, a.name)),
+            h("td", { class: "muted" }, a.category || "—"),
+            h("td", { class: "muted" }, a.owner || "—"),
+            h("td", {}, can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+              try {
+                await api("DELETE", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/assets/" + encodeURIComponent(a.id));
+                viewHDTicketDetail(ticketId);
+              } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Odłącz") : null))), "Brak powiązanych zasobów.")),
         h("section", { class: "card" }, h("h2", {}, "Komentarze / historia"),
           table(["Czas", "Typ", "Autor", "Treść"], (t.events || t.comments || []).map((e) => h("tr", {},
             h("td", { class: "muted" }, fmtDate(e.created_at)),
@@ -7813,12 +7930,14 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   // ---------- Assets with Attachments ----------
   function viewAssetDetail(assetId) {
     return loadInto(async () => {
-      const [asset, attRes] = await Promise.all([
+      const [asset, attRes, relRes] = await Promise.all([
         api("GET", "/assets/" + assetId).catch(() => null),
         api("GET", "/assets/" + assetId + "/attachments").catch(() => ({ attachments: [] })),
+        api("GET", "/assets/" + assetId + "/relations").catch(() => ({ relations: [], types: [] })),
       ]);
       if (!asset) { info("Błąd", h("p", { class: "err" }, "Nie znaleziono zasobu.")); return; }
       const attachments = attRes.attachments || [];
+      const relations = relRes.relations || [];
       const uploadBtn = can("operator") ? h("label", { class: "btn sm", style: "cursor:pointer" },
         "Dodaj załącznik",
         h("input", { type: "file", style: "display:none", onchange: async (ev) => {
@@ -7843,16 +7962,61 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         w.document.write("<!doctype html><html><head><title>Etykiety</title><style>@media print{body{margin:0}}.sheet{display:flex;flex-wrap:wrap;gap:12px;padding:12px}.lbl{width:220px;border:1px solid #333;padding:8px;text-align:center}img{max-width:100%}</style></head><body><div class=\"sheet\"><div class=\"lbl\"><img src=\"/api/v1/assets/" + assetId + "/qr?format=svg\"/><div>" + (asset.tag || assetId) + "</div></div><div class=\"lbl\"><img src=\"/api/v1/assets/" + assetId + "/barcode\"/><div>" + (asset.name || "") + "</div></div></div><script>setTimeout(function(){print()},400)</script></body></html>");
         w.document.close();
       } }, "Drukuj etykiety");
+      const dupBtn = can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+        try {
+          const r = await api("POST", "/assets/" + assetId + "/duplicate", {});
+          info("Skopiowano", h("p", {}, "Nowy zasób: ", h("a", { href: "#/assets/" + r.id }, r.id)));
+          if (r.id) location.hash = "#/assets/" + r.id;
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Duplikuj") : null;
+      const claimBtn = can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+        try {
+          await api("PATCH", "/assets/" + assetId + "/owner", { owner_user_id: state.me.id, owner: state.me.email || state.me.name || "" });
+          viewAssetDetail(assetId);
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Przypisz do mnie") : null;
+      const addRelBtn = can("operator") ? h("button", { class: "btn sm primary", onclick: async () => {
+        const typeOpts = (relRes.types || ["depends_on", "contains", "connected_to", "backed_up_by", "licensed_by", "owned_by_user", "located_in", "other"]).map((t) => [t, t]);
+        const all = await api("GET", "/assets").catch(() => ({ assets: [] }));
+        const assetOpts = [["", "— brak —"], ...(all.assets || []).filter((a) => a.id !== assetId).map((a) => [a.id, (a.tag ? a.tag + " · " : "") + a.name])];
+        const a = await ask("Nowa relacja CMDB", [
+          { name: "relation_type", label: "Typ relacji", options: typeOpts, value: "depends_on" },
+          { name: "to_asset_id", label: "Zasób docelowy", options: assetOpts },
+          { name: "to_user_id", label: "User UUID (opcjonalnie)", placeholder: "" },
+          { name: "to_license_id", label: "License UUID (opcjonalnie)", placeholder: "" },
+          { name: "label", label: "Etykieta", placeholder: "np. UPS / VLAN" },
+        ], "Dodaj");
+        if (!a) return;
+        try {
+          await api("POST", "/assets/" + assetId + "/relations", {
+            relation_type: a.relation_type, to_asset_id: a.to_asset_id || "",
+            to_user_id: a.to_user_id || "", to_license_id: a.to_license_id || "", label: a.label || "",
+          });
+          viewAssetDetail(assetId);
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "+ Relacja") : null;
       shell(h("div", { class: "stack" },
         h("div", { class: "row-actions" }, h("a", { class: "btn sm", href: "#/assets" }, "← Zasoby")),
         pageHead(asset.name, `Tag: ${asset.tag || "—"} · Kat: ${asset.category || "—"}`,
-          h("span", { class: "row-actions" }, uploadBtn, qrBtn, barcodeBtn, protoBtn, printLabels)),
+          h("span", { class: "row-actions" }, uploadBtn, dupBtn, claimBtn, qrBtn, barcodeBtn, protoBtn, printLabels)),
         h("section", { class: "card" },
           h("dl", { class: "dl-grid" },
             h("dt", {}, "Seryjny"), h("dd", { class: "mono" }, asset.serial || "—"),
             h("dt", {}, "Właściciel"), h("dd", {}, asset.owner || "—"),
             h("dt", {}, "Lokalizacja"), h("dd", {}, asset.location || "—"),
             h("dt", {}, "Notatki"), h("dd", {}, asset.notes || "—"))),
+        h("section", { class: "card" },
+          h("h2", {}, "Relacje (CMDB)", addRelBtn),
+          table(["Typ", "Cel", "Etykieta", ""], relations.map((r) => h("tr", {},
+            h("td", { class: "mono" }, r.relation_type),
+            h("td", {}, r.to_asset_id
+              ? h("a", { href: "#/assets/" + encodeURIComponent(r.to_asset_id) }, r.to_asset_name || r.to_asset_id)
+              : (r.to_user_email || r.to_license_name || r.to_user_id || r.to_license_id || "—")),
+            h("td", { class: "muted" }, r.label || "—"),
+            h("td", {}, can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+              try { await api("DELETE", "/assets/" + assetId + "/relations/" + r.id); viewAssetDetail(assetId); }
+              catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Usuń") : null))), "Brak relacji.")),
         attachments.length > 0 ? h("section", { class: "card" },
           h("h3", {}, "Załączniki"),
           table(["Plik", "Typ", "Rozmiar", "Data", "Akcje"],
@@ -7865,6 +8029,87 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                 try { await api("DELETE", "/assets/" + assetId + "/attachments/" + a.id); viewAssetDetail(assetId); } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
               } }, "Usuń") : null))
           ))) : null));
+    });
+  }
+
+  function viewMyAssets() {
+    return loadInto(async () => {
+      const data = await api("GET", "/assets/mine").catch(() => ({ assets: [] }));
+      const assets = data.assets || [];
+      shell(h("div", { class: "stack" },
+        pageHead("Moje zasoby", "Przypisane do konta panelu (owner_user_id)"),
+        h("section", { class: "card" },
+          table(["Tag", "Nazwa", "Kategoria", "Lokalizacja", "Klient"],
+            assets.map((a) => h("tr", {},
+              h("td", { class: "mono" }, a.tag || "—"),
+              h("td", {}, h("a", { href: "#/assets/" + encodeURIComponent(a.id) }, a.name)),
+              h("td", { class: "muted" }, a.category || "—"),
+              h("td", { class: "muted" }, a.location || "—"),
+              h("td", {}, a.tenant_name || "—"))),
+            "Brak przypisanych zasobów. Operator może użyć „Przypisz do mnie” na karcie zasobu."))));
+    });
+  }
+
+  function viewSygnalista(reportId) {
+    return loadInto(async () => {
+      if (reportId) {
+        const rep = await api("GET", "/whistleblower/reports/" + encodeURIComponent(reportId)).catch(() => null);
+        if (!rep) { info("Błąd", h("p", { class: "err" }, "Nie znaleziono zgłoszenia.")); return; }
+        const statusBtn = can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+          const a = await ask("Status zgłoszenia", [
+            { name: "status", label: "Status", options: [["new", "new"], ["reviewing", "reviewing"], ["closed", "closed"]], value: rep.status },
+          ], "Zapisz");
+          if (!a) return;
+          try { await api("PATCH", "/whistleblower/reports/" + encodeURIComponent(reportId), { status: a.status }); viewSygnalista(reportId); }
+          catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+        } }, "Zmień status") : null;
+        shell(h("div", { class: "stack" },
+          h("div", { class: "row-actions" }, h("a", { class: "btn sm", href: "#/sygnalista" }, "← Lista"), statusBtn),
+          pageHead(rep.subject, "Status: " + (rep.status || "—") + " · " + (rep.category || "")),
+          h("section", { class: "card" },
+            h("p", { class: "muted" }, "Kontakt: ", rep.contact_email || "(anonimowo)", " · ", fmtDate(rep.created_at)),
+            h("pre", { class: "mono", style: "white-space:pre-wrap" }, rep.body || ""))));
+        return;
+      }
+      const [policy, reports] = await Promise.all([
+        api("GET", "/whistleblower/policy").catch(() => ({})),
+        api("GET", "/whistleblower/reports").catch(() => ({ reports: [] })),
+      ]);
+      const editPolicy = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
+        const a = await ask("Polityka sygnalisty", [
+          { name: "title", label: "Tytuł", value: policy.title || "" },
+          { name: "public_slug", label: "Slug publiczny", value: policy.public_slug || "default" },
+          { name: "body_md", label: "Treść (markdown/text)", rows: 10, value: policy.body_md || "" },
+          { name: "enabled", label: "Włączona (tak/nie)", value: policy.enabled === false ? "nie" : "tak" },
+        ], "Zapisz");
+        if (!a) return;
+        try {
+          await api("PUT", "/whistleblower/policy", {
+            title: a.title, public_slug: a.public_slug, body_md: a.body_md,
+            enabled: /^(t|y|1|tak|true)/i.test(a.enabled || "tak"),
+          });
+          viewSygnalista();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Edytuj politykę") : null;
+      shell(h("div", { class: "stack" },
+        pageHead("Sygnalista / whistleblower", "Polityka + skrzynka zgłoszeń",
+          h("span", { class: "row-actions" },
+            editPolicy,
+            h("a", { class: "btn sm", href: "/sygnalista", target: "_blank" }, "Strona publiczna"))),
+        h("section", { class: "card" },
+          h("h2", {}, policy.title || "Polityka"),
+          h("p", { class: "muted" }, "URL: ", policy.public_url || "/sygnalista", " · enabled=", String(policy.enabled !== false)),
+          h("pre", { class: "mono", style: "white-space:pre-wrap;max-height:240px;overflow:auto" }, policy.body_md || "(brak)")),
+        h("section", { class: "card" },
+          h("h2", {}, "Zgłoszenia"),
+          table(["Data", "Temat", "Kategoria", "Status", "Kontakt"],
+            (reports.reports || []).map((r) => h("tr", {},
+              h("td", { class: "muted" }, fmtDate(r.created_at)),
+              h("td", {}, h("a", { href: "#/sygnalista/" + encodeURIComponent(r.id) }, r.subject)),
+              h("td", {}, r.category || "—"),
+              h("td", {}, r.status || "—"),
+              h("td", { class: "muted" }, r.contact_email || "—"))),
+            "Brak zgłoszeń."))));
     });
   }
 

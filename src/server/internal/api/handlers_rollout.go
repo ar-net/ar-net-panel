@@ -399,11 +399,17 @@ func (s *Server) handleUpdatePlanDispatch(w http.ResponseWriter, r *http.Request
 	writeJSON(w, 200, map[string]any{"ok": true, "queued": queued})
 }
 
-func parseReportTimeParams(r *http.Request, fromStr, toStr, branchID string) reports.Params {
+func parseReportTimeParams(r *http.Request, fromStr, toStr, branchID string, networkMapID ...string) reports.Params {
 	_, scopeBranch := requestScope(r)
 	p := reports.Params{BranchID: strings.TrimSpace(branchID)}
 	if p.BranchID == "" {
 		p.BranchID = scopeBranch
+	}
+	if len(networkMapID) > 0 {
+		p.NetworkMapID = strings.TrimSpace(networkMapID[0])
+	}
+	if q := strings.TrimSpace(r.URL.Query().Get("network_map_id")); q != "" && p.NetworkMapID == "" {
+		p.NetworkMapID = q
 	}
 	if t, err := time.Parse("2006-01-02", strings.TrimSpace(fromStr)); err == nil {
 		p.From = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
@@ -435,13 +441,14 @@ func resolveReportAccounts(r *http.Request, account string) []string {
 
 func (s *Server) handleReportCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Kind     string `json:"kind"`
-		Format   string `json:"format"`
-		TenantID string `json:"tenant_id"`
-		From     string `json:"from"`
-		To       string `json:"to"`
-		BranchID string `json:"branch_id"`
-		Account  string `json:"account"`
+		Kind         string `json:"kind"`
+		Format       string `json:"format"`
+		TenantID     string `json:"tenant_id"`
+		From         string `json:"from"`
+		To           string `json:"to"`
+		BranchID     string `json:"branch_id"`
+		NetworkMapID string `json:"network_map_id"`
+		Account      string `json:"account"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -468,7 +475,7 @@ func (s *Server) handleReportCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// empty tenant_id = MSP all-tenants report (Build filters with '')
-	rp := parseReportTimeParams(r, req.From, req.To, req.BranchID)
+	rp := parseReportTimeParams(r, req.From, req.To, req.BranchID, req.NetworkMapID)
 	reportAccounts := resolveReportAccounts(r, req.Account)
 	if req.Format == "json" {
 		// Live HTML preview — no report_jobs row (format CHECK is csv|pdf only).

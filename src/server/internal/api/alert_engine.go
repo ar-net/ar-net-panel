@@ -360,7 +360,7 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 		return
 	}
 	rows, err := s.Store.DB.Query(ctx, `
-		SELECT id::text, actions, COALESCE(channel_id::text,''), threshold
+		SELECT id::text, actions, COALESCE(channel_id::text,''), threshold, COALESCE(quiet_hours, '{}'::jsonb)
 		FROM alert_rules
 		WHERE enabled AND event_type=$1
 		  AND (tenant_id IS NULL OR ($2<>'' AND tenant_id=$2::uuid))`, eventType, tenantID)
@@ -370,11 +370,12 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 	defer rows.Close()
 	for rows.Next() {
 		var id, channelID string
-		var actionsRaw []byte
+		var actionsRaw, quietRaw []byte
 		var threshold int
-		if err := rows.Scan(&id, &actionsRaw, &channelID, &threshold); err != nil {
+		if err := rows.Scan(&id, &actionsRaw, &channelID, &threshold, &quietRaw); err != nil {
 			continue
 		}
+		inQuiet := quietHoursActive(quietRaw, time.Now())
 		if threshold > 0 {
 			cnt := 0
 			if details != nil {
@@ -431,7 +432,8 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 					  AND title=$4 AND created_at > now() - interval '30 minutes'
 				)`, tenantID, eventType, sev, title, mustJSONMap(details))
 		}
-		if wantNotify {
+		// Quiet hours suppress outbound notify/SMS/desktop; create_alert + corrective still run.
+		if wantNotify && !inQuiet {
 			ev := notify.Event{Type: eventType, Severity: sev, Title: title, TenantID: tenantID, Details: details, At: time.Now().UTC()}
 			if channelID != "" {
 				s.Notify.SendToChannel(ctx, channelID, ev)
@@ -439,16 +441,16 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 				s.Notify.Send(ctx, ev)
 			}
 		}
-		if wantSMS {
+		if wantSMS && !inQuiet {
 			s.sendSMSAlert(ctx, tenantID, title, id)
 		}
 		if wantWriteFile {
 			s.writeAlertToFile(ctx, tenantID, eventType, sev, title, details, id)
 		}
-		if wantSNMPTrap {
+		if wantSNMPTrap && !inQuiet {
 			s.sendSNMPTrapAlert(ctx, tenantID, eventType, title, details, id)
 		}
-		if wantDesktopNotify {
+		if wantDesktopNotify && !inQuiet {
 			s.queueDesktopNotify(ctx, tenantID, eventType, sev, title, details, id)
 		}
 		if wantRestartService || wantRunCommand || wantReboot || wantShutdown || wantEventLog || wantServiceCtrl {

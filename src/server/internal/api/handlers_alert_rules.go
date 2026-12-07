@@ -18,7 +18,8 @@ func (s *Server) handleAlertRules(w http.ResponseWriter, r *http.Request) {
 	tid, _ := requestScope(r)
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT r.id::text, COALESCE(r.tenant_id::text,''), COALESCE(t.name,''), r.name, r.event_type,
-		       r.actions, COALESCE(r.channel_id::text,''), r.threshold, r.enabled, r.created_at
+		       r.actions, COALESCE(r.channel_id::text,''), r.threshold, r.enabled, r.created_at,
+		       COALESCE(r.quiet_hours, '{}'::jsonb)
 		FROM alert_rules r
 		LEFT JOIN tenants t ON t.id=r.tenant_id
 		WHERE ($1='' OR r.tenant_id IS NULL OR r.tenant_id=$1::uuid)
@@ -31,20 +32,23 @@ func (s *Server) handleAlertRules(w http.ResponseWriter, r *http.Request) {
 	var list []map[string]any
 	for rows.Next() {
 		var id, tenantID, tenant, name, evType, channelID string
-		var actions []byte
+		var actions, quietRaw []byte
 		var threshold int
 		var enabled bool
 		var created time.Time
-		if err := rows.Scan(&id, &tenantID, &tenant, &name, &evType, &actions, &channelID, &threshold, &enabled, &created); err != nil {
+		if err := rows.Scan(&id, &tenantID, &tenant, &name, &evType, &actions, &channelID, &threshold, &enabled, &created, &quietRaw); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
 		var acts any = []any{}
 		_ = json.Unmarshal(actions, &acts)
+		var quiet any = map[string]any{}
+		_ = json.Unmarshal(quietRaw, &quiet)
 		list = append(list, map[string]any{
 			"id": id, "tenant_id": tenantID, "tenant": tenant, "name": name,
 			"event_type": evType, "actions": acts, "channel_id": channelID,
 			"threshold": threshold, "enabled": enabled, "created_at": created,
+			"quiet_hours": quiet,
 		})
 	}
 	if list == nil {
@@ -55,13 +59,14 @@ func (s *Server) handleAlertRules(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAlertRuleCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TenantID  string   `json:"tenant_id"`
-		Name      string   `json:"name"`
-		EventType string   `json:"event_type"`
-		Actions   []string `json:"actions"`
-		ChannelID string   `json:"channel_id"`
-		Threshold int      `json:"threshold"`
-		TOTPCode  string   `json:"totp_code"`
+		TenantID   string         `json:"tenant_id"`
+		Name       string         `json:"name"`
+		EventType  string         `json:"event_type"`
+		Actions    []string       `json:"actions"`
+		ChannelID  string         `json:"channel_id"`
+		Threshold  int            `json:"threshold"`
+		QuietHours map[string]any `json:"quiet_hours"`
+		TOTPCode   string         `json:"totp_code"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -96,13 +101,19 @@ func (s *Server) handleAlertRuleCreate(w http.ResponseWriter, r *http.Request) {
 		req.Actions = []string{"create_alert", "email"}
 	}
 	acts, _ := json.Marshal(req.Actions)
+	quiet := []byte("{}")
+	if req.QuietHours != nil {
+		if b, err := json.Marshal(req.QuietHours); err == nil {
+			quiet = b
+		}
+	}
 	var id string
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		err := tx.QueryRow(r.Context(), `
-			INSERT INTO alert_rules (tenant_id, name, event_type, actions, channel_id, threshold)
-			VALUES (NULLIF($1,'')::uuid, $2, $3, $4::jsonb, NULLIF($5,'')::uuid, $6)
+			INSERT INTO alert_rules (tenant_id, name, event_type, actions, channel_id, threshold, quiet_hours)
+			VALUES (NULLIF($1,'')::uuid, $2, $3, $4::jsonb, NULLIF($5,'')::uuid, $6, $7::jsonb)
 			RETURNING id::text`,
-			req.TenantID, req.Name, req.EventType, acts, req.ChannelID, req.Threshold).Scan(&id)
+			req.TenantID, req.Name, req.EventType, acts, req.ChannelID, req.Threshold, quiet).Scan(&id)
 		return audit.Entry{Action: "alert_rule.create", ObjectType: "alert_rule", ObjectID: id,
 			Details: map[string]any{"event_type": req.EventType, "name": req.Name}}, err
 	})
