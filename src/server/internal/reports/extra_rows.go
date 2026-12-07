@@ -443,13 +443,18 @@ func trapsSummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p 
 }
 
 func dataguardACLSummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID string, _ Params) ([][]string, error) {
-	rows := [][]string{{"tenant", "principal_type", "principal", "scope", "can_read", "can_write", "can_execute", "apply_on_logon", "created_at"}}
+	rows := [][]string{{"tenant", "principal_type", "principal", "scope", "can_read", "can_write", "can_execute", "apply_on_logon", "agent", "map", "path_prefix", "deny_paths", "created_at"}}
 	q, err := db.Query(ctx, `
 		SELECT COALESCE(t.name,'—'), a.principal_type, a.principal, a.scope,
 		       a.can_read::text, a.can_write::text, a.can_execute::text,
-		       COALESCE(a.apply_on_logon,false)::text, a.created_at::text
+		       COALESCE(a.apply_on_logon,false)::text,
+		       COALESCE(ag.hostname,''), COALESCE(m.name,''),
+		       COALESCE(a.path_prefix,''), COALESCE(a.deny_paths::text,'[]'),
+		       a.created_at::text
 		FROM dataguard_acls a
 		JOIN tenants t ON t.id=a.tenant_id
+		LEFT JOIN agents ag ON ag.id=a.agent_id
+		LEFT JOIN network_maps m ON m.id=a.network_map_id
 		WHERE ($1='' OR a.tenant_id=$1::uuid)
 		ORDER BY t.name, a.principal
 		LIMIT 5000`, tenantID)
@@ -458,11 +463,11 @@ func dataguardACLSummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID str
 	}
 	defer q.Close()
 	for q.Next() {
-		var tenant, ptype, principal, scope, r, w, x, logon, at string
-		if err := q.Scan(&tenant, &ptype, &principal, &scope, &r, &w, &x, &logon, &at); err != nil {
+		var tenant, ptype, principal, scope, r, w, x, logon, agent, mapName, prefix, deny, at string
+		if err := q.Scan(&tenant, &ptype, &principal, &scope, &r, &w, &x, &logon, &agent, &mapName, &prefix, &deny, &at); err != nil {
 			return nil, err
 		}
-		rows = append(rows, []string{tenant, ptype, principal, scope, r, w, x, logon, at})
+		rows = append(rows, []string{tenant, ptype, principal, scope, r, w, x, logon, agent, mapName, prefix, deny, at})
 	}
 	return rows, q.Err()
 }

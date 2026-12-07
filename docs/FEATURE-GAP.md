@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-07 · **Panel:** ≥ 0.14.10 · **Agent:** ≥ 0.13.3  
+**Data:** 2026-12-07 · **Panel:** ≥ 0.14.11 · **Agent:** ≥ 0.13.3  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.14.x).
 
@@ -114,7 +114,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 
 | Feature | Status | Effort | Pri | Uwagi |
 |---|---|---|---|---|
-| ~20 report kinds + schedules CSV/PDF | OK / partial | — | — | Wave 13: 75 kinds; vs ~130 templates (Out as literal count) |
+| ~20 report kinds + schedules CSV/PDF | OK / partial | — | — | Wave 14: ~92 kinds; vs ~130 templates (Out as literal count) |
 | Custom report wizard / spaces / favorites / history | OK | — | — | Wave 4 favorites/history + Wave 5 wizard + `report_spaces` |
 | Time-window / after-hours alert conditions | OK | — | — | Wave 2: `alert_rules.quiet_hours` |
 | Agent protect / OTA / Mobile MDM light / Relay | OK | — | — | Play listing = Out |
@@ -248,7 +248,14 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 2. Full Android scanner app. → **deferred**.  
 3. Literal ~130 templates / kernel MITM / MIB compiler. → **Out**.
 
-**Coverage stop:** remaining items are deferred Out (Android app store, kernel MITM, MIB compiler, literal template count). Machine-wide USB ACL remains thin per-SID (by design vs full nVision ACL engine).
+### Fala 14 — Inventory residuals + site smart map — **done 2026-12-07** (migracja `00081`)
+
+1. Report pack +17 (RD transfers, HD gaps/time/backlog/subst, CMDB/ops/AD/MIB/audit…). → **done**.  
+2. ACL summary path/host/map columns. → **done**.  
+3. Site → smart map (device_type groups). → **done**.  
+4. Full Android / kernel MITM / MIB compiler / literal ~130. → **Out/deferred**.
+
+**Coverage stop:** remaining items are deferred Out. Machine-wide USB ACL remains thin per-SID (by design). Full NTFS path ACL and WinGet inventory list stay optional polish.
 
 ---
 

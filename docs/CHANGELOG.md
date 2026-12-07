@@ -2,6 +2,15 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.14.11 — 2026-12-07 (Wave 14 depth)
+
+### Reports / Network / DataGuard
+- Report pack +17: RD file transfers, HD broadcast gaps/time log/backlog/substitutions, assets by type,
+  barcode scans, system errors, commands ops, bandwidth-by-process, alert action log, AD sync,
+  DataGuard device policy, MIB OID catalog, audit log export (migration `00081`).
+- `dataguard_acl_summary` includes host/map/`path_prefix`/`deny_paths`.
+- Site map: “Smart mapa z lokalizacji” creates device_type-grouped smart map with site members.
+
 ## 0.14.10 — 2026-12-07 (Wave 13 depth)
 
 ### Reports

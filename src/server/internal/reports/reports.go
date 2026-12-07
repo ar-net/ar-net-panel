@@ -173,6 +173,36 @@ func CollectRows(ctx context.Context, db *pgxpool.Pool, kind, tenantID string, p
 		return localPolicyApplyRows(ctx, db, tenantID, params)
 	case "alert_rules_catalog":
 		return alertRulesCatalogRows(ctx, db, tenantID, params)
+	case "remote_file_transfers":
+		return remoteFileTransfersRows(ctx, db, tenantID, params)
+	case "hd_broadcast_gaps":
+		return hdBroadcastGapsRows(ctx, db, tenantID, params)
+	case "hd_time_log":
+		return hdTimeLogRows(ctx, db, tenantID, params)
+	case "hd_category_backlog":
+		return hdCategoryBacklogRows(ctx, db, tenantID, params)
+	case "hd_substitutions":
+		return hdSubstitutionsRows(ctx, db, tenantID, params)
+	case "asset_by_type":
+		return assetByTypeRows(ctx, db, tenantID, params)
+	case "mobile_barcode_scans":
+		return mobileBarcodeScansRows(ctx, db, tenantID, params)
+	case "system_errors_summary":
+		return systemErrorsSummaryRows(ctx, db, tenantID, params)
+	case "commands_ops_summary":
+		return commandsOpsSummaryRows(ctx, db, tenantID, params)
+	case "bandwidth_by_process":
+		return bandwidthByProcessRows(ctx, db, tenantID, params)
+	case "alert_action_log":
+		return alertActionLogRows(ctx, db, tenantID, params)
+	case "ad_sync_health":
+		return adSyncHealthRows(ctx, db, tenantID, params)
+	case "dataguard_device_policy":
+		return dataguardDevicePolicyRows(ctx, db, tenantID, params)
+	case "mib_oid_catalog":
+		return mibOidCatalogRows(ctx, db, tenantID, params)
+	case "audit_log_export":
+		return auditLogExportRows(ctx, db, tenantID, params)
 	default:
 		return nil, fmt.Errorf("unknown report kind %q", kind)
 	}

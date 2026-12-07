@@ -4758,7 +4758,31 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         h("section", { class: "card mt dense" },
           h("h2", {}, "Urządzenia",
             h("a", { class: "btn sm", href: "#/siec/mapy" }, "Mapy"),
-            h("a", { class: "btn sm", href: "#/siec/duplikaty" }, "Duplikaty")),
+            h("a", { class: "btn sm", href: "#/siec/duplikaty" }, "Duplikaty"),
+            (can("operator") && selected) ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+              const site = (sites.sites || []).find((s) => s.id === selected);
+              const ids = (devices.devices || []).filter((d) => d.site_id === selected).map((d) => d.id);
+              if (!ids.length) { info("Brak urządzeń", h("p", {}, "Najpierw dodaj / odkryj urządzenia w lokalizacji.")); return; }
+              const a = await ask("Smart mapa z lokalizacji", [
+                { text: "Utworzy smart mapę z grupowaniem po typie (Firewall/NAS/Switch/Printer) i przypisze urządzenia tej lokalizacji." },
+                { name: "name", label: "Nazwa", value: (site && site.name ? site.name + " · smart" : "Smart mapa lokalizacji") },
+                totpField,
+              ], "Utwórz");
+              if (!a) return;
+              try {
+                const created = await api("POST", "/network/maps", {
+                  name: a.name || "Smart mapa lokalizacji",
+                  kind: "smart", visibility: "private",
+                  description: "Urządzenia lokalizacji pogrupowane wg device_type",
+                  filter: { source: "devices", group_by: "device_type", site_id: selected },
+                  device_ids: ids,
+                  totp_code: a.totp_code || "",
+                  tenant_id: (site && site.tenant_id) || state.contextTenant || undefined,
+                });
+                if (created && created.id) location.hash = "#/siec/mapy/" + created.id;
+                else render();
+              } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Smart mapa z lokalizacji") : null),
           (() => {
             const scoped = (devices.devices || []).filter((d) => !selected || d.site_id === selected);
             const up = scoped.filter((d) => d.status === "up").length;
@@ -5317,6 +5341,21 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     ["map_context_tools", "Map tools", "Narzędzia PPM mapy"],
     ["local_policy_apply", "Local policy", "Historia apply_local_policy"],
     ["alert_rules_catalog", "Alert rules", "Katalog reguł alertów"],
+    ["remote_file_transfers", "RD file transfer", "Transfer plików w sesji"],
+    ["hd_broadcast_gaps", "Broadcast gaps", "Dostarczone vs ACK"],
+    ["hd_time_log", "HD time log", "Czas pracy na ticketach"],
+    ["hd_category_backlog", "HD backlog", "Open wg kategorii"],
+    ["hd_substitutions", "HD substitutions", "Zastępstwa"],
+    ["asset_by_type", "Assets by type", "Agregat typów"],
+    ["mobile_barcode_scans", "Barcode scans", "Match status"],
+    ["system_errors_summary", "System errors", "Event log errors"],
+    ["commands_ops_summary", "Commands ops", "Ops command mix"],
+    ["bandwidth_by_process", "Bandwidth process", "Ruch per proces"],
+    ["alert_action_log", "Alert actions", "Log akcji alertów"],
+    ["ad_sync_health", "AD sync", "Connector health"],
+    ["dataguard_device_policy", "DG device policy", "Klasy urządzeń"],
+    ["mib_oid_catalog", "MIB OID catalog", "Spłaszczone OID"],
+    ["audit_log_export", "Audit export", "Audit log CSV"],
   ];
 
   function reportRangeDefaults() {
@@ -5734,11 +5773,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       try { spaces = await api("GET", "/reports/spaces"); } catch (_) { /* ignore */ }
 
       const categories = [
-        ["inventory", "Inventory / CMDB", ["patch_compliance", "inventory_snapshot", "inventory_changes", "asset_relations", "asset_ops", "license_compliance", "software_seats", "exe_inventory", "mobile_inventory_audit", "startup_items", "registry_inventory", "msi_catalog", "offline_scans", "mobile_mdm_summary", "asset_attributes", "asset_types_catalog", "software_patterns", "license_keys"]],
-        ["users", "Users / Activity", ["login_audit", "security_summary", "work_time", "app_usage", "visited_websites", "print_audit", "print_cost_summary", "email_headers", "productivity_summary", "productivity_rules", "bandwidth_summary", "block_violations", "smarttime_top_users", "screenshot_summary", "compliance_acks", "whistleblower_inbox", "after_hours_apps", "ad_group_members"]],
-        ["network", "Network", ["network_uptime", "network_map_uptime", "alerts_summary", "alert_rules_catalog", "quiet_hours_rules", "snmp_oid_status", "port_map_summary", "port_traffic", "traps_summary", "syslog_summary", "netflow_summary", "check_failures", "map_devices_by_group", "trap_oid_detail", "network_sites_summary", "map_context_tools"]],
-        ["dataguard", "DataGuard", ["usb_events", "usb_file_audit", "dataguard_acl_summary", "usb_temp_history"]],
-        ["ops", "Ops / HelpDesk", ["agent_outdated", "agent_online_summary", "agent_rollouts", "backup_rpo", "helpdesk_sla", "helpdesk_aging", "hd_approvals_pending", "hd_broadcasts", "hd_chat_summary", "hd_custom_fields", "deploy_msi_status", "deferred_deploys", "script_runs_summary", "file_scan_summary", "remote_sessions", "im_messages", "winget_commands", "mobile_mdm_commands", "local_policy_apply"]],
+        ["inventory", "Inventory / CMDB", ["patch_compliance", "inventory_snapshot", "inventory_changes", "asset_relations", "asset_ops", "license_compliance", "software_seats", "exe_inventory", "mobile_inventory_audit", "startup_items", "registry_inventory", "msi_catalog", "offline_scans", "mobile_mdm_summary", "asset_attributes", "asset_types_catalog", "software_patterns", "license_keys", "asset_by_type", "mobile_barcode_scans"]],
+        ["users", "Users / Activity", ["login_audit", "security_summary", "work_time", "app_usage", "visited_websites", "print_audit", "print_cost_summary", "email_headers", "productivity_summary", "productivity_rules", "bandwidth_summary", "bandwidth_by_process", "block_violations", "smarttime_top_users", "screenshot_summary", "compliance_acks", "whistleblower_inbox", "after_hours_apps", "ad_group_members"]],
+        ["network", "Network", ["network_uptime", "network_map_uptime", "alerts_summary", "alert_rules_catalog", "alert_action_log", "quiet_hours_rules", "snmp_oid_status", "port_map_summary", "port_traffic", "traps_summary", "syslog_summary", "netflow_summary", "check_failures", "map_devices_by_group", "trap_oid_detail", "network_sites_summary", "map_context_tools", "mib_oid_catalog"]],
+        ["dataguard", "DataGuard", ["usb_events", "usb_file_audit", "dataguard_acl_summary", "usb_temp_history", "dataguard_device_policy"]],
+        ["ops", "Ops / HelpDesk", ["agent_outdated", "agent_online_summary", "agent_rollouts", "backup_rpo", "helpdesk_sla", "helpdesk_aging", "hd_approvals_pending", "hd_broadcasts", "hd_broadcast_gaps", "hd_chat_summary", "hd_custom_fields", "hd_time_log", "hd_category_backlog", "hd_substitutions", "deploy_msi_status", "deferred_deploys", "script_runs_summary", "file_scan_summary", "remote_sessions", "remote_file_transfers", "im_messages", "winget_commands", "mobile_mdm_commands", "local_policy_apply", "commands_ops_summary", "system_errors_summary", "ad_sync_health", "audit_log_export"]],
       ];
       const kindMeta = Object.fromEntries(REPORT_KINDS.map(([k, l, h]) => [k, { label: l, hint: h }]));
       let wizStep = 1, wizCat = null, wizKind = null;
