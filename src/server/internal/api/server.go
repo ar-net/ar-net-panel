@@ -223,6 +223,7 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/activity/policy", s.handleActivityPolicyGet)
 					r.Get("/dataguard/file-events", s.handleDataGuardFileEvents)
 					// ---------- HelpDesk (read) ----------
+					r.Get("/scripts", s.handleScriptLibraryList)
 					r.Get("/helpdesk/tickets", s.handleHDTicketList)
 					r.Get("/helpdesk/tickets/{id}", s.handleHDTicketGet)
 					r.Get("/helpdesk/sla", s.handleHDSLAList)
@@ -234,20 +235,24 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/helpdesk/kpi", s.handleHDKPI)
 					// ---------- Assets (read) ----------
 					r.Get("/assets", s.handleAssetList)
+					r.Get("/assets/export.csv", s.handleAssetsCSVExport)
+					r.Get("/assets/software-patterns", s.handleSoftwarePatternList)
 					r.Get("/assets/{id}", s.handleAssetGet)
 					r.Get("/assets/{id}/attachments", s.handleAssetAttachmentList)
 					r.Get("/assets/{id}/attachments/{attID}", s.handleAssetAttachmentDownload)
 					r.Get("/assets/{id}/qr", s.handleAssetQR)
-					r.Get("/assets/software-patterns", s.handleSoftwarePatternList)
 					// ---------- Inventory extended (read) ----------
 					r.Get("/agents/{id}/startup-items", s.handleInventoryStartupItems)
 					r.Get("/inventory/file-scan-policy", s.handleFileScanPolicyGet)
 					r.Get("/inventory/offline-scans", s.handleOfflineScanList)
 					// ---------- SmartTime / Users extended ----------
 					r.Get("/activity/productivity-trend", s.handleProductivityTrend)
+					r.Get("/helpdesk/mail/inboxes", s.handleHDMailInboxList)
 					r.Group(func(r chi.Router) {
 						r.Use(requireRole(auth.RoleOperator))
 						// ---------- HelpDesk (write — operator+) ----------
+						r.Post("/scripts", s.handleScriptLibraryCreate)
+						r.Post("/scripts/run", s.handleScriptRun)
 						r.Post("/helpdesk/tickets", s.handleHDTicketCreate)
 						r.Patch("/helpdesk/tickets/{id}", s.handleHDTicketPatch)
 						r.Post("/helpdesk/sla", s.handleHDSLACreate)
@@ -258,6 +263,7 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/helpdesk/chat/{id}/messages", s.handleHDChatPost)
 						// ---------- Assets (write — operator+) ----------
 						r.Post("/assets", s.handleAssetCreate)
+						r.Post("/assets/import", s.handleAssetsCSVImport)
 						r.Post("/assets/{id}/attachments", s.handleAssetAttachmentUpload)
 						r.Delete("/assets/{id}/attachments/{attID}", s.handleAssetAttachmentDelete)
 						// ---------- Inventory extended (write) ----------
@@ -270,6 +276,9 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/helpdesk/tickets/{id}/attachments", s.handleHDTicketAttachmentUpload)
 						r.Get("/helpdesk/tickets/{id}/attachments", s.handleHDTicketAttachmentList)
 						r.Get("/helpdesk/tickets/{id}/attachments/{attID}", s.handleHDTicketAttachmentDownload)
+						r.Post("/helpdesk/mail/inboxes", s.handleHDMailInboxCreate)
+						r.Post("/helpdesk/mail/ingest", s.handleHDMailIngest)
+						r.Post("/helpdesk/mail/inboxes/{id}/delete", s.handleHDMailInboxDelete)
 						// ---------- Network extras (write) ----------
 						r.Post("/network/syslog/ingest", s.handleSyslogIngest)
 						r.Post("/network/snmpv3-credentials", s.handleSNMPv3CredCreate)
@@ -317,6 +326,9 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/agents/{id}/host-credentials", s.handleHostCredentialSet)
 						r.Post("/agents/{id}/host-credentials/reveal", s.handleHostCredentialReveal)
 						r.Post("/agents/{id}/remote/start", s.handleRemoteStart)
+						r.Post("/agents/{id}/reboot", s.handleAgentPower("reboot_host"))
+						r.Post("/agents/{id}/shutdown", s.handleAgentPower("shutdown_host"))
+						r.Post("/agents/{id}/wake", s.handleAgentWakeOnLan)
 						r.Post("/remote/{id}/stop", s.handleRemoteStop)
 						r.Get("/remote/{id}", s.handleRemoteStatus)
 						r.Get("/remote/{id}/frame", s.handleRemoteFrame)

@@ -392,7 +392,7 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 		var actions []string
 		_ = json.Unmarshal(actionsRaw, &actions)
 		wantNotify, wantAlert := false, false
-		var wantRestartService, wantRunCommand bool
+		var wantRestartService, wantRunCommand, wantReboot, wantShutdown, wantEventLog, wantServiceCtrl bool
 		var wantWriteFile, wantSNMPTrap, wantDesktopNotify, wantSMS bool
 		for _, a := range actions {
 			switch strings.ToLower(strings.TrimSpace(a)) {
@@ -402,6 +402,8 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 				wantAlert = true
 			case "restart_service":
 				wantRestartService = true
+			case "service_control", "start_service", "stop_service":
+				wantServiceCtrl = true
 			case "run_command":
 				wantRunCommand = true
 			case "write_to_file":
@@ -412,6 +414,12 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 				wantDesktopNotify = true
 			case "sms":
 				wantSMS = true
+			case "reboot_host", "reboot":
+				wantReboot = true
+			case "shutdown_host", "shutdown":
+				wantShutdown = true
+			case "write_event_log", "event_log":
+				wantEventLog = true
 			}
 		}
 		if wantAlert && tenantID != "" {
@@ -443,16 +451,14 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 		if wantDesktopNotify {
 			s.queueDesktopNotify(ctx, tenantID, eventType, sev, title, details, id)
 		}
-		if wantRestartService || wantRunCommand {
-			s.enqueueCorrective(ctx, details, wantRestartService, wantRunCommand)
+		if wantRestartService || wantRunCommand || wantReboot || wantShutdown || wantEventLog || wantServiceCtrl {
+			s.enqueueCorrective(ctx, details, wantRestartService, wantRunCommand, wantReboot, wantShutdown, wantEventLog, wantServiceCtrl)
 		}
 	}
 }
 
-// enqueueCorrective queues signed agent commands from alert_rules actions.
-// Requires details.agent_id; restart_service uses details.service (default Spooler);
-// run_command uses details.path (+ optional args).
-func (s *Server) enqueueCorrective(ctx context.Context, details map[string]any, restart, run bool) {
+// enqueueCorrective queues signed agent commands from alert_rules actions (Axence corrective set).
+func (s *Server) enqueueCorrective(ctx context.Context, details map[string]any, restart, run, reboot, shutdown, eventLog, serviceCtrl bool) {
 	if s.CmdSigner == nil || s.Store == nil || details == nil {
 		return
 	}
@@ -490,6 +496,54 @@ func (s *Server) enqueueCorrective(ctx context.Context, details map[string]any, 
 				payload, 30*time.Minute, nil, nil); err != nil {
 				slog.Warn("corrective run_command enqueue", "agent", agentID, "err", err)
 			}
+		}
+	}
+	if reboot {
+		if _, err := store.EnqueueCommand(ctx, tx, s.CmdSigner, agentID, "reboot_host",
+			map[string]any{"force": true, "timeout_sec": 30, "comment": "Ar-Net alert corrective"}, 30*time.Minute, nil, nil); err != nil {
+			slog.Warn("corrective reboot_host enqueue", "agent", agentID, "err", err)
+		}
+	}
+	if shutdown {
+		if _, err := store.EnqueueCommand(ctx, tx, s.CmdSigner, agentID, "shutdown_host",
+			map[string]any{"force": true, "timeout_sec": 60, "comment": "Ar-Net alert corrective"}, 30*time.Minute, nil, nil); err != nil {
+			slog.Warn("corrective shutdown_host enqueue", "agent", agentID, "err", err)
+		}
+	}
+	if serviceCtrl {
+		svc, _ := details["service"].(string)
+		svc = strings.TrimSpace(svc)
+		if svc == "" {
+			svc = "Spooler"
+		}
+		action, _ := details["service_action"].(string)
+		action = strings.ToLower(strings.TrimSpace(action))
+		if action == "" {
+			action = "restart"
+		}
+		if _, err := store.EnqueueCommand(ctx, tx, s.CmdSigner, agentID, "service_control",
+			map[string]any{"service": svc, "action": action}, 30*time.Minute, nil, nil); err != nil {
+			slog.Warn("corrective service_control enqueue", "agent", agentID, "err", err)
+		}
+	}
+	if eventLog {
+		msg, _ := details["message"].(string)
+		if strings.TrimSpace(msg) == "" {
+			if t, ok := details["title"].(string); ok {
+				msg = t
+			}
+		}
+		if strings.TrimSpace(msg) == "" {
+			msg = "Ar-Net alert"
+		}
+		typ, _ := details["event_type"].(string)
+		if typ == "" {
+			typ = "Warning"
+		}
+		if _, err := store.EnqueueCommand(ctx, tx, s.CmdSigner, agentID, "write_event_log",
+			map[string]any{"source": "ArNetAgent", "log": "Application", "message": msg, "type": typ, "event_id": 4000},
+			30*time.Minute, nil, nil); err != nil {
+			slog.Warn("corrective write_event_log enqueue", "agent", agentID, "err", err)
 		}
 	}
 	_ = tx.Commit(ctx)

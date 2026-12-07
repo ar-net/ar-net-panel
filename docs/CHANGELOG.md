@@ -26,6 +26,11 @@ Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (
 ## 2026-12-07
 
 ### Feature
+- Biblioteka skryptów jak Axence (Remote PowerShell / remote cmd): builtins + `script_library` per tenant, komenda `run_script`, UI Computers → Skrypty; migracja 00039; docs/SCRIPTS.md.
+- Axence power actions: Restart / Shutdown hosta + Wake-on-LAN (magic packet); alert corrective `reboot_host`/`shutdown_host`; agent 0.11.1.
+- Axence service_control + write_event_log; Assets CSV + seed software_patterns; HelpDesk skrzynki IMAP + mail ingest → ticket; agent 0.11.2 / migracja 00040.
+- Pełny audyt parity Axence (81 funkcji, 6 modułów): docs/AXENCE-AUDIT.md + odświeżona FEATURE-MATRIX.
+- Nawigacja SaaS: 6 modułów Axence + HelpDesk w jednej pozycji; role admin MSP / operator / admin klienta; pasek kontekstu tenanta.
 - Users: wymuszenie wyboru klienta (Atlas), zakres dat + CSV ze scope na zakładkach Activity; izolacja DELETE/collect/branch-policy/productivity.
 - Partial: Firefox places WWW, SMART FailurePredictData, Uninstall vendor keys, bandwidth top-PID, WFP także na static exact — agent ≥ 0.10.27; panel ≥ 0.10.20; migracja 00037.
 - WWW History: Opera / Opera GX / Vivaldi / Chrome Beta; CSV kont hosta; digest produktywności z top kontami; revision dynamic WWW uwzględnia okno schedule — agent ≥ 0.10.28.

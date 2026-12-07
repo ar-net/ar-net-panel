@@ -1,0 +1,197 @@
+package api
+
+import (
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/ar-net/ar-net-panel/server/internal/audit"
+	"github.com/ar-net/ar-net-panel/server/internal/store"
+)
+
+// handleScriptLibraryList returns Axence built-in scripts plus tenant custom library.
+func (s *Server) handleScriptLibraryList(w http.ResponseWriter, r *http.Request) {
+	tid, _ := requestScope(r)
+	out := make([]map[string]any, 0, len(AxenceScriptLibrary)+8)
+	for _, b := range AxenceScriptLibrary {
+		out = append(out, map[string]any{
+			"slug": b.Slug, "name": b.Name, "description": b.Description,
+			"engine": b.Engine, "body": b.Body, "builtin": true, "tenant_id": "",
+		})
+	}
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT id::text, COALESCE(tenant_id::text,''), slug, name, description, engine, body, builtin, enabled
+		FROM script_library
+		WHERE enabled AND (tenant_id IS NULL OR ($1<>'' AND tenant_id=$1::uuid))
+		ORDER BY name`, tid)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var id, ten, slug, name, desc, eng, body string
+			var builtin, enabled bool
+			if rows.Scan(&id, &ten, &slug, &name, &desc, &eng, &body, &builtin, &enabled) != nil {
+				continue
+			}
+			out = append(out, map[string]any{
+				"id": id, "tenant_id": ten, "slug": slug, "name": name, "description": desc,
+				"engine": eng, "body": body, "builtin": builtin, "enabled": enabled,
+			})
+		}
+	}
+	writeJSON(w, 200, map[string]any{"scripts": nz(out), "axence_parity": true})
+}
+
+// handleScriptLibraryCreate stores a custom script for the current SaaS tenant.
+func (s *Server) handleScriptLibraryCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TenantID    string `json:"tenant_id"`
+		Slug        string `json:"slug"`
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		Engine      string `json:"engine"`
+		Body        string `json:"body"`
+		TotpCode    string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !s.reauth(w, r, req.TotpCode) {
+		return
+	}
+	tid, _ := requestScope(r)
+	if tid == "" {
+		tid = strings.TrimSpace(req.TenantID)
+	}
+	if tid == "" {
+		writeErr(w, 400, "tenant_required", "Wybierz klienta (SaaS).")
+		return
+	}
+	slug := strings.ToLower(strings.TrimSpace(req.Slug))
+	name := strings.TrimSpace(req.Name)
+	body := strings.TrimSpace(req.Body)
+	eng := strings.ToLower(strings.TrimSpace(req.Engine))
+	if eng == "" {
+		eng = "powershell"
+	}
+	if slug == "" || name == "" || body == "" {
+		writeErr(w, 400, "bad_request", "Wymagane: slug, name, body.")
+		return
+	}
+	if eng != "cmd" && eng != "powershell" {
+		writeErr(w, 400, "bad_engine", "engine: cmd|powershell.")
+		return
+	}
+	var id string
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		e := tx.QueryRow(r.Context(), `
+			INSERT INTO script_library (tenant_id, slug, name, description, engine, body, builtin)
+			VALUES ($1::uuid,$2,$3,$4,$5,$6,false) RETURNING id::text`,
+			tid, slug, name, strings.TrimSpace(req.Description), eng, body).Scan(&id)
+		return audit.Entry{
+			Action: "script_library.create", ObjectType: "script_library", ObjectID: id,
+			Details: map[string]any{"tenant_id": tid, "slug": slug, "engine": eng},
+		}, e
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"id": id, "slug": slug})
+}
+
+// handleScriptRun enqueues a signed run_script command on an agent (Axence remote console).
+func (s *Server) handleScriptRun(w http.ResponseWriter, r *http.Request) {
+	if s.CmdSigner == nil {
+		writeErr(w, 503, "no_signer", "Brak klucza podpisu komend.")
+		return
+	}
+	var req struct {
+		AgentID    string `json:"agent_id"`
+		Slug       string `json:"slug"`
+		Engine     string `json:"engine"`
+		Body       string `json:"body"`
+		TimeoutSec int    `json:"timeout_sec"`
+		TotpCode   string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !s.reauth(w, r, req.TotpCode) {
+		return
+	}
+	agentID := strings.TrimSpace(req.AgentID)
+	if agentID == "" || !reUUID.MatchString(agentID) {
+		writeErr(w, 400, "bad_request", "agent_id wymagane.")
+		return
+	}
+	u := current(r)
+	tid, _ := requestScope(r)
+	var agentTenant string
+	_ = s.Store.DB.QueryRow(r.Context(), `SELECT COALESCE(tenant_id::text,'') FROM agents WHERE id=$1::uuid AND status<>'revoked'`, agentID).Scan(&agentTenant)
+	if agentTenant == "" {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	if tid != "" && tid != agentTenant {
+		writeErr(w, 403, "tenant_mismatch", "Agent nie należy do wybranego klienta.")
+		return
+	}
+	if u.User.Role == "client" && u.User.TenantID != "" && agentTenant != u.User.TenantID {
+		writeErr(w, 403, "forbidden", "Agent poza Twoim klientem.")
+		return
+	}
+
+	eng := strings.ToLower(strings.TrimSpace(req.Engine))
+	body := strings.TrimSpace(req.Body)
+	slug := strings.TrimSpace(req.Slug)
+	if body == "" && slug != "" {
+		for _, b := range AxenceScriptLibrary {
+			if b.Slug == slug {
+				eng, body = b.Engine, b.Body
+				break
+			}
+		}
+		if body == "" {
+			var ten any
+			if tid != "" {
+				ten = tid
+			}
+			_ = s.Store.DB.QueryRow(r.Context(), `
+				SELECT engine, body FROM script_library
+				WHERE slug=$1 AND enabled AND (tenant_id IS NULL OR tenant_id=$2::uuid)
+				ORDER BY CASE WHEN tenant_id IS NULL THEN 1 ELSE 0 END LIMIT 1`, slug, ten).Scan(&eng, &body)
+		}
+	}
+	if eng == "" {
+		eng = "cmd"
+	}
+	if body == "" {
+		writeErr(w, 400, "bad_request", "Podaj slug biblioteki lub body skryptu.")
+		return
+	}
+	body = strings.ReplaceAll(body, "%PANEL_HOST%", "192.168.2.9")
+	timeout := req.TimeoutSec
+	if timeout <= 0 {
+		timeout = 120
+	}
+	payload := map[string]any{
+		"engine": eng, "script": body, "slug": slug, "timeout_sec": timeout, "allow_shell": true,
+	}
+	uid := u.User.ID
+	var cmdID string
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		id, e := store.EnqueueCommand(r.Context(), tx, s.CmdSigner, agentID, "run_script", payload, 2*time.Hour, &uid, &uid)
+		cmdID = id
+		return audit.Entry{
+			Action: "script.run", ObjectType: "agent", ObjectID: agentID,
+			Details: map[string]any{"slug": slug, "engine": eng, "command_id": id},
+		}, e
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"command_id": cmdID, "engine": eng, "slug": slug})
+}

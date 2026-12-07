@@ -213,13 +213,17 @@
   }
 
   // ---------- shell (Axence-like module groups) ----------
-  // Mirrors nVision console modules. Activity Users/SmartTime włączone. HelpDesk aktywny.
+  // Mirrors Axence nVision 6 modules (+ Alarmowanie / Backup / Platforma SaaS).
+  // HelpDesk = one nav entry; sub-tabs inside the module (like Users).
   const NAV_GROUPS_OPS = [
     { title: "AdminCenter", items: [
       ["przeglad", "Przegląd", "Dashboard · widgety · KPI"],
     ]},
     { title: "Network", items: [
-      ["siec", "Sieć", "Mapa · discovery · checki · alerty"],
+      ["siec", "Sieć", "Mapa · discovery · checki · SNMP · alerty"],
+      ["siec/syslog", "Syslog", "Komunikaty syslog UDP/TCP"],
+      ["siec/snmpv3", "SNMP v3", "Dane uwierzytelniające SNMP v3"],
+      ["siec/uptime-report", "Raport dostępności", "Uptime urządzeń sieciowych"],
     ]},
     { title: "Inventory", items: [
       ["computers", "Computers", "HW · SW · SMART · remote"],
@@ -256,40 +260,44 @@
     ]},
     { title: "Backup", items: [
       ["nakivo", "Nakivo", "Director · joby · RPO"],
-      ["przywracanie", "Przywracanie", "Plan restore · akceptacja 2× admin · wykonanie Nakivo"],
+      ["przywracanie", "Przywracanie", "Restore · 2× admin"],
     ]},
     { title: "Platforma", items: [
       ["agenci", "Agenci", "Tokeny · OTA · revoke"],
-      ["produkt", "O produkcie", "Zakres Ar-Net Control"],
+      ["produkt", "O produkcie", "Moduły ↔ Axence"],
     ]},
   ];
+  // Admin klienta (rola client): pełna praca w swoim tenancie — bez Administracji MSP / przywracania 2×admin.
   const NAV_GROUPS_CLIENT = [
-    { title: "AdminCenter", items: [["przeglad", "Przegląd", "Podgląd Twojego klienta"]] },
+    { title: "AdminCenter", items: [["przeglad", "Przegląd", "Status Twojego klienta"]] },
+    { title: "Network", items: [["siec", "Sieć", "Lokalizacje i urządzenia Twojej sieci"]] },
     { title: "Inventory", items: [
-      ["computers", "Computers", "Hosty i inwentaryzacja"],
+      ["computers", "Computers", "Hosty · HW/SW · remote"],
       ["licencje", "Licencje", "Compliance"],
       ["aktualizacje", "Aktualizacje", "KB / OTA"],
+      ["assets", "Zasoby", "Ewidencja majątku"],
     ]},
-    { title: "Network", items: [
-      ["siec", "Sieć", "Lokalizacje i urządzenia"],
-      ["siec/syslog", "Syslog", "Komunikaty syslog UDP/TCP"],
-      ["siec/snmpv3", "SNMP v3", "Dane uwierzytelniające SNMP v3"],
-      ["siec/uptime-report", "Raport dostępności", "Uptime urządzeń sieciowych"],
-    ] },
-    { title: "Users", items: [["users", "Users", "Konta na hostach"]] },
+    { title: "Users / SmartTime", items: [
+      ["users", "Users", "Activity pracowników · polityki"],
+    ]},
     { title: "DataGuard", items: [["dataguard", "DataGuard", "USB / BitLocker"]] },
-    { title: "Monitoring", items: [
-      ["zdarzenia", "Zdarzenia", "Logowania"],
-      ["raporty", "Raporty", "Eksport"],
-      ["nakivo", "Nakivo", "Backup · RPO"],
+    { title: "HelpDesk", items: [
+      ["helpdesk", "HelpDesk", "Twoje zgłoszenia · KB · chat"],
+    ]},
+    { title: "Alarmowanie", items: [
+      ["zdarzenia", "Zdarzenia", "Logowania i alerty"],
+      ["raporty", "Raporty", "Eksport CSV/PDF"],
+    ]},
+    { title: "Backup", items: [["nakivo", "Nakivo", "Joby · RPO"]] },
+    { title: "Platforma", items: [
       ["agenci", "Agenci", "Status agentów"],
+      ["ustawienia", "Ustawienia", "Konto admina klienta"],
       ["produkt", "O produkcie", "Zakres produktu"],
-      ["ustawienia", "Ustawienia", "Konto"],
     ]},
   ];
   const NAV_ADMIN = [
-    ["klienci", "Klienci", "Tenant · oddziały"],
-    ["uzytkownicy", "Loginy panelu", "Role MSP / client"],
+    ["klienci", "Klienci", "Tenant · oddziały · SaaS"],
+    ["uzytkownicy", "Loginy panelu", "Admin MSP · operator · admin klienta"],
     ["audyt", "Audyt", "Łańcuch zdarzeń"],
     ["bezpieczenstwo", "Bezpieczeństwo", "IP allowlist"],
   ];
@@ -299,16 +307,10 @@
     computers: ["Inventory", "Computers"],
     licencje: ["Inventory", "Licencje"],
     aktualizacje: ["Inventory", "Aktualizacje"],
-    users: ["Users", "Users"],
+    assets: ["Inventory", "Zasoby"],
+    users: ["Users / SmartTime", "Users"],
     dataguard: ["DataGuard", "DataGuard"],
-    zdarzenia: ["Alarmowanie", "Zdarzenia"],
-    powiadomienia: ["Alarmowanie", "Powiadomienia"],
-    raporty: ["Alarmowanie", "Raporty"],
-    nakivo: ["Backup", "Nakivo"],
-    przywracanie: ["Backup", "Przywracanie"],
-    agenci: ["Platforma", "Agenci"],
-    produkt: ["Platforma", "O produkcie"],
-    assets: ["Inventory", "Zasoby (Assets)"],
+    helpdesk: ["HelpDesk", "HelpDesk"],
     "helpdesk/tickety": ["HelpDesk", "Tickety"],
     "helpdesk/nowy": ["HelpDesk", "Nowe zgłoszenie"],
     "helpdesk/sla": ["HelpDesk", "Polityki SLA"],
@@ -317,6 +319,13 @@
     "helpdesk/komunikaty": ["HelpDesk", "Komunikaty"],
     "helpdesk/poczta": ["HelpDesk", "Poczta"],
     "helpdesk/raporty": ["HelpDesk", "Raporty HD"],
+    zdarzenia: ["Alarmowanie", "Zdarzenia"],
+    powiadomienia: ["Alarmowanie", "Powiadomienia"],
+    raporty: ["Alarmowanie", "Raporty"],
+    nakivo: ["Backup", "Nakivo"],
+    przywracanie: ["Backup", "Przywracanie"],
+    agenci: ["Platforma", "Agenci"],
+    produkt: ["Platforma", "O produkcie"],
     klienci: ["Administracja", "Klienci"],
     uzytkownicy: ["Administracja", "Loginy panelu"],
     audyt: ["Administracja", "Audyt"],
@@ -325,6 +334,13 @@
   };
   const isClient = () => state.me && state.me.role === "client";
   const isAdmin = () => state.me && state.me.role === "admin";
+  const isOperator = () => state.me && state.me.role === "operator";
+  const roleLabel = () => {
+    if (isClient()) return "admin klienta";
+    if (isAdmin()) return "admin MSP";
+    if (isOperator()) return "operator";
+    return (state.me && state.me.role) || "";
+  };
 
   function navLink(id, label, route, hint, badge) {
     const kids = [h("span", { class: "nav-label" }, label)];
@@ -388,12 +404,12 @@
           h("div", { class: "mono" }, "panel v" + me.version));
     const side = h("aside", { class: "side" },
       brand(),
-      h("p", { class: "side-tagline muted" }, "Konsola operatorska"),
+      h("p", { class: "side-tagline muted" }, isClient() ? "Panel admina klienta" : "Konsola MSP · SaaS"),
       nav, clientLabel);
     const logout = h("button", { class: "btn sm", onclick: async () => { try { await api("POST", "/auth/logout"); } catch (_) { /* ignore */ } state.me = null; location.hash = ""; showLogin("Wylogowano."); } }, "Wyloguj");
-    const roleBadge = isClient() ? h("span", { class: "badge info" }, "klient") : h("span", { class: "badge cyan" }, me.role);
+    const roleBadge = h("span", { class: isClient() ? "badge info" : "badge cyan" }, roleLabel());
     const mspSwitch = (!isClient() && !me.tenant_id) ? h("select", {
-      class: "ctx-tenant", title: "Kontekst klienta (MSP) — filtr danych jak Atlas/oddział w Axence",
+      class: "ctx-tenant", title: "Kontekst klienta SaaS — izolacja danych (jak Atlas w Axence). HelpDesk/Users/Sieć filtrują po wybranym kliencie.",
       onchange: (ev) => {
         state.contextTenant = ev.target.value || "";
         if (state.contextTenant) localStorage.setItem("arnet_ctx_tenant", state.contextTenant);
@@ -403,18 +419,33 @@
     }, h("option", { value: "" }, "Wszyscy klienci (Atlas)"),
       ...(state._clientsCache || []).map((c) => h("option", { value: c.id, selected: state.contextTenant === c.id ? true : null }, c.name)))
       : null;
-    const ctxBadge = state.contextTenant && state._clientsCache
-      ? h("span", { class: "badge warn" }, "klient: " + ((state._clientsCache.find((c) => c.id === state.contextTenant) || {}).name || "…"))
+    const ctxName = me.tenant_name
+      || (state.contextTenant && state._clientsCache
+        ? ((state._clientsCache.find((c) => c.id === state.contextTenant) || {}).name || "…")
+        : "");
+    const ctxBadge = ctxName ? h("span", { class: "badge warn", title: "Aktywny tenant — dane nie mieszają się między klientami" }, "klient: " + ctxName) : null;
+    const saasHint = (!isClient() && !me.tenant_id && !state.contextTenant)
+      ? h("span", { class: "badge", title: "Wybierz klienta w przełączniku Atlas, aby pracować w izolowanym kontekście SaaS" }, "wybierz klienta")
       : null;
     const top = h("div", { class: "top topbar" },
       h("div", { class: "topbar-left" },
         crumbs(route),
         h("div", { class: "topbar-meta" },
           state.demo ? h("span", { class: "badge demo", title: "ARNET_DEMO_DATA=true" }, "TRYB DEMO") : null,
-          me.tenant_name ? h("span", { class: "badge" }, me.tenant_name) : ctxBadge,
-          mspSwitch)),
+          ctxBadge, saasHint, mspSwitch)),
       h("div", { class: "who" }, roleBadge, h("span", {}, me.display_name || me.email), logout));
-    mount(h("div", { class: "shell" }, side, h("main", { class: "main", id: "main" }, top, content)));
+    const tenantStrip = (!isClient() && !me.tenant_id)
+      ? h("div", { class: "tenant-strip" + (state.contextTenant ? " on" : "") },
+          state.contextTenant
+            ? h("span", {}, "Pracujesz w kontekście klienta ", h("b", {}, ctxName), " — HelpDesk, Users, Sieć i Inventory są izolowane.")
+            : h("span", {}, "SaaS: wybierz klienta (Atlas), aby zarządzać osobną siecią, agentami i zgłoszeniami HelpDesk."))
+      : (isClient() && me.tenant_name
+        ? h("div", { class: "tenant-strip on" },
+            h("span", {}, "Admin klienta ", h("b", {}, me.tenant_name),
+              me.branch_name ? " · oddział " + me.branch_name : "",
+              " — widzisz wyłącznie dane swojej organizacji."))
+        : null);
+    mount(h("div", { class: "shell" }, side, h("main", { class: "main", id: "main" }, top, tenantStrip, content)));
     if (!isClient() && !me.tenant_id && state._clientsCache === undefined && !state._clientsLoading) {
       state._clientsLoading = true;
       api("GET", "/clients").then((r) => { state._clientsCache = r.clients || []; state._clientsLoading = false; render(); })
@@ -436,9 +467,9 @@
       viewAgentPage(parts[1], parts[2] || "podstawowe", r === "computers" ? "computers" : "agenci");
       return;
     }
-    // HelpDesk sub-routes: build composite key "helpdesk/<sub>" for the views map.
-    if (r === "helpdesk" && parts[1]) {
-      r = "helpdesk/" + parts[1];
+    // HelpDesk: #/helpdesk → tickety; #/helpdesk/<sub> → widok modułu.
+    if (r === "helpdesk") {
+      r = parts[1] ? ("helpdesk/" + parts[1]) : "helpdesk/tickety";
     }
     // Handle siec sub-routes.
     if (r === "siec" && parts[1]) {
@@ -478,7 +509,7 @@
       "helpdesk/kategorie": viewHDCategories,
       "helpdesk/kpi": viewHDKPIDashboard,
     };
-    (views[r] || (r.startsWith("helpdesk") ? viewHDTickets : viewOverview))();
+    (views[r] || (String(r).startsWith("helpdesk") ? viewHDTickets : viewOverview))();
   }
   window.addEventListener("hashchange", render);
 
@@ -2495,7 +2526,7 @@ Get-Service ArNetAgent
       const up = d.uptime_sec ? `${Math.floor(d.uptime_sec / 86400)} d ${Math.floor((d.uptime_sec % 86400) / 3600)} h` : "—";
       const online = d.status === "active" && d.last_heartbeat && (Date.now() - new Date(d.last_heartbeat).getTime() < 3 * 60 * 1000);
       const memMb = inv.memory_mb != null ? Number(inv.memory_mb) : null;
-      const tabs = ["podstawowe", "sprzet", "oprogramowanie", "uslugi", "logi", "historia", "patches", "users", "admini", "certyfikaty", "komendy"];
+      const tabs = ["podstawowe", "sprzet", "oprogramowanie", "uslugi", "logi", "historia", "patches", "users", "admini", "certyfikaty", "skrypty", "komendy"];
       let tab = tabName || "podstawowe";
       if (!tabs.includes(tab)) tab = "podstawowe";
       const setTab = (t) => { location.hash = "#/" + base + "/" + encodeURIComponent(id) + "/" + t; };
@@ -2517,7 +2548,42 @@ Get-Service ArNetAgent
             h("button", { class: "btn primary", onclick: () => openRemoteDesktop(d.id, d.hostname, false) }, "Pulpit"),
             h("button", { class: "btn", onclick: () => openRemoteDesktop(d.id, d.hostname, true) }, "Podgląd"),
             h("a", { class: "btn sm", href: "#/users/czas?agent_id=" + encodeURIComponent(d.id) }, "Activity"),
-            h("a", { class: "btn sm", href: "#/users/www?agent_id=" + encodeURIComponent(d.id) }, "WWW"),
+            h("a", { class: "btn sm", href: "#/" + base + "/" + encodeURIComponent(d.id) + "/skrypty" }, "Skrypty"),
+            h("button", { class: "btn sm", type: "button", onclick: async () => {
+              const a = await ask("Restart hosta — " + d.hostname, [
+                { text: "Jak Axence: restart komputera. Opóźnienie 30 s (anuluj lokalnie: shutdown /a)." },
+                totpField,
+              ], "Restart");
+              if (!a) return;
+              try {
+                const res = await api("POST", "/agents/" + encodeURIComponent(id) + "/reboot", { totp_code: a.totp_code || "", timeout_sec: 30 });
+                info("Restart zlecony", h("p", {}, "command_id=" + (res.command_id || "")));
+              } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Restart"),
+            h("button", { class: "btn sm danger", type: "button", onclick: async () => {
+              const a = await ask("Wyłącz hosta — " + d.hostname, [
+                { text: "Shutdown Windows (Axence). Opóźnienie 60 s." },
+                totpField,
+              ], "Wyłącz");
+              if (!a) return;
+              try {
+                const res = await api("POST", "/agents/" + encodeURIComponent(id) + "/shutdown", { totp_code: a.totp_code || "", timeout_sec: 60 });
+                info("Shutdown zlecony", h("p", {}, "command_id=" + (res.command_id || "")));
+              } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Wyłącz"),
+            h("button", { class: "btn sm", type: "button", onclick: async () => {
+              const macGuess = (inv.primary_mac || inv.mac || (inv.nics && inv.nics[0] && (inv.nics[0].mac || inv.nics[0].MacAddress)) || "");
+              const a = await ask("Wake-on-LAN — " + d.hostname, [
+                { text: "Magic packet z panelu (UDP/9). Host musi mieć WoL w BIOS/NIC." },
+                { name: "mac", label: "MAC", placeholder: "AA:BB:CC:DD:EE:FF", value: macGuess },
+                totpField,
+              ], "Wyślij WoL");
+              if (!a) return;
+              try {
+                const res = await api("POST", "/agents/" + encodeURIComponent(id) + "/wake", { mac: a.mac || "", totp_code: a.totp_code || "" });
+                info("WoL", h("p", {}, "Wysłano do " + (res.mac || a.mac)));
+              } catch (e) { info("Błąd WoL", h("p", { class: "err" }, e.message)); }
+            } }, "WoL"),
             can("operator") ? h("button", { class: "btn sm", type: "button", onclick: () => withTotp("Odśwież inwentaryzację", d.hostname, async () => {
               const res = await api("POST", "/agents/" + encodeURIComponent(id) + "/inventory-refresh", {});
               info("Inwentaryzacja zlecona", h("p", {}, res.note || "OK"));
@@ -2633,7 +2699,8 @@ Get-Service ArNetAgent
         onclick: (ev) => { ev.preventDefault(); setTab(t); },
       }, ({
         podstawowe: "Podstawowe", sprzet: "Sprzęt", oprogramowanie: "Oprogramowanie", uslugi: "Usługi / SMART", logi: "Logi Error", historia: "Historia zmian",
-        patches: "Aktualizacje", users: "Users", admini: "Administratorzy", certyfikaty: "Certyfikaty", komendy: "Komendy",
+        patches: "Aktualizacje", users: "Users", admini: "Administratorzy", certyfikaty: "Certyfikaty",
+        skrypty: "Skrypty", komendy: "Komendy",
       })[t])));
 
       let body;
@@ -2891,9 +2958,80 @@ Get-Service ArNetAgent
             h("td", {}, fmtDate(c.not_after)),
             h("td", {}, c.revoked_at ? h("span", { class: "badge" }, "odwołany") : c.superseded_at ? h("span", { class: "badge" }, "zastąpiony") : h("span", { class: "badge ok" }, "aktywny")))),
             "Brak certyfikatów."));
+      } else if (tab === "skrypty") {
+        const outBox = h("pre", { class: "mono script-out", style: "max-height:320px;overflow:auto;white-space:pre-wrap" }, "Wybierz skrypt z biblioteki Axence lub wklej własny (cmd / PowerShell).");
+        let lib = { scripts: [] };
+        try { lib = await api("GET", "/scripts"); } catch (_) { /* ignore */ }
+        const scripts = lib.scripts || [];
+        const sel = h("select", { style: "min-width:280px" },
+          h("option", { value: "" }, "— biblioteka Axence / własne —"),
+          ...scripts.map((s) => h("option", { value: s.slug }, (s.builtin ? "★ " : "") + s.name + " (" + s.engine + ")")));
+        const eng = h("select", {},
+          h("option", { value: "cmd" }, "cmd"),
+          h("option", { value: "powershell" }, "PowerShell"));
+        const bodyArea = h("textarea", { rows: "8", class: "mono", style: "width:100%;font-size:12px",
+          placeholder: "np. systeminfo\nlub Get-Service | Where Status -eq Running" });
+        sel.onchange = () => {
+          const s = scripts.find((x) => x.slug === sel.value);
+          if (!s) return;
+          eng.value = s.engine || "cmd";
+          bodyArea.value = s.body || "";
+          outBox.textContent = (s.description || s.name) + "\n\n" + (s.body || "");
+        };
+        const runBtn = can("operator") && d.status !== "revoked" ? h("button", { class: "btn primary", type: "button", onclick: async () => {
+          const a = await ask("Uruchom skrypt — " + d.hostname, [
+            { text: "Jak Axence Remote PowerShell / remote command. Podpisana komenda run_script (agent ≥ 0.11.0)." },
+            totpField,
+          ], "Uruchom");
+          if (!a) return;
+          try {
+            outBox.textContent = "Kolejkowanie…";
+            const r = await api("POST", "/scripts/run", {
+              agent_id: id, slug: sel.value || "", engine: eng.value, body: bodyArea.value,
+              totp_code: a.totp_code || "",
+            });
+            outBox.textContent = "Wysłano command_id=" + (r.command_id || "?") + " · odśwież zakładkę Komendy za ~30–60 s, aby zobaczyć wynik.";
+            info("Skrypt", h("p", {}, "Komenda ", h("code", {}, r.command_id || ""), " w kolejce. Wynik w Komendy / log_tail."));
+          } catch (e) { outBox.textContent = e.message; info("Błąd", h("p", { class: "err" }, e.message)); }
+        } }, "Uruchom na hoście") : h("p", { class: "muted" }, "Wymagana rola operatora i aktywny agent.");
+        const addLib = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+          const a = await ask("Dodaj skrypt do biblioteki klienta", [
+            { name: "slug", label: "Slug", placeholder: "moj-skrypt" },
+            { name: "name", label: "Nazwa", placeholder: "Mój skrypt" },
+            { name: "engine", label: "Silnik", options: [["cmd", "cmd"], ["powershell", "PowerShell"]], value: eng.value },
+            { name: "description", label: "Opis", placeholder: "Opcjonalnie" },
+            { text: "Treść skryptu = aktualne pole poniżej." },
+            totpField,
+          ], "Zapisz");
+          if (!a) return;
+          try {
+            await api("POST", "/scripts", {
+              slug: a.slug, name: a.name, engine: a.engine || eng.value, description: a.description || "",
+              body: bodyArea.value, totp_code: a.totp_code || "",
+              tenant_id: state.contextTenant || (state.me && state.me.tenant_id) || "",
+            });
+            info("Zapisano", h("p", {}, "Skrypt dodany do biblioteki tenanta."));
+            setTab("skrypty");
+          } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+        } }, "Zapisz w bibliotece klienta") : null;
+        body = h("div", { class: "stack" },
+          h("section", { class: "card" },
+            h("h2", {}, "Biblioteka skryptów (jak Axence)"),
+            h("p", { class: "note" }, "Gotowe polecenia z dokumentacji Axence (systeminfo, ipconfig, tasklist, BitLocker, DNS…) + własne skrypty per klient SaaS."),
+            h("div", { class: "row-actions", style: "flex-wrap:wrap;gap:8px" }, sel, eng, runBtn, addLib),
+            h("label", {}, "Treść"), bodyArea,
+            h("h3", {}, "Podgląd / wynik"), outBox),
+          h("section", { class: "card" },
+            h("h2", {}, "Ostatnie run_script"),
+            table(["Status", "Wynik", "Utworzono", "Zakończono"],
+              (d.commands || []).filter((c) => c.type === "run_script" || c.type === "run_command").slice(0, 15).map((c) => h("tr", {},
+                h("td", {}, c.status),
+                h("td", { class: "muted small" }, c.log_tail || "—"),
+                h("td", {}, fmtDate(c.created_at)), h("td", {}, fmtDate(c.finished_at)))),
+              "Brak uruchomień skryptów.")));
       } else if (tab === "komendy") {
         const collectBtn = can("operator") && d.status !== "revoked"
-          ? h("button", { class: "btn sm primary", type: "button", onclick: () => queueActivityCollect() }, "Zbierz Activity")
+          ? h("button", { class: "btn sm primary", type: "button", onclick: () => runActivityCollect() }, "Zbierz Activity")
           : null;
         body = h("section", { class: "card" }, h("h2", {}, "Ostatnie komendy", collectBtn),
           table(["Typ", "Status", "Wynik", "Utworzono", "Zakończono"], (d.commands || []).map((c) => h("tr", {},
@@ -4625,10 +4763,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   async function tabOptionsActions(body) {
     body.replaceChildren(
       h("section", { class: "card" }, h("h2", {}, "Akcje (Axence)"),
-        h("p", { class: "note" }, "W Axence: e-mail, Teams webhook, skrypt… U nas kanały SMTP/webhook i reguły zdarzenie→akcja są w Alarmowanie."),
+        h("p", { class: "note" }, "Jak Axence: e-mail / webhook przy alercie oraz zdalne skrypty (Remote PowerShell). Biblioteka: Computers → Skrypty."),
         h("div", { class: "row-actions" },
-          h("a", { class: "btn primary", href: "#/powiadomienia" }, "Otwórz SMTP / webhooki / reguły"),
-          h("a", { class: "btn sm", href: "#/alarmowanie" }, "Centrum alarmów"))));
+          h("a", { class: "btn primary", href: "#/powiadomienia" }, "SMTP / webhooki / reguły"),
+          h("a", { class: "btn sm", href: "#/computers" }, "Skrypty na hostach"),
+          h("a", { class: "btn sm", href: "/dokumentacja" }, "Dokumentacja"))));
   }
 
   async function tabOptionsMaintenance(body) {
@@ -4873,7 +5012,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             } }, "Usuń")) : null))),
           "Brak kanałów — dodaj SMTP (host, port, login, hasło, from/to).")),
       h("section", { class: "card" }, h("h2", {}, "Reguły alertów (zdarzenie→akcja)", addRule),
-        h("p", { class: "note" }, "Akcje: create_alert, email, webhook, teams, restart_service (wymaga agent_id + opcjonalnie service w details; domyślnie Spooler), run_command (path/args w details). Agent ≥ 0.10.17."),
+        h("p", { class: "note" }, "Akcje: create_alert, email, webhook, teams, restart_service, service_control, run_command, reboot_host, shutdown_host, write_event_log. Skrypty: Computers → Skrypty. Agent ≥ 0.11.2."),
         table(["Nazwa", "Zdarzenie", "Klient", "Kanał", "Próg", ""], (rules.rules || []).map((rule) => h("tr", {},
           h("td", {}, rule.name), h("td", { class: "mono" }, rule.event_type),
           h("td", {}, rule.tenant || "—"), h("td", { class: "mono muted" }, rule.channel_id ? rule.channel_id.slice(0, 8) + "…" : "—"),
@@ -5244,7 +5383,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     body.replaceChildren(h("section", { class: "card" }, h("h2", {}, "Moje konto"),
       h("table", {}, h("tbody", {},
         h("tr", {}, h("td", { class: "muted" }, "E-mail"), h("td", {}, me.email)),
-        h("tr", {}, h("td", { class: "muted" }, "Rola"), h("td", {}, me.role === "client" ? "klient (podgląd)" : me.role)),
+        h("tr", {}, h("td", { class: "muted" }, "Rola"), h("td", {}, roleLabel() + (me.role === "client" ? " (modyfikacje w swoim tenancie)" : ""))),
         me.tenant_name ? h("tr", {}, h("td", { class: "muted" }, "Klient"), h("td", {}, me.tenant_name)) : null,
         me.branch_name ? h("tr", {}, h("td", { class: "muted" }, "Oddział"), h("td", {}, me.branch_name)) : null,
         h("tr", {}, h("td", { class: "muted" }, "TOTP"), h("td", {}, me.totp_enabled ? "włączone" : "wyłączone")),
@@ -5271,6 +5410,33 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   }
 
   // ---------- HelpDesk views ----------
+
+  function hdModuleTabs(active) {
+    const tabs = isClient()
+      ? [["tickety", "Tickety"], ["nowy", "Nowe"], ["kb", "Baza wiedzy"], ["chat", "Chat"], ["raporty", "Raporty"]]
+      : [["tickety", "Tickety"], ["nowy", "Nowe"], ["sla", "SLA"], ["kb", "KB"], ["chat", "Chat"],
+         ["komunikaty", "Komunikaty"], ["poczta", "Poczta"], ["raporty", "Raporty"]];
+    return subTabs("helpdesk", tabs, active);
+  }
+
+  function hdShell(active, title, sub, ...body) {
+    const needCtx = !isClient() && !(state.me && state.me.tenant_id) && !state.contextTenant;
+    const gate = needCtx
+      ? h("section", { class: "card" },
+          h("h2", {}, "Wybierz klienta"),
+          h("p", { class: "muted" }, "HelpDesk jest rozdzielony per klient SaaS — wybierz kontekst Atlas w pasku u góry, żeby zobaczyć zgłoszenia tylko tej organizacji."))
+      : null;
+    shell(h("div", { class: "stack" },
+      moduleBanner("HelpDesk",
+        "Jak Axence HelpDesk: tickety, SLA, KB, chat, komunikaty — dane izolowane per klient.",
+        ["Tickety", "SLA", "KB", "Chat"],
+        [h("a", { class: "btn sm", href: "#/users" }, "Users / SmartTime"),
+         h("a", { class: "btn sm", href: "#/computers" }, "Computers")]),
+      hdModuleTabs(active),
+      pageHead(title, sub),
+      gate || null,
+      ...body));
+  }
 
   // Status badge for ticket status values.
   function hdStatusBadge(status) {
@@ -5300,13 +5466,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
 
       const addBtn = can("operator") ? h("button", { class: "btn primary", onclick: () => { location.hash = "#/helpdesk/nowy"; } }, "+ Nowe zgłoszenie") : null;
 
-      shell(h("div", { class: "stack" },
-        moduleBanner("HelpDesk · Tickety",
-          "Lista zgłoszeń serwisowych — priorytet, SLA, historia komentarzy.",
-          ["Tickety", "SLA", "KB", "Chat", "Komunikaty"],
-          [h("a", { class: "btn sm", href: "#/helpdesk/sla" }, "SLA"),
-           h("a", { class: "btn sm", href: "#/helpdesk/kb" }, "Baza wiedzy")]),
-        pageHead("Zgłoszenia (Tickety)", `Łącznie: ${tickets.length}`, addBtn),
+      hdShell("tickety", "Zgłoszenia (Tickety)", `Łącznie: ${tickets.length}`,
+        addBtn ? h("div", { class: "row-actions" }, addBtn) : null,
         h("section", { class: "card" },
           h("div", { class: "row-actions" }, h("label", {}, "Status:", statusFilter)),
           table(
@@ -5321,7 +5482,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               h("td", { class: "muted" }, fmtDate(t.created_at)),
               h("td", { class: "muted" }, t.assignee_email || "—"),
               h("td", { class: "muted" }, t.sla_name || "—"))),
-            "Brak zgłoszeń."))));
+            "Brak zgłoszeń.")));
     });
   }
 
@@ -5535,17 +5696,76 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     });
   }
 
-  // Mail inboxes — placeholder view (table hd_mail_inboxes exists, full IMAP sync poza zakresem).
   function viewHDMail() {
-    shell(h("div", { class: "stack" },
-      moduleBanner("HelpDesk · Poczta (skrzynki IMAP)",
-        "Skrzynki IMAP do automatycznego tworzenia ticketów z e-maili.",
-        ["IMAP", "IMAP TLS", "Polling"],
-        [h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Tickety")]),
-      pageHead("Poczta — skrzynki IMAP", "Konfiguracja (scheduler poza zakresem tej wersji)"),
-      h("section", { class: "card" },
-        h("p", { class: "note" }, "IMAP polling aktywny (ARNET_IMAP_POLL_ENABLED=true). Co 5 min pobiera nowe wiadomości i tworzy tickety (source=email). Ustaw last_error i last_poll_at widoczne w tabeli poniżej."),
-        h("p", {}, h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Otwórz tickety")))));
+    return loadInto(async () => {
+      const data = await api("GET", "/helpdesk/mail/inboxes").catch(() => ({ inboxes: [] }));
+      const inboxes = data.inboxes || [];
+      const addBtn = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
+        const clients = await api("GET", "/clients").catch(() => ({ clients: [] }));
+        const tenantOpts = [["", "— klient —"], ...(clients.clients || []).map((c) => [c.id, c.name])];
+        const a = await ask("Skrzynka IMAP → tickety", [
+          { name: "tenant_id", label: "Klient", options: tenantOpts },
+          { name: "name", label: "Nazwa", placeholder: "helpdesk@firma.pl" },
+          { name: "host", label: "Host IMAP", placeholder: "imap.example.com" },
+          { name: "port", label: "Port", value: "993" },
+          { name: "username", label: "Login", placeholder: "helpdesk@firma.pl" },
+          { name: "secret", label: "Hasło / app password", type: "password" },
+          totpField,
+        ], "Zapisz");
+        if (!a) return;
+        try {
+          await api("POST", "/helpdesk/mail/inboxes", {
+            tenant_id: a.tenant_id || state.contextTenant || "", name: a.name, host: a.host,
+            port: Number(a.port) || 993, username: a.username, secret: a.secret || "", use_tls: true,
+            totp_code: a.totp_code || "",
+          });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "+ Skrzynka") : null;
+      const ingestBtn = can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+        const a = await ask("Ręczny ingest e-mail → ticket", [
+          { name: "from", label: "Od", placeholder: "user@klient.pl" },
+          { name: "subject", label: "Temat", placeholder: "Problem z drukarką" },
+          { name: "body", label: "Treść", rows: 5 },
+          { name: "priority", label: "Priorytet", options: [["normal", "normal"], ["high", "high"], ["critical", "critical"], ["low", "low"]] },
+          totpField,
+        ], "Utwórz ticket");
+        if (!a) return;
+        try {
+          const r = await api("POST", "/helpdesk/mail/ingest", {
+            from: a.from, subject: a.subject, body: a.body, priority: a.priority || "normal",
+            totp_code: a.totp_code || "",
+          });
+          info("Ticket z maila", h("p", {}, "ID: ", h("code", {}, r.id || "")));
+          location.hash = "#/helpdesk/tickety";
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Ingest e-mail") : null;
+      shell(h("div", { class: "stack" },
+        moduleBanner("HelpDesk · Poczta",
+          "Skrzynki IMAP (konfiguracja) + ręczne / webhook tworzenie ticketów z e-mail (jak Axence mail→ticket).",
+          ["IMAP", "Ingest", "Tenant"],
+          [h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Tickety")]),
+        pageHead("Poczta HelpDesk", `${inboxes.length} skrzynek`, h("span", { class: "row-actions" }, addBtn, ingestBtn)),
+        h("section", { class: "card" },
+          table(["Nazwa", "Host", "User", "TLS", "Status", "Ostatni poll", ""],
+            inboxes.map((x) => h("tr", {},
+              h("td", {}, x.name),
+              h("td", { class: "mono" }, x.host + ":" + x.port),
+              h("td", { class: "muted" }, x.username),
+              h("td", {}, x.use_tls ? "tak" : "nie"),
+              h("td", {}, x.enabled ? h("span", { class: "badge ok" }, "on") : h("span", { class: "badge" }, "off")),
+              h("td", { class: "muted" }, x.last_error ? x.last_error : fmtDate(x.last_poll_at)),
+              h("td", {}, can("operator") ? h("button", { class: "btn sm danger", onclick: async () => {
+                const a = await ask("Usuń skrzynkę", [{ text: x.name }, totpField], "Usuń");
+                if (!a) return;
+                try {
+                  await api("POST", "/helpdesk/mail/inboxes/" + encodeURIComponent(x.id) + "/delete", { totp_code: a.totp_code || "" });
+                  render();
+                } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Usuń") : null))),
+            "Brak skrzynek — dodaj IMAP albo użyj Ingest e-mail."),
+          h("p", { class: "note" }, "IMAP poller można włączyć przez ARNET_IMAP_POLL_ENABLED=true. Co 5 min pobiera nowe wiadomości i tworzy tickety (source=email). last_error / last_poll_at widoczne w tabeli."))));
+    });
   }
 
   // HelpDesk reports — basic KPI placeholder using ticket list.
@@ -5591,6 +5811,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       const data = await api("GET", "/assets").catch(() => ({ assets: [] }));
       const assets = data.assets || [];
 
+      const patterns = await api("GET", "/assets/software-patterns").catch(() => ({ patterns: [] }));
       const addBtn = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
         const clients = await api("GET", "/clients").catch(() => ({ clients: [] }));
         const tenantOpts = [["", "— bez klienta —"], ...(clients.clients || []).map((c) => [c.id, c.name])];
@@ -5613,14 +5834,36 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "+ Dodaj zasób") : null;
+      const csvExport = h("a", { class: "btn sm", href: "/api/v1/assets/export.csv", target: "_blank" }, "CSV ↓");
+      const csvImport = can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+        const a = await ask("Import CSV zasobów", [
+          { text: "Nagłówek: tag,name,category,serial,owner,location,notes" },
+          { name: "csv", label: "CSV", rows: 8, placeholder: "INV-001,Laptop,...,..." },
+          totpField,
+        ], "Importuj");
+        if (!a) return;
+        try {
+          const r = await api("POST", "/assets/import", { csv: a.csv, totp_code: a.totp_code || "" });
+          info("Import", h("p", {}, "Zaimportowano: " + (r.imported || 0)));
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "CSV ↑") : null;
 
       shell(h("div", { class: "stack" },
         moduleBanner("Inventory · Zasoby (Assets)",
-          "Rejestr zasobów IT — sprzęt, seryjne, właściciel, lokalizacja, powiązanie z agentem.",
-          ["Serial", "Kategoria", "Lokalizacja", "Tag"],
+          "Rejestr zasobów IT — sprzęt, seryjne, właściciel, lokalizacja · CSV · wzorce SW.",
+          ["Serial", "CSV", "Wzorce SW"],
           [h("a", { class: "btn sm", href: "#/computers" }, "Computers"),
            h("a", { class: "btn sm", href: "#/licencje" }, "Licencje")]),
-        pageHead("Rejestr zasobów IT", `Łącznie: ${assets.length}`, addBtn),
+        pageHead("Rejestr zasobów IT", `Łącznie: ${assets.length}`, h("span", { class: "row-actions" }, addBtn, csvExport, csvImport)),
+        h("section", { class: "card" },
+          h("h2", {}, "Wzorce oprogramowania"),
+          h("p", { class: "note" }, "Globalne wzorce (Office, Chrome…) + per tenant — dopasowanie licencji."),
+          table(["Nazwa", "Publisher RE", "Product RE", "Kategoria"],
+            (patterns.patterns || []).map((p) => h("tr", {},
+              h("td", {}, p.name), h("td", { class: "mono muted" }, p.publisher_regex || "—"),
+              h("td", { class: "mono muted" }, p.product_regex || "—"), h("td", {}, p.category || "—"))),
+            "Brak wzorców (uruchom migrację 00040).")),
         h("section", { class: "card" },
           table(
             ["Tag", "Nazwa", "Kategoria", "Seryjny", "Właściciel", "Lokalizacja", "Klient", "Zaktualizowany"],

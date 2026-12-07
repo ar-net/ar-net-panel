@@ -89,7 +89,9 @@ Szczegóły: **INSTALL.md**. Bezpieczeństwo i ograniczenia: **SECURITY.md**.
 |---|---|
 | Network | Discovery, mapa, checki ICMP/TCP/HTTP/SNMP/OID, alerty |
 | Inventory | HW/SW, historia, licencje, MSI, WU, remote desktop |
-| Users / SmartTime | Czas, app, WWW DNS, druk+koszt, łącze, screenshoty, e-mail, blokady, produktywność, digest |
+| Users / SmartTime | Czas, app, WWW, druk+koszt, łącze, screenshoty, e-mail, blokady, produktywność, digest |
+| HelpDesk | Tickety, SLA, KB, chat, komunikaty — izolacja per klient SaaS |
+| Skrypty (Axence) | Biblioteka remote cmd/PowerShell · `docs/SCRIPTS.md` · Computers → Skrypty |
 | DataGuard | USB audit/block, file-audit USB+shares, BitLocker/Firewall |
 | HelpDesk | **Poza zakresem** |
 | Extra | Nakivo (własny dodatek), MSP multi-tenant |

@@ -325,6 +325,16 @@ public sealed class AgentWorker : BackgroundService
                     var (rsOk, rsMsg) = Commands.CorrectiveActions.RestartService(c.Payload);
                     await _client.ResultAsync(c.Id, new CommandResult(rsOk ? "succeeded" : "failed", rsOk ? 0 : 1, rsMsg, null), ct);
                     break;
+                case "service_control":
+                    await _client.AckAsync(c.Id, ct);
+                    var (scOk, scMsg) = Commands.CorrectiveActions.ControlService(c.Payload);
+                    await _client.ResultAsync(c.Id, new CommandResult(scOk ? "succeeded" : "failed", scOk ? 0 : 1, scMsg, null), ct);
+                    break;
+                case "write_event_log":
+                    await _client.AckAsync(c.Id, ct);
+                    var (weOk, weMsg) = Commands.CorrectiveActions.WriteEventLog(c.Payload);
+                    await _client.ResultAsync(c.Id, new CommandResult(weOk ? "succeeded" : "failed", weOk ? 0 : 1, weMsg, null), ct);
+                    break;
                 case "run_command":
                     await _client.AckAsync(c.Id, ct);
                     var (rcOk, rcMsg) = Commands.CorrectiveActions.RunCommand(c.Payload);
@@ -366,6 +376,21 @@ public sealed class AgentWorker : BackgroundService
                     await _client.ResultAsync(c.Id, new CommandResult(dgOk ? "succeeded" : "failed", dgOk ? 0 : 1, dgMsg, null), ct);
                     break;
                 }
+                case "run_script":
+                    await _client.AckAsync(c.Id, ct);
+                    var (rscriptOk, rscriptMsg) = Commands.CorrectiveActions.RunScript(c.Payload);
+                    await _client.ResultAsync(c.Id, new CommandResult(rscriptOk ? "succeeded" : "failed", rscriptOk ? 0 : 1, rscriptMsg, null), ct);
+                    break;
+                case "reboot_host":
+                    await _client.AckAsync(c.Id, ct);
+                    var (rbOk, rbMsg) = Commands.CorrectiveActions.PowerHost(c.Payload, reboot: true);
+                    await _client.ResultAsync(c.Id, new CommandResult(rbOk ? "succeeded" : "failed", rbOk ? 0 : 1, rbMsg, null), ct);
+                    break;
+                case "shutdown_host":
+                    await _client.AckAsync(c.Id, ct);
+                    var (sdOk, sdMsg) = Commands.CorrectiveActions.PowerHost(c.Payload, reboot: false);
+                    await _client.ResultAsync(c.Id, new CommandResult(sdOk ? "succeeded" : "failed", sdOk ? 0 : 1, sdMsg, null), ct);
+                    break;
                 case "remote_desktop":
                     await _client.AckAsync(c.Id, ct);
                     // Run in background so heartbeat continues; command result when session ends.
