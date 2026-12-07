@@ -9,6 +9,7 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml"/>
   <link rel="stylesheet" href="/docs-public.css"/>
   <script src="/docs-public.js" defer></script>
+  <script src="/sygnalista.js" defer></script>
 </head>
 <body>
   <header class="top no-print">
@@ -66,60 +67,5 @@
        · kanał techniczny pod ustawę o ochronie sygnalistów
     </footer>
   </main>
-
-  <script>
-    (function () {
-      var params = new URLSearchParams(location.search);
-      var slug = params.get("slug") || "default";
-      var policyEl = document.getElementById("wb-policy");
-      var titleEl = document.getElementById("wb-title");
-      var msg = document.getElementById("wb-msg");
-      fetch("/api/v1/public/whistleblower/policy?slug=" + encodeURIComponent(slug))
-        .then(function (r) { return r.json(); })
-        .then(function (p) {
-          if (p.title) titleEl.textContent = p.title;
-          var body = (p.body_md || "").trim();
-          if (!body) {
-            policyEl.innerHTML = '<div class="empty-hint"><strong>Brak opublikowanej polityki.</strong><br/>'
-              + 'Zaloguj się → <code>#/sygnalista</code> → „Edytuj politykę” → uzupełnij treść i włącz kanał '
-              + '(enabled = tak). Formularz poniżej działa niezależnie.</div>';
-          } else {
-            policyEl.textContent = body;
-          }
-        })
-        .catch(function () {
-          policyEl.textContent = "Nie udało się wczytać polityki. Formularz nadal działa.";
-        });
-      document.getElementById("wb-form").addEventListener("submit", function (ev) {
-        ev.preventDefault();
-        msg.textContent = "";
-        msg.className = "pub-msg";
-        var btn = document.getElementById("wb-submit");
-        btn.disabled = true;
-        fetch("/api/v1/public/whistleblower/reports", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "Accept": "application/json" },
-          body: JSON.stringify({
-            slug: slug,
-            subject: document.getElementById("subject").value,
-            category: document.getElementById("category").value,
-            body: document.getElementById("body").value,
-            contact_email: document.getElementById("contact_email").value
-          })
-        }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
-          .then(function (x) {
-            if (!x.ok) throw new Error((x.j && x.j.error && x.j.error.message) || "Błąd wysyłki");
-            msg.className = "pub-msg ok";
-            msg.textContent = "Zgłoszenie przyjęte" + (x.j.id ? " (ID: " + x.j.id + ")" : "") + ".";
-            document.getElementById("wb-form").reset();
-          })
-          .catch(function (e) {
-            msg.className = "pub-msg err";
-            msg.textContent = e.message || "Błąd";
-          })
-          .finally(function () { btn.disabled = false; });
-      });
-    })();
-  </script>
 </body>
 </html>

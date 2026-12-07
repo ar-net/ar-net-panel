@@ -1,5 +1,10 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.14 — Fix public portal CSP (inline scripts) (2026-12-08)
+
+- Move `/sygnalista` and `/baza-wiedzy` logic to external JS (`sygnalista.js`, `baza-wiedzy.js`).
+- Fixes policy stuck on „Ładowanie…” under `script-src 'self'` CSP.
+
 ## 0.15.13 — Public KB / sygnalista theme + publish seed (2026-12-08)
 
 - `/baza-wiedzy` and `/sygnalista` use docs-public Ar-Net dark theme (nav like dokumentacja/WWW).
