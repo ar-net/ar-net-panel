@@ -117,7 +117,7 @@ func (s *Server) handleHDTicketFieldValuesGet(w http.ResponseWriter, r *http.Req
 		return
 	}
 	rows, err := s.Store.DB.Query(r.Context(), `
-		SELECT d.id::text, d.field_key, d.label, d.field_type, d.required, COALESCE(v.value_text,'')
+		SELECT d.id::text, d.field_key, d.label, d.field_type, d.required, d.options, COALESCE(v.value_text,'')
 		FROM hd_ticket_field_defs d
 		LEFT JOIN hd_ticket_field_values v ON v.field_id=d.id AND v.ticket_id=$1::uuid
 		WHERE d.enabled AND ($2='' OR d.tenant_id IS NULL OR d.tenant_id=$2::uuid)
@@ -130,14 +130,17 @@ func (s *Server) handleHDTicketFieldValuesGet(w http.ResponseWriter, r *http.Req
 	var list []map[string]any
 	for rows.Next() {
 		var id, key, label, ftype, val string
+		var opts []byte
 		var reqd bool
-		if err := rows.Scan(&id, &key, &label, &ftype, &reqd, &val); err != nil {
+		if err := rows.Scan(&id, &key, &label, &ftype, &reqd, &opts, &val); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
+		var options any = []any{}
+		_ = json.Unmarshal(opts, &options)
 		list = append(list, map[string]any{
 			"field_id": id, "field_key": key, "label": label, "field_type": ftype,
-			"required": reqd, "value": val,
+			"required": reqd, "options": options, "value": val,
 		})
 	}
 	writeJSON(w, 200, map[string]any{"values": nz(list)})

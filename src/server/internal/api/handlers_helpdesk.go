@@ -68,12 +68,15 @@ func (s *Server) handleHDTicketList(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(t.category_id::text,''),
 		       COALESCE(cat.name,'') AS category_name,
 		       t.respond_due_at, t.resolve_due_at,
-		       COALESCE(sla.name,'') AS sla_name
+		       COALESCE(sla.name,'') AS sla_name,
+		       COALESCE(t.agent_id::text,''),
+		       COALESCE(ag.hostname,'')
 		FROM hd_tickets t
 		LEFT JOIN tenants ten ON ten.id = t.tenant_id
 		LEFT JOIN users au    ON au.id  = t.assignee_user_id
 		LEFT JOIN hd_ticket_categories cat ON cat.id = t.category_id
 		LEFT JOIN hd_sla_policies sla ON sla.id = t.sla_policy_id
+		LEFT JOIN agents ag ON ag.id = t.agent_id
 		WHERE ` + strings.Join(where, " AND ") + `
 		ORDER BY t.created_at DESC LIMIT 200`
 
@@ -86,12 +89,12 @@ func (s *Server) handleHDTicketList(w http.ResponseWriter, r *http.Request) {
 
 	var list []map[string]any
 	for rows.Next() {
-		var id, num, subject, status2, prio, source, reqEmail, tenName, assEmail, assID, catID, catName, slaName string
+		var id, num, subject, status2, prio, source, reqEmail, tenName, assEmail, assID, catID, catName, slaName, agentID, agentHost string
 		var createdAt, updatedAt time.Time
 		var respondDue, resolveDue *time.Time
 		if err := rows.Scan(&id, &num, &subject, &status2, &prio, &source, &reqEmail,
 			&createdAt, &updatedAt, &tenName, &assEmail, &assID, &catID, &catName,
-			&respondDue, &resolveDue, &slaName); err != nil {
+			&respondDue, &resolveDue, &slaName, &agentID, &agentHost); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
@@ -102,7 +105,7 @@ func (s *Server) handleHDTicketList(w http.ResponseWriter, r *http.Request) {
 			"tenant_name": tenName, "assignee_email": assEmail,
 			"assignee_user_id": assID, "category_id": catID, "category_name": catName,
 			"respond_due_at": respondDue, "resolve_due_at": resolveDue,
-			"sla_name": slaName,
+			"sla_name": slaName, "agent_id": agentID, "agent_hostname": agentHost,
 		})
 	}
 	writeJSON(w, 200, map[string]any{"tickets": nz(list)})
@@ -118,6 +121,7 @@ func (s *Server) handleHDTicketCreate(w http.ResponseWriter, r *http.Request) {
 		RequesterEmail string `json:"requester_email"`
 		SLAPolicyID    string `json:"sla_policy_id"`
 		CategoryID     string `json:"category_id"`
+		AgentID        string `json:"agent_id"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -161,6 +165,11 @@ func (s *Server) handleHDTicketCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad_category", "Nieprawidłowy identyfikator kategorii.")
 		return
 	}
+	agentID := strings.TrimSpace(req.AgentID)
+	if agentID != "" && !reUUID.MatchString(agentID) {
+		writeErr(w, 400, "bad_agent", "Nieprawidłowy identyfikator hosta.")
+		return
+	}
 
 	var id string
 	uid := u.ID
@@ -179,18 +188,22 @@ func (s *Server) handleHDTicketCreate(w http.ResponseWriter, r *http.Request) {
 		if tid != "" {
 			tenIDPtr = &tid
 		}
+		var agentIDPtr *string
+		if agentID != "" {
+			agentIDPtr = &agentID
+		}
 		e := tx.QueryRow(r.Context(), `
-			INSERT INTO hd_tickets (tenant_id, subject, body, priority, requester_email, sla_policy_id, category_id, source, requester_user_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, 'portal', $8)
+			INSERT INTO hd_tickets (tenant_id, subject, body, priority, requester_email, sla_policy_id, category_id, agent_id, source, requester_user_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'portal', $9)
 			RETURNING id::text`,
-			tenIDPtr, subject, body, prio, email, slaIDPtr, catIDPtr, uid,
+			tenIDPtr, subject, body, prio, email, slaIDPtr, catIDPtr, agentIDPtr, uid,
 		).Scan(&id)
 		if e == nil && slaID != "" {
 			e = applySLADueDates(r.Context(), tx, id, slaID, createdAt)
 		}
 		return audit.Entry{
 			Action: "helpdesk.ticket.create", ObjectType: "hd_ticket", ObjectID: id,
-			Details: map[string]any{"subject": subject, "priority": prio, "tenant_id": tid},
+			Details: map[string]any{"subject": subject, "priority": prio, "tenant_id": tid, "agent_id": agentID},
 		}, e
 	})
 	if err != nil {
@@ -210,7 +223,7 @@ func (s *Server) handleHDTicketGet(w http.ResponseWriter, r *http.Request) {
 
 	tid, _ := requestScope(r)
 
-	var ticketID, num, subject, body, status, prio, source, reqEmail, tenName, assEmail, assID, catID, catName, slaName string
+	var ticketID, num, subject, body, status, prio, source, reqEmail, tenName, assEmail, assID, catID, catName, slaName, agentID, agentHost string
 	var createdAt, updatedAt time.Time
 	var respondDue, resolveDue *time.Time
 
@@ -222,17 +235,20 @@ func (s *Server) handleHDTicketGet(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(t.category_id::text,''),
 		       COALESCE(cat.name,''),
 		       t.respond_due_at, t.resolve_due_at,
-		       COALESCE(sla.name,'')
+		       COALESCE(sla.name,''),
+		       COALESCE(t.agent_id::text,''),
+		       COALESCE(ag.hostname,'')
 		FROM hd_tickets t
 		LEFT JOIN tenants ten ON ten.id = t.tenant_id
 		LEFT JOIN users au    ON au.id  = t.assignee_user_id
 		LEFT JOIN hd_ticket_categories cat ON cat.id = t.category_id
 		LEFT JOIN hd_sla_policies sla ON sla.id = t.sla_policy_id
+		LEFT JOIN agents ag ON ag.id = t.agent_id
 		WHERE t.id=$1::uuid AND ($2='' OR t.tenant_id=$2::uuid)`,
 		id, tid,
 	).Scan(&ticketID, &num, &subject, &body, &status, &prio, &source, &reqEmail,
 		&createdAt, &updatedAt, &tenName, &assEmail, &assID, &catID, &catName,
-		&respondDue, &resolveDue, &slaName)
+		&respondDue, &resolveDue, &slaName, &agentID, &agentHost)
 
 	if err != nil {
 		s.txErr(w, r, err)
@@ -275,7 +291,7 @@ func (s *Server) handleHDTicketGet(w http.ResponseWriter, r *http.Request) {
 		"tenant_name": tenName, "assignee_email": assEmail,
 		"assignee_user_id": assID, "category_id": catID, "category_name": catName,
 		"respond_due_at": respondDue, "resolve_due_at": resolveDue,
-		"sla_name": slaName,
+		"sla_name": slaName, "agent_id": agentID, "agent_hostname": agentHost,
 		"events": nz(events),
 	})
 }
@@ -292,7 +308,9 @@ func (s *Server) handleHDTicketPatch(w http.ResponseWriter, r *http.Request) {
 		Priority       *string `json:"priority"`
 		AssigneeUserID *string `json:"assignee_user_id"`
 		CategoryID     *string `json:"category_id"`
+		AgentID        *string `json:"agent_id"`
 		Comment        string  `json:"comment"`
+		TimeSpentMin   *int    `json:"time_spent_min"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -317,8 +335,11 @@ func (s *Server) handleHDTicketPatch(w http.ResponseWriter, r *http.Request) {
 			if requesterID == "" || requesterID != uid {
 				return audit.Entry{}, userErr{403, "forbidden", "Możesz aktualizować tylko własne zgłoszenia."}
 			}
-			if req.Status != nil || req.Priority != nil || req.AssigneeUserID != nil || req.CategoryID != nil {
+			if req.Status != nil || req.Priority != nil || req.AssigneeUserID != nil || req.CategoryID != nil || req.AgentID != nil {
 				return audit.Entry{}, userErr{403, "forbidden", "Konto klienta może dodać tylko komentarz."}
+			}
+			if req.TimeSpentMin != nil {
+				return audit.Entry{}, userErr{403, "forbidden", "Konto klienta nie może logować czasu."}
 			}
 		}
 
@@ -353,9 +374,29 @@ func (s *Server) handleHDTicketPatch(w http.ResponseWriter, r *http.Request) {
 				}
 			} else if !reUUID.MatchString(raw) {
 				return audit.Entry{}, userErr{400, "bad_assignee", "Nieprawidłowy identyfikator operatora."}
-			} else if _, err := tx.Exec(r.Context(),
-				`UPDATE hd_tickets SET assignee_user_id=$2::uuid, updated_at=now() WHERE id=$1::uuid`, id, raw); err != nil {
-				return audit.Entry{}, err
+			} else {
+				assignTo := raw
+				var subID string
+				_ = tx.QueryRow(r.Context(), `
+					SELECT substitute_user_id::text FROM hd_ticket_substitutions
+					WHERE user_id=$1::uuid
+					  AND starts_at <= now()
+					  AND (ends_at IS NULL OR ends_at >= now())
+					  AND ($2='' OR tenant_id IS NULL OR tenant_id=$2::uuid)
+					ORDER BY starts_at DESC LIMIT 1`, raw, tid).Scan(&subID)
+				if reUUID.MatchString(subID) {
+					assignTo = subID
+				}
+				if _, err := tx.Exec(r.Context(),
+					`UPDATE hd_tickets SET assignee_user_id=$2::uuid, updated_at=now() WHERE id=$1::uuid`, id, assignTo); err != nil {
+					return audit.Entry{}, err
+				}
+				if assignTo != raw {
+					note := "Auto-assign via substitution: " + raw + " → " + assignTo
+					_, _ = tx.Exec(r.Context(),
+						`INSERT INTO hd_ticket_events (ticket_id, author_user_id, kind, body) VALUES ($1::uuid, $2::uuid, 'system', $3)`,
+						id, uid, note)
+				}
 			}
 		}
 		if req.CategoryID != nil {
@@ -372,13 +413,38 @@ func (s *Server) handleHDTicketPatch(w http.ResponseWriter, r *http.Request) {
 				return audit.Entry{}, err
 			}
 		}
-		// Add optional comment/event entry.
+		if req.AgentID != nil {
+			raw := strings.TrimSpace(*req.AgentID)
+			if raw == "" {
+				if _, err := tx.Exec(r.Context(),
+					`UPDATE hd_tickets SET agent_id=NULL, updated_at=now() WHERE id=$1::uuid`, id); err != nil {
+					return audit.Entry{}, err
+				}
+			} else if !reUUID.MatchString(raw) {
+				return audit.Entry{}, userErr{400, "bad_agent", "Nieprawidłowy identyfikator hosta."}
+			} else if _, err := tx.Exec(r.Context(),
+				`UPDATE hd_tickets SET agent_id=$2::uuid, updated_at=now() WHERE id=$1::uuid`, id, raw); err != nil {
+				return audit.Entry{}, err
+			}
+		}
+		// Add optional comment/event entry (with optional time spent).
 		comment := trunc(strings.TrimSpace(req.Comment), 10000)
+		mins := 0
+		if req.TimeSpentMin != nil && *req.TimeSpentMin > 0 {
+			mins = *req.TimeSpentMin
+			if mins > 24*60 {
+				mins = 24 * 60
+			}
+		}
 		operatorComment := comment != "" && !clientUser && auth.HasRole(u.Role, auth.RoleOperator)
-		if comment != "" {
+		if comment != "" || mins > 0 {
+			body := comment
+			if body == "" && mins > 0 {
+				body = "Czas pracy"
+			}
 			if _, err := tx.Exec(r.Context(),
-				`INSERT INTO hd_ticket_events (ticket_id, author_user_id, kind, body) VALUES ($1::uuid, $2::uuid, 'comment', $3)`,
-				id, uid, comment); err != nil {
+				`INSERT INTO hd_ticket_events (ticket_id, author_user_id, kind, body, time_spent_min) VALUES ($1::uuid, $2::uuid, 'comment', $3, $4)`,
+				id, uid, body, mins); err != nil {
 				return audit.Entry{}, err
 			}
 			if operatorComment {
@@ -392,6 +458,7 @@ func (s *Server) handleHDTicketPatch(w http.ResponseWriter, r *http.Request) {
 			Details: map[string]any{
 				"status": req.Status, "priority": req.Priority, "has_comment": comment != "",
 				"assignee_user_id": req.AssigneeUserID, "category_id": req.CategoryID,
+				"agent_id": req.AgentID, "time_spent_min": mins,
 			},
 		}, nil
 	})

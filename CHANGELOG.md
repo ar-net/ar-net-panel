@@ -1,5 +1,12 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.9 — HelpDesk operator depth (2026-12-08)
+
+- Tickets: host (`agent_id`), SLA due badges, time log (`time_spent_min`), typed custom fields.
+- Ticket actions: IM tray / Pulpit / Skrypty when host linked; substitutions auto-assign.
+- New SPA: `#/helpdesk/pola`, `#/helpdesk/zastepstwa`; chat reply for clients; tray IM history on host.
+- HelpDesk hub links Sygnalista; FEATURE-GAP module coverage marked honestly (API OK ≠ SPA depth).
+
 ## 0.15.8 — Login reports account filter + map/CMDB polish (2026-12-08)
 
 - `security_summary` and `login_audit` honor Windows account filter (picker + client self-scope).
