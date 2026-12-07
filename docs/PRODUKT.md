@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — dokumentacja produktu
 
-**Wersja panelu:** ≥ **0.14.13** · **Agent Windows:** ≥ **0.13.4** · **Data:** 2026-12-07  
+**Wersja panelu:** ≥ **0.14.14** · **Agent Windows:** ≥ **0.13.4** · **Data:** 2026-12-07  
 **Zakres:** Network · Inventory · Users/SmartTime · DataGuard · Alarmowanie · HelpDesk · Licencje produktu · Profile agentów · Regulacje · Nakivo (extra) · Mobile MDM · Cloud Relay  
 **Poza zakresem:** GPO write na DC · listing Google Play · kernel MITM/DPI sniffer · pełny RFC 2578 MIB — w monorepo są odpowiedniki produktowe (LGPO, agent-android, PAC/proxy, UIA, SMIv2 importer, IPFIX/sFlow, Relay dial-out).  
 
@@ -120,7 +120,7 @@ Trasa: `#/users/…` — konta Windows + Activity.
 | Security Event Log | `#/zdarzenia` — 4624/4625/4740/4672/4720/4732/1102 |
 | System/Application Error | `#/zdarzenia` + `#/computers/{id}/logi` · API `/system-errors` |
 | Alerty panelu | ACK / Close |
-| SMTP / webhook | `#/powiadomienia` — kanały, test-send, reguły |
+| SMTP / webhook / Teams / Slack | `#/powiadomienia` + Ustawienia→Akcje — SMTP serwera, kanały, test-send, reguły, quiet hours |
 | Reguły event→akcja | m.in. `backup_rpo`, `patch_critical`, `network_down`, `productivity_daily` |
 | Raporty CSV/PDF | `#/raporty` + harmonogramy cron |
 

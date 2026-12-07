@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-07 · **Panel:** ≥ 0.14.13 · **Agent:** ≥ 0.13.4  
+**Data:** 2026-12-07 · **Panel:** ≥ 0.14.14 · **Agent:** ≥ 0.13.4  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.14.x).
 
@@ -114,11 +114,34 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 
 | Feature | Status | Effort | Pri | Uwagi |
 |---|---|---|---|---|
-| ~20 report kinds + schedules CSV/PDF | OK / partial | — | — | Wave 15: 92 kinds; vs ~130 templates (Out as literal count) |
+| ~20 report kinds + schedules CSV/PDF | OK / partial | — | — | Wave 16: **96** kinds; vs ~130 templates (Out as literal count) |
 | Custom report wizard / spaces / favorites / history | OK | — | — | Wave 4 favorites/history + Wave 5 wizard + `report_spaces` |
 | Time-window / after-hours alert conditions | OK | — | — | Wave 2: `alert_rules.quiet_hours` |
 | Agent protect / OTA / Mobile MDM light / Relay | OK | — | — | Play listing = Out |
 | netTools-class utilities | Out | — | — | |
+
+### 3.7 Powiadomienia (nVision Options → Actions / Manage Actions)
+
+Źródło: [Configure Email](https://service.axence.net/hc/en-us/articles/29517292010140-How-to-Configure-Email-Notifications-for-Alerts-in-nVision), [Action types](https://www.manual.axence.net/action_types.html), [Alert management](https://manual.axence.net/alert_management_window.html).
+
+| Feature nVision | Status Ar-Net | Effort | Pri | Uwagi |
+|---|---|---|---|---|
+| Global SMTP (Return address + external host/port/auth/TLS) | OK | — | — | `server_smtp_settings` + `#/ustawienia/akcje` + `#/powiadomienia` |
+| Test send | OK | — | — | `POST /settings/smtp/test` + test kanału |
+| Kanał domyślny synchronizowany z SMTP serwera | OK | — | — | „Serwer SMTP (domyślny)” + subskrypcje + seed reguł bazowych (0.14.14) |
+| MS OAuth2 SMTP | Out / deferred | L | P3 | Password SMTP + 465/587 wystarcza MSP |
+| Built-in SMTP server (bez zewnętrznego) | Out | — | — | Zawsze external SMTP |
+| E-mail action (Manage Actions) | OK | — | — | Kanał `email` / reguła `actions: email` |
+| MS Teams webhook | OK | — | — | kind `teams` + Adaptive Card |
+| Slack webhook | OK | — | — | kind `slack` (0.14.14) → HTTPS webhook |
+| SMS API / gateway | OK / partial | — | — | `sms_gateway` HTTPS; SMSAPI OAuth / GSM modem = Out |
+| Desktop alert / tray balloon | OK | — | — | `desktop_notify` + browser Notification API |
+| Write to file / outgoing SNMP trap | OK | — | — | `write_to_file`, `send_snmp_trap` |
+| Quiet hours / time restriction na akcji | OK | — | — | `alert_rules.quiet_hours` |
+| Delay / On event end / Repeat every N min | partial / missing | M | P2 | Brak harmonogramu opóźnienia/powtórzeń jak nVision |
+| Custom subject / HTML / XML / Adaptive Card template | partial | M | P2 | Plain-text + Teams card; brak edytora szablonów |
+| Inherited alerts Atlas→mapa→host | partial | M | P2 | Reguły per tenant + scope; brak pełnej dziedziczonej hierarchii mapy |
+| Speech synthesis desktop | Out | — | — | — |
 
 ---
 
@@ -270,10 +293,18 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 3. Report pack +4 (`business_hours_config`, `winget_upgrades_due`, `smtp_server_status`, `trap_oid_labeled`). → **done**.  
 4. Full Android inventory scanner app. → **deferred** (na później).
 
+### Fala 17 — Notifications polish — **done 2026-12-07** (migracja `00085`, panel **0.14.14**)
+
+1. `email`/`smtp` kind parity + dispatcher AAD fallback. → **done**.  
+2. SPA cache-bust (`app.js?v=` stuck on 0.14.7). → **done**.  
+3. Server SMTP → default channel + baseline alert rules seed. → **done**.  
+4. Slack webhook channel in SPA. → **done**.  
+5. MS OAuth2 / HTML templates / alert delay-repeat / inherited map alerts. → **deferred** (sekcja 3.7).
+
 **Coverage stop / remaining (świadomie):**
 - Full Android inventory scanner app (panel barcode + audits already OK) — **odłożone**.
 - Literal ~130 report templates / kernel MITM / MIB RFC compiler / netTools product.
-- MS OAuth2 for SMTP (Axence option) — deferred; password SMTP + STARTTLS/465 covers MSP baseline.
+- MS OAuth2 SMTP; HTML/custom alert templates; delay/repeat/on-end actions; full Atlas-inherited alerts.
 - Machine-wide USB device-class ACL remains thin per-SID (by design).
 
 ---
@@ -298,10 +329,11 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Warstwa | Ocena |
 |---|---|
 | Checklist modułowa (czy „jest pozycja”) | **~90%+** OK względem tabeli publicznej |
-| Głębia UX / CMDB / HD 17–18 | **~85%+** po Falach 2–13 (Out/deferred wyłączone) |
+| Głębia UX / CMDB / HD 17–18 | **~85–90%** po Falach 2–17 (Out/deferred wyłączone) |
+| Alarmowanie / powiadomienia (sekcja 3.7) | **~85%** baseline MSP; OAuth2/szablony/delay = deferred |
 | Świadome Out | Udokumentowane; nie liczyć jako dług |
 
-Po Falach 2–5 głębokość MSP (ticket context, assets NIS2, whistleblower, RD/IM, DataGuard, report wizard, process manager) ≈ **~85%+**; pozostałe L to custom fields/approval i pełny Android scanner.
+Po Falach 2–17 głębokość MSP ≈ **~85–90%+**; pozostałe L to Android scanner, literal ~130 raportów, OAuth2 SMTP, delay/repeat alertów.
 
 ---
 

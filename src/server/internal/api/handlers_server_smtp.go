@@ -234,14 +234,18 @@ func (s *Server) upsertServerSMTPChannel(ctx context.Context, tx pgx.Tx, uid str
 	var existing string
 	_ = tx.QueryRow(ctx, `
 		SELECT id::text FROM notification_channels
-		WHERE name=$1 AND kind='email'
+		WHERE name=$1 AND kind IN ('email','smtp')
 		ORDER BY created_at ASC LIMIT 1`, chName).Scan(&existing)
 	if existing != "" {
 		_, err = tx.Exec(ctx, `
 			UPDATE notification_channels
-			SET config_enc=$2, config_meta=$3::jsonb, enabled=$4, tenant_id=$5::uuid
+			SET kind='email', config_enc=$2, config_meta=$3::jsonb, enabled=$4, tenant_id=$5::uuid
 			WHERE id=$1::uuid`, existing, enc, metaJSON, enabled, tenant)
-		return existing, err
+		if err != nil {
+			return existing, err
+		}
+		s.ensureBaselineAlertRules(ctx, tx, tenant, existing)
+		return existing, nil
 	}
 	var id string
 	err = tx.QueryRow(ctx, `
@@ -254,7 +258,35 @@ func (s *Server) upsertServerSMTPChannel(ctx context.Context, tx pgx.Tx, uid str
 	for _, ev := range notify.DefaultSubscribeEvents {
 		_, _ = tx.Exec(ctx, `INSERT INTO notification_subscriptions (channel_id, event_type) VALUES ($1::uuid,$2) ON CONFLICT DO NOTHING`, id, ev)
 	}
+	s.ensureBaselineAlertRules(ctx, tx, tenant, id)
 	return id, nil
+}
+
+// ensureBaselineAlertRules seeds create_alert+email rules for core events when none exist yet.
+func (s *Server) ensureBaselineAlertRules(ctx context.Context, tx pgx.Tx, tenantID, channelID string) {
+	if channelID == "" {
+		return
+	}
+	var n int
+	_ = tx.QueryRow(ctx, `SELECT COUNT(*) FROM alert_rules`).Scan(&n)
+	if n > 0 {
+		return
+	}
+	type seed struct {
+		name, event string
+	}
+	for _, r := range []seed{
+		{"Agent offline → e-mail", "agent_offline"},
+		{"Check down → e-mail", "check_down"},
+		{"Network down → e-mail", "network_down"},
+		{"Backup RPO → e-mail", "backup_rpo"},
+		{"USB connect → e-mail", "usb_connect"},
+	} {
+		_, _ = tx.Exec(ctx, `
+			INSERT INTO alert_rules (tenant_id, name, event_type, actions, channel_id, threshold, enabled)
+			VALUES (NULLIF($1,'')::uuid, $2, $3, '["create_alert","email"]'::jsonb, $4::uuid, 0, true)`,
+			tenantID, r.name, r.event, channelID)
+	}
 }
 
 func (s *Server) handleServerSMTPTest(w http.ResponseWriter, r *http.Request) {

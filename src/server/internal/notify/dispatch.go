@@ -80,7 +80,7 @@ func (d *Dispatcher) deliver(ctx context.Context, kind string, enc []byte, ev Ev
 	if d.Box == nil {
 		return fmt.Errorf("notify: no secret box")
 	}
-	plain, err := d.Box.Open(enc, []byte("notify:"+kind))
+	plain, err := openChannelConfig(d.Box, kind, enc)
 	if err != nil {
 		return err
 	}
@@ -94,16 +94,28 @@ func (d *Dispatcher) deliver(ctx context.Context, kind string, enc []byte, ev Ev
 		body += string(b) + "\n"
 	}
 	switch kind {
-	case "email", "smtp": // smtp = legacy DB kind; seal AAD remains notify:email for new channels
+	case "email", "smtp": // smtp = legacy DB kind; new channels seal with notify:email
 		var cfg EmailConfig
 		if err := json.Unmarshal(plain, &cfg); err != nil {
 			return err
 		}
 		return SendEmail(ctx, cfg, "[Ar-Net] "+subject, body)
-	case "webhook":
+	case "webhook", "slack", "sms_gateway":
 		var cfg WebhookConfig
 		if err := json.Unmarshal(plain, &cfg); err != nil {
 			return err
+		}
+		if cfg.URL == "" {
+			// sms_gateway / slack may store host as url alias
+			var alt struct {
+				URL  string `json:"url"`
+				Host string `json:"host"`
+			}
+			_ = json.Unmarshal(plain, &alt)
+			cfg.URL = alt.URL
+			if cfg.URL == "" {
+				cfg.URL = alt.Host
+			}
 		}
 		return SendWebhook(ctx, cfg, ev)
 	case "teams":
@@ -115,6 +127,31 @@ func (d *Dispatcher) deliver(ctx context.Context, kind string, enc []byte, ev Ev
 	default:
 		return fmt.Errorf("unknown channel kind %q", kind)
 	}
+}
+
+// openChannelConfig decrypts config_enc trying primary and legacy AAD tags (email↔smtp).
+func openChannelConfig(box *secretbox.Box, kind string, enc []byte) ([]byte, error) {
+	candidates := []string{"notify:" + kind}
+	switch kind {
+	case "email":
+		candidates = append(candidates, "notify:smtp")
+	case "smtp":
+		candidates = append(candidates, "notify:email")
+	case "slack", "sms_gateway":
+		candidates = append(candidates, "notify:webhook")
+	}
+	var last error
+	for _, aad := range candidates {
+		plain, err := box.Open(enc, []byte(aad))
+		if err == nil {
+			return plain, nil
+		}
+		last = err
+	}
+	if last == nil {
+		last = fmt.Errorf("notify: empty ciphertext")
+	}
+	return nil, last
 }
 
 // KnownEventTypes documents subscription / alert_rule keys used by the panel.

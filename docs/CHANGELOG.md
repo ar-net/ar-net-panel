@@ -2,6 +2,17 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.14.14 — 2026-12-07 (Notifications polish)
+
+### Alarmowanie / Powiadomienia
+- `notification_channels.kind` accepts `email` again (legacy `smtp` kept); dispatcher opens both AAD tags.
+- Server SMTP upsert seeds baseline `alert_rules` (offline / check_down / network_down / RPO / USB) when none exist.
+- SPA: Slack webhook channel; SMTP card TLS note; kind labels; cache-bust fix for `app.js?v=` (was stuck on 0.14.7).
+- Prod: `noreply@…` via `poczta63763.alano.pl:465` (cert-valid SSL); channel „Serwer SMTP (domyślny)”.
+
+### Deferred (notifications)
+- MS OAuth2 SMTP; HTML/custom message templates; action delay/repeat à la nVision alert timing; built-in SMTP server.
+
 ## 0.14.13 — 2026-12-07 (Wave 16 — business hours + trap labels)
 
 ### Activity / SmartTime

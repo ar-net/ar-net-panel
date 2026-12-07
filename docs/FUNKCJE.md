@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — opis funkcji (katalog produktowy)
 
-**Wersja:** panel ≥ **0.14.13** · agent Windows ≥ 0.13.4 · data: 2026-12-07  
+**Wersja:** panel ≥ **0.14.14** · agent Windows ≥ 0.13.4 · data: 2026-12-07  
 **Forma:** katalog funkcji Ar-Net — moduły, krótkie wprowadzenie, lista funkcji z sensem biznesowym.  
 **Źródło prawdy technicznej:** [FEATURE-MATRIX.md](FEATURE-MATRIX.md) · parytet: [FEATURE-AUDIT.md](FEATURE-AUDIT.md)
 
@@ -62,7 +62,7 @@ Moduł Network monitoruje usługi TCP/IP, liczniki SNMP i WMI, zdarzenia Windows
 | Funkcja | Opis |
 |---|---|
 | Reguły event→akcja | Progi i zdarzenia (down, latency, live_*, trap…) → kanały powiadomień. |
-| Powiadomienia | E-mail (SMTP), webhook, SMS (gateway), tray (`desktop_notify`), zapis do pliku, SNMP trap wychodzący. |
+| Powiadomienia | E-mail (SMTP serwera + kanały), webhook, Teams, Slack, SMS (gateway), tray (`desktop_notify`), zapis do pliku, SNMP trap wychodzący; quiet hours. |
 | Raport dostępności | Uptime % z historii statusu urządzeń (np. 7 dni), eksport. |
 
 ---

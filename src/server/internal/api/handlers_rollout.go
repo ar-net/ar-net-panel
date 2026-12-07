@@ -668,10 +668,13 @@ func (s *Server) handleNotificationChannelCreate(w http.ResponseWriter, r *http.
 		return
 	}
 	switch req.Kind {
-	case "email", "webhook", "teams", "sms_gateway", "snmp_trap":
+	case "email", "smtp", "webhook", "teams", "slack", "sms_gateway", "snmp_trap":
 	default:
-		writeErr(w, 400, "bad_kind", "kind: email|webhook|teams|sms_gateway|snmp_trap")
+		writeErr(w, 400, "bad_kind", "kind: email|webhook|teams|slack|sms_gateway|snmp_trap")
 		return
+	}
+	if req.Kind == "smtp" {
+		req.Kind = "email" // store canonical kind; AAD notify:email
 	}
 	if !s.reauth(w, r, req.TOTPCode) {
 		return

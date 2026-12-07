@@ -26,7 +26,7 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Syslog / SNMP traps | OK | `syslog_events` tbl + UDP/TCP collector (RFC3164/5424, `ARNET_SYSLOG_LISTEN`) + UDP SNMP trap receiver (`ARNET_SNMP_TRAP_LISTEN`, BER decode) + UI Syslog |
 | Port mapping switchy / NetFlow | OK | Port-maps CRUD UI; agregaty dzienne + POST ingest; kolektory UDP **NetFlow v5** (`ARNET_NETFLOW_LISTEN`), **IPFIX v10** (`ARNET_IPFIX_LISTEN`), **sFlow v5** (`ARNET_SFLOW_LISTEN`); status w UI `#/siec/netflow` |
 | MIB compiler | OK / Partial | MIB Browser: JSON `oid_tree` + **importer SMIv2 subset** (`.mib`/`.txt` → `OBJECT-TYPE`/`MODULE-IDENTITY`); OID search + ifDescr; pełny RFC 2578 compiler = poza produktem (netTools) |
-| Alerty event→akcja, e-mail | OK | `alert_rules` + kanały SMTP/webhook (test-send, auth) + nowe akcje: `write_to_file`, `send_snmp_trap`, `desktop_notify`, `sms` (gateway webhook) |
+| Alerty event→akcja, e-mail | OK | `alert_rules` + SMTP serwera (`server_smtp_settings`) + kanały email/webhook/Teams/Slack/SMS/SNMP + quiet hours + akcje: `write_to_file`, `send_snmp_trap`, `desktop_notify`, `sms` |
 | Raporty sieci | OK | `network_uptime` + UI `#/siec/uptime-report` (`observed_at`); hub `#/raporty` / `#/network` landing |
 | Raporty / podsumowania (CSV/PDF) | OK | 20 kinds w `reports` (m.in. alerts/HD SLA/inventory snapshot/block/bandwidth); params from/to/branch; schedules; SPA daty + HelpDesk SLA |
 

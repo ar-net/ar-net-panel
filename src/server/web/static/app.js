@@ -7098,11 +7098,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     } }, "Test wysyłki") : null;
     return h("section", { class: "card" },
       h("h2", {}, "E-mail serwera (SMTP)", h("span", { class: "row-actions" }, saveBtn, testBtn)),
-      h("p", { class: "note" }, "Jak Options → Actions → Email: Return address + zewnętrzny SMTP. Hasło szyfrowane (AES-GCM), write-only.",
+      h("p", { class: "note" }, "Jak Options → Actions → Email: Return address + zewnętrzny SMTP. Hasło AES-GCM (write-only). Port 465 = TLS implicit; 587 = STARTTLS. Host musi zgadzać się z certyfikatem TLS.",
         s.default_channel_id ? h("span", {}, " · kanał ", h("code", {}, s.default_channel_id.slice(0, 8) + "…")) : null),
       h("div", { class: "form-row", style: "flex-wrap:wrap;gap:12px" },
         h("label", { class: "chip" }, enabled, " Włącz wysyłkę"),
-        h("label", { class: "chip" }, tls, " STARTTLS (port 465 = TLS implicit)")),
+        h("label", { class: "chip" }, tls, " TLS / STARTTLS")),
       field("smtp-host", "Serwer SMTP", host),
       field("smtp-port", "Port", port),
       field("smtp-user", "Login (opcjonalnie)", user),
@@ -7273,6 +7273,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       const a = await ask("Nowy kanał powiadomień", [
         { name: "kind", label: "Typ", options: [
           ["email", "E-mail (SMTP)"], ["webhook", "Webhook HTTPS"], ["teams", "Microsoft Teams"],
+          ["slack", "Slack (Incoming Webhook)"],
           ["sms_gateway", "SMS gateway (HTTPS webhook)"], ["snmp_trap", "SNMP trap (UDP out)"],
         ], value: "email" },
         { name: "name", label: "Nazwa", placeholder: "NOC e-mail" },
@@ -7291,7 +7292,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       const useTLS = /^(t|y|1|tak|true)/i.test(a.tls || "tak");
       const port = parseInt(a.port, 10) || (kind === "snmp_trap" ? 162 : (useTLS ? 587 : 25));
       let config;
-      if (kind === "webhook" || kind === "teams" || kind === "sms_gateway") {
+      if (kind === "webhook" || kind === "teams" || kind === "slack" || kind === "sms_gateway") {
         config = { url: a.host };
       } else if (kind === "snmp_trap") {
         config = { host: a.host, port: port || 162, community: (a.community || "public").trim() || "public" };
@@ -7355,20 +7356,22 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     } }, "Dodaj regułę") : null;
     const metaLine = (c) => {
       const m = c.config_meta || {};
-      if (c.kind === "email") {
+      if (c.kind === "email" || c.kind === "smtp") {
         return [m.host, m.port ? ":" + m.port : "", m.auth ? " · auth" : " · bez auth", m.tls ? " · TLS" : ""].join("");
       }
       if (c.kind === "teams") return "Teams · " + (m.url ? m.url.replace(/^https:\/\/[^/]+/, "…") : "—");
+      if (c.kind === "slack") return "Slack · " + (m.url ? m.url.replace(/^https:\/\/[^/]+/, "…") : "—");
       if (c.kind === "sms_gateway") return "SMS · " + (m.url || m.host || "—");
       if (c.kind === "snmp_trap") return "trap · " + (m.host || "") + (m.port ? ":" + m.port : "");
       return m.url || m.host || "—";
     };
+    const kindLabel = (k) => ({ email: "e-mail", smtp: "e-mail", webhook: "webhook", teams: "Teams", slack: "Slack", sms_gateway: "SMS", snmp_trap: "SNMP trap" }[k] || k);
     body.replaceChildren(
       smtpCard,
       h("section", { class: "card" }, h("h2", {}, "Kanały powiadomień", add),
-        h("p", { class: "note" }, "SMTP / webhook / Teams / SMS gateway / SNMP trap. Sekrety szyfrowane (AES-GCM). Akcje reguł: desktop_notify, sms, write_to_file, send_snmp_trap, service_control, reboot_host…"),
+        h("p", { class: "note" }, "SMTP serwera (powyżej) + webhook / Teams / Slack / SMS / SNMP trap. Sekrety AES-GCM. Subskrypcje kanału wysyłają także bez reguł; reguły dodają create_alert i akcje naprawcze."),
         table(["Nazwa", "Typ", "Meta", "Status", ""], (r.channels || []).map((c) => h("tr", {},
-          h("td", {}, c.name), h("td", {}, c.kind), h("td", { class: "mono muted" }, metaLine(c)),
+          h("td", {}, c.name), h("td", {}, kindLabel(c.kind)), h("td", { class: "mono muted" }, metaLine(c)),
           h("td", {}, c.enabled ? h("span", { class: "badge ok" }, "on") : h("span", { class: "badge" }, "off")),
           h("td", {}, can("admin") ? h("span", { class: "row-actions" },
             h("button", { class: "btn sm primary", onclick: async () => {
