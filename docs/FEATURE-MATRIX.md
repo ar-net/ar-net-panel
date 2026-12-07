@@ -141,4 +141,4 @@ Pełny AD/GPO, Cloud Relay, IPFIX/sFlow/DPI, active-tab UIA, kernel MITM WWW / `
 
 ---
 
-Dokumentacja produktu: [PRODUKT.md](PRODUKT.md) · audyt funkcjonalny: [AUDYT-FUNKCJONALNY.md](AUDYT-FUNKCJONALNY.md) · axence parity: [AXENCE-AUDIT.md](AXENCE-AUDIT.md) · skrypt biblioteki: [SCRIPTS.md](SCRIPTS.md).
+Dokumentacja produktu: [PRODUKT.md](PRODUKT.md) · katalog funkcji (jak Axence): [FUNKCJE.md](FUNKCJE.md) · audyt: [AUDYT-FUNKCJONALNY.md](AUDYT-FUNKCJONALNY.md) · parytet: [AXENCE-AUDIT.md](AXENCE-AUDIT.md) · skrypty: [SCRIPTS.md](SCRIPTS.md) · oferta WWW: [`website/arnet/`](../website/arnet/).

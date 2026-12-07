@@ -1,0 +1,240 @@
+# Ar-Net Control Panel — opis funkcji (katalog produktowy)
+
+**Wersja:** panel ≥ 0.12.6 · agent Windows ≥ 0.12.1 · data: 2026-12-07  
+**Forma:** opis w stylu katalogu Axence nVision — moduły, krótkie wprowadzenie, lista funkcji z sensem biznesowym.  
+**Źródło prawdy technicznej:** [FEATURE-MATRIX.md](FEATURE-MATRIX.md) · parytet: [AXENCE-AUDIT.md](AXENCE-AUDIT.md)
+
+Ar-Net Control Panel to konsola MSP do utrzymania IT: sieć, inwentaryzacja, aktywność użytkowników, ochrona nośników, HelpDesk i alarmowanie — w jednym panelu WWW, z agentami Windows (mTLS) i izolacją tenantów.
+
+Moduły można łączyć w abonamencie; zarządzanie odbywa się z jednej konsoli (rola `admin` / `operator` / `client`).
+
+---
+
+## Przegląd modułów
+
+| Moduł | Rola |
+|---|---|
+| **Network** | Odkrywanie i monitoring sieci, mapy, SNMP, Syslog/traps, NetFlow v5, raporty dostępności |
+| **Inventory** | Sprzęt i oprogramowanie, licencje, MSI, zasoby IT, remote HTML5, skaner offline |
+| **Users** | Czas pracy, aplikacje, WWW, blokady, wydruki, łącze, e-mail, screenshoty |
+| **SmartTime** | Produktywność, kategorie, digest, trendy — widok dla przełożonych i MSP |
+| **DataGuard** | USB i nośniki, audyt plików, polityki block/allow, ACL, grupy AD |
+| **HelpDesk** | Tickety, SLA/KPI, KB, chat, komunikaty z ACK, poczta IMAP |
+| **Alarmowanie** | Reguły event→akcja, e-mail/webhook/SMS/tray, dźwięk w przeglądarce |
+| **Extra** | Nakivo (backup RPO/restore), Mobile MDM light, OTA agenta |
+
+---
+
+## 1. Network — monitoring i wizualizacja sieci
+
+Moduł Network monitoruje usługi TCP/IP, liczniki SNMP i WMI, zdarzenia Windows oraz urządzenia sieciowe. Sieć jest odkrywana automatycznie (CIDR / probe) i prezentowana na interaktywnej mapie lokalizacji. Przeznaczony dla operatorów MSP i administratorów sieci.
+
+### Odkrywanie i wizualizacja
+
+| Funkcja | Opis |
+|---|---|
+| Skanowanie / discovery | Wykrywanie hostów i usług w zakresach CIDR lokalizacji; probe z panelu lub agenta. |
+| Mapa sieci | Interaktywna mapa oddziałów — status urządzeń, przeciąganie węzłów, szybki podgląd. |
+| Oddziały / lokalizacje | `network_sites` z CIDR; oddziały MSP (branches) dla izolacji klientów. |
+| Wielu administratorów | RBAC (`admin` / `operator` / `client`) + łańcuch audytu operacji. |
+
+### Monitoring
+
+| Funkcja | Opis |
+|---|---|
+| PING / TCP / HTTP | Sprawdzanie dostępności i czasu odpowiedzi; harmonogram w panelu. |
+| SMB / POP3 / IMAP / SQL | Dodatkowe rodzaje checków (TCP / banner) dla typowych usług biznesowych. |
+| SNMP v1/v2c | GET sysDescr/uptime/ifNumber oraz własne OID; trendy ifIn/ifOut. |
+| SNMP v3 | Poświadczenia authNoPriv/authPriv (AES-256-GCM w panelu); GET na agencie SharpSnmpLib. |
+| Liczniki WMI (live) | CPU, RAM, dysk i przepustowość sieci (`live_*`, `live_net_bps`) w heartbeatcie. |
+| Event Log / usługi | Błędy Security/System/Application; snapshot usług i alert przy zmianie stanu. |
+| Syslog | Kolektor UDP/TCP (RFC 3164/5424), przegląd zdarzeń w UI. |
+| SNMP traps | Odbiornik UDP + dekodowanie BER, lista trapów w module Sieć. |
+| Port mapping | Mapowanie portów switchy — CRUD i widok w panelu. |
+| NetFlow | Agregaty dzienne + wbudowany kolektor **NetFlow v5** UDP (`ARNET_NETFLOW_LISTEN`). IPFIX/sFlow: ingest POST / sidecar. |
+| MIB Browser | Import drzewa OID (JSON), wyszukiwanie, wskazówki ifDescr z sond. Pełny kompilator ASN.1 poza zakresem. |
+
+### Alerty i raporty sieci
+
+| Funkcja | Opis |
+|---|---|
+| Reguły event→akcja | Progi i zdarzenia (down, latency, live_*, trap…) → kanały powiadomień. |
+| Powiadomienia | E-mail (SMTP), webhook, SMS (gateway), tray (`desktop_notify`), zapis do pliku, SNMP trap wychodzący. |
+| Raport dostępności | Uptime % z historii statusu urządzeń (np. 7 dni), eksport. |
+
+---
+
+## 2. Inventory — sprzęt, oprogramowanie i zasoby
+
+Moduł Inventory automatycznie zbiera dane o komputerach Windows: konfigurację sprzętową, listę programów i aktualizacji, klucze, SMART, udziały i konta lokalne. Umożliwia audyt licencji, dystrybucję MSI/EXE, ewidencję majątku IT oraz zdalny podgląd pulpitu (HTML5).
+
+### Inwentaryzacja
+
+| Funkcja | Opis |
+|---|---|
+| Lista aplikacji i Windows Update | Rejestr + WUA; skan i instalacja patchy (bulk w module Aktualizacje). |
+| Numery seryjne / klucze | S/N sprzętu, Windows Product ID/OEM, Office/M365 partial, wybrane vendor DigitalProductID. |
+| Szczegóły HW | Płyta, CPU, RAM, dyski, adaptery — widok per host. |
+| SMART | Status, FailurePredictStatus oraz atrybuty (temp, reallocated, POH). |
+| Udziały SMB | `Win32_Share` w inventory. |
+| Konta lokalne / administratorzy | Lista kont i członkostwa w grupie Administratorzy. |
+| Autostart / Task Scheduler | Pozycje Run oraz zadania. |
+| Historia zmian | Instalacje/deinstalacje/zmiany wersji SW oraz zmiany HW/SMART. |
+
+### Licencje i dystrybucja
+
+| Funkcja | Opis |
+|---|---|
+| Licencje / seats | Porównanie zakupionych stanowisk z instalacjami (substring lub **regex** z katalogu wzorców). |
+| Baza wzorców oprogramowania | Seed globalny + CRUD per tenant; katalog rośnie wraz z wdrożeniami (bez skali marketingowej Axence). |
+| Dystrybucja MSI/EXE | Upload paczek, `deploy_msi`, katalog self-service dla roli `client`. |
+| Deinstalacja MSI | Komenda `uninstall_msi` na agencie. |
+
+### Zasoby IT i skan
+
+| Funkcja | Opis |
+|---|---|
+| Ewidencja majątku (assets) | Typy, atrybuty, CRUD, załączniki, import/CSV. |
+| Kody QR | SVG `arnet://asset/{uuid}` do oznaczania sprzętu. |
+| Skaner offline | Skrypt PowerShell + sesje importu JSON (bez agenta online). |
+| Skan plików użytkownika | Media / archiwa / EXE według polityki `file_scan`. |
+| Remote desktop | Soft-KVM HTML5 (operacyjny, nie ticket HelpDesk). |
+| Mobile MDM light | Rejestracja urządzeń, tokeny enroll, kolejka lock/wipe/unlock. Natywna app Android — osobny produkt. |
+
+---
+
+## 3. Users — monitoring aktywności
+
+Moduł Users raportuje rzeczywisty czas pracy, użycie aplikacji, wizyty WWW, wydruki, nagłówki poczty i ruch sieciowy użytkowników Windows. Umożliwia blokowanie aplikacji i stron oraz rejestrację naruszeń polityk.
+
+| Funkcja | Opis |
+|---|---|
+| Czas pracy / przerwy | Sesje active/idle z agenta. |
+| Aplikacje | Czas aktywny i uruchomiony; procesy z podniesionymi uprawnieniami. |
+| Blokowanie aplikacji | Reguły + egzekucja (kill) na agencie. |
+| Odwiedzane WWW | DNS + historia Chromium/Firefox (tytuł, URL, czas wizyty); per konto Windows. |
+| Blokada WWW | Hosts/NRPT + lokalna strona HTTP/HTTPS + opcjonalnie WFP; listy static/dynamic (np. CERT.pl). |
+| Naruszenia blokad | Raport prób wejścia na zablokowane domeny / uruchomienia aplikacji. |
+| Wydruki + koszty | Audyt wydruków i koszt za stronę w polityce. |
+| Nagłówki e-mail | Outlook COM, pliki .eml, Thunderbird. |
+| Użycie łącza | Ruch LAN/Internet (NIC + TcpTable + top PID). |
+| Screenshoty | Okresowe JPEG według polityki aktywności. |
+| Dostęp przełożonych | Rola `client` + filtr `windows_accounts` / oddział. |
+| Synchronizacja AD | LDAP/LDAPS read-only → użytkownicy, grupy, członkostwa; drzewo AD w UI. |
+
+**Poza zakresem Users:** DPI warstwy 7, active-tab UIA, kernel MITM, pełne PAC / `*.*`.
+
+---
+
+## 4. SmartTime — produktywność i czas
+
+SmartTime wizualizuje dane zebrane przez Users: kategorie produktywności, scoring, digest dzienny i trendy — w przeglądarce, z myślą o przełożonych i raportach MSP.
+
+| Funkcja | Opis |
+|---|---|
+| Kategorie produktywności | CRUD reguł (produktywne / neutralne / rozpraszające). |
+| Scoring | Wynik 7 dni per użytkownik Windows (usage × reguły); CSV. |
+| Digest dzienny | Automatyczny przegląd top aplikacji i kont (≥ 07:00 PL). |
+| Trend | Wykres ~30 dni produktywności w UI. |
+| Dane w WWW | Te same źródła co Users — jeden agent, dwa widoki (operacyjny / managerski). |
+
+---
+
+## 5. DataGuard — ochrona nośników i portów
+
+DataGuard ogranicza wyciek danych przez USB i inne klasy urządzeń: audyt podłączeń i operacji na plikach, polityki block/allow, ACL oraz targetowanie oddziału lub grupy AD (po sync LDAP).
+
+| Funkcja | Opis |
+|---|---|
+| Lista urządzeń / USB | Zdarzenia podłączenia i odłączenia. |
+| Audyt operacji | Historia operacji na nośnikach i udziałach sieciowych. |
+| Polityki audit / block | Deny_Write lub AllowDeviceIDs (lista dozwolonych ID). |
+| ACL R/W/X | Uprawnienia per principal; enqueue `apply_dataguard_acls` do agentów. |
+| Mapa / grupa AD | Polityki powiązane z oddziałem lub `ad_group_id` (best-effort po `logged_on`). |
+| Klasy urządzeń | Blokada Bluetooth / imaging / WPD / CD itd. |
+| Alerty | Podłączenie nośnika, operacje na plikach. |
+| BitLocker / Firewall | Widok stanu z inventory (bez zarządzania BitLockerem z panelu). |
+
+**Uwaga:** egzekucja na agencie jest machine-wide (rejestr), bez pełnego GPO i bez per-SID przy logowaniu.
+
+---
+
+## 6. HelpDesk — wsparcie użytkowników
+
+HelpDesk prowadzi zgłoszenia, SLA, bazę wiedzy, chat i komunikaty do agentów (tray) z potwierdzeniem odczytu. Poczta IMAP może tworzyć tickety automatycznie.
+
+| Funkcja | Opis |
+|---|---|
+| Tickety | Tworzenie, lista, statusy, priorytety; źródło ręczne lub e-mail. |
+| Kategorie + personel | Przypisanie operatorów do kategorii. |
+| Załączniki | Upload/download plików do ticketu. |
+| IMAP → ticket | Poller skrzynek TLS; tworzenie zgłoszeń z wiadomości. |
+| SLA / KPI | Polityki SLA oraz widgety (open, breach, aging, resolved). |
+| Baza wiedzy | Artykuły Markdown: szkic / publikacja, tagi, edycja treści. |
+| Chat | Wątki i wiadomości operator ↔ klient. |
+| Komunikaty (broadcast) | Wiadomość do agentów (`hd_message`); dostarczenie + ACK odczytu. |
+| Remote | Dostęp HTML5 jest w Inventory/Computers (operacyjny). |
+
+---
+
+## 7. Alarmowanie
+
+Wspólna warstwa powiadomień dla Network, Inventory, Users i DataGuard.
+
+| Funkcja | Opis |
+|---|---|
+| Reguły alertów | Warunki na zdarzeniach i metrykach → jedna lub wiele akcji. |
+| Kanały | SMTP, webhook, SMS gateway, powiadomienie pulpitu agenta, zapis do pliku, SNMP trap. |
+| Przeglądarka | Notification API + opcjonalny dźwięk (także bez zgody Notification). |
+| Audyt | Historia alertów, ACK, raporty CSV/PDF. |
+
+---
+
+## 8. Platforma, agent i dodatki
+
+| Funkcja | Opis |
+|---|---|
+| Agent Windows | .NET 8, mTLS, heartbeat, komendy podpisane, OTA ECDSA. |
+| Ochrona agenta | Auto-start, failure recovery, ACL usługi i katalogu instalacji. |
+| Backup panelu | `arnetctl backup` — zrzut konfiguracji/DB według procedury. |
+| Nakivo (extra) | Sync Director, joby, RPO, recovery points, restore z dual-approve. |
+| SaaS / MSP | Izolacja tenantów, oddziały, allowlist IP, TOTP. |
+
+---
+
+## Mapa funkcji vs moduły (skrót jak w Axence)
+
+| Obszar funkcji | Network | Inventory | Users | SmartTime | DataGuard | HelpDesk |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| Discovery / mapa / checki / SNMP / Syslog / NetFlow v5 | ● | | | | | |
+| HW/SW / WU / licencje / MSI / assets / remote | | ● | | | | |
+| Czas / app / WWW / blokady / druk / e-mail / łącze | | | ● | ○ | | |
+| Produktywność / digest / trend | | | ○ | ● | | |
+| USB / ACL / polityki nośników | | | | | ● | |
+| Tickety / KB / chat / broadcast / SLA | | | | | | ● |
+| Alerty event→akcja | ● | ● | ● | ● | ● | ● |
+
+● = główny moduł · ○ = dane współdzielone / widok uzupełniający
+
+---
+
+## Świadomie poza zakresem (nie jest „brakiem wdrożenia”)
+
+- Pełny push GPO / zapis do kontrolera domeny  
+- Cloud Relay / NAT traversal  
+- Parser IPFIX/sFlow na żywo (jest v5 + ingest)  
+- Pełny kompilator MIB ASN.1  
+- Kernel MITM WWW, PAC, wildcard `*.*`  
+- DPI / active-tab UIA  
+- Natywna aplikacja Android (API MDM light gotowe)  
+- Mega-katalog wzorców SW w skali Axence  
+
+---
+
+## Powiązane dokumenty
+
+- [PRODUKT.md](PRODUKT.md) — dokumentacja operatorska  
+- [FEATURE-MATRIX.md](FEATURE-MATRIX.md) — status wdrożenia  
+- [AXENCE-AUDIT.md](AXENCE-AUDIT.md) — parytet z nVision  
+- [SCRIPTS.md](SCRIPTS.md) — biblioteka skryptów  
+- Strona oferty (osobny katalog): [`website/arnet/`](../website/arnet/) → docelowo [ar-net.info](https://ar-net.info/)

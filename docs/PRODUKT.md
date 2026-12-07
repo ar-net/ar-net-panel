@@ -1,17 +1,19 @@
 # Ar-Net Control Panel — dokumentacja produktu
 
-**Wersja panelu:** ≥ 0.12.5 · **Agent Windows:** ≥ 0.12.1 · **Data:** 2026-12-07  
-**Zakres:** Network · Inventory · Users/SmartTime · Blokady WWW · DataGuard · Alarmowanie · HelpDesk · Nakivo (extra)  
-**Poza zakresem:** pełny MIB compiler, KB/chat HelpDesk, komunikaty z potwierdzeniem, Cloud Relay, NetFlow/DPI  
+**Wersja panelu:** ≥ 0.12.6 · **Agent Windows:** ≥ 0.12.1 · **Data:** 2026-12-07  
+**Zakres:** Network · Inventory · Users/SmartTime · DataGuard · Alarmowanie · HelpDesk · Nakivo (extra) · Mobile MDM light  
+**Poza zakresem:** pełny MIB ASN.1, Cloud Relay, IPFIX/sFlow live, GPO write, kernel MITM/`*.*`/PAC, DPI/UIA, natywna app Android  
 
-**Publicznie (bez logowania):** `/dokumentacja` · `/changelog` (theme Ar-Net / PDC) · PDF przez druk z przeglądarki.
+**Publicznie (bez logowania):** `/dokumentacja` · `/changelog` (theme Ar-Net / PDC) · PDF przez druk z przeglądarki.  
+**Oferta WWW (osobny katalog):** [`website/arnet/`](../website/arnet/) → docelowo [ar-net.info](https://ar-net.info/).
 
 Powiązane dokumenty:
 
+- [FUNKCJE.md](FUNKCJE.md) — **katalog funkcji w stylu Axence** (moduły + opisy)  
 - [CHANGELOG.md](CHANGELOG.md) — historia zmian (aktualizuj przy każdym wdrożeniu)  
 - [FEATURE-MATRIX.md](FEATURE-MATRIX.md) — macierz funkcji i statusów wdrożenia 
 - [AUDYT-FUNKCJONALNY.md](AUDYT-FUNKCJONALNY.md) — wynik audytu API/UI/agentów
-- [AXENCE-AUDIT.md](AXENCE-AUDIT.md) — parytety z Axence nVision (83 wiersze)
+- [AXENCE-AUDIT.md](AXENCE-AUDIT.md) — parytety z Axence nVision
 - [SCRIPTS.md](SCRIPTS.md) — biblioteka skryptów (PS1 offline scanner, power, syslog/SNMP cfg)  
 - [PRODUKT.rtf](PRODUKT.rtf) — skrót RTF  
 - [ARCHITEKTURA.md](ARCHITEKTURA.md) — ADR i komponenty  

@@ -2,7 +2,11 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
-## 0.12.6 — 2026-12-07 (license pattern regex + alert beep)
+## 0.12.6 — 2026-12-07 (license regex + product catalog site)
+
+### Docs / marketing
+- `docs/FUNKCJE.md` — Axence-style module/feature catalog (PL).
+- `website/arnet/` — independent ar-net.info offer pages (PDC Chat theme): landing + `moduly.html`.
 
 ### Feature
 - Licenses: optional `pattern_id` → `software_patterns` (00051); seat count uses publisher/product regex (fallback substring).

@@ -1,29 +1,33 @@
-# ar-net.info — strona marketingowa (osobny produkt)
+# Ar-Net — strona oferty (ar-net.info)
 
-Statyczna strona firmowa **Ar-Net / **: oferta utrzymania IT, pakiety, cennik, kontakt.
+Niezależny katalog marketingowy. **Nie** jest serwowany przez `arnet-server` / Caddy panelu.
 
-To **nie** jest Control Panel i **nie** jest częścią stacku panelu na `192.168.2.9`.
+## Motyw
 
-| | Marketing (`ar-net.info`) | Control Panel |
-|---|---|---|
-| Produkt | Strona firmowa / leady | Panel operatorski + agenci |
-| Hosting | Osobny serwer / document root domeny | Docker compose panelu |
-| Stack | HTML/CSS/JS statyczne | Go API + SPA + agent Windows |
+Wizualnie zgodny z linią **PDC Chat** ([ai.privacydatacoin.com](https://ai.privacydatacoin.com)):
 
-## Zawartość
-- `index.html`, `style.css`, `app.js`, `favicon.svg`
-- `robots.txt`, `sitemap.xml`
-- `.htaccess` (Apache: HTTPS + nagłówki)
+- tło `#05060d`, akcenty cyan `#3bc7ff` / blue `#1e30f3` / hot `#e21e80`
+- fonty **Space Grotesk** + **Inter**
+- tło: lattice + „chamber” canvas (`app.js`) + karty `.prompt` ze spotlightem
 
-## Wdrożenie (osobny serwer)
-1. Wgraj **zawartość** tego katalogu do document root `ar-net.info` (bez zbędnego podfolderu).
-2. HTTPS (Let’s Encrypt).
-3. Sprawdź `https://ar-net.info/` i `mailto:biuro@ar-net.info`.
-4. Przy nginx: redirect HTTP→HTTPS i te same security headers w server block (bez `.htaccess`).
+## Pliki
 
-Kopia robocza na Desktop (`Bip/strona/arnet`) może zostać jako staging przed wgraniem na hosting marketingowy — synchronizuj z tym katalogiem.
+| Plik | Rola |
+|------|------|
+| `index.html` | Landing oferty Control Panel + pakiety MSP |
+| `moduly.html` | Katalog funkcji (układ jak Axence nVision) |
+| `style.css` / `app.js` | Motyw PDC + animacje |
+| `favicon.svg` | Ikona |
 
-## Uwagi
-- Ceny netto, wycena indywidualna.
-- Sekcja Control Panel na stronie tylko **opisuje** produkt operatorski; nie linkuje do instalacji panelu jako „tej samej strony”.
-- Poświadczenie bezpieczeństwa: ogólna informacja; poziom/klauzula dopiero w umowie/NDA.
+## Publikacja
+
+Wgrać całą zawartość katalogu na hosting `ar-net.info` (static).  
+Opisy funkcji (źródło Markdown): [`docs/FUNKCJE.md`](../../docs/FUNKCJE.md).
+
+## Lokalny podgląd
+
+```bash
+cd website/arnet
+python3 -m http.server 8765
+# http://127.0.0.1:8765/
+```

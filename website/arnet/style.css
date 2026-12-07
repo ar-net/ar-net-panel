@@ -212,6 +212,45 @@ main { max-width: 1100px; margin: 0 auto; padding: 0 var(--gutter) 4rem; }
   text-shadow: none; filter: drop-shadow(0 0 18px rgba(var(--cyan-rgb), .35));
 }
 .lead { color: var(--muted); max-width: 40rem; font-size: 1.08rem; line-height: 1.7; margin: 0 0 1.8rem; }
+.brand-hero {
+  margin: 0 0 .85rem;
+  font: 700 clamp(1.65rem, 4.2vw, 2.35rem)/1.05 var(--font-head);
+  letter-spacing: -.02em;
+  background: linear-gradient(90deg, var(--ice), var(--accent) 45%, #6a7bff 75%, var(--accent-hot));
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  filter: drop-shadow(0 0 22px rgba(var(--cyan-rgb), .4));
+}
+.hero-compact { min-height: auto; padding: 3.2rem 0 1.5rem; }
+.hero-compact h1 { font-size: clamp(1.85rem, 4.5vw, 2.8rem); }
+.mod-kicker {
+  margin: 0 0 .45rem; color: var(--accent); font: 600 .72rem var(--font-head);
+  letter-spacing: .14em; text-transform: uppercase;
+}
+.text-link { display: inline-block; margin-top: .75rem; font-weight: 600; color: var(--accent); }
+.text-link:hover { color: var(--ice); }
+.cards.modules { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.module-block .feat-list {
+  margin: 0; padding: 0; list-style: none;
+  display: grid; gap: .65rem;
+}
+.module-block .feat-list li {
+  padding: .85rem 1rem; border-radius: var(--radius);
+  background: rgba(16, 19, 43, .55); border: 1px solid var(--line);
+}
+.module-block .feat-list strong { color: var(--ice); }
+.table-wrap { overflow-x: auto; border-radius: 12px; border: 1px solid var(--line); background: rgba(7, 9, 26, .72); }
+.feat-matrix {
+  width: 100%; border-collapse: collapse; font-size: .88rem; min-width: 640px;
+}
+.feat-matrix th, .feat-matrix td {
+  padding: .65rem .75rem; border-bottom: 1px solid var(--line); text-align: center;
+}
+.feat-matrix th:first-child, .feat-matrix td:first-child { text-align: left; color: var(--muted); }
+.feat-matrix thead th {
+  font: 600 .72rem var(--font-head); letter-spacing: .08em; text-transform: uppercase; color: var(--accent);
+  background: rgba(16, 19, 43, .85);
+}
+.feat-matrix tbody tr:hover td { background: rgba(59, 199, 255, .04); }
 .hero-cta { display: flex; flex-wrap: wrap; gap: .9rem; margin-bottom: 1.8rem; }
 .hero-points { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: .55rem .7rem; }
 .hero-points li {
