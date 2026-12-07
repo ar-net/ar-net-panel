@@ -25,6 +25,10 @@ var AllowedKinds = []string{
 	"network_sites_summary", "license_keys",
 	"print_cost_summary", "productivity_rules", "mobile_mdm_commands",
 	"quiet_hours_rules", "map_context_tools", "local_policy_apply", "alert_rules_catalog",
+	"remote_file_transfers", "hd_broadcast_gaps", "hd_time_log", "hd_category_backlog",
+	"hd_substitutions", "asset_by_type", "mobile_barcode_scans", "system_errors_summary",
+	"commands_ops_summary", "bandwidth_by_process", "alert_action_log", "ad_sync_health",
+	"dataguard_device_policy", "mib_oid_catalog", "audit_log_export",
 }
 
 var allowedKindSet map[string]struct{}
@@ -195,6 +199,36 @@ func KindTitle(kind string) string {
 		return "Local policy — apply history"
 	case "alert_rules_catalog":
 		return "Alerty — katalog reguł"
+	case "remote_file_transfers":
+		return "RD — transfer plików"
+	case "hd_broadcast_gaps":
+		return "HelpDesk — broadcast ACK gaps"
+	case "hd_time_log":
+		return "HelpDesk — time log"
+	case "hd_category_backlog":
+		return "HelpDesk — backlog wg kategorii"
+	case "hd_substitutions":
+		return "HelpDesk — substytucje"
+	case "asset_by_type":
+		return "Assets — wg typu"
+	case "mobile_barcode_scans":
+		return "Mobile — barcode scans"
+	case "system_errors_summary":
+		return "System errors — summary"
+	case "commands_ops_summary":
+		return "Commands — ops summary"
+	case "bandwidth_by_process":
+		return "Bandwidth — per process"
+	case "alert_action_log":
+		return "Alerty — action log"
+	case "ad_sync_health":
+		return "AD — sync health"
+	case "dataguard_device_policy":
+		return "DataGuard — klasy urządzeń"
+	case "mib_oid_catalog":
+		return "MIB — katalog OID"
+	case "audit_log_export":
+		return "Audit log — export"
 	default:
 		return kind
 	}
