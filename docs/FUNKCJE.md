@@ -21,7 +21,7 @@ Moduły można łączyć w abonamencie; zarządzanie odbywa się z jednej konsol
 | **DataGuard** | USB i nośniki, audyt plików, polityki block/allow, ACL, grupy AD |
 | **HelpDesk** | Tickety, SLA/KPI, KB, chat, komunikaty z ACK, poczta IMAP |
 | **Alarmowanie** | Reguły event→akcja, e-mail/webhook/SMS/tray, dźwięk w przeglądarce |
-| **Extra** | Nakivo (backup RPO/restore), Mobile MDM light, OTA agenta |
+| **Extra** | Mobile MDM light, OTA agenta (Backup/Nakivo = Out) |
 
 ---
 
@@ -208,7 +208,7 @@ Wspólna warstwa powiadomień dla Network, Inventory, Users i DataGuard.
 | Paczka instalacyjna per klient | Osobny MSI/ZIP z wbudowanym adresem panelu i kluczem AR-… danego tenanta (pobieranie z O programie / Agenci). |
 | Ochrona agenta | Auto-start, failure recovery, ACL usługi i katalogu instalacji. |
 | Backup panelu | `arnetctl backup` — zrzut konfiguracji/DB według procedury. |
-| Nakivo (extra) | Sync Director, joby, RPO, recovery points, restore z dual-approve. |
+| Backup/Nakivo (extra) | **Out** — UI wycofany (0.15.3); nie część produktu. |
 | SaaS / MSP | Izolacja tenantów, oddziały, allowlist IP, TOTP. |
 
 ---

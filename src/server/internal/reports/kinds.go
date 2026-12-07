@@ -92,7 +92,7 @@ func KindTitle(kind string) string {
 	case "network_uptime":
 		return "Sieć — uptime %"
 	case "backup_rpo":
-		return "Nakivo RPO"
+		return "Backup RPO (legacy)"
 	case "license_compliance":
 		return "Licencje"
 	case "security_summary":

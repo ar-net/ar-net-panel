@@ -79,7 +79,7 @@ Log instalacji: `/var/log/arnet-install.log`.
 Zgubione hasło lub telefon (break-glass, z konsoli serwera):
 
 ```bash
-sudo arnetctl admin reset-password --email admin@firma.pl   # nowe hasło jednorazowe
+sudo arnetctl admin reset-password --email admin@firma.pl --force   # nowe hasło jednorazowe (wymaga --force)
 sudo arnetctl admin reset-mfa --email admin@firma.pl        # ponowna rejestracja TOTP
 sudo arnetctl admin unlock --email admin@firma.pl           # zdjęcie blokady po 5 błędach
 sudo arnetctl allowlist add --cidr 203.0.113.50/32 --desc "awaryjnie"   # gdy zablokujesz się allowlistą

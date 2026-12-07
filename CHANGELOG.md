@@ -1,5 +1,19 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.3 — Password guard + product surface cleanup (2026-12-07)
+
+- DB trigger blocks raw `UPDATE users.password_hash` unless `arnet.allow_password_change=on` (migration `00090`).
+- `admin reset-password` requires `--force`; install update asserts hashes unchanged.
+- Root cause of post-deploy login breakage: CLI/smoke resets — not install/entrypoint.
+- Login-activity report SQL aligned to `security_events` columns (no `e.details`).
+- **Backup/Nakivo removed from product UI** (nav, menubar, tiles, System modules, marketing); routes stubbed as Out.
+
+## 0.15.2 — Android inventory scanner companion (2026-12-07)
+
+- Public `POST /api/v1/mobile/public/inventory/scan` for enrolled devices.
+- `agent-android` **0.2.0**: Inventory tab + camera barcode (ML Kit) → asset match.
+- FEATURE-GAP: cert USB trust stop-list corrected (already Wave 9/11); Android scanner no longer deferred.
+
 ## 0.15.1 — Atlas-inherited alert scope + agent 0.13.5 (2026-12-07)
 
 - Alert rules: `network_map_id` / `site_id` / `device_id` + `inherit_children` (migration `00089`); engine matches map members / site / host.

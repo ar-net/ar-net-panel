@@ -65,7 +65,7 @@ Komendy z panelu: podpis ECDSA P-256 (`command_sign.key`) + anti-replay (nonce /
 |---|---|
 | `readonly` | Podgląd MSP |
 | `operator` | Alerty, plany aktualizacji, wnioski restore, operacje dzienne |
-| `admin` | Użytkownicy, allowlist, tokeny/licencje, Nakivo, polityki, akceptacja restore, klienci |
+| `admin` | Użytkownicy, allowlist, tokeny/licencje, polityki, klienci |
 | `client` | Podgląd **tylko** swojego tenanta / oddziału; bez operacji MSP |
 
 Sesja: cookie `__Host-` (Secure, HttpOnly, SameSite=Strict), 8 h absolutnie / 15 min idle; rotacja po MFA. CSRF: `X-CSRF-Token` + Origin.
@@ -77,10 +77,11 @@ Sesja: cookie `__Host-` (Secure, HttpOnly, SameSite=Strict), 8 h absolutnie / 15
 - Obowiązkowe przy **każdym** koncie.  
 - Sekret w bazie: AES-256-GCM (`master_key` / secretbox).  
 - 10 kodów odzyskiwania (HMAC) — pokazywane raz.  
-- Ponowny kod przy: allowliście, użytkownikach, tokenach, odwołaniu agenta, rotacji `AR-…`, poświadczeniach Nakivo, polityce agentów, planach aktualizacji, akceptacji restore.  
+- Ponowny kod przy: allowliście, użytkownikach, tokenach, odwołaniu agenta, rotacji `AR-…`, polityce agentów, planach aktualizacji.  
 - Logowanie: limit 5/min/IP; blokada konta po 5 błędach na 15 min.
 
-Reset: `arnetctl admin reset-mfa` / `reset-password` / `unlock`.
+Reset: `arnetctl admin reset-mfa` / `reset-password --force` / `unlock`.
+Update/restart **never** rewrites `password_hash` (DB guard + install assert). Smoke/deploy scripts must not call `reset-password` or raw `UPDATE users SET password_hash`.
 
 ---
 
@@ -122,7 +123,7 @@ Podgląd klucza produktu: wyłącznie admin + TOTP → reveal (plaintext tylko w
 |---|---|
 | Allowlist / użytkownicy / tokeny / revoke | TOTP |
 | Rotate `LICENSE_KEY` | TOTP |
-| Przywracanie Nakivo | **Dwóch różnych adminów**; wnioskodawca nie może akceptować; okno 20:00–02:00 Europe/Warsaw |
+| Przywracanie backup (legacy) | **Out** w produkcie — UI wycofany w 0.15.3 |
 | Instalacja WU / restore | Okno serwisowe walidowane serwerem |
 
 ---

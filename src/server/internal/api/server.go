@@ -154,6 +154,7 @@ func (s *Server) PanelHandler() http.Handler {
 			r.Post("/mobile/public/enroll", s.handleMobilePublicEnroll)
 			r.Post("/mobile/public/heartbeat", s.handleMobilePublicHeartbeat)
 			r.Post("/mobile/public/commands/{id}/ack", s.handleMobilePublicCommandAck)
+			r.Post("/mobile/public/inventory/scan", s.handleMobilePublicInventoryScan)
 			r.Group(func(r chi.Router) {
 				r.Use(s.withSession(false))
 				r.Use(s.csrf)

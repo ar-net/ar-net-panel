@@ -30,7 +30,7 @@ case "$cmd" in
     cat <<H
 arnetctl status | logs [server|caddy|db] | start | stop | restart [usługa]
 arnetctl admin create --email E [--role admin|operator|readonly]
-arnetctl admin reset-password --email E | admin reset-mfa --email E | admin unlock --email E | admin list
+arnetctl admin reset-password --email E --force | admin reset-mfa --email E | admin unlock --email E | admin list
 arnetctl allowlist list | allowlist add --scope panel|agent --cidr CIDR [--desc OPIS]
 arnetctl agent token --tenant default [--ttl 24] [--desc OPIS]   (token rejestracji agenta)
 arnetctl agent list | agent revoke --id UUID [--reason TEKST]

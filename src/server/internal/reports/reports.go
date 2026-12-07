@@ -505,10 +505,11 @@ func securityRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Para
 	from, to := p.Window(7)
 	rows := [][]string{{"time", "hostname", "event_id", "account", "ip", "status"}}
 	branch := strings.TrimSpace(p.BranchID)
+	// security_events has account/source_ip/logon_type/raw — not details (see 00001_init).
 	q, err := db.Query(ctx, `
 		SELECT e.time_created::text, a.hostname, e.event_id::text,
-			COALESCE(e.details->>'TargetUserName', e.details->>'account', ''),
-			COALESCE(e.details->>'IpAddress', ''),
+			COALESCE(NULLIF(e.account,''), e.raw->'fields'->>'TargetUserName', ''),
+			COALESCE(host(e.source_ip), NULLIF(e.raw->'fields'->>'IpAddress','-'), ''),
 			CASE WHEN e.event_id=4625 THEN 'failed' WHEN e.event_id=4624 THEN 'success' ELSE e.event_id::text END
 		FROM security_events e JOIN agents a ON a.id=e.agent_id
 		WHERE e.event_id IN (4624,4625) AND e.time_created >= $2 AND e.time_created <= $3
@@ -1053,14 +1054,19 @@ func loginAuditRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Pa
 	from, to := p.Window(7)
 	branch := strings.TrimSpace(p.BranchID)
 	rows := [][]string{{"time", "hostname", "event_id", "account", "domain", "logon_type", "ip", "status", "workstation"}}
+	// Align with security_events schema: account/source_ip/logon_type + raw.fields (not e.details).
 	q, err := db.Query(ctx, `
 		SELECT e.time_created::text, a.hostname, e.event_id::text,
-			COALESCE(e.details->>'TargetUserName', e.details->>'account', ''),
-			COALESCE(e.details->>'TargetDomainName', e.details->>'domain', ''),
-			COALESCE(e.details->>'LogonType', ''),
-			COALESCE(e.details->>'IpAddress', e.details->>'ip', ''),
+			COALESCE(NULLIF(e.account,''), e.raw->'fields'->>'TargetUserName', ''),
+			COALESCE(
+				NULLIF(e.raw->'fields'->>'TargetDomainName',''),
+				NULLIF(split_part(e.account, chr(92), 1), e.account),
+				''
+			),
+			COALESCE(e.logon_type::text, NULLIF(e.raw->'fields'->>'LogonType',''), ''),
+			COALESCE(host(e.source_ip), NULLIF(e.raw->'fields'->>'IpAddress','-'), ''),
 			CASE WHEN e.event_id=4625 THEN 'failed' WHEN e.event_id=4624 THEN 'success' ELSE e.event_id::text END,
-			COALESCE(e.details->>'WorkstationName', e.details->>'workstation', '')
+			COALESCE(e.raw->'fields'->>'WorkstationName', '')
 		FROM security_events e JOIN agents a ON a.id=e.agent_id
 		WHERE e.event_id IN (4624,4625) AND e.time_created >= $2 AND e.time_created <= $3
 		  AND ($1='' OR a.tenant_id=$1::uuid)

@@ -66,6 +66,24 @@ data class CommandAckRequest(
     @SerialName("result_message") val resultMessage: String,
 )
 
+@Serializable
+data class InventoryScanRequest(
+    @SerialName("tenant_id") val tenantId: String,
+    @SerialName("device_id") val deviceId: String,
+    val barcode: String,
+    @SerialName("audit_label") val auditLabel: String = "",
+    val payload: Map<String, String> = emptyMap(),
+)
+
+@Serializable
+data class InventoryScanResponse(
+    val id: String? = null,
+    val barcode: String? = null,
+    @SerialName("match_status") val matchStatus: String? = null,
+    @SerialName("matched_asset_id") val matchedAssetId: String? = null,
+    @SerialName("audit_label") val auditLabel: String? = null,
+)
+
 class MdmApi(baseUrl: String) {
     private val root = baseUrl.trimEnd('/')
     private val json = Json { ignoreUnknownKeys = true }
@@ -89,6 +107,11 @@ class MdmApi(baseUrl: String) {
     fun ackCommand(commandId: String, req: CommandAckRequest) {
         post("/api/v1/mobile/public/commands/$commandId/ack", json.encodeToString(req)) { }
     }
+
+    fun inventoryScan(req: InventoryScanRequest): InventoryScanResponse =
+        post("/api/v1/mobile/public/inventory/scan", json.encodeToString(req)) { body ->
+            json.decodeFromString<InventoryScanResponse>(body)
+        }
 
     private fun <T> post(path: String, payload: String, parse: (String) -> T): T {
         val request = Request.Builder()

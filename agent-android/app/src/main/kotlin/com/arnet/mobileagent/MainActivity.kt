@@ -5,7 +5,9 @@ import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -35,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.arnet.mobileagent.admin.DeviceAdminReceiver
 import com.arnet.mobileagent.data.EnrollmentState
 import com.arnet.mobileagent.ui.AgentViewModel
+import com.arnet.mobileagent.ui.BarcodeScanActivity
 import java.text.DateFormat
 import java.util.Date
 
@@ -60,10 +63,12 @@ private fun AgentApp(viewModel: AgentViewModel) {
             TabRow(selectedTabIndex = tab) {
                 Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Rejestracja") })
                 Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Status") })
+                Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Inventory") })
             }
             when (tab) {
                 0 -> EnrollScreen(viewModel, state, Modifier.weight(1f))
                 1 -> StatusScreen(viewModel, state, Modifier.weight(1f))
+                2 -> InventoryScreen(viewModel, state, Modifier.weight(1f))
             }
         }
     }
@@ -191,5 +196,63 @@ private fun StatusScreen(viewModel: AgentViewModel, state: EnrollmentState, modi
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Wyloguj / wyczyść rejestrację") }
         flash?.let { Text(it) }
+    }
+}
+
+@Composable
+private fun InventoryScreen(viewModel: AgentViewModel, state: EnrollmentState, modifier: Modifier = Modifier) {
+    var barcode by remember { mutableStateOf("") }
+    var auditLabel by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf<String?>(null) }
+    val scanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            val code = result.data?.getStringExtra(BarcodeScanActivity.EXTRA_BARCODE).orEmpty()
+            if (code.isNotBlank()) {
+                barcode = code
+                viewModel.submitInventoryScan(code, auditLabel) { message = it }
+            }
+        }
+    }
+    val context = LocalContext.current
+    Column(
+        modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("Skaner inventory — barcode → panel (match do assets tag/serial).")
+        if (!state.enrolled) {
+            Text("Najpierw zarejestruj urządzenie w zakładce Rejestracja.")
+            return@Column
+        }
+        OutlinedTextField(
+            value = auditLabel,
+            onValueChange = { auditLabel = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Etykieta audytu (opcjonalnie)") },
+            placeholder = { Text("np. Magazyn A — 2026-12") },
+            singleLine = true,
+        )
+        OutlinedTextField(
+            value = barcode,
+            onValueChange = { barcode = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Kod kreskowy / tag") },
+            singleLine = true,
+        )
+        Button(
+            onClick = {
+                scanLauncher.launch(Intent(context, BarcodeScanActivity::class.java))
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Skanuj kamerą") }
+        Button(
+            onClick = {
+                viewModel.submitInventoryScan(barcode, auditLabel) { message = it }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Wyślij do panelu") }
+        message?.let { Text(it) }
     }
 }

@@ -97,7 +97,7 @@ Domena + IP jednocześnie: `--domain panel.firma.local --domain-alias 192.168.2.
 ### Break-glass (konsola serwera)
 
 ```bash
-sudo arnetctl admin reset-password --email admin@firma.pl
+sudo arnetctl admin reset-password --email admin@firma.pl --force
 sudo arnetctl admin reset-mfa --email admin@firma.pl
 sudo arnetctl admin unlock --email admin@firma.pl
 sudo arnetctl allowlist add --cidr 203.0.113.50/32 --desc "awaryjnie"

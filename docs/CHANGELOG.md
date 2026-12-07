@@ -2,6 +2,18 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.15.3 — 2026-12-07 (password hash guard + Backup UI Out)
+
+- Migracja `00090`: trigger blokuje raw UPDATE `password_hash`; `admin reset-password` wymaga `--force`.
+- Install assert: po update hashe haseł muszą zostać bez zmian.
+- Raport aktywności logowań: SQL bez nieistniejącego `e.details`.
+- **Backup/Nakivo:** usunięte z nawigacji, menubar, kafelków, „O produkcie” i listy modułów w System; trasy stub (Out).
+
+## 0.15.2 — 2026-12-07 (Android inventory scanner)
+
+- `POST /api/v1/mobile/public/inventory/scan` — barcode z enrolled Android → `mobile_inventory_scans`.
+- `agent-android` 0.2.0: zakładka Inventory (kamera ML Kit + ręczne).
+
 ## 0.15.1 — 2026-12-07 (Atlas alert inherit + agent 0.13.5)
 
 - Migracja `00089`: zakres reguł alertów mapa / lokalizacja / urządzenie + `inherit_children`.

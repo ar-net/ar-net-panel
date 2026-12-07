@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import com.arnet.mobileagent.AgentConfig
 import com.arnet.mobileagent.admin.DeviceAdminReceiver
 import com.arnet.mobileagent.api.EnrollRequest
+import com.arnet.mobileagent.api.InventoryScanRequest
 import com.arnet.mobileagent.api.MdmApi
 import com.arnet.mobileagent.api.MdmApiException
 import com.arnet.mobileagent.data.EnrollmentState
@@ -99,6 +100,39 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             stopHeartbeat()
             store.clearEnrollment()
+        }
+    }
+
+    fun submitInventoryScan(barcode: String, auditLabel: String, onResult: (String?) -> Unit) {
+        viewModelScope.launch {
+            val st = state.value
+            if (!st.enrolled) {
+                onResult("Najpierw zarejestruj urządzenie.")
+                return@launch
+            }
+            val code = barcode.trim()
+            if (code.isBlank()) {
+                onResult("Wpisz lub zeskanuj kod kreskowy.")
+                return@launch
+            }
+            try {
+                val resp = MdmApi(st.serverBaseUrl).inventoryScan(
+                    InventoryScanRequest(
+                        tenantId = st.tenantId,
+                        deviceId = st.deviceId,
+                        barcode = code,
+                        auditLabel = auditLabel.trim(),
+                        payload = mapOf("source" to "android_scanner", "agent_version" to AgentConfig.AGENT_VERSION),
+                    ),
+                )
+                val match = resp.matchStatus ?: "—"
+                val asset = if (!resp.matchedAssetId.isNullOrBlank()) " → ${resp.matchedAssetId}" else ""
+                onResult("OK ${resp.barcode}: $match$asset")
+            } catch (e: MdmApiException) {
+                onResult(e.message)
+            } catch (e: Exception) {
+                onResult(e.message ?: "scan failed")
+            }
         }
     }
 

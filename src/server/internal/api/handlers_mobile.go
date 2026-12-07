@@ -780,3 +780,76 @@ func (s *Server) handleMobilePublicCommandAck(w http.ResponseWriter, r *http.Req
 	}
 	writeJSON(w, 200, map[string]any{"id": cmdID, "status": st})
 }
+
+// handleMobilePublicInventoryScan ingests a barcode from an enrolled Android scanner (no panel session).
+func (s *Server) handleMobilePublicInventoryScan(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TenantID   string         `json:"tenant_id"`
+		DeviceID   string         `json:"device_id"`
+		Barcode    string         `json:"barcode"`
+		AuditLabel string         `json:"audit_label"`
+		Payload    map[string]any `json:"payload"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	deviceID := strings.TrimSpace(req.DeviceID)
+	tenantID := strings.TrimSpace(req.TenantID)
+	barcode := trunc(strings.TrimSpace(req.Barcode), 200)
+	if deviceID == "" || tenantID == "" {
+		writeErr(w, 400, "device_required", "tenant_id i device_id są wymagane.")
+		return
+	}
+	if barcode == "" {
+		writeErr(w, 400, "bad_barcode", "barcode wymagane.")
+		return
+	}
+	var devRowID string
+	err := s.Store.DB.QueryRow(r.Context(), `
+		SELECT id::text FROM mobile_devices WHERE tenant_id=$1::uuid AND device_id=$2`,
+		tenantID, deviceID,
+	).Scan(&devRowID)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			writeErr(w, 404, "not_found", "Nie znaleziono urządzenia — zarejestruj tokenem.")
+			return
+		}
+		s.internalErr(w, r, err)
+		return
+	}
+	raw, _ := json.Marshal(req.Payload)
+	if raw == nil {
+		raw = []byte("{}")
+	}
+	auditLabel := trunc(strings.TrimSpace(req.AuditLabel), 120)
+	var assetID string
+	_ = s.Store.DB.QueryRow(r.Context(), `
+		SELECT id::text FROM assets
+		WHERE tenant_id=$1::uuid AND (tag=$2 OR serial=$2 OR id::text=$2)
+		ORDER BY updated_at DESC LIMIT 1`, tenantID, barcode).Scan(&assetID)
+	matchStatus := "unmatched"
+	var matched any
+	if assetID != "" {
+		matchStatus = "matched"
+		matched = assetID
+	}
+	var id string
+	err = s.Store.DB.QueryRow(r.Context(), `
+		INSERT INTO mobile_inventory_scans
+		  (tenant_id, device_id, barcode, raw_payload, matched_asset_id, match_status, scanned_by, audit_label)
+		VALUES ($1::uuid, $2::uuid, $3, $4::jsonb, $5::uuid, $6, NULL, $7)
+		RETURNING id::text`,
+		tenantID, devRowID, barcode, raw, matched, matchStatus, auditLabel,
+	).Scan(&id)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	_, _ = s.Store.DB.Exec(r.Context(), `
+		UPDATE mobile_devices SET last_seen_at=now() WHERE id=$1::uuid`, devRowID)
+	writeJSON(w, 201, map[string]any{
+		"id": id, "barcode": barcode, "match_status": matchStatus,
+		"matched_asset_id": assetID, "audit_label": auditLabel,
+		"device_row_id": devRowID,
+	})
+}

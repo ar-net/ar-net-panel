@@ -50,7 +50,7 @@ Użycie:
   arnet-server worker                        pętle integracji (Nakivo, WU, sieć, alerty) — osobny proces
   arnet-server migrate                       wykonaj migracje bazy (rola właściciela/DDL)
   arnet-server admin create --email E [--name N] [--role admin|operator|readonly] [--quiet]
-  arnet-server admin reset-password --email E [--quiet]
+  arnet-server admin reset-password --email E --force [--quiet]
   arnet-server admin reset-mfa --email E
   arnet-server admin unlock --email E
   arnet-server admin list
@@ -602,6 +602,7 @@ func adminCmd(args []string) error {
 	name := fs.String("name", "", "nazwa wyświetlana")
 	role := fs.String("role", auth.RoleAdmin, "rola: admin|operator|readonly|client")
 	quiet := fs.Bool("quiet", false, "wypisz tylko hasło jednorazowe")
+	force := fs.Bool("force", false, "potwierdź reset hasła (nadpisuje hash; MFA bez zmian)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -649,6 +650,9 @@ func adminCmd(args []string) error {
 		}
 		printPassword(*quiet, e, pw)
 	case "reset-password":
+		if !*force {
+			return errors.New("reset hasła wymaga --force (nadpisuje istniejący hash; użytkownik straci bieżące hasło). MFA nie jest resetowane. Przykład: admin reset-password --email E --force")
+		}
 		u, err := st.UserByEmail(ctx, e)
 		if err != nil {
 			return fmt.Errorf("nie znaleziono %s", e)
@@ -665,7 +669,7 @@ func adminCmd(args []string) error {
 			if _, err := tx.Exec(ctx, `DELETE FROM sessions WHERE user_id=$1`, u.ID); err != nil {
 				return err
 			}
-			return sysAudit(ctx, tx, "user.reset_password", "user", u.ID, map[string]any{"email": e})
+			return sysAudit(ctx, tx, "user.reset_password", "user", u.ID, map[string]any{"email": e, "forced": true})
 		})
 		if err != nil {
 			return err

@@ -211,9 +211,9 @@ sudo arnetctl restore /ścieżka/arnet-….tar.enc   # wpisz PRZYWRÓĆ
 - Klucz: `/opt/arnet/secrets/backup_passphrase` — **poza serwerem**  
 - Zawartość: `pg_dump`, `.env`, Caddyfile, `master_key`, CA agentów  
 
-### Nakivo (extra)
+### Backup / Nakivo (Out)
 
-`#/nakivo/director` — sync jobów, RPO, restore z **dwoma adminami** (cztery oczy) i oknem serwisowym 20:00–02:00 Europe/Warsaw.
+Moduł Backup/Nakivo **nie jest częścią produktu** (UI wycofany w 0.15.3). Stare bookmarki `#/nakivo` / `#/przywracanie` pokazują komunikat Out.
 
 ---
 

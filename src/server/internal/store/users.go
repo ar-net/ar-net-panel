@@ -171,7 +171,11 @@ func (s *Store) RemainingRecoveryCodes(ctx context.Context, userID string) (int,
 }
 
 // SetPasswordTx updates password and clears must_change flag (or sets it for resets).
+// Requires migration 00090: enables LOCAL arnet.allow_password_change so the DB guard allows the UPDATE.
 func SetPasswordTx(ctx context.Context, tx pgx.Tx, id, hash string, mustChange bool) error {
+	if _, err := tx.Exec(ctx, `SELECT set_config('arnet.allow_password_change', 'on', true)`); err != nil {
+		return err
+	}
 	_, err := tx.Exec(ctx, `UPDATE users SET password_hash=$2, must_change_password=$3, failed_attempts=0, locked_until=NULL WHERE id=$1`, id, hash, mustChange)
 	return err
 }

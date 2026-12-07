@@ -9,6 +9,7 @@ Minimalny klient Kotlin / Jetpack Compose dla lekkiego MDM w panelu Ar-Net.
 | POST | `/api/v1/mobile/public/enroll` | `enrollment_token`, metadane urządzenia |
 | POST | `/api/v1/mobile/public/heartbeat` | `tenant_id`, `device_id` → `pending_commands` |
 | POST | `/api/v1/mobile/public/commands/{id}/ack` | `status`: `done` \| `failed`, `result_message` |
+| POST | `/api/v1/mobile/public/inventory/scan` | `tenant_id`, `device_id`, `barcode`, opcjonalnie `audit_label` |
 
 Komendy z panelu: `lock`, `unlock`, `wipe`.
 
@@ -17,6 +18,7 @@ Komendy z panelu: `lock`, `unlock`, `wipe`.
 - **Rejestracja** — URL panelu + jednorazowy token.
 - **Status** — tenant/device, ostatni heartbeat, liczba oczekujących komend.
 - **Heartbeat** — pętla WorkManager (~60 s) lub wariant foreground (powiadomienie).
+- **Inventory (0.2.0)** — skan kodu kreskowego kamerą (ML Kit) lub ręcznie → `POST /api/v1/mobile/public/inventory/scan` (match do assets tag/serial).
 - **lock** — `DevicePolicyManager.lockNow()` (wymaga włączonego administratora urządzenia).
 - **wipe** — dialog potwierdzenia, potem `wipeData(0)` jeśli admin aktywny.
 - **unlock** — ack z informacją, że odblokowanie PIN nie jest wspierane bez Device Owner.

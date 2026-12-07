@@ -425,6 +425,13 @@ for i in $(seq 1 60); do
   sleep 2; [[ $i -eq 60 ]] && die "PostgreSQL nie wystartował (docker compose logs db)."
 done
 
+# Snapshot password hashes before restart on updates — post-deploy must NOT mutate them.
+PW_HASH_BEFORE=""
+if [[ "$FIRST_INSTALL" == "no" ]]; then
+  PW_HASH_BEFORE="$(dc exec -T db psql -U arnet_owner -d arnet -At -c \
+    "SELECT email || '=' || md5(password_hash) FROM users ORDER BY email;" 2>/dev/null || true)"
+fi
+
 step "Uruchamiam serwer (migracje wykonują się automatycznie) i Caddy"
 dc up -d --remove-orphans server caddy
 for i in $(seq 1 60); do
@@ -442,7 +449,18 @@ if [[ "$USERS" -eq 0 ]]; then
   step "Tworzę pierwszego administratora"
   ADMIN_PW="$(dc exec -T server /arnet-server admin create --email "$ADMIN_EMAIL" --role admin --quiet | tr -d '\r\n')"
 else
-  echo "Konta już istnieją — pomijam tworzenie administratora (reset: arnetctl admin reset-password --email ...)."
+  echo "Konta już istnieją — pomijam tworzenie administratora (reset tylko ręcznie: arnetctl admin reset-password --email ... --force)."
+fi
+
+# Assert: update/restart never rewrites password hashes (install/bootstrap must not call reset-password).
+if [[ "$FIRST_INSTALL" == "no" && -n "$PW_HASH_BEFORE" ]]; then
+  step "Weryfikacja: hashe haseł niezmienione po aktualizacji"
+  PW_HASH_AFTER="$(dc exec -T db psql -U arnet_owner -d arnet -At -c \
+    "SELECT email || '=' || md5(password_hash) FROM users ORDER BY email;")"
+  if [[ "$PW_HASH_BEFORE" != "$PW_HASH_AFTER" ]]; then
+    die "FAIL: password hashes changed during update (post-deploy must NOT touch password hashes)."
+  fi
+  echo "OK: password hashes unchanged."
 fi
 
 # ---------- 8. certyfikat CA (tryb internal) ----------

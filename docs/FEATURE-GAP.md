@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-07 · **Panel:** ≥ 0.15.1 · **Agent:** ≥ 0.13.5  
+**Data:** 2026-12-07 · **Panel:** ≥ 0.15.3 · **Agent:** ≥ 0.13.5  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.15.x).
 
@@ -12,11 +12,11 @@
 
 Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Inventory · Users · SmartTime · DataGuard · HelpDesk · Alarmowanie): większość pozycji z publicznej tabeli „Functionality of modules” jest **OK** albo świadomie **Out** z produktowym odpowiednikiem (PAC/proxy zamiast kernel MITM, LGPO zamiast GPO DC, UIA zamiast DPI, SMIv2 zamiast pełnego MIB, Relay dial-out, `agent-android/`).
 
-**FEATURE-AUDIT (Missing: 0)** dotyczy **własnej** zadeklarowanej macierzy — nie oznacza „parytetu głębokości z nVision 17/18”. Po Package 3 + agent 0.13.5 realne luki to głównie:
+**FEATURE-AUDIT (Missing: 0)** dotyczy **własnej** zadeklarowanej macierzy — nie oznacza „parytetu głębokości z nVision 17/18”. Po Package 3 + agent 0.13.5 + Android scanner 0.2.0 realne luki to głównie:
 
-1. **Android** — pełna aplikacja skanera (panel barcode + audit compare Wave 8 już OK).  
-2. **DataGuard** — cert-based encrypted USB trust nadal L (per-SID device-class ACL: panel 0.15.0 + agent 0.13.5).  
-3. **Out** — kernel MITM / MIB RFC compiler / netTools (świadomie).
+1. **Android** — companion inventory scanner w monorepo (`agent-android/` 0.2.0: kamera + public ingest); Play listing nadal Out.  
+2. **Out** — kernel MITM / MIB RFC compiler / netTools / **Backup·Nakivo UI** (świadomie; nie produkt Ar-Net).  
+3. **Nice-to-have** — głębszy polish UX mapy (toolbar P3).
 
 **Już nie proponować ponownie (wdrożone 0.12–0.14.x):** licencja AR-…, mapy user/smart, profile agentów, smart groups/merge, compliance/Regulacje, productivity per-user + account picker, installer MSI/ZIP per client, docs operatorskie, RD cursor 0.12.4 / soft-KVM, tray + ACK, report account select, usunięcie Axence z UI, IPFIX/sFlow, Cloud Relay dial-out, PAC/deny-default, RSoP/LGPO, UIA, mega patterns, SNMP v3 GET, itd.
 
@@ -67,7 +67,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | File scan media/zip | OK | — | — | Wave 4: mtime/sha256/ZIP/preview |
 | EXE + registry entries inventory | OK | — | — | Wave 7: `collect_exe_registry` + `inventory_exe_files` / Run keys UI |
 | Offline scanner | OK | — | — | PS1 |
-| Android barcode inventory + porównanie audytów | OK / partial | — | — | Wave 4 scans + Wave 8 compare/audit_label (pełna app deferred) |
+| Android barcode inventory + porównanie audytów | OK | — | — | Panel Wave 4/8 + `agent-android` 0.2.0 kamera/public scan; Play listing Out |
 | WinGet remote software updates | OK | — | — | Wave 4 upgrade + Wave 15 `collect_winget` inventory |
 | Defer deploy gdy host offline → po online | OK | — | — | Wave 3: `deploy_deferred` |
 
@@ -165,7 +165,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | 14 | **File scan metadata + ZIP listing + preview** | OK | — | — | Wave 4 |
 | 15 | **Android inventory barcode** (audyt vs panel + diff) | OK / partial | — | — | Wave 4 + Wave 8 compare; full app later |
 
-**Runner-upy (P2–P3):** full Android inventory app; cert-based encrypted USB trust. (Package 3 closed ~130 reports, OAuth2/HTML/delay, USB per-SID; 0.15.1 map-inherited alerts.)
+**Runner-upy (P2–P3):** Play listing MDM; głębszy toolbar mapy. (Package 3 + 3b + Android scanner 0.2.0; cert USB trust Wave 9/11 already OK.)
 
 ---
 
@@ -315,9 +315,9 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 2. Engine match: tenant-wide · map members · site · host (+ branch inherit). → **done**.
 
 **Coverage stop / remaining (świadomie):**
-- Full Android inventory scanner app (panel barcode + audits already OK) — **odłożone**.
 - Kernel MITM / MIB RFC compiler / netTools product — **Out**.
-- Cert-based encrypted USB trust — nadal L.
+- Official Google Play MDM listing — **Out** (APK w monorepo).
+- Encrypted USB cert trust — **done** Wave 9/11 (wcześniej mylnie w stop-liście).
 
 ---
 
@@ -345,7 +345,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Alarmowanie / powiadomienia (sekcja 3.7) | **~97%** baseline MSP; OAuth2/szablony/delay/map-inherit = done (0.15.1) |
 | Świadome Out | Udokumentowane; nie liczyć jako dług |
 
-Po Package 3 + 3b (0.15.1 / agent 0.13.5) głębokość MSP ≈ **~90–92%+**; pozostałe L to Android scanner, cert USB trust oraz Out (MITM/MIB/netTools).
+Po Package 3 + 3b + Android scanner 0.2.0 + password guard 0.15.3 głębokość MSP ≈ **~92–94%+**; świadome Out: MITM / MIB / netTools / Play listing / Backup·Nakivo (UI wycofany).
 
 ---
 
