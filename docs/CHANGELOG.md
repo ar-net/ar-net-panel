@@ -2,6 +2,13 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.14.10 — 2026-12-07 (Wave 13 depth)
+
+### Reports
+- New kinds (+7): `print_cost_summary`, `productivity_rules`, `mobile_mdm_commands`,
+  `quiet_hours_rules`, `map_context_tools`, `local_policy_apply`, `alert_rules_catalog`.
+- Migration `00080_wave13_depth`.
+
 ## 0.14.9 — 2026-12-07 (Wave 12 depth)
 
 ### DataGuard / Agent 0.13.3

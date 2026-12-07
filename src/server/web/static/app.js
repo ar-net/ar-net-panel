@@ -5310,6 +5310,13 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     ["ad_group_members", "AD group members", "Członkowie grup AD"],
     ["network_sites_summary", "Sites summary", "Lokalizacje sieci"],
     ["license_keys", "License keys", "Licencje (has_key)"],
+    ["print_cost_summary", "Print cost", "Koszt wydruków"],
+    ["productivity_rules", "Productivity rules", "Reguły kategorii"],
+    ["mobile_mdm_commands", "MDM commands", "Lock/wipe/unlock"],
+    ["quiet_hours_rules", "Quiet hours", "Reguły z quiet hours"],
+    ["map_context_tools", "Map tools", "Narzędzia PPM mapy"],
+    ["local_policy_apply", "Local policy", "Historia apply_local_policy"],
+    ["alert_rules_catalog", "Alert rules", "Katalog reguł alertów"],
   ];
 
   function reportRangeDefaults() {
@@ -5728,10 +5735,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
 
       const categories = [
         ["inventory", "Inventory / CMDB", ["patch_compliance", "inventory_snapshot", "inventory_changes", "asset_relations", "asset_ops", "license_compliance", "software_seats", "exe_inventory", "mobile_inventory_audit", "startup_items", "registry_inventory", "msi_catalog", "offline_scans", "mobile_mdm_summary", "asset_attributes", "asset_types_catalog", "software_patterns", "license_keys"]],
-        ["users", "Users / Activity", ["login_audit", "security_summary", "work_time", "app_usage", "visited_websites", "print_audit", "email_headers", "productivity_summary", "bandwidth_summary", "block_violations", "smarttime_top_users", "screenshot_summary", "compliance_acks", "whistleblower_inbox", "after_hours_apps", "ad_group_members"]],
-        ["network", "Network", ["network_uptime", "network_map_uptime", "alerts_summary", "snmp_oid_status", "port_map_summary", "port_traffic", "traps_summary", "syslog_summary", "netflow_summary", "check_failures", "map_devices_by_group", "trap_oid_detail", "network_sites_summary"]],
+        ["users", "Users / Activity", ["login_audit", "security_summary", "work_time", "app_usage", "visited_websites", "print_audit", "print_cost_summary", "email_headers", "productivity_summary", "productivity_rules", "bandwidth_summary", "block_violations", "smarttime_top_users", "screenshot_summary", "compliance_acks", "whistleblower_inbox", "after_hours_apps", "ad_group_members"]],
+        ["network", "Network", ["network_uptime", "network_map_uptime", "alerts_summary", "alert_rules_catalog", "quiet_hours_rules", "snmp_oid_status", "port_map_summary", "port_traffic", "traps_summary", "syslog_summary", "netflow_summary", "check_failures", "map_devices_by_group", "trap_oid_detail", "network_sites_summary", "map_context_tools"]],
         ["dataguard", "DataGuard", ["usb_events", "usb_file_audit", "dataguard_acl_summary", "usb_temp_history"]],
-        ["ops", "Ops / HelpDesk", ["agent_outdated", "agent_online_summary", "agent_rollouts", "backup_rpo", "helpdesk_sla", "helpdesk_aging", "hd_approvals_pending", "hd_broadcasts", "hd_chat_summary", "hd_custom_fields", "deploy_msi_status", "deferred_deploys", "script_runs_summary", "file_scan_summary", "remote_sessions", "im_messages", "winget_commands"]],
+        ["ops", "Ops / HelpDesk", ["agent_outdated", "agent_online_summary", "agent_rollouts", "backup_rpo", "helpdesk_sla", "helpdesk_aging", "hd_approvals_pending", "hd_broadcasts", "hd_chat_summary", "hd_custom_fields", "deploy_msi_status", "deferred_deploys", "script_runs_summary", "file_scan_summary", "remote_sessions", "im_messages", "winget_commands", "mobile_mdm_commands", "local_policy_apply"]],
       ];
       const kindMeta = Object.fromEntries(REPORT_KINDS.map(([k, l, h]) => [k, { label: l, hint: h }]));
       let wizStep = 1, wizCat = null, wizKind = null;

@@ -159,6 +159,20 @@ func CollectRows(ctx context.Context, db *pgxpool.Pool, kind, tenantID string, p
 		return networkSitesSummaryRows(ctx, db, tenantID, params)
 	case "license_keys":
 		return licenseKeysRows(ctx, db, tenantID, params)
+	case "print_cost_summary":
+		return printCostSummaryRows(ctx, db, tenantID, params)
+	case "productivity_rules":
+		return productivityRulesRows(ctx, db, tenantID, params)
+	case "mobile_mdm_commands":
+		return mobileMDMCommandsRows(ctx, db, tenantID, params)
+	case "quiet_hours_rules":
+		return quietHoursRulesRows(ctx, db, tenantID, params)
+	case "map_context_tools":
+		return mapContextToolsRows(ctx, db, tenantID, params)
+	case "local_policy_apply":
+		return localPolicyApplyRows(ctx, db, tenantID, params)
+	case "alert_rules_catalog":
+		return alertRulesCatalogRows(ctx, db, tenantID, params)
 	default:
 		return nil, fmt.Errorf("unknown report kind %q", kind)
 	}

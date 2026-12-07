@@ -25,11 +25,11 @@ func TestAllowedKindsCatalog(t *testing.T) {
 			t.Fatalf("AllowedKinds contains invalid kind %q", k)
 		}
 	}
-	// Wave 12 expanded catalog (baseline after migration 00079).
-	if len(AllowedKinds) < 66 {
-		t.Fatalf("expected ≥66 report kinds after Wave 12, got %d", len(AllowedKinds))
+	// Wave 13 expanded catalog (baseline after migration 00080).
+	if len(AllowedKinds) < 73 {
+		t.Fatalf("expected ≥73 report kinds after Wave 13, got %d", len(AllowedKinds))
 	}
-	for _, want := range []string{"map_devices_by_group", "asset_attributes", "after_hours_apps", "winget_commands"} {
+	for _, want := range []string{"print_cost_summary", "quiet_hours_rules", "mobile_mdm_commands", "alert_rules_catalog"} {
 		if !ValidKind(want) {
 			t.Fatalf("expected Wave kind %q valid", want)
 		}

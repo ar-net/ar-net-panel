@@ -23,6 +23,8 @@ var AllowedKinds = []string{
 	"asset_attributes", "asset_types_catalog", "hd_custom_fields", "winget_commands",
 	"trap_oid_detail", "after_hours_apps", "software_patterns", "ad_group_members",
 	"network_sites_summary", "license_keys",
+	"print_cost_summary", "productivity_rules", "mobile_mdm_commands",
+	"quiet_hours_rules", "map_context_tools", "local_policy_apply", "alert_rules_catalog",
 }
 
 var allowedKindSet map[string]struct{}
@@ -179,6 +181,20 @@ func KindTitle(kind string) string {
 		return "Sieć — summary lokalizacji"
 	case "license_keys":
 		return "Licencje — klucze (masked)"
+	case "print_cost_summary":
+		return "Wydruki — koszt"
+	case "productivity_rules":
+		return "Produktywność — reguły"
+	case "mobile_mdm_commands":
+		return "Mobile MDM — komendy"
+	case "quiet_hours_rules":
+		return "Alerty — quiet hours"
+	case "map_context_tools":
+		return "Mapa — narzędzia kontekstowe"
+	case "local_policy_apply":
+		return "Local policy — apply history"
+	case "alert_rules_catalog":
+		return "Alerty — katalog reguł"
 	default:
 		return kind
 	}
