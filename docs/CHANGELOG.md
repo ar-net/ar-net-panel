@@ -2,6 +2,34 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.15.0 — 2026-12-07 (Package 3 — UX SmartTime + reports ~130 + alerts/SMTP/USB)
+
+### Phase 1 — UX Pakiet 3
+- SmartTime: KPI hero, stacked `prodBar`, `dayGrid` na podsumowaniu / produktywności / czasie pracy / trendzie.
+- Landinge Network / Inventory / HelpDesk / Alarmowanie / Users: „Co dalej” + KPI.
+- Hub raportów: grupy Activity / Sieć / Security / Inventory / HD.
+
+### Phase 2 — Raporty ~130
+- +34 kinds (96→130): migracja `00087`, `kinds.go`, `package3_rows.go`, `REPORT_KINDS`, test floor ≥130.
+
+### Phase 3 — Alerty / SMTP
+- `alert_rules`: `delay_sec` / `repeat_every_min` / `on_end` + szablony HTML (`email_subject_tpl`, `email_body_html`); `alert_rule_fire_state`.
+- `SendEmail`: multipart HTML + Microsoft OAuth2 XOAUTH2 (`auth_mode=oauth2` na `server_smtp_settings`, migracja `00088`).
+- SPA: pola delay/repeat/on-end/szablon + OAuth tenant/client/refresh.
+
+### Phase 4 — USB per-SID
+- `dataguard_device_policy_principals` + API CRUD; logon enqueue z payloadem principal; agent `DeviceClassBlocker` Removable Storage w HKU\{SID}.
+
+### Docs / Out
+- FEATURE-GAP: Phase 2–4 done; Kernel MITM / MIB compiler / netTools pozostają Out.
+- Host-down e-mail opt-in (0.14.15 / migracja `00086`) zachowane.
+
+## 0.14.15 — 2026-12-07 (Host-down e-mail opt-in)
+
+### Alarmowanie / Powiadomienia
+- E-maile o niedostępności hosta wyłączone domyślnie: `agent_offline` / `check_down` / `network_down` usunięte z `DefaultSubscribeEvents`, pominięte w seedzie SMTP, migracja `00086` wyłącza istniejące `alert_rules` i kasuje subskrypcje e-mail tych zdarzeń.
+- Alerty w panelu oraz kanały nie-e-mail bez zmian; ponowne włączenie: reguła + subskrypcja e-mail w `#/powiadomienia`.
+
 ## 0.14.14 — 2026-12-07 (Notifications polish)
 
 ### Alarmowanie / Powiadomienia

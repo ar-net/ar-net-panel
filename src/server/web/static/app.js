@@ -965,6 +965,44 @@
   function kpiLink(href, label, value, sub, cls) {
     return h("a", { class: "kpi-link", href, title: sub || label }, kpi(label, value, sub, cls));
   }
+  /** Stacked productivity bar: parts = { productive, neutral, unproductive, unclassified } (any unit). */
+  function prodBar(parts, opts) {
+    const p = parts || {};
+    const vals = {
+      productive: Number(p.productive) || 0,
+      neutral: Number(p.neutral) || 0,
+      unproductive: Number(p.unproductive) || 0,
+      unclassified: Number(p.unclassified) || 0,
+    };
+    const total = vals.productive + vals.neutral + vals.unproductive + vals.unclassified;
+    const pct = (n) => total > 0 ? Math.max(0, Math.round((n / total) * 1000) / 10) : 0;
+    const legend = !(opts && opts.hideLegend);
+    const fmt = (opts && opts.fmt) || ((n) => String(Math.round(n)));
+    return h("div", { class: "st-prod-wrap" },
+      legend ? h("div", { class: "st-prod-legend" },
+        h("span", {}, h("i", { class: "ok" }), "Produktywne " + fmt(vals.productive) + " (" + pct(vals.productive) + "%)"),
+        h("span", {}, h("i", { class: "neu" }), "Neutralne " + fmt(vals.neutral) + " (" + pct(vals.neutral) + "%)"),
+        h("span", {}, h("i", { class: "bad" }), "Nieproduktywne " + fmt(vals.unproductive) + " (" + pct(vals.unproductive) + "%)"),
+        h("span", {}, h("i", { class: "unk" }), "Bez kat. " + fmt(vals.unclassified) + " (" + pct(vals.unclassified) + "%)")) : null,
+      h("div", { class: "st-prod-bar", title: "produktywność (stacked)" },
+        vals.productive > 0 ? h("i", { class: "ok", style: "width:" + pct(vals.productive) + "%" }) : null,
+        vals.neutral > 0 ? h("i", { class: "neu", style: "width:" + pct(vals.neutral) + "%" }) : null,
+        vals.unproductive > 0 ? h("i", { class: "bad", style: "width:" + pct(vals.unproductive) + "%" }) : null,
+        vals.unclassified > 0 ? h("i", { class: "unk", style: "width:" + pct(vals.unclassified) + "%" }) : null,
+        total <= 0 ? h("i", { class: "unk", style: "width:100%;opacity:.35" }) : null));
+  }
+  /** Compact day cells: [{ day, value, title, cls }] */
+  function dayGrid(days) {
+    const list = Array.isArray(days) ? days : [];
+    if (!list.length) return h("p", { class: "muted" }, "Brak danych dziennych.");
+    return h("div", { class: "st-day-grid" }, list.map((d) =>
+      h("div", { class: "st-day-cell " + (d.cls || ""), title: d.title || (d.day + ": " + d.value) },
+        h("div", { class: "d" }, String(d.day || "").slice(5) || d.day || "—"),
+        h("div", { class: "v" }, d.value == null ? "—" : String(d.value)))));
+  }
+  function nextSteps(title, text) {
+    return h("p", { class: "st-next" }, h("strong", {}, title || "Co dalej"), " — ", text || "");
+  }
 
   function trendChart(trend) {
     const W = 640, H = 180, pad = 26, n = trend.length || 1;
@@ -1312,6 +1350,8 @@
          h("a", { class: "btn sm", href: "#/users/polityka" }, "Polityka"),
          h("a", { class: "btn sm", href: "#/raporty" }, "Raporty"),
          ...(extra || [])]),
+      nextSteps("Co dalej",
+        "Podsumowanie KPI → Produktywność (reguły) → Trend; raporty Activity z hubu Raporty."),
       tabs);
   }
 
@@ -1450,25 +1490,56 @@
       async function load() {
         body.replaceChildren(h("div", { class: "boot" }, "Ładowanie…"));
         try {
-          const r = await api("GET", "/activity/summary" + activityQS(fromEl.value, toEl.value));
+          const qs = activityQS(fromEl.value, toEl.value);
+          const [r, prod, wt] = await Promise.all([
+            api("GET", "/activity/summary" + qs),
+            api("GET", "/activity/productivity" + qs).catch(() => ({ score: {} })),
+            api("GET", "/activity/work-time" + qs).catch(() => ({ sessions: [] })),
+          ]);
           const w = r.work || {};
           const rawUsers = r.by_user || [];
           const users = rawUsers.filter((u) => !lookGarbledAccount(u.account));
           const garbled = rawUsers.length - users.length;
           const aid = activityAgentParam();
           const acct = activityAccountParam();
+          const bl = (prod.score && prod.score.by_level) || {};
+          const prodPct = prod.score && prod.score.productive_pct != null
+            ? Number(prod.score.productive_pct).toFixed(1) + "%" : "—";
+          const byDay = {};
+          (wt.sessions || []).forEach((s) => {
+            const day = String(s.started_at || "").slice(0, 10);
+            if (!day) return;
+            byDay[day] = (byDay[day] || 0) + (Number(s.active_seconds) || 0);
+          });
+          const dayCells = Object.keys(byDay).sort().map((day) => {
+            const sec = byDay[day];
+            const hrs = sec / 3600;
+            return {
+              day, value: hrs >= 1 ? hrs.toFixed(1) + "h" : Math.round(sec / 60) + "m",
+              title: day + ": " + fmtSec(sec),
+              cls: hrs >= 6 ? "ok" : (hrs >= 3 ? "" : "warn"),
+            };
+          });
           body.replaceChildren(
             h("p", { class: "note" },
               (aid ? ("Host " + aid.slice(0, 8) + "… · ") : "") +
               (acct ? ("Użytkownik " + fmtAccountLabel(acct) + " · ") : "") +
               ("Zakres " + fromEl.value + " → " + toEl.value)),
+            nextSteps("Co dalej",
+              "Sprawdź Produktywność (score + reguły), Czas pracy (sesje) albo wygeneruj raport CSV z hubu Raporty."),
             h("div", { class: "kpis" },
-              kpi("Użytkownicy", String(users.length), "konta w okresie", "ok"),
-              kpi("Czas aktywny", fmtSec(w.active_seconds), "łącznie", "ok"),
-              kpi("Przerwy", fmtSec(w.idle_seconds), "idle > progu polityki", "ok"),
+              kpi("Użytkownicy", String(users.length), "konta w okresie", "ok hero"),
+              kpi("Czas aktywny", fmtSec(w.active_seconds), "łącznie", "ok hero"),
+              kpi("Produktywne", prodPct, "score w zakresie", Number(prod.score && prod.score.productive_pct) >= 50 ? "ok hero" : "warn hero"),
               kpi("Wydruki", String((r.prints && r.prints.jobs) || 0),
                 ((r.prints && r.prints.pages) || 0) + " stron" +
                 (r.prints && r.prints.est_cost != null ? " · ~" + Number(r.prints.est_cost).toFixed(2) + " zł" : ""), "ok")),
+            h("section", { class: "card" },
+              h("h2", {}, "Produktywność (stacked)"),
+              prodBar(bl, { fmt: (ms) => fmtMs(ms) })),
+            h("section", { class: "card" },
+              h("h2", {}, "Aktywność wg dnia"),
+              dayGrid(dayCells)),
             garbled ? h("p", { class: "note" },
               garbled + " rekord(y) z błędnym kodowaniem nazwy ukryte — agent ≥ 0.10.9 naprawia WTS UTF-16.") : null,
             h("section", { class: "card" }, h("h2", {}, "Per konto użytkownika"),
@@ -1524,12 +1595,39 @@
           const r = await api("GET", "/activity/work-time" + activityQS(fromEl.value, toEl.value));
           const sessions = r.sessions || [];
           body._csvRows = sessions.map((s) => [s.started_at, s.ended_at, s.hostname || "", s.account || "", s.active_seconds || 0, s.idle_seconds || 0]);
-          body.replaceChildren(h("section", { class: "card" },
-            table(["Start", "Koniec", "Host", "Konto", "Aktywny", "Idle"], sessions.map((s) => h("tr", {},
-              h("td", {}, fmtDate(s.started_at)), h("td", {}, fmtDate(s.ended_at)),
-              h("td", { class: "mono" }, s.hostname || "—"), h("td", {}, fmtAccountLabel(s.account)),
-              h("td", {}, fmtSec(s.active_seconds)), h("td", {}, fmtSec(s.idle_seconds)))),
-              "Brak sesji.")));
+          let active = 0, idle = 0;
+          const byDay = {};
+          sessions.forEach((s) => {
+            active += Number(s.active_seconds) || 0;
+            idle += Number(s.idle_seconds) || 0;
+            const day = String(s.started_at || "").slice(0, 10);
+            if (!day) return;
+            if (!byDay[day]) byDay[day] = { active: 0, idle: 0 };
+            byDay[day].active += Number(s.active_seconds) || 0;
+            byDay[day].idle += Number(s.idle_seconds) || 0;
+          });
+          const dayCells = Object.keys(byDay).sort().map((day) => {
+            const d = byDay[day];
+            const hrs = d.active / 3600;
+            return {
+              day, value: hrs >= 1 ? hrs.toFixed(1) + "h" : Math.round(d.active / 60) + "m",
+              title: day + " · aktywny " + fmtSec(d.active) + " · idle " + fmtSec(d.idle),
+              cls: hrs >= 6 ? "ok" : (hrs < 2 ? "warn" : ""),
+            };
+          });
+          body.replaceChildren(
+            h("div", { class: "kpis" },
+              kpi("Sesje", String(sessions.length), "w zakresie", "ok hero"),
+              kpi("Aktywny", fmtSec(active), "suma", "ok hero"),
+              kpi("Przerwy", fmtSec(idle), "idle", idle > active ? "warn" : "ok"),
+              kpi("Dni", String(Object.keys(byDay).length), "z aktywnością", "ok")),
+            h("section", { class: "card" }, h("h2", {}, "Czas wg dnia"), dayGrid(dayCells)),
+            h("section", { class: "card" },
+              table(["Start", "Koniec", "Host", "Konto", "Aktywny", "Idle"], sessions.map((s) => h("tr", {},
+                h("td", {}, fmtDate(s.started_at)), h("td", {}, fmtDate(s.ended_at)),
+                h("td", { class: "mono" }, s.hostname || "—"), h("td", {}, fmtAccountLabel(s.account)),
+                h("td", {}, fmtSec(s.active_seconds)), h("td", {}, fmtSec(s.idle_seconds)))),
+                "Brak sesji.")));
         } catch (e) { body.replaceChildren(errorCard(e)); }
       }
       await load();
@@ -2333,25 +2431,26 @@
           const acct = activityAccountParam();
           scoreBody.replaceChildren(
             h("div", { class: "kpis" },
-              kpi("Użytkownicy", String(users.length), acct ? fmtAccountLabel(acct) : "konta z usage", "ok"),
-              kpi("Produktywne", pct + "%", (sc.from || "") + " → " + (sc.to || ""), Number(pct) >= 50 ? "ok" : "warn"),
+              kpi("Użytkownicy", String(users.length), acct ? fmtAccountLabel(acct) : "konta z usage", "ok hero"),
+              kpi("Produktywne", pct + "%", (sc.from || "") + " → " + (sc.to || ""), Number(pct) >= 50 ? "ok hero" : "warn hero"),
               kpi("Nieproduktywne", fmtMin(bl.unproductive), "wg reguł", (bl.unproductive || 0) > 0 ? "warn" : "ok"),
               kpi("Bez kategorii", fmtMin(bl.unclassified), "brak reguły", "ok")),
+            h("section", { class: "card" },
+              h("h2", {}, "Stacked produktywność"),
+              prodBar(bl, { fmt: (ms) => fmtMin(ms) }),
+              h("p", { class: "note" }, "Zielony = produktywne · szary = neutralne · różowy = nieproduktywne · jasny = bez kategorii.")),
             h("section", { class: "card" }, h("h2", {}, `Score per użytkownik (${users.length})`),
-              table(["Konto", "Produktywne %", "Czas aktywny", "Produktywne", "Neutralne", "Nieproduktywne", "Bez kat.", "Top"],
+              table(["Konto", "Produktywne %", "Pasek", "Czas", "Top"],
                 users.map((u) => {
                   const ub = u.by_level || {};
                   const up = u.productive_pct != null ? Number(u.productive_pct).toFixed(1) + "%" : "—";
-                  const top = (u.top || []).slice(0, 3).map((t) => t.label).join(", ") || "—";
+                  const top = (u.top || []).slice(0, 2).map((t) => t.label).join(", ") || "—";
                   return h("tr", {},
                     h("td", { class: "mono" },
                       h("a", { href: "#/users/produktywnosc?account=" + encodeURIComponent(u.account || "") }, u.account || "(nieznane)")),
                     h("td", {}, up),
+                    h("td", { style: "min-width:140px" }, prodBar(ub, { hideLegend: true })),
                     h("td", {}, fmtMs(u.total_ms)),
-                    h("td", {}, fmtMin(ub.productive)),
-                    h("td", {}, fmtMin(ub.neutral)),
-                    h("td", {}, fmtMin(ub.unproductive)),
-                    h("td", {}, fmtMin(ub.unclassified)),
                     h("td", { class: "muted small", title: top }, top));
                 }),
                 "Brak usage — włącz Activity na agentach.")),
@@ -4401,6 +4500,8 @@ Get-Service ArNetAgent
           "Network: lokalizacje i mapa, discovery, checki, alerty oraz głęboka telemetria (syslog, traps, NetFlow, MIB).",
           ["Discovery", "Mapa", "Kolektory", "SNMP", "Alerty"],
           [h("a", { class: "btn sm primary", href: "#/siec" }, "Otwórz mapę sieci")]),
+        nextSteps("Co dalej",
+          "Otwórz mapę lokalizacji, skonfiguruj checki ICMP/TCP/SNMP, potem kolektory syslog/traps/NetFlow na panelu."),
         h("div", { class: "kpis" },
           kpiLink("#/siec", "Sieć / mapa", String(siteN), (net.up || 0) + " up · " + (net.down || 0) + " down", (net.down || 0) > 0 ? "hot" : "ok"),
           kpiLink("#/siec/netflow", "NetFlow", String((netflowRes.records || []).length), "agregaty 7 dni", coll.v5_enabled || coll.ipfix_enabled || coll.sflow_enabled ? "ok" : ""),
@@ -5114,6 +5215,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           ["Security", "Alerty", "SMTP", "Raporty"],
           [h("a", { class: "btn sm primary", href: "#/zdarzenia" }, "Otwórz zdarzenia")]),
         alarmowanieModuleTabs("alarmowanie"),
+        nextSteps("Co dalej",
+          "Potwierdź otwarte alerty, ustaw delay/repeat w regułach, dopracuj SMTP (hasło lub OAuth2) i wygeneruj raport z hubu."),
         h("div", { class: "kpis" },
           kpiLink("#/zdarzenia", "Alerty otwarte", String(openN), ackN ? ackN + " potwierdzone" : "workflow alertów", openN > 0 ? "hot" : "ok"),
           kpiLink("#/zdarzenia", "Zdarzenia 24 h", String(ev.total || 0), "Security Event Log", ""),
@@ -5446,6 +5549,44 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     ["audit_log_export", "Audit export", "Audit log CSV"],
     ["winget_inventory", "WinGet inventory", "Pakiety + dostępne upgrade"],
     ["dataguard_ntfs_paths", "DG NTFS paths", "ACL z path_prefix / deny_paths"],
+    ["business_hours_config", "Business hours", "Godziny pracy Activity"],
+    ["winget_upgrades_due", "WinGet upgrades due", "Dostępne aktualizacje"],
+    ["smtp_server_status", "SMTP serwera", "Status global SMTP"],
+    ["trap_oid_labeled", "Traps OID+label", "Trapy z etykietą MIB"],
+    ["productivity_by_day", "Produktywność wg dnia", "Score / levels per dzień"],
+    ["work_time_by_day", "Czas pracy wg dnia", "Aktywny/idle per dzień"],
+    ["app_usage_top", "Top aplikacje", "Najczęściej używane exe"],
+    ["website_top", "Top WWW", "Najczęściej odwiedzane domeny"],
+    ["idle_time_summary", "Podsumowanie idle", "Przerwy per konto"],
+    ["print_by_user", "Wydruki per użytkownik", "Strony / koszt per konto"],
+    ["screenshot_by_user", "Screenshoty per użytkownik", "Liczba zrzutów"],
+    ["email_volume_summary", "Wolumen e-mail", "Nagłówki per dzień/konto"],
+    ["block_violations_by_day", "Blokady wg dnia", "Naruszenia app/WWW"],
+    ["after_hours_www", "WWW po godzinach", "Domeny poza business hours"],
+    ["devices_by_site", "Urządzenia wg lokalizacji", "Licznik urządzeń"],
+    ["checks_by_kind", "Checki wg typu", "ICMP/TCP/HTTP/SNMP…"],
+    ["alerts_open_aging", "Otwarte alerty — aging", "Wiek otwartych alertów"],
+    ["snmp_interface_summary", "SNMP if counters", "Agregat liczników"],
+    ["netflow_top_talkers", "NetFlow top talkers", "Top src/dst"],
+    ["discovery_hosts_summary", "Discovery hosts", "Hosty z/bez agenta"],
+    ["map_uptime_by_device", "Uptime per urządzenie", "Historia checków"],
+    ["agents_by_version", "Agenci wg wersji", "Rozkład wersji OTA"],
+    ["software_install_delta", "Delta oprogramowania", "Dodane/usunięte SW"],
+    ["hardware_summary", "Sprzęt — summary", "CPU/RAM/dysk snapshot"],
+    ["patch_missing_by_kb", "Brakujące KB (agregat)", "KB × hosty"],
+    ["license_overuse", "Licencje — overuse", "Installed > seats"],
+    ["winget_source_summary", "WinGet sources", "Źródła pakietów"],
+    ["asset_relations_count", "Relacje assets — count", "Typ relacji × liczba"],
+    ["usb_events_by_day", "USB events wg dnia", "Podłączenia nośników"],
+    ["usb_file_ops_summary", "USB file ops", "Operacje file-audit"],
+    ["dataguard_acl_principals", "DataGuard ACL principals", "Lista principal/SID"],
+    ["device_policy_principals", "Device policy per SID", "Klasy urządzeń per principal"],
+    ["login_failures_summary", "Nieudane logowania", "4625 agregat"],
+    ["alert_rules_fire_rate", "Alert rules fire rate", "Akcje alertów"],
+    ["notify_channel_health", "Kanały powiadomień", "Enabled / kind"],
+    ["hd_tickets_by_status", "HD tickety wg statusu", "Open/closed…"],
+    ["hd_sla_breaches", "HD SLA breaches", "Naruszenia resolve_due"],
+    ["hd_agent_workload", "HD workload", "Tickety per assignee"],
   ];
 
   function reportRangeDefaults() {
@@ -5863,11 +6004,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       try { spaces = await api("GET", "/reports/spaces"); } catch (_) { /* ignore */ }
 
       const categories = [
-        ["inventory", "Inventory / CMDB", ["patch_compliance", "inventory_snapshot", "inventory_changes", "asset_relations", "asset_ops", "license_compliance", "software_seats", "exe_inventory", "mobile_inventory_audit", "startup_items", "registry_inventory", "msi_catalog", "offline_scans", "mobile_mdm_summary", "asset_attributes", "asset_types_catalog", "software_patterns", "license_keys", "asset_by_type", "mobile_barcode_scans", "winget_inventory"]],
-        ["users", "Users / Activity", ["login_audit", "security_summary", "work_time", "app_usage", "visited_websites", "print_audit", "print_cost_summary", "email_headers", "productivity_summary", "productivity_rules", "bandwidth_summary", "bandwidth_by_process", "block_violations", "smarttime_top_users", "screenshot_summary", "compliance_acks", "whistleblower_inbox", "after_hours_apps", "ad_group_members"]],
-        ["network", "Network", ["network_uptime", "network_map_uptime", "alerts_summary", "alert_rules_catalog", "alert_action_log", "quiet_hours_rules", "snmp_oid_status", "port_map_summary", "port_traffic", "traps_summary", "syslog_summary", "netflow_summary", "check_failures", "map_devices_by_group", "trap_oid_detail", "network_sites_summary", "map_context_tools", "mib_oid_catalog"]],
-        ["dataguard", "DataGuard", ["usb_events", "usb_file_audit", "dataguard_acl_summary", "usb_temp_history", "dataguard_device_policy", "dataguard_ntfs_paths"]],
-        ["ops", "Ops / HelpDesk", ["agent_outdated", "agent_online_summary", "agent_rollouts", "backup_rpo", "helpdesk_sla", "helpdesk_aging", "hd_approvals_pending", "hd_broadcasts", "hd_broadcast_gaps", "hd_chat_summary", "hd_custom_fields", "hd_time_log", "hd_category_backlog", "hd_substitutions", "deploy_msi_status", "deferred_deploys", "script_runs_summary", "file_scan_summary", "remote_sessions", "remote_file_transfers", "im_messages", "winget_commands", "mobile_mdm_commands", "local_policy_apply", "commands_ops_summary", "system_errors_summary", "ad_sync_health", "audit_log_export"]],
+        ["activity", "Activity / SmartTime", ["login_audit", "security_summary", "work_time", "app_usage", "visited_websites", "print_audit", "print_cost_summary", "email_headers", "productivity_summary", "productivity_rules", "productivity_by_day", "work_time_by_day", "app_usage_top", "website_top", "idle_time_summary", "print_by_user", "screenshot_by_user", "email_volume_summary", "block_violations", "block_violations_by_day", "bandwidth_summary", "bandwidth_by_process", "smarttime_top_users", "screenshot_summary", "compliance_acks", "whistleblower_inbox", "after_hours_apps", "after_hours_www", "ad_group_members", "business_hours_config"]],
+        ["network", "Sieć", ["network_uptime", "network_map_uptime", "alerts_summary", "alert_rules_catalog", "alert_action_log", "quiet_hours_rules", "snmp_oid_status", "port_map_summary", "port_traffic", "traps_summary", "syslog_summary", "netflow_summary", "check_failures", "map_devices_by_group", "trap_oid_detail", "trap_oid_labeled", "network_sites_summary", "map_context_tools", "mib_oid_catalog", "devices_by_site", "checks_by_kind", "alerts_open_aging", "snmp_interface_summary", "netflow_top_talkers", "discovery_hosts_summary", "map_uptime_by_device"]],
+        ["security", "Security / DataGuard", ["usb_events", "usb_file_audit", "dataguard_acl_summary", "usb_temp_history", "dataguard_device_policy", "dataguard_ntfs_paths", "usb_events_by_day", "usb_file_ops_summary", "dataguard_acl_principals", "device_policy_principals", "audit_log_export", "login_failures_summary", "alert_rules_fire_rate", "notify_channel_health", "smtp_server_status"]],
+        ["inventory", "Inventory / CMDB", ["patch_compliance", "inventory_snapshot", "inventory_changes", "asset_relations", "asset_ops", "license_compliance", "software_seats", "exe_inventory", "mobile_inventory_audit", "startup_items", "registry_inventory", "msi_catalog", "offline_scans", "mobile_mdm_summary", "asset_attributes", "asset_types_catalog", "software_patterns", "license_keys", "asset_by_type", "mobile_barcode_scans", "winget_inventory", "winget_upgrades_due", "agents_by_version", "software_install_delta", "hardware_summary", "patch_missing_by_kb", "license_overuse", "winget_source_summary", "asset_relations_count"]],
+        ["helpdesk", "HelpDesk / Ops", ["agent_outdated", "agent_online_summary", "agent_rollouts", "backup_rpo", "helpdesk_sla", "helpdesk_aging", "hd_approvals_pending", "hd_broadcasts", "hd_broadcast_gaps", "hd_chat_summary", "hd_custom_fields", "hd_time_log", "hd_category_backlog", "hd_substitutions", "hd_tickets_by_status", "hd_sla_breaches", "hd_agent_workload", "deploy_msi_status", "deferred_deploys", "script_runs_summary", "file_scan_summary", "remote_sessions", "remote_file_transfers", "im_messages", "winget_commands", "mobile_mdm_commands", "local_policy_apply", "commands_ops_summary", "system_errors_summary", "ad_sync_health"]],
       ];
       const kindMeta = Object.fromEntries(REPORT_KINDS.map(([k, l, h]) => [k, { label: l, hint: h }]));
       let wizStep = 1, wizCat = null, wizKind = null;
@@ -5932,8 +6073,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
 
       shell(h("div", { class: "stack" },
         moduleBanner("Alarmowanie · Raporty",
-          "Wizard raportów (Wave 5), ulubione, przestrzenie i historia generacji.",
-          ["Wizard", "CSV", "PDF", "Ulubione"],
+          "Hub raportów ≥130 szablonów: Activity / Sieć / Security / Inventory / HD · wizard · ulubione.",
+          ["Activity", "Sieć", "Security", "HD"],
           [h("a", { class: "btn sm", href: "#/alarmowanie" }, "Centrum modułu"),
            h("a", { class: "btn sm", href: "#/ustawienia/raporty" }, "Harmonogramy"),
            h("a", { class: "btn sm", href: "#/powiadomienia" }, "Kanały e-mail"),
@@ -7064,6 +7205,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     const fromName = inp({ value: s.from_name || "Ar-Net Control Panel" });
     const to = inp({ value: Array.isArray(s.default_to) ? s.default_to.join(", ") : "", placeholder: "soc@firma.pl, noc@firma.pl" });
     const tls = h("input", { type: "checkbox", checked: s.tls !== false ? true : null });
+    const authMode = sel([["password", "Hasło SMTP"], ["oauth2", "Microsoft OAuth2 (XOAUTH2)"]], s.auth_mode || "password");
+    const oauthTenant = inp({ value: s.oauth_tenant || "", placeholder: "tenant-id lub common" });
+    const oauthClient = inp({ value: s.oauth_client_id || "", placeholder: "Application (client) ID" });
+    const oauthSecret = inp({ type: "password", placeholder: s.has_oauth_client_secret ? "•••• (zostaw puste = bez zmiany)" : "client secret" });
+    const oauthRefresh = inp({ type: "password", placeholder: s.has_oauth_refresh_token ? "•••• refresh (zostaw puste)" : "refresh token" });
     const saveBtn = can("admin") ? h("button", { class: "btn primary", type: "button", onclick: async () => {
       const a = await ask("Zapisz SMTP serwera", [totpField], "Zapisz");
       if (!a) return;
@@ -7076,9 +7222,14 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         from_name: fromName.value.trim() || "Ar-Net Control Panel",
         default_to: String(to.value || "").split(",").map((x) => x.trim()).filter(Boolean),
         tls: !!tls.checked,
+        auth_mode: authMode.value || "password",
+        oauth_tenant: oauthTenant.value.trim(),
+        oauth_client_id: oauthClient.value.trim(),
         totp_code: a.totp_code || "",
       };
       if (pass.value) payload.password = pass.value;
+      if (oauthSecret.value) payload.oauth_client_secret = oauthSecret.value;
+      if (oauthRefresh.value) payload.oauth_refresh_token = oauthRefresh.value;
       try {
         await api("PUT", "/settings/smtp", payload);
         info("SMTP zapisany", h("p", {}, "Kanał „Serwer SMTP (domyślny)” zsynchronizowany. Przypisz go do reguł w Powiadomieniach."));
@@ -7109,7 +7260,13 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       field("smtp-pass", "Hasło", pass),
       field("smtp-from", "Return address (From)", from),
       field("smtp-from-name", "Nazwa nadawcy", fromName),
-      field("smtp-to", "Domyślni odbiorcy (przecinki)", to));
+      field("smtp-to", "Domyślni odbiorcy (przecinki)", to),
+      field("smtp-auth-mode", "Tryb auth", authMode),
+      field("smtp-oauth-tenant", "OAuth tenant", oauthTenant),
+      field("smtp-oauth-client", "OAuth client ID", oauthClient),
+      field("smtp-oauth-secret", "OAuth client secret", oauthSecret),
+      field("smtp-oauth-refresh", "OAuth refresh token", oauthRefresh),
+      h("p", { class: "note" }, "OAuth2: wklej refresh token z Entra (SMTP.Send). Bez pełnego browser consent w tej iteracji."));
   }
 
   async function tabOptionsMaintenance(body) {
@@ -7327,6 +7484,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         { name: "quiet_end", label: "Cicha godzina do (HH:MM)", placeholder: "06:00" },
         { name: "quiet_days", label: "Dni ciche (0=Nd…6=Sb, przecinki)", placeholder: "0,1,2,3,4,5,6", value: "0,1,2,3,4,5,6" },
         { name: "match_oid_prefix", label: "OID prefix (tylko snmp_trap)", placeholder: "1.3.6.1.4.1…" },
+        { name: "delay_sec", label: "Opóźnienie akcji (sekundy)", placeholder: "0", value: "0" },
+        { name: "repeat_every_min", label: "Powtarzaj co N min (0 = wyłącz)", placeholder: "0", value: "0" },
+        { name: "on_end", label: "Akcja na koniec zdarzenia", options: [["no", "Nie"], ["yes", "Tak"]], value: "no" },
+        { name: "email_subject_tpl", label: "Szablon tematu ({{host}} {{rule}} {{message}})", placeholder: "Alert: {{message}}" },
+        { name: "email_body_html", label: "Szablon HTML body", placeholder: "<p>{{message}} na {{host}}</p>" },
         totpField,
       ], "Utwórz");
       if (!a) return;
@@ -7349,7 +7511,13 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           name: a.name, event_type: a.event_type, tenant_id: a.tenant_id || "",
           channel_id: a.channel_id || "", actions: actions.length ? actions : ["create_alert", "email"],
           threshold: parseInt(a.threshold, 10) || 0, quiet_hours,
-          match_oid_prefix: a.match_oid_prefix || "", totp_code: a.totp_code || "",
+          match_oid_prefix: a.match_oid_prefix || "",
+          delay_sec: parseInt(a.delay_sec, 10) || 0,
+          repeat_every_min: parseInt(a.repeat_every_min, 10) || 0,
+          on_end: a.on_end === "yes",
+          email_subject_tpl: a.email_subject_tpl || "",
+          email_body_html: a.email_body_html || "",
+          totp_code: a.totp_code || "",
         });
         tabNotify(body);
       } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
@@ -7409,6 +7577,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               { name: "actions", label: "Akcje (przecinki)", value: Array.isArray(rule.actions) ? rule.actions.join(", ") : "create_alert, email" },
               { name: "threshold", label: "Próg", value: String(rule.threshold || 0) },
               { name: "enabled", label: "Włączona", options: [["yes", "Tak"], ["no", "Nie"]], value: rule.enabled === false ? "no" : "yes" },
+              { name: "delay_sec", label: "Opóźnienie (s)", value: String(rule.delay_sec || 0) },
+              { name: "repeat_every_min", label: "Powtarzaj co min", value: String(rule.repeat_every_min || 0) },
+              { name: "on_end", label: "On end", options: [["no", "Nie"], ["yes", "Tak"]], value: rule.on_end ? "yes" : "no" },
+              { name: "email_subject_tpl", label: "Szablon tematu", value: rule.email_subject_tpl || "" },
+              { name: "email_body_html", label: "Szablon HTML", value: rule.email_body_html || "" },
               { name: "quiet_start", label: "Cicha od (HH:MM)", placeholder: "22:00", value: fmtMin(qh.start_min) },
               { name: "quiet_end", label: "Cicha do (HH:MM)", placeholder: "06:00", value: fmtMin(qh.end_min) },
               { name: "quiet_days", label: "Dni ciche", value: Array.isArray(qh.days) ? qh.days.join(",") : "0,1,2,3,4,5,6" },
@@ -7431,6 +7604,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                 actions: actions.length ? actions : undefined,
                 threshold: parseInt(a.threshold, 10) || 0,
                 enabled: a.enabled !== "no",
+                delay_sec: parseInt(a.delay_sec, 10) || 0,
+                repeat_every_min: parseInt(a.repeat_every_min, 10) || 0,
+                on_end: a.on_end === "yes",
+                email_subject_tpl: a.email_subject_tpl || "",
+                email_body_html: a.email_body_html || "",
                 quiet_hours, clear_quiet_hours: a.clear_quiet === "yes",
                 totp_code: a.totp_code || "",
               });
@@ -7838,6 +8016,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         "Inventory: komputery, licencje, dystrybucja pakietów, rejestr zasobów i aktualizacje.",
         ["Computers", "Licencje", "MSI", "Assets", "WU"],
         [h("a", { class: "btn sm primary", href: "#/computers" }, "Computers")]),
+      nextSteps("Co dalej",
+        "Zacznij od Computers (stan hostów), potem licencje/seats, dystrybucja MSI i Assets CMDB."),
       moduleLanding("Inventory — centrum modułu",
         "Wybierz obszar pracy. MSP: użyj przełącznika Atlas dla danych per klient (Assets, Dystrybucja MSI, wzorce SW).",
         [
@@ -7875,6 +8055,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         ["Tickety", "SLA", "KB", "Broadcast"],
         [h("a", { class: "btn sm primary", href: "#/helpdesk/tickety" }, "Otwórz tickety")]),
       hdModuleTabs(""),
+      nextSteps("Co dalej",
+        "Przejrzyj otwarte tickety i SLA, wyślij komunikat broadcast albo uzupełnij KB."),
       moduleLanding("HelpDesk — przejścia",
         "Wybierz narzędzie. Operator MSP: najpierw wybierz klienta w Atlas dla komunikatów i KPI.",
         tiles)));
@@ -9691,15 +9873,37 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         const href = "#/users/productywnosc-trend?days=" + d + (acct ? "&account=" + encodeURIComponent(acct) : "");
         return h("a", { class: "btn sm" + (days === d ? " active" : ""), href }, d + " dni");
       });
-      const maxScore = Math.max(...trend.map((p) => p.productive_pct || p.avg_score || 0), 1);
+      const avg = trend.length
+        ? trend.reduce((s, p) => s + (Number(p.productive_pct != null ? p.productive_pct : p.avg_score) || 0), 0) / trend.length
+        : 0;
+      const dayCells = trend.map((p) => {
+        const score = Number(p.productive_pct != null ? p.productive_pct : p.avg_score) || 0;
+        return {
+          day: p.day,
+          value: score.toFixed(0) + "%",
+          title: p.day + " · " + (Number(p.total_hours) || 0).toFixed(1) + " h · " + score.toFixed(1) + "%",
+          cls: score >= 70 ? "ok" : score >= 40 ? "" : "hot",
+        };
+      });
       shell(h("div", { class: "stack" },
         moduleBanner("Users · SmartTime Trend", "Score produktywności (reguły × usage) per dzień · filtr użytkownika Windows.",
-          ["Score", "Per user"],
+          ["Score", "Per user", "Legenda"],
           [h("a", { class: "btn sm", href: "#/users/produktywnosc" }, "Kategorie")]),
         pageHead("Trend produktywności",
           `Ostatnie ${days} dni` + (acct ? " · " + fmtAccountLabel(acct) : ""),
           h("span", { class: "row-actions" }, ...dayBtns)),
+        nextSteps("Co dalej", "Uzupełnij reguły w Produktywności albo eksportuj productivity_summary z Raportów."),
         h("div", { class: "row-actions" }, h("label", {}, "Użytkownik ", acctSel)),
+        h("div", { class: "kpis" },
+          kpi("Dni", String(trend.length), "z danymi", "ok"),
+          kpi("Śr. score", avg ? avg.toFixed(1) + "%" : "—", "produktywne", avg >= 50 ? "ok hero" : "warn hero")),
+        h("section", { class: "card" },
+          h("h2", {}, "Mapa dni"),
+          dayGrid(dayCells),
+          h("div", { class: "st-prod-legend" },
+            h("span", {}, h("i", { class: "ok" }), "≥70%"),
+            h("span", {}, h("i", { class: "neu" }), "40–69%"),
+            h("span", {}, h("i", { class: "bad" }), "<40%"))),
         h("section", { class: "card" },
           trend.length === 0 ? h("p", { class: "muted" }, "Brak danych dla wybranego zakresu.") :
             h("div", { class: "chart-container", style: "overflow-x:auto" },
@@ -9709,13 +9913,17 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                 h("tbody", {}, ...trend.map((p) => {
                   const score = Number(p.productive_pct != null ? p.productive_pct : p.avg_score) || 0;
                   const hours = Number(p.total_hours) || 0;
-                  const barWidth = Math.round((score / maxScore) * 200);
                   const scoreClass = score >= 70 ? "ok" : score >= 40 ? "warn" : "err";
+                  const stacked = {
+                    productive: Math.max(0, score),
+                    unproductive: Math.max(0, 100 - score),
+                    neutral: 0, unclassified: 0,
+                  };
                   return h("tr", {},
                     h("td", { class: "mono" }, p.day),
                     h("td", {}, hours.toFixed(1) + " h"),
                     h("td", {}, h("span", { class: "badge " + scoreClass }, score.toFixed(1))),
-                    h("td", {}, h("div", { style: `height:10px;width:${barWidth}px;background:var(--accent);border-radius:3px` })));
+                    h("td", { style: "min-width:160px" }, prodBar(stacked, { hideLegend: true })));
                 })))))));
     });
   }
@@ -9999,9 +10207,31 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     return loadInto(async () => {
       const pol = await api("GET", "/dataguard/device-policy").catch(() => ({}));
       const adGroups = await api("GET", "/ad/groups").catch(() => ({ groups: [] }));
+      const principalsRes = await api("GET", "/dataguard/device-principals").catch(() => ({ principals: [] }));
+      const principals = principalsRes.principals || [];
       const groupOpts = [["", "— brak powiązania AD"]].concat((adGroups.groups || []).map((g) => [g.id, g.name]));
+      const addPrincipal = can("operator") ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+        const a = await ask("Polityka klas per użytkownik / SID", [
+          { name: "principal", label: "Principal (DOMAIN\\user)", placeholder: "CONTOSO\\jkowalski" },
+          { name: "principal_sid", label: "SID (opcjonalnie, S-1-5-…)", placeholder: "S-1-5-21-…" },
+          { name: "block_wpd", label: "Blokuj WPD", options: [["no", "Nie"], ["yes", "Tak"]], value: "yes" },
+          { name: "block_bluetooth", label: "Blokuj Bluetooth", options: [["no", "Nie"], ["yes", "Tak"]], value: "no" },
+          { name: "deny_write_removable", label: "Deny write removable", options: [["no", "Nie"], ["yes", "Tak"]], value: "yes" },
+          totpField,
+        ], "Zapisz");
+        if (!a || !(a.principal || "").trim()) return;
+        try {
+          await api("PUT", "/dataguard/device-principals", {
+            principal: a.principal.trim(), principal_sid: a.principal_sid || "",
+            block_wpd: a.block_wpd === "yes", block_bluetooth: a.block_bluetooth === "yes",
+            deny_write_removable: a.deny_write_removable === "yes", totp_code: a.totp_code || "",
+          });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "+ Per SID / user") : null;
       shell(h("div", { class: "stack" },
-        moduleBanner("DataGuard · Klasy urządzeń", "Blokowanie klas urządzeń (Bluetooth, COM/serial, IrDA, 1394, imaging, WPD, CD/DVD). Opcjonalna grupa AD zawęża kolejkę `apply_dataguard_acls` do hostów z zalogowanym członkiem (po sync LDAP).", [], []),
+        moduleBanner("DataGuard · Klasy urządzeń", "Machine-wide + per-principal (SID) device-class ACL. Przy logonie agent stosuje Removable Storage w hive użytkownika.", ["Machine", "Per-SID", "Logon"], []),
+        nextSteps("Co dalej", "Ustaw baseline machine-wide, potem dodaj wyjątki/policy per DOMAIN\\user — apply przy logonie."),
         pageHead("Polityka klas urządzeń", "", null),
         h("section", { class: "card" },
           h("form", { onsubmit: async (ev) => {
@@ -10033,7 +10263,22 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             h("div", { class: "form-row", style: "margin-top:1rem" },
               h("label", {}, "Powiąz z grupą AD:",
                 h("select", { name: "ad_group_id" }, ...groupOpts.map(([v, l]) => h("option", { value: v, selected: pol.ad_group_id === v }, l))))),
-            can("operator") ? h("button", { class: "btn primary", type: "submit", style: "margin-top:1rem" }, "Zapisz politykę") : null))));
+            can("operator") ? h("button", { class: "btn primary", type: "submit", style: "margin-top:1rem" }, "Zapisz politykę") : null)),
+        h("section", { class: "card" },
+          h("h2", {}, "Per principal / SID", addPrincipal),
+          h("p", { class: "note" }, "Przy logonie matching principal dostaje apply_dataguard_acls (scope=principal) — Removable Storage w HKU\\SID."),
+          table(["Principal", "SID", "WPD", "BT", "Deny write", ""],
+            principals.map((p) => h("tr", {},
+              h("td", { class: "mono" }, p.principal),
+              h("td", { class: "mono muted" }, p.principal_sid || "—"),
+              h("td", {}, p.block_wpd ? "tak" : "—"),
+              h("td", {}, p.block_bluetooth ? "tak" : "—"),
+              h("td", {}, p.deny_write_removable ? "tak" : "—"),
+              h("td", {}, can("admin") ? h("button", { class: "btn sm", onclick: async () => {
+                try { await api("DELETE", "/dataguard/device-principals/" + encodeURIComponent(p.id), { totp_code: "" }); render(); }
+                catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Usuń") : null))),
+            "Brak polityk per-SID — dodaj principal."))));
     });
   }
 

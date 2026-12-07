@@ -74,8 +74,179 @@ internal static class DeviceClassBlocker
         ApplyPathFilters(payload);
         var ntfs = ApplyNtfsPathAcls(payload);
 
-        var msg = $"blocked={string.Join(",", blocked)}; unblocked={string.Join(",", unblocked)}; deny_write_removable={denyWrite}; path_filters={UsbFileAuditor.PathPrefixes.Length}/{UsbFileAuditor.DenyPathPrefixes.Length}; ntfs={ntfs}";
+        // Package 3: when trigger=logon + principal/SID present, also stamp Removable Storage
+        // Access policy under the user hive (best-effort SID-scoped RemovableStorageDevices).
+        var sidMsg = ApplyUserHiveRemovablePolicy(payload, denyWrite);
+
+        // Phase 4: apply per-principal device class blocks from dataguard_device_policy_principals.
+        // If the payload contains a principal_device_policies array and trigger=logon, find the
+        // matching entry and apply per-user class deny rules under HKU\{SID}.
+        var principalClassMsg = ApplyPrincipalDevicePolicies(payload);
+
+        var msg = $"blocked={string.Join(",", blocked)}; unblocked={string.Join(",", unblocked)}; deny_write_removable={denyWrite}; path_filters={UsbFileAuditor.PathPrefixes.Length}/{UsbFileAuditor.DenyPathPrefixes.Length}; ntfs={ntfs}; user_hive={sidMsg}; principal_policy={principalClassMsg}";
         return (true, msg);
+    }
+
+    /// <summary>
+    /// Phase 4: scan principal_device_policies from the payload and apply per-user device class
+    /// blocks under HKU\{SID} for the logged-on user identified by trigger=logon + principal_sid.
+    /// Falls back gracefully when trigger is not logon or no matching policy is found.
+    /// </summary>
+    private static string ApplyPrincipalDevicePolicies(JsonElement payload)
+    {
+        var trigger = payload.TryGetProperty("trigger", out var tr) ? (tr.GetString() ?? "") : "";
+        if (!string.Equals(trigger, "logon", StringComparison.OrdinalIgnoreCase))
+            return "skip";
+
+        var sid = payload.TryGetProperty("principal_sid", out var ps) ? (ps.GetString() ?? "").Trim() : "";
+        var principal = payload.TryGetProperty("principal", out var pp) ? (pp.GetString() ?? "").Trim() : "";
+        if (string.IsNullOrWhiteSpace(sid) && string.IsNullOrWhiteSpace(principal))
+            return "no-identity";
+
+        if (!payload.TryGetProperty("principal_device_policies", out var policies)
+            || policies.ValueKind != JsonValueKind.Array)
+            return "no-policies";
+
+        // Find the matching policy entry — SID takes priority over principal name.
+        JsonElement? matched = null;
+        foreach (var entry in policies.EnumerateArray())
+        {
+            if (!string.IsNullOrWhiteSpace(sid))
+            {
+                var entrySid = entry.TryGetProperty("principal_sid", out var es) ? (es.GetString() ?? "").Trim() : "";
+                if (string.Equals(entrySid, sid, StringComparison.OrdinalIgnoreCase))
+                {
+                    matched = entry;
+                    break;
+                }
+            }
+            var entryPrincipal = entry.TryGetProperty("principal", out var ep) ? (ep.GetString() ?? "").Trim() : "";
+            if (!string.IsNullOrWhiteSpace(principal)
+                && string.Equals(entryPrincipal, principal, StringComparison.OrdinalIgnoreCase))
+            {
+                matched = entry;
+                // Don't break — SID match above takes priority; keep scanning.
+            }
+        }
+
+        if (matched == null)
+            return "no-match";
+
+        // Apply per-class blocks under user hive using the matched policy entry.
+        var lookupSid = string.IsNullOrWhiteSpace(sid) ? null : sid;
+        if (lookupSid == null || !lookupSid.StartsWith("S-", StringComparison.Ordinal))
+            return "bad-sid";
+
+        try
+        {
+            using var hku = RegistryKey.OpenBaseKey(RegistryHive.Users, RegistryView.Registry64);
+            using var userKey = hku.OpenSubKey(lookupSid, writable: true);
+            if (userKey == null)
+                return "hive-offline";
+
+            // Apply per-user device-class deny/allow via Machine\Group Policy hive path
+            // (HKU\{SID}\Software\Policies\Microsoft\Windows\DeviceInstall\Restrictions\DenyDeviceClasses).
+            const string userDenyClassesSubkey =
+                @"Software\Policies\Microsoft\Windows\DeviceInstall\Restrictions\DenyDeviceClasses";
+            using var classKey = userKey.CreateSubKey(userDenyClassesSubkey, writable: true);
+            if (classKey == null)
+                return "key-fail";
+
+            var appliedClasses = new List<string>();
+            foreach (var (flag, guid) in DeviceClassGuids)
+            {
+                var propName = "block_" + flag;
+                bool shouldBlock = matched.Value.TryGetProperty(propName, out var bv)
+                    && bv.ValueKind == JsonValueKind.True;
+                if (shouldBlock)
+                {
+                    // Find a free slot under the user deny-classes key.
+                    var names = classKey.GetValueNames();
+                    bool alreadyPresent = names.Any(n =>
+                        string.Equals(classKey.GetValue(n)?.ToString(), guid, StringComparison.OrdinalIgnoreCase));
+                    if (!alreadyPresent)
+                    {
+                        int idx = 0;
+                        while (classKey.GetValue(idx.ToString()) != null) idx++;
+                        classKey.SetValue(idx.ToString(), guid, RegistryValueKind.String);
+                    }
+                    appliedClasses.Add(flag);
+                }
+                else
+                {
+                    // Remove matching class GUID if it was set by a previous policy pass.
+                    var names = classKey.GetValueNames();
+                    foreach (var n in names)
+                    {
+                        if (string.Equals(classKey.GetValue(n)?.ToString(), guid, StringComparison.OrdinalIgnoreCase))
+                            classKey.DeleteValue(n, throwOnMissingValue: false);
+                    }
+                }
+            }
+
+            // Also apply deny_write_removable per-user if the matched policy says so.
+            var denyW = matched.Value.TryGetProperty("deny_write_removable", out var dw)
+                && dw.ValueKind == JsonValueKind.True;
+            foreach (var guid in RemovableDenyGuids)
+            {
+                using var remKey = userKey.CreateSubKey(
+                    @"Software\Policies\Microsoft\Windows\RemovableStorageDevices\" + guid, writable: true);
+                if (remKey == null) continue;
+                if (denyW)
+                    remKey.SetValue("Deny_Write", 1, RegistryValueKind.DWord);
+                else
+                    remKey.DeleteValue("Deny_Write", throwOnMissingValue: false);
+            }
+
+            return appliedClasses.Count > 0
+                ? $"blocked={string.Join(",", appliedClasses)}"
+                : "no-blocks";
+        }
+        catch (Exception ex)
+        {
+            System.Console.Error.WriteLine($"DeviceClassBlocker principal policy: {ex.Message}");
+            return "err";
+        }
+    }
+
+    /// <summary>
+    /// Best-effort per-user RemovableStorageDevices Deny_Write under HKU\{SID}\Software\Policies\...
+    /// Machine HKLM baseline remains; this deepens thin Wave 8 logon apply for matching principal.
+    /// </summary>
+    private static string ApplyUserHiveRemovablePolicy(JsonElement payload, bool denyWrite)
+    {
+        var trigger = payload.TryGetProperty("trigger", out var tr) ? (tr.GetString() ?? "") : "";
+        if (!string.Equals(trigger, "logon", StringComparison.OrdinalIgnoreCase))
+            return "skip";
+
+        var sid = payload.TryGetProperty("principal_sid", out var ps) ? (ps.GetString() ?? "").Trim() : "";
+        if (string.IsNullOrWhiteSpace(sid) || !sid.StartsWith("S-", StringComparison.Ordinal))
+            return "no-sid";
+
+        try
+        {
+            using var hku = RegistryKey.OpenBaseKey(RegistryHive.Users, RegistryView.Registry64);
+            using var userKey = hku.OpenSubKey(sid, writable: true);
+            if (userKey == null)
+                return "hive-offline";
+
+            foreach (var guid in RemovableDenyGuids)
+            {
+                using var key = userKey.CreateSubKey(
+                    @"Software\Policies\Microsoft\Windows\RemovableStorageDevices\" + guid, writable: true);
+                if (key == null) continue;
+                if (denyWrite)
+                    key.SetValue("Deny_Write", 1, RegistryValueKind.DWord);
+                else
+                    key.DeleteValue("Deny_Write", throwOnMissingValue: false);
+            }
+            return denyWrite ? "deny" : "clear";
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"DeviceClassBlocker user hive: {ex.Message}");
+            return "err";
+        }
     }
 
     /// <summary>

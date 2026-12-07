@@ -126,6 +126,43 @@ func (s *Server) enqueueDataGuardApply(r *http.Request, tenantID, branchID, adGr
 			agentPayload["path_prefixes"] = pathPrefixes
 			agentPayload["deny_paths"] = denyPaths
 		}
+
+		// Attach per-principal device class block overrides (Phase 4).
+		// The agent uses these to apply user-scoped deny rules on logon.
+		ppRows, ppErr := s.Store.DB.Query(r.Context(), `
+			SELECT principal, COALESCE(principal_sid,''),
+			       block_bluetooth, block_serial, block_irda, block_1394,
+			       block_imaging, block_wpd, block_cd_dvd, deny_write_removable
+			FROM dataguard_device_policy_principals
+			WHERE tenant_id=$1::uuid
+			ORDER BY principal
+			LIMIT 500`, tenantID)
+		if ppErr == nil {
+			var principalPolicies []map[string]any
+			for ppRows.Next() {
+				var principal, sid string
+				var bt, serial, irda, b1394, imaging, wpd, cd, denyW bool
+				if ppRows.Scan(&principal, &sid, &bt, &serial, &irda, &b1394, &imaging, &wpd, &cd, &denyW) == nil {
+					principalPolicies = append(principalPolicies, map[string]any{
+						"principal":            principal,
+						"principal_sid":         sid,
+						"block_bluetooth":       bt,
+						"block_serial":          serial,
+						"block_irda":            irda,
+						"block_1394":            b1394,
+						"block_imaging":         imaging,
+						"block_wpd":             wpd,
+						"block_cd_dvd":          cd,
+						"deny_write_removable":  denyW,
+					})
+				}
+			}
+			ppRows.Close()
+			if principalPolicies == nil {
+				principalPolicies = []map[string]any{}
+			}
+			agentPayload["principal_device_policies"] = principalPolicies
+		}
 		_ = pgx.BeginFunc(r.Context(), s.Store.DB, func(tx pgx.Tx) error {
 			var reqBy, apprBy *string
 			if uid != "" {

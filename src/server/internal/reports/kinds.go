@@ -31,6 +31,40 @@ var AllowedKinds = []string{
 	"dataguard_device_policy", "mib_oid_catalog", "audit_log_export",
 	"winget_inventory", "dataguard_ntfs_paths",
 	"business_hours_config", "winget_upgrades_due", "smtp_server_status", "trap_oid_labeled",
+	"productivity_by_day",
+	"work_time_by_day",
+	"app_usage_top",
+	"website_top",
+	"idle_time_summary",
+	"print_by_user",
+	"screenshot_by_user",
+	"email_volume_summary",
+	"block_violations_by_day",
+	"after_hours_www",
+	"devices_by_site",
+	"checks_by_kind",
+	"alerts_open_aging",
+	"snmp_interface_summary",
+	"netflow_top_talkers",
+	"discovery_hosts_summary",
+	"map_uptime_by_device",
+	"agents_by_version",
+	"software_install_delta",
+	"hardware_summary",
+	"patch_missing_by_kb",
+	"license_overuse",
+	"winget_source_summary",
+	"asset_relations_count",
+	"usb_events_by_day",
+	"usb_file_ops_summary",
+	"dataguard_acl_principals",
+	"device_policy_principals",
+	"login_failures_summary",
+	"alert_rules_fire_rate",
+	"notify_channel_health",
+	"hd_tickets_by_status",
+	"hd_sla_breaches",
+	"hd_agent_workload",
 }
 
 var allowedKindSet map[string]struct{}
@@ -243,6 +277,74 @@ func KindTitle(kind string) string {
 		return "SMTP serwera — status"
 	case "trap_oid_labeled":
 		return "SNMP traps — OID + etykieta MIB"
+	case "productivity_by_day":
+		return "Produktywność wg dnia"
+	case "work_time_by_day":
+		return "Czas pracy wg dnia"
+	case "app_usage_top":
+		return "Top aplikacje"
+	case "website_top":
+		return "Top WWW"
+	case "idle_time_summary":
+		return "Podsumowanie idle"
+	case "print_by_user":
+		return "Wydruki per użytkownik"
+	case "screenshot_by_user":
+		return "Screenshoty per użytkownik"
+	case "email_volume_summary":
+		return "Wolumen e-mail"
+	case "block_violations_by_day":
+		return "Blokady wg dnia"
+	case "after_hours_www":
+		return "WWW po godzinach"
+	case "devices_by_site":
+		return "Urządzenia wg lokalizacji"
+	case "checks_by_kind":
+		return "Checki wg typu"
+	case "alerts_open_aging":
+		return "Otwarte alerty — aging"
+	case "snmp_interface_summary":
+		return "SNMP if counters"
+	case "netflow_top_talkers":
+		return "NetFlow top talkers"
+	case "discovery_hosts_summary":
+		return "Discovery hosts"
+	case "map_uptime_by_device":
+		return "Uptime per urządzenie"
+	case "agents_by_version":
+		return "Agenci wg wersji"
+	case "software_install_delta":
+		return "Delta oprogramowania"
+	case "hardware_summary":
+		return "Sprzęt — summary"
+	case "patch_missing_by_kb":
+		return "Brakujące KB (agregat)"
+	case "license_overuse":
+		return "Licencje — overuse"
+	case "winget_source_summary":
+		return "WinGet sources"
+	case "asset_relations_count":
+		return "Relacje assets — count"
+	case "usb_events_by_day":
+		return "USB events wg dnia"
+	case "usb_file_ops_summary":
+		return "USB file ops"
+	case "dataguard_acl_principals":
+		return "DataGuard ACL principals"
+	case "device_policy_principals":
+		return "Device policy per SID"
+	case "login_failures_summary":
+		return "Nieudane logowania"
+	case "alert_rules_fire_rate":
+		return "Alert rules fire rate"
+	case "notify_channel_health":
+		return "Kanały powiadomień"
+	case "hd_tickets_by_status":
+		return "HD tickety wg statusu"
+	case "hd_sla_breaches":
+		return "HD SLA breaches"
+	case "hd_agent_workload":
+		return "HD workload"
 	default:
 		return kind
 	}

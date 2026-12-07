@@ -19,7 +19,9 @@ func (s *Server) handleAlertRules(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT r.id::text, COALESCE(r.tenant_id::text,''), COALESCE(t.name,''), r.name, r.event_type,
 		       r.actions, COALESCE(r.channel_id::text,''), r.threshold, r.enabled, r.created_at,
-		       COALESCE(r.quiet_hours, '{}'::jsonb), COALESCE(r.match_oid_prefix,'')
+		       COALESCE(r.quiet_hours, '{}'::jsonb), COALESCE(r.match_oid_prefix,''),
+		       COALESCE(r.delay_sec,0), COALESCE(r.repeat_every_min,0), COALESCE(r.on_end,false),
+		       COALESCE(r.email_subject_tpl,''), COALESCE(r.email_body_html,'')
 		FROM alert_rules r
 		LEFT JOIN tenants t ON t.id=r.tenant_id
 		WHERE ($1='' OR r.tenant_id IS NULL OR r.tenant_id=$1::uuid)
@@ -31,12 +33,13 @@ func (s *Server) handleAlertRules(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	var list []map[string]any
 	for rows.Next() {
-		var id, tenantID, tenant, name, evType, channelID, oidPrefix string
+		var id, tenantID, tenant, name, evType, channelID, oidPrefix, subjTpl, bodyHTML string
 		var actions, quietRaw []byte
-		var threshold int
-		var enabled bool
+		var threshold, delaySec, repeatMin int
+		var enabled, onEnd bool
 		var created time.Time
-		if err := rows.Scan(&id, &tenantID, &tenant, &name, &evType, &actions, &channelID, &threshold, &enabled, &created, &quietRaw, &oidPrefix); err != nil {
+		if err := rows.Scan(&id, &tenantID, &tenant, &name, &evType, &actions, &channelID, &threshold, &enabled, &created, &quietRaw, &oidPrefix,
+			&delaySec, &repeatMin, &onEnd, &subjTpl, &bodyHTML); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
@@ -49,6 +52,8 @@ func (s *Server) handleAlertRules(w http.ResponseWriter, r *http.Request) {
 			"event_type": evType, "actions": acts, "channel_id": channelID,
 			"threshold": threshold, "enabled": enabled, "created_at": created,
 			"quiet_hours": quiet, "match_oid_prefix": oidPrefix,
+			"delay_sec": delaySec, "repeat_every_min": repeatMin, "on_end": onEnd,
+			"email_subject_tpl": subjTpl, "email_body_html": bodyHTML,
 		})
 	}
 	if list == nil {
@@ -59,15 +64,20 @@ func (s *Server) handleAlertRules(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAlertRuleCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TenantID        string         `json:"tenant_id"`
-		Name            string         `json:"name"`
-		EventType       string         `json:"event_type"`
-		Actions         []string       `json:"actions"`
-		ChannelID       string         `json:"channel_id"`
-		Threshold       int            `json:"threshold"`
-		QuietHours      map[string]any `json:"quiet_hours"`
-		MatchOIDPrefix  string         `json:"match_oid_prefix"`
-		TOTPCode        string         `json:"totp_code"`
+		TenantID         string         `json:"tenant_id"`
+		Name             string         `json:"name"`
+		EventType        string         `json:"event_type"`
+		Actions          []string       `json:"actions"`
+		ChannelID        string         `json:"channel_id"`
+		Threshold        int            `json:"threshold"`
+		QuietHours       map[string]any `json:"quiet_hours"`
+		MatchOIDPrefix   string         `json:"match_oid_prefix"`
+		DelaySec         int            `json:"delay_sec"`
+		RepeatEveryMin   int            `json:"repeat_every_min"`
+		OnEnd            bool           `json:"on_end"`
+		EmailSubjectTpl  string         `json:"email_subject_tpl"`
+		EmailBodyHTML    string         `json:"email_body_html"`
+		TOTPCode         string         `json:"totp_code"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -112,10 +122,13 @@ func (s *Server) handleAlertRuleCreate(w http.ResponseWriter, r *http.Request) {
 	var id string
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		err := tx.QueryRow(r.Context(), `
-			INSERT INTO alert_rules (tenant_id, name, event_type, actions, channel_id, threshold, quiet_hours, match_oid_prefix)
-			VALUES (NULLIF($1,'')::uuid, $2, $3, $4::jsonb, NULLIF($5,'')::uuid, $6, $7::jsonb, $8)
+			INSERT INTO alert_rules (tenant_id, name, event_type, actions, channel_id, threshold, quiet_hours, match_oid_prefix,
+			  delay_sec, repeat_every_min, on_end, email_subject_tpl, email_body_html)
+			VALUES (NULLIF($1,'')::uuid, $2, $3, $4::jsonb, NULLIF($5,'')::uuid, $6, $7::jsonb, $8,
+			  $9, $10, $11, $12, $13)
 			RETURNING id::text`,
-			req.TenantID, req.Name, req.EventType, acts, req.ChannelID, req.Threshold, quiet, oidPrefix).Scan(&id)
+			req.TenantID, req.Name, req.EventType, acts, req.ChannelID, req.Threshold, quiet, oidPrefix,
+			req.DelaySec, req.RepeatEveryMin, req.OnEnd, cleanText(req.EmailSubjectTpl, 500), cleanText(req.EmailBodyHTML, 20000)).Scan(&id)
 		return audit.Entry{Action: "alert_rule.create", ObjectType: "alert_rule", ObjectID: id,
 			Details: map[string]any{"event_type": req.EventType, "name": req.Name, "match_oid_prefix": oidPrefix}}, err
 	})
@@ -133,14 +146,19 @@ func (s *Server) handleAlertRulePatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name       *string        `json:"name"`
-		Actions    []string       `json:"actions"`
-		ChannelID  *string        `json:"channel_id"`
-		Threshold  *int           `json:"threshold"`
-		Enabled    *bool          `json:"enabled"`
-		QuietHours map[string]any `json:"quiet_hours"`
-		ClearQuiet bool           `json:"clear_quiet_hours"`
-		TOTPCode   string         `json:"totp_code"`
+		Name            *string        `json:"name"`
+		Actions         []string       `json:"actions"`
+		ChannelID       *string        `json:"channel_id"`
+		Threshold       *int           `json:"threshold"`
+		Enabled         *bool          `json:"enabled"`
+		QuietHours      map[string]any `json:"quiet_hours"`
+		ClearQuiet      bool           `json:"clear_quiet_hours"`
+		DelaySec        *int           `json:"delay_sec"`
+		RepeatEveryMin  *int           `json:"repeat_every_min"`
+		OnEnd           *bool          `json:"on_end"`
+		EmailSubjectTpl *string        `json:"email_subject_tpl"`
+		EmailBodyHTML   *string        `json:"email_body_html"`
+		TOTPCode        string         `json:"totp_code"`
 	}
 	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
 		return
@@ -189,6 +207,31 @@ func (s *Server) handleAlertRulePatch(w http.ResponseWriter, r *http.Request) {
 		} else if req.QuietHours != nil {
 			quiet, _ := json.Marshal(req.QuietHours)
 			if _, e := tx.Exec(r.Context(), `UPDATE alert_rules SET quiet_hours=$2::jsonb WHERE id=$1::uuid`, id, quiet); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.DelaySec != nil {
+			if _, e := tx.Exec(r.Context(), `UPDATE alert_rules SET delay_sec=$2 WHERE id=$1::uuid`, id, *req.DelaySec); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.RepeatEveryMin != nil {
+			if _, e := tx.Exec(r.Context(), `UPDATE alert_rules SET repeat_every_min=$2 WHERE id=$1::uuid`, id, *req.RepeatEveryMin); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.OnEnd != nil {
+			if _, e := tx.Exec(r.Context(), `UPDATE alert_rules SET on_end=$2 WHERE id=$1::uuid`, id, *req.OnEnd); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.EmailSubjectTpl != nil {
+			if _, e := tx.Exec(r.Context(), `UPDATE alert_rules SET email_subject_tpl=$2 WHERE id=$1::uuid`, id, cleanText(*req.EmailSubjectTpl, 500)); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.EmailBodyHTML != nil {
+			if _, e := tx.Exec(r.Context(), `UPDATE alert_rules SET email_body_html=$2 WHERE id=$1::uuid`, id, cleanText(*req.EmailBodyHTML, 20000)); e != nil {
 				return audit.Entry{}, e
 			}
 		}

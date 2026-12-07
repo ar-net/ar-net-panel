@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — opis funkcji (katalog produktowy)
 
-**Wersja:** panel ≥ **0.14.14** · agent Windows ≥ 0.13.4 · data: 2026-12-07  
+**Wersja:** panel ≥ **0.15.0** · agent Windows ≥ 0.13.4 · data: 2026-12-07  
 **Forma:** katalog funkcji Ar-Net — moduły, krótkie wprowadzenie, lista funkcji z sensem biznesowym.  
 **Źródło prawdy technicznej:** [FEATURE-MATRIX.md](FEATURE-MATRIX.md) · parytet: [FEATURE-AUDIT.md](FEATURE-AUDIT.md)
 
@@ -164,7 +164,7 @@ DataGuard ogranicza wyciek danych przez USB i inne klasy urządzeń: audyt podł
 | Alerty | Podłączenie nośnika, operacje na plikach. |
 | BitLocker / Firewall | Widok stanu z inventory (bez zarządzania BitLockerem z panelu). |
 
-**Uwaga:** egzekucja na agencie jest machine-wide (rejestr), bez pełnego GPO i bez per-SID przy logowaniu.
+**Uwaga:** baseline klas urządzeń jest machine-wide (HKLM). Od 0.15.0 polityki per principal (`dataguard_device_policy_principals`) są aplikowane przy logonie do HKU\{SID} (DenyDeviceClasses / RemovableStorage) — bez GPO DC i bez kernel filter drivera.
 
 ---
 

@@ -457,7 +457,8 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 }
 
 // enqueueLogonDataGuardACLs pushes apply_dataguard_acls when ACLs marked apply_on_logon
-// match the Windows account that just reported a session (Wave 8 thin per-SID logon slice).
+// match the Windows account that just reported a session (Wave 8 thin per-SID logon slice),
+// plus Package 3 per-principal device-class policy.
 func (h *Handler) enqueueLogonDataGuardACLs(ctx context.Context, agentID, tenantID, account string) {
 	if h.CmdSigner == nil || tenantID == "" || account == "" {
 		return
@@ -507,14 +508,46 @@ func (h *Handler) enqueueLogonDataGuardACLs(ctx context.Context, agentID, tenant
 			}
 		}
 	}
-	if len(acls) == 0 {
-		return
-	}
+
 	payload := map[string]any{
 		"acls": acls, "deny_write_removable": denyWrite,
 		"path_prefixes": pathPrefixes, "deny_paths": denyPaths,
-		"trigger": "logon", "account": account,
+		"trigger": "logon", "account": account, "scope": "principal",
 	}
+	// Merge matching device-class policy for this principal (Package 3).
+	var bt, serial, irda, b1394, imaging, wpd, cd, denyRem bool
+	var principal, sid string
+	err = h.DB.QueryRow(ctx, `
+		SELECT principal, COALESCE(principal_sid,''),
+		       block_bluetooth, block_serial, block_irda, block_1394,
+		       block_imaging, block_wpd, block_cd_dvd, deny_write_removable
+		FROM dataguard_device_policy_principals
+		WHERE tenant_id=$1::uuid
+		  AND (
+		    lower(principal) = lower($2)
+		    OR lower(principal) LIKE '%\\' || lower($2)
+		    OR lower($2) LIKE '%\\' || lower(principal)
+		    OR (principal_sid <> '' AND lower(principal_sid)=lower($2))
+		  )
+		ORDER BY updated_at DESC LIMIT 1`, tenantID, account).Scan(
+		&principal, &sid, &bt, &serial, &irda, &b1394, &imaging, &wpd, &cd, &denyRem)
+	if err == nil {
+		payload["principal"] = principal
+		payload["principal_sid"] = sid
+		payload["block_bluetooth"] = bt
+		payload["block_serial"] = serial
+		payload["block_irda"] = irda
+		payload["block_1394"] = b1394
+		payload["block_imaging"] = imaging
+		payload["block_wpd"] = wpd
+		payload["block_cd_dvd"] = cd
+		if denyRem {
+			payload["deny_write_removable"] = true
+		}
+	} else if len(acls) == 0 {
+		return
+	}
+
 	_ = pgx.BeginFunc(ctx, h.DB, func(tx pgx.Tx) error {
 		_, e := store.EnqueueCommand(ctx, tx, h.CmdSigner, agentID, "apply_dataguard_acls", payload, 2*time.Hour, nil, nil)
 		return e

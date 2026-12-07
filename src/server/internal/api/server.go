@@ -227,6 +227,7 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/ad/local-policy/templates", s.handleLocalPolicyTemplateList)
 					r.Get("/dataguard/acls", s.handleDataGuardACLList)
 					r.Get("/dataguard/device-policy", s.handleDGDevicePolicyGet)
+					r.Get("/dataguard/device-principals", s.handleDGDevicePrincipals)
 					// ---------- Mobile devices (read) ----------
 					r.Get("/mobile/devices", s.handleMobileDeviceList)
 					r.Get("/mobile/devices/{id}", s.handleMobileDeviceGet)
@@ -413,6 +414,8 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Delete("/network/snmpv3-credentials/{id}", s.handleSNMPv3CredDelete)
 						// ---------- DataGuard device policy (write) ----------
 						r.Put("/dataguard/device-policy", s.handleDGDevicePolicyPut)
+						r.Put("/dataguard/device-principals", s.handleDGDevicePrincipalPut)
+						r.Delete("/dataguard/device-principals/{id}", s.handleDGDevicePrincipalDelete)
 					})
 					r.Group(func(r chi.Router) {
 						r.Use(requireRole(auth.RoleOperator))

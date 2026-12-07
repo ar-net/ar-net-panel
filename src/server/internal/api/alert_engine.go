@@ -29,6 +29,7 @@ func (s *Server) RunAlertNotify(ctx context.Context) (int, error) {
 	n += s.notifyBackupRPO(ctx)
 	n += s.notifyProductivityDigest(ctx)
 	n += s.notifyLiveMetricThresholds(ctx)
+	n += s.processAlertFireState(ctx)
 	return n, nil
 }
 
@@ -361,7 +362,9 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 	}
 	rows, err := s.Store.DB.Query(ctx, `
 		SELECT id::text, actions, COALESCE(channel_id::text,''), threshold, COALESCE(quiet_hours, '{}'::jsonb),
-		       COALESCE(match_oid_prefix,'')
+		       COALESCE(match_oid_prefix,''), COALESCE(delay_sec,0), COALESCE(repeat_every_min,0),
+		       COALESCE(on_end,false), COALESCE(email_subject_tpl,''), COALESCE(email_body_html,''),
+		       COALESCE(name,'')
 		FROM alert_rules
 		WHERE enabled AND event_type=$1
 		  AND (tenant_id IS NULL OR ($2<>'' AND tenant_id=$2::uuid))`, eventType, tenantID)
@@ -376,10 +379,12 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 		}
 	}
 	for rows.Next() {
-		var id, channelID, oidPrefix string
+		var id, channelID, oidPrefix, subjTpl, bodyHTML, ruleName string
 		var actionsRaw, quietRaw []byte
-		var threshold int
-		if err := rows.Scan(&id, &actionsRaw, &channelID, &threshold, &quietRaw, &oidPrefix); err != nil {
+		var threshold, delaySec, repeatMin int
+		var onEnd bool
+		if err := rows.Scan(&id, &actionsRaw, &channelID, &threshold, &quietRaw, &oidPrefix,
+			&delaySec, &repeatMin, &onEnd, &subjTpl, &bodyHTML, &ruleName); err != nil {
 			continue
 		}
 		if eventType == "snmp_trap" {
@@ -437,7 +442,32 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 				wantEventLog = true
 			}
 		}
-		if wantAlert && tenantID != "" {
+		detCopy := cloneDetails(details)
+		detCopy["severity"] = sev
+		detCopy["title"] = title
+		fp := alertFingerprint(eventType, title, details)
+
+		// Track active condition for delay / repeat / on_end.
+		if delaySec > 0 || repeatMin > 0 || onEnd {
+			var pending any
+			if delaySec > 0 {
+				pending = time.Now().UTC().Add(time.Duration(delaySec) * time.Second)
+			}
+			_, _ = s.Store.DB.Exec(ctx, `
+				INSERT INTO alert_rule_fire_state
+				  (rule_id, fingerprint, tenant_id, first_seen_at, last_seen_at, pending_until, active, details)
+				VALUES ($1::uuid, $2, NULLIF($3,'')::uuid, now(), now(), $4, true, $5::jsonb)
+				ON CONFLICT (rule_id, fingerprint) DO UPDATE SET
+				  last_seen_at=now(), active=true,
+				  pending_until=COALESCE(alert_rule_fire_state.pending_until, EXCLUDED.pending_until),
+				  details=EXCLUDED.details,
+				  tenant_id=COALESCE(EXCLUDED.tenant_id, alert_rule_fire_state.tenant_id)`,
+				id, fp, tenantID, pending, mustJSONMap(detCopy))
+		}
+
+		// Delayed notify: wait for processAlertFireState; still allow create_alert immediately if no delay.
+		deferNotify := delaySec > 0
+		if wantAlert && tenantID != "" && !deferNotify {
 			_, _ = s.Store.DB.Exec(ctx, `
 				INSERT INTO alerts (tenant_id, kind, severity, title, details)
 				SELECT $1::uuid, $2, $3, $4, $5::jsonb
@@ -447,29 +477,48 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 				)`, tenantID, eventType, sev, title, mustJSONMap(details))
 		}
 		// Quiet hours suppress outbound notify/SMS/desktop; create_alert + corrective still run.
-		if wantNotify && !inQuiet {
-			ev := notify.Event{Type: eventType, Severity: sev, Title: title, TenantID: tenantID, Details: details, At: time.Now().UTC()}
+		if wantNotify && !inQuiet && !deferNotify {
+			evDetails := details
+			if subjTpl != "" || bodyHTML != "" {
+				evDetails = cloneDetails(details)
+				if subjTpl != "" {
+					evDetails["email_subject_tpl"] = subjTpl
+				}
+				if bodyHTML != "" {
+					evDetails["email_body_html"] = bodyHTML
+				}
+				evDetails["rule"] = ruleName
+				evDetails["message"] = title
+			}
+			ev := notify.Event{Type: eventType, Severity: sev, Title: title, TenantID: tenantID, Details: evDetails, At: time.Now().UTC()}
 			if channelID != "" {
 				s.Notify.SendToChannel(ctx, channelID, ev)
 			} else {
 				s.Notify.Send(ctx, ev)
 			}
+			if delaySec == 0 && (repeatMin > 0 || onEnd) {
+				_, _ = s.Store.DB.Exec(ctx, `
+					UPDATE alert_rule_fire_state SET last_fired_at=now()
+					WHERE rule_id=$1::uuid AND fingerprint=$2`, id, fp)
+			}
 		}
-		if wantSMS && !inQuiet {
+		if wantSMS && !inQuiet && !deferNotify {
 			s.sendSMSAlert(ctx, tenantID, title, id)
 		}
 		if wantWriteFile {
 			s.writeAlertToFile(ctx, tenantID, eventType, sev, title, details, id)
 		}
-		if wantSNMPTrap && !inQuiet {
+		if wantSNMPTrap && !inQuiet && !deferNotify {
 			s.sendSNMPTrapAlert(ctx, tenantID, eventType, title, details, id)
 		}
-		if wantDesktopNotify && !inQuiet {
+		if wantDesktopNotify && !inQuiet && !deferNotify {
 			s.queueDesktopNotify(ctx, tenantID, eventType, sev, title, details, id)
 		}
 		if wantRestartService || wantRunCommand || wantReboot || wantShutdown || wantEventLog || wantServiceCtrl {
 			s.enqueueCorrective(ctx, details, wantRestartService, wantRunCommand, wantReboot, wantShutdown, wantEventLog, wantServiceCtrl)
 		}
+		_ = onEnd
+		_ = ruleName
 	}
 }
 

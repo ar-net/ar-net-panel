@@ -215,6 +215,74 @@ func CollectRows(ctx context.Context, db *pgxpool.Pool, kind, tenantID string, p
 		return smtpServerStatusRows(ctx, db, tenantID, params)
 	case "trap_oid_labeled":
 		return trapOidLabeledRows(ctx, db, tenantID, params)
+	case "productivity_by_day":
+		return productivityByDayRows(ctx, db, tenantID, params)
+	case "work_time_by_day":
+		return workTimeByDayRows(ctx, db, tenantID, params)
+	case "app_usage_top":
+		return appUsageTopRows(ctx, db, tenantID, params)
+	case "website_top":
+		return websiteTopRows(ctx, db, tenantID, params)
+	case "idle_time_summary":
+		return idleTimeSummaryRows(ctx, db, tenantID, params)
+	case "print_by_user":
+		return printByUserRows(ctx, db, tenantID, params)
+	case "screenshot_by_user":
+		return screenshotByUserRows(ctx, db, tenantID, params)
+	case "email_volume_summary":
+		return emailVolumeSummaryRows(ctx, db, tenantID, params)
+	case "block_violations_by_day":
+		return blockViolationsByDayRows(ctx, db, tenantID, params)
+	case "after_hours_www":
+		return afterHoursWwwRows(ctx, db, tenantID, params)
+	case "devices_by_site":
+		return devicesBySiteRows(ctx, db, tenantID, params)
+	case "checks_by_kind":
+		return checksByKindRows(ctx, db, tenantID, params)
+	case "alerts_open_aging":
+		return alertsOpenAgingRows(ctx, db, tenantID, params)
+	case "snmp_interface_summary":
+		return snmpInterfaceSummaryRows(ctx, db, tenantID, params)
+	case "netflow_top_talkers":
+		return netflowTopTalkersRows(ctx, db, tenantID, params)
+	case "discovery_hosts_summary":
+		return discoveryHostsSummaryRows(ctx, db, tenantID, params)
+	case "map_uptime_by_device":
+		return mapUptimeByDeviceRows(ctx, db, tenantID, params)
+	case "agents_by_version":
+		return agentsByVersionRows(ctx, db, tenantID, params)
+	case "software_install_delta":
+		return softwareInstallDeltaRows(ctx, db, tenantID, params)
+	case "hardware_summary":
+		return hardwareSummaryRows(ctx, db, tenantID, params)
+	case "patch_missing_by_kb":
+		return patchMissingByKbRows(ctx, db, tenantID, params)
+	case "license_overuse":
+		return licenseOveruseRows(ctx, db, tenantID, params)
+	case "winget_source_summary":
+		return wingetSourceSummaryRows(ctx, db, tenantID, params)
+	case "asset_relations_count":
+		return assetRelationsCountRows(ctx, db, tenantID, params)
+	case "usb_events_by_day":
+		return usbEventsByDayRows(ctx, db, tenantID, params)
+	case "usb_file_ops_summary":
+		return usbFileOpsSummaryRows(ctx, db, tenantID, params)
+	case "dataguard_acl_principals":
+		return dataguardAclPrincipalsRows(ctx, db, tenantID, params)
+	case "device_policy_principals":
+		return devicePolicyPrincipalsRows(ctx, db, tenantID, params)
+	case "login_failures_summary":
+		return loginFailuresSummaryRows(ctx, db, tenantID, params)
+	case "alert_rules_fire_rate":
+		return alertRulesFireRateRows(ctx, db, tenantID, params)
+	case "notify_channel_health":
+		return notifyChannelHealthRows(ctx, db, tenantID, params)
+	case "hd_tickets_by_status":
+		return hdTicketsByStatusRows(ctx, db, tenantID, params)
+	case "hd_sla_breaches":
+		return hdSlaBreachesRows(ctx, db, tenantID, params)
+	case "hd_agent_workload":
+		return hdAgentWorkloadRows(ctx, db, tenantID, params)
 	default:
 		return nil, fmt.Errorf("unknown report kind %q", kind)
 	}

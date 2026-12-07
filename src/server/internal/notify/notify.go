@@ -23,6 +23,11 @@ type EmailConfig struct {
 	From     string   `json:"from"`
 	To       []string `json:"to"`
 	TLS      bool     `json:"tls"` // STARTTLS on 587 (or any non-465); port 465 always uses implicit TLS
+	// AuthMode: password (default) or oauth2 (Microsoft XOAUTH2).
+	AuthMode    string `json:"auth_mode,omitempty"`
+	AccessToken string `json:"access_token,omitempty"`
+	// Optional HTML body; when set, Content-Type becomes multipart/alternative.
+	HTMLBody string `json:"html_body,omitempty"`
 }
 
 // WebhookConfig posts JSON payloads to a URL.
@@ -41,7 +46,8 @@ type Event struct {
 	At       time.Time      `json:"at"`
 }
 
-// SendEmail delivers a plain-text message (STARTTLS or implicit TLS on 465).
+// SendEmail delivers a message (STARTTLS or implicit TLS on 465).
+// Uses text/html when HTMLBody is set or body looks like HTML; otherwise text/plain.
 func SendEmail(ctx context.Context, cfg EmailConfig, subject, body string) error {
 	if cfg.Host == "" || cfg.From == "" || len(cfg.To) == 0 {
 		return fmt.Errorf("notify: incomplete email config")
@@ -54,10 +60,31 @@ func SendEmail(ctx context.Context, cfg EmailConfig, subject, body string) error
 		}
 	}
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
-	msg := []byte("From: " + cfg.From + "\r\n" +
-		"To: " + strings.Join(cfg.To, ",") + "\r\n" +
-		"Subject: " + subject + "\r\n" +
-		"MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n" + body)
+	html := strings.TrimSpace(cfg.HTMLBody)
+	if html == "" && looksLikeHTML(body) {
+		html = body
+	}
+	var msg []byte
+	if html != "" {
+		plain := body
+		if looksLikeHTML(plain) {
+			plain = stripHTMLApprox(plain)
+		}
+		boundary := "arnet-alt-" + fmt.Sprintf("%d", time.Now().UnixNano())
+		msg = []byte("From: " + cfg.From + "\r\n" +
+			"To: " + strings.Join(cfg.To, ",") + "\r\n" +
+			"Subject: " + subject + "\r\n" +
+			"MIME-Version: 1.0\r\n" +
+			"Content-Type: multipart/alternative; boundary=\"" + boundary + "\"\r\n\r\n" +
+			"--" + boundary + "\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n" + plain + "\r\n" +
+			"--" + boundary + "\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n" + html + "\r\n" +
+			"--" + boundary + "--\r\n")
+	} else {
+		msg = []byte("From: " + cfg.From + "\r\n" +
+			"To: " + strings.Join(cfg.To, ",") + "\r\n" +
+			"Subject: " + subject + "\r\n" +
+			"MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n" + body)
+	}
 
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	var conn net.Conn
@@ -83,7 +110,19 @@ func SendEmail(ctx context.Context, cfg EmailConfig, subject, body string) error
 			return err
 		}
 	}
-	if cfg.Username != "" {
+	authMode := strings.ToLower(strings.TrimSpace(cfg.AuthMode))
+	if authMode == "oauth2" {
+		user := cfg.Username
+		if user == "" {
+			user = cfg.From
+		}
+		if cfg.AccessToken == "" {
+			return fmt.Errorf("notify: oauth2 access token missing")
+		}
+		if err := c.Auth(&xoauth2Auth{username: user, accessToken: cfg.AccessToken}); err != nil {
+			return err
+		}
+	} else if cfg.Username != "" {
 		auth := smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.Host)
 		if err := c.Auth(auth); err != nil {
 			return err
@@ -108,6 +147,31 @@ func SendEmail(ctx context.Context, cfg EmailConfig, subject, body string) error
 		return err
 	}
 	return c.Quit()
+}
+
+func looksLikeHTML(s string) bool {
+	s = strings.TrimSpace(strings.ToLower(s))
+	return strings.Contains(s, "<html") || strings.Contains(s, "<body") || strings.Contains(s, "<p>") || strings.Contains(s, "<div")
+}
+
+func stripHTMLApprox(s string) string {
+	out := s
+	for _, tag := range []string{"<br>", "<br/>", "<br />", "</p>", "</div>", "</tr>"} {
+		out = strings.ReplaceAll(out, tag, "\n")
+		out = strings.ReplaceAll(out, strings.ToUpper(tag), "\n")
+	}
+	for {
+		i := strings.Index(out, "<")
+		if i < 0 {
+			break
+		}
+		j := strings.Index(out[i:], ">")
+		if j < 0 {
+			break
+		}
+		out = out[:i] + out[i+j+1:]
+	}
+	return strings.TrimSpace(out)
 }
 
 // SendWebhook POSTs the event as JSON.

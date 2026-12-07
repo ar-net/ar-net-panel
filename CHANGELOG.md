@@ -1,5 +1,26 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.0 — Package 3 UX + deferred backlog (2026-12-07)
+
+### SmartTime / UX
+- KPI hero, stacked `prodBar`, `dayGrid`, „Co dalej” on Activity summary / productivity / work-time and module landings.
+- Reports hub grouped: Activity · Sieć · Security/DataGuard · Inventory · HelpDesk/Ops; productivity trend legend.
+
+### Reports
+- Report pack to **~130** kinds (migration `00087`); wizard categories updated.
+
+### Alarmowanie / SMTP
+- Alert delay / repeat / on_end (`alert_rule_fire_state`, migration `00088`).
+- HTML email body + subject templates (`{{host}}`, `{{rule}}`, `{{message}}`, …).
+- MS OAuth2 SMTP (`auth_mode=oauth2`, XOAUTH2) on `server_smtp_settings`.
+- Host-unavailable email (`agent_offline` / `check_down` / `network_down`) opt-in only (`00086`).
+
+### DataGuard
+- Per-principal device-class ACL (`dataguard_device_policy_principals`) + logon-scoped agent apply (HKU DenyDeviceClasses).
+
+### Out (unchanged)
+- Kernel MITM / full MIB RFC compiler / netTools product remain Out.
+
 ## 0.12.4 — merge Wave H into main (2026-12-07)
 
 Wave H API/SPA items landed on main alongside Full Out / reports / console UI. Residual DB: `00058_snmp_v3_check_bind.sql`.

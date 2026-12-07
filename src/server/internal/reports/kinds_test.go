@@ -26,13 +26,20 @@ func TestAllowedKindsCatalog(t *testing.T) {
 		}
 	}
 	// Wave 16 expanded catalog (baseline after migration 00084).
-	if len(AllowedKinds) < 96 {
-		t.Fatalf("expected ≥96 report kinds after Wave 16, got %d", len(AllowedKinds))
+	if len(AllowedKinds) < 130 {
+		t.Fatalf("expected ≥130 report kinds after Package 3, got %d", len(AllowedKinds))
 	}
 	for _, want := range []string{
 		"remote_file_transfers", "mib_oid_catalog", "audit_log_export", "hd_time_log",
 		"winget_inventory", "dataguard_ntfs_paths",
 		"business_hours_config", "winget_upgrades_due", "smtp_server_status", "trap_oid_labeled",
+		// Wave 17 (Phase 2) kinds
+		"productivity_by_day", "work_time_by_day", "app_usage_top", "website_top",
+		"idle_time_summary", "print_by_user", "agents_by_version", "software_install_delta",
+		"hardware_summary", "patch_missing_by_kb", "license_overuse", "winget_source_summary",
+		"usb_events_by_day", "usb_file_ops_summary", "dataguard_acl_principals", "device_policy_principals",
+		"login_failures_summary", "alert_rules_fire_rate", "notify_channel_health",
+		"hd_tickets_by_status", "hd_sla_breaches", "hd_agent_workload",
 	} {
 		if !ValidKind(want) {
 			t.Fatalf("expected Wave kind %q valid", want)

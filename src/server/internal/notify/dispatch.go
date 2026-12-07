@@ -93,11 +93,24 @@ func (d *Dispatcher) deliver(ctx context.Context, kind string, enc []byte, ev Ev
 		b, _ := json.MarshalIndent(ev.Details, "", "  ")
 		body += string(b) + "\n"
 	}
+	// Optional per-event HTML / subject templates ({{host}}, {{rule}}, {{message}}, {{type}}, {{severity}}).
+	subjTpl, _ := ev.Details["email_subject_tpl"].(string)
+	bodyHTMLTpl, _ := ev.Details["email_body_html"].(string)
+	if strings.TrimSpace(subjTpl) != "" {
+		subject = renderAlertTemplate(subjTpl, ev)
+	}
+	htmlBody := ""
+	if strings.TrimSpace(bodyHTMLTpl) != "" {
+		htmlBody = renderAlertTemplate(bodyHTMLTpl, ev)
+	}
 	switch kind {
 	case "email", "smtp": // smtp = legacy DB kind; new channels seal with notify:email
 		var cfg EmailConfig
 		if err := json.Unmarshal(plain, &cfg); err != nil {
 			return err
+		}
+		if htmlBody != "" {
+			cfg.HTMLBody = htmlBody
 		}
 		return SendEmail(ctx, cfg, "[Ar-Net] "+subject, body)
 	case "webhook", "slack", "sms_gateway":
@@ -163,12 +176,53 @@ var KnownEventTypes = []string{
 	"block_violation", "snmp_trap",
 }
 
+// HostUnavailableEmailEvents are agent-offline / check-down / network-down keys.
+// Panel alerts and non-email channels may still use them; e-mail is opt-in only
+// (not in DefaultSubscribeEvents; baseline SMTP seed does not create these rules).
+var HostUnavailableEmailEvents = []string{
+	"agent_offline", "check_down", "network_down",
+}
+
+// IsHostUnavailableEmailEvent reports whether t is a host-down / offline event key
+// (including aliases normalized by NormalizeEventType).
+func IsHostUnavailableEmailEvent(t string) bool {
+	switch NormalizeEventType(t) {
+	case "agent_offline", "check_down", "network_down":
+		return true
+	default:
+		return false
+	}
+}
+
 // DefaultSubscribeEvents are attached when a channel is created without an explicit list.
+// Host-unavailable events are omitted so new e-mail channels do not spam host-down mail.
 var DefaultSubscribeEvents = []string{
-	"agent_offline", "check_down", "network_down", "missing_kb", "wu_failed",
+	"missing_kb", "wu_failed",
 	"usb_connect", "usb", "backup_rpo", "patch_critical",
 	"live_cpu_high", "live_mem_high", "live_disk_high",
 	"productivity_daily", "report_ready",
+}
+
+func renderAlertTemplate(tpl string, ev Event) string {
+	host, _ := ev.Details["host"].(string)
+	rule, _ := ev.Details["rule"].(string)
+	msg, _ := ev.Details["message"].(string)
+	if msg == "" {
+		msg = ev.Title
+	}
+	repl := map[string]string{
+		"{{host}}":     host,
+		"{{rule}}":     rule,
+		"{{message}}":  msg,
+		"{{type}}":     ev.Type,
+		"{{severity}}": ev.Severity,
+		"{{title}}":    ev.Title,
+	}
+	out := tpl
+	for k, v := range repl {
+		out = strings.ReplaceAll(out, k, v)
+	}
+	return out
 }
 
 // NormalizeEventType maps UI aliases to stored keys.

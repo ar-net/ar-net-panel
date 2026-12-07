@@ -24,34 +24,66 @@ type serverSMTPView struct {
 	FromName         string   `json:"from_name"`
 	DefaultTo        []string `json:"default_to"`
 	TLS              bool     `json:"tls"`
+	AuthMode         string   `json:"auth_mode"`
+	OAuthTenant      string   `json:"oauth_tenant,omitempty"`
+	OAuthClientID    string   `json:"oauth_client_id,omitempty"`
+	HasOAuthSecret   bool     `json:"has_oauth_client_secret"`
+	HasOAuthRefresh  bool     `json:"has_oauth_refresh_token"`
+	HasOAuthAccess   bool     `json:"has_oauth_access_token"`
 	DefaultChannelID string   `json:"default_channel_id,omitempty"`
 	UpdatedAt        any      `json:"updated_at,omitempty"`
 }
 
+type serverSMTPSecrets struct {
+	PasswordEnc      []byte
+	OAuthSecretEnc   []byte
+	OAuthRefreshEnc  []byte
+	OAuthAccessEnc   []byte
+	OAuthAccessExp   *time.Time
+}
+
 func (s *Server) loadServerSMTP(ctx context.Context) (serverSMTPView, []byte, error) {
+	v, sec, err := s.loadServerSMTPFull(ctx)
+	if err != nil {
+		return v, nil, err
+	}
+	return v, sec.PasswordEnc, nil
+}
+
+func (s *Server) loadServerSMTPFull(ctx context.Context) (serverSMTPView, serverSMTPSecrets, error) {
 	var v serverSMTPView
+	var sec serverSMTPSecrets
 	var port int
-	var enc []byte
 	var toRaw []byte
 	var chID *string
 	var updated *time.Time
 	err := s.Store.DB.QueryRow(ctx, `
 		SELECT enabled, host, port, username, password_enc, from_addr, from_name,
-		       COALESCE(default_to,'[]'::jsonb), tls, default_channel_id::text, updated_at
+		       COALESCE(default_to,'[]'::jsonb), tls, default_channel_id::text, updated_at,
+		       COALESCE(auth_mode,'password'), COALESCE(oauth_tenant,''), COALESCE(oauth_client_id,''),
+		       oauth_client_secret_enc, oauth_refresh_token_enc, oauth_access_token_enc, oauth_access_expires_at
 		FROM server_smtp_settings WHERE id=1`).Scan(
-		&v.Enabled, &v.Host, &port, &v.Username, &enc, &v.From, &v.FromName,
-		&toRaw, &v.TLS, &chID, &updated)
+		&v.Enabled, &v.Host, &port, &v.Username, &sec.PasswordEnc, &v.From, &v.FromName,
+		&toRaw, &v.TLS, &chID, &updated,
+		&v.AuthMode, &v.OAuthTenant, &v.OAuthClientID,
+		&sec.OAuthSecretEnc, &sec.OAuthRefreshEnc, &sec.OAuthAccessEnc, &sec.OAuthAccessExp)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) || strings.Contains(err.Error(), "server_smtp_settings") {
-			return serverSMTPView{Port: 587, TLS: true, FromName: "Ar-Net Control Panel", DefaultTo: []string{}}, nil, nil
+		if errors.Is(err, pgx.ErrNoRows) || strings.Contains(err.Error(), "server_smtp_settings") || strings.Contains(err.Error(), "auth_mode") {
+			return serverSMTPView{Port: 587, TLS: true, AuthMode: "password", FromName: "Ar-Net Control Panel", DefaultTo: []string{}}, sec, nil
 		}
-		return v, nil, err
+		return v, sec, err
 	}
 	v.Port = port
 	if v.Port == 0 {
 		v.Port = 587
 	}
-	v.HasPassword = len(enc) > 0
+	if v.AuthMode == "" {
+		v.AuthMode = "password"
+	}
+	v.HasPassword = len(sec.PasswordEnc) > 0
+	v.HasOAuthSecret = len(sec.OAuthSecretEnc) > 0
+	v.HasOAuthRefresh = len(sec.OAuthRefreshEnc) > 0
+	v.HasOAuthAccess = len(sec.OAuthAccessEnc) > 0
 	_ = json.Unmarshal(toRaw, &v.DefaultTo)
 	if v.DefaultTo == nil {
 		v.DefaultTo = []string{}
@@ -62,7 +94,7 @@ func (s *Server) loadServerSMTP(ctx context.Context) (serverSMTPView, []byte, er
 	if updated != nil {
 		v.UpdatedAt = updated.UTC()
 	}
-	return v, enc, nil
+	return v, sec, nil
 }
 
 func (s *Server) handleServerSMTPGet(w http.ResponseWriter, r *http.Request) {
@@ -79,26 +111,32 @@ func (s *Server) handleServerSMTPGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleServerSMTPPut(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Enabled   *bool    `json:"enabled"`
-		Host      *string  `json:"host"`
-		Port      *int     `json:"port"`
-		Username  *string  `json:"username"`
-		Password  *string  `json:"password"` // empty / omitted = keep existing
-		From      *string  `json:"from"`
-		FromName  *string  `json:"from_name"`
-		DefaultTo []string `json:"default_to"`
-		TLS       *bool    `json:"tls"`
-		TOTPCode  string   `json:"totp_code"`
+		Enabled            *bool    `json:"enabled"`
+		Host               *string  `json:"host"`
+		Port               *int     `json:"port"`
+		Username           *string  `json:"username"`
+		Password           *string  `json:"password"` // empty / omitted = keep existing
+		From               *string  `json:"from"`
+		FromName           *string  `json:"from_name"`
+		DefaultTo          []string `json:"default_to"`
+		TLS                *bool    `json:"tls"`
+		AuthMode           *string  `json:"auth_mode"`
+		OAuthTenant        *string  `json:"oauth_tenant"`
+		OAuthClientID      *string  `json:"oauth_client_id"`
+		OAuthClientSecret  *string  `json:"oauth_client_secret"`
+		OAuthRefreshToken  *string  `json:"oauth_refresh_token"`
+		TOTPCode           string   `json:"totp_code"`
 	}
 	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
 		return
 	}
 
-	cur, curEnc, err := s.loadServerSMTP(r.Context())
+	cur, curSec, err := s.loadServerSMTPFull(r.Context())
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
 	}
+	curEnc := curSec.PasswordEnc
 	enabled := cur.Enabled
 	if req.Enabled != nil {
 		enabled = *req.Enabled
@@ -154,21 +192,65 @@ func (s *Server) handleServerSMTPPut(w http.ResponseWriter, r *http.Request) {
 		}
 		enc = sealed
 	}
+	authMode := cur.AuthMode
+	if authMode == "" {
+		authMode = "password"
+	}
+	if req.AuthMode != nil {
+		am := strings.ToLower(strings.TrimSpace(*req.AuthMode))
+		if am == "oauth2" || am == "password" {
+			authMode = am
+		}
+	}
+	oauthTenant := cur.OAuthTenant
+	if req.OAuthTenant != nil {
+		oauthTenant = strings.TrimSpace(*req.OAuthTenant)
+	}
+	oauthClientID := cur.OAuthClientID
+	if req.OAuthClientID != nil {
+		oauthClientID = strings.TrimSpace(*req.OAuthClientID)
+	}
+	oauthSecretEnc := curSec.OAuthSecretEnc
+	if req.OAuthClientSecret != nil && strings.TrimSpace(*req.OAuthClientSecret) != "" {
+		sealed, e := s.Box.Seal([]byte(strings.TrimSpace(*req.OAuthClientSecret)), []byte("server_smtp_oauth_secret"))
+		if e != nil {
+			s.internalErr(w, r, e)
+			return
+		}
+		oauthSecretEnc = sealed
+	}
+	oauthRefreshEnc := curSec.OAuthRefreshEnc
+	if req.OAuthRefreshToken != nil && strings.TrimSpace(*req.OAuthRefreshToken) != "" {
+		sealed, e := s.Box.Seal([]byte(strings.TrimSpace(*req.OAuthRefreshToken)), []byte("server_smtp_oauth_refresh"))
+		if e != nil {
+			s.internalErr(w, r, e)
+			return
+		}
+		oauthRefreshEnc = sealed
+	}
 
 	uid := current(r).User.ID
 	var channelID string
 	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		_, e := tx.Exec(r.Context(), `
 			INSERT INTO server_smtp_settings
-				(id, enabled, host, port, username, password_enc, from_addr, from_name, default_to, tls, updated_at, updated_by)
-			VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, now(), $10::uuid)
+				(id, enabled, host, port, username, password_enc, from_addr, from_name, default_to, tls,
+				 auth_mode, oauth_tenant, oauth_client_id, oauth_client_secret_enc, oauth_refresh_token_enc,
+				 updated_at, updated_by)
+			VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9,
+			        $10, $11, $12, $13, $14, now(), $15::uuid)
 			ON CONFLICT (id) DO UPDATE SET
 				enabled=EXCLUDED.enabled, host=EXCLUDED.host, port=EXCLUDED.port,
 				username=EXCLUDED.username, password_enc=EXCLUDED.password_enc,
 				from_addr=EXCLUDED.from_addr, from_name=EXCLUDED.from_name,
 				default_to=EXCLUDED.default_to, tls=EXCLUDED.tls,
+				auth_mode=EXCLUDED.auth_mode, oauth_tenant=EXCLUDED.oauth_tenant,
+				oauth_client_id=EXCLUDED.oauth_client_id,
+				oauth_client_secret_enc=EXCLUDED.oauth_client_secret_enc,
+				oauth_refresh_token_enc=EXCLUDED.oauth_refresh_token_enc,
 				updated_at=now(), updated_by=EXCLUDED.updated_by`,
-			enabled, host, port, username, enc, from, fromName, toJSON, tlsOn, uid)
+			enabled, host, port, username, enc, from, fromName, toJSON, tlsOn,
+			authMode, oauthTenant, oauthClientID, oauthSecretEnc, oauthRefreshEnc, uid)
 		if e != nil {
 			return audit.Entry{}, e
 		}
@@ -275,10 +357,9 @@ func (s *Server) ensureBaselineAlertRules(ctx context.Context, tx pgx.Tx, tenant
 	type seed struct {
 		name, event string
 	}
+	// Host-unavailable (agent_offline / check_down / network_down) is intentionally
+	// omitted — those e-mails are opt-in via #/powiadomienia (see notify.HostUnavailableEmailEvents).
 	for _, r := range []seed{
-		{"Agent offline → e-mail", "agent_offline"},
-		{"Check down → e-mail", "check_down"},
-		{"Network down → e-mail", "network_down"},
 		{"Backup RPO → e-mail", "backup_rpo"},
 		{"USB connect → e-mail", "usb_connect"},
 	} {
@@ -297,7 +378,7 @@ func (s *Server) handleServerSMTPTest(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
 		return
 	}
-	v, enc, err := s.loadServerSMTP(r.Context())
+	v, sec, err := s.loadServerSMTPFull(r.Context())
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -307,8 +388,8 @@ func (s *Server) handleServerSMTPTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	password := ""
-	if len(enc) > 0 {
-		plain, e := s.Box.Open(enc, []byte("server_smtp"))
+	if len(sec.PasswordEnc) > 0 {
+		plain, e := s.Box.Open(sec.PasswordEnc, []byte("server_smtp"))
 		if e != nil {
 			writeErr(w, 500, "decrypt", "Nie można odszyfrować hasła SMTP.")
 			return
@@ -331,15 +412,24 @@ func (s *Server) handleServerSMTPTest(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := notify.EmailConfig{
 		Host: v.Host, Port: v.Port, Username: v.Username, Password: password,
-		From: v.From, To: to, TLS: v.TLS,
+		From: v.From, To: to, TLS: v.TLS, AuthMode: v.AuthMode,
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	if strings.EqualFold(v.AuthMode, "oauth2") {
+		access, err := s.resolveSMTPAccessToken(ctx, v, sec)
+		if err != nil {
+			writeErr(w, 502, "oauth2_failed", err.Error())
+			return
+		}
+		cfg.AccessToken = access
+		cfg.AuthMode = "oauth2"
 	}
 	subject := "Ar-Net — test SMTP serwera"
 	body := "To jest wiadomość testowa z konfiguracji SMTP panelu Ar-Net (Ustawienia → Akcje / Powiadomienia).\n"
 	if v.FromName != "" {
 		body += "From name: " + v.FromName + "\n"
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
-	defer cancel()
 	if err := notify.SendEmail(ctx, cfg, subject, body); err != nil {
 		writeErr(w, 502, "smtp_failed", err.Error())
 		return
@@ -350,4 +440,37 @@ func (s *Server) handleServerSMTPTest(w http.ResponseWriter, r *http.Request) {
 			Details: map[string]any{"to_count": len(to), "host": v.Host}}, nil
 	})
 	writeJSON(w, 200, map[string]any{"ok": true, "sent_to": to})
+}
+
+func (s *Server) resolveSMTPAccessToken(ctx context.Context, v serverSMTPView, sec serverSMTPSecrets) (string, error) {
+	if len(sec.OAuthAccessEnc) > 0 && sec.OAuthAccessExp != nil && sec.OAuthAccessExp.After(time.Now().UTC().Add(2*time.Minute)) {
+		plain, err := s.Box.Open(sec.OAuthAccessEnc, []byte("server_smtp_oauth_access"))
+		if err == nil && len(plain) > 0 {
+			return string(plain), nil
+		}
+	}
+	if len(sec.OAuthRefreshEnc) == 0 {
+		return "", errors.New("brak oauth_refresh_token — wklej refresh token w ustawieniach SMTP")
+	}
+	refresh, err := s.Box.Open(sec.OAuthRefreshEnc, []byte("server_smtp_oauth_refresh"))
+	if err != nil {
+		return "", err
+	}
+	secret := ""
+	if len(sec.OAuthSecretEnc) > 0 {
+		if plain, e := s.Box.Open(sec.OAuthSecretEnc, []byte("server_smtp_oauth_secret")); e == nil {
+			secret = string(plain)
+		}
+	}
+	access, exp, err := notify.RefreshMicrosoftToken(ctx, v.OAuthTenant, v.OAuthClientID, secret, string(refresh))
+	if err != nil {
+		return "", err
+	}
+	if sealed, e := s.Box.Seal([]byte(access), []byte("server_smtp_oauth_access")); e == nil {
+		_, _ = s.Store.DB.Exec(ctx, `
+			UPDATE server_smtp_settings
+			SET oauth_access_token_enc=$1, oauth_access_expires_at=$2, updated_at=now()
+			WHERE id=1`, sealed, exp)
+	}
+	return access, nil
 }
