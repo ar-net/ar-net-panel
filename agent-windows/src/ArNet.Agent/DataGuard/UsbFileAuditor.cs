@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Runtime.Versioning;
 
 namespace ArNet.Agent.DataGuard;
@@ -14,6 +15,28 @@ public sealed class UsbFileAuditor : IDisposable
     private readonly List<FileSystemWatcher> _watchers = new();
     private readonly HashSet<string> _roots = new(StringComparer.OrdinalIgnoreCase);
     private DateTimeOffset _lastRescan = DateTimeOffset.MinValue;
+
+    /// <summary>Optional allowlist prefixes from DataGuard ACL path_prefix (Wave 12).</summary>
+    public static string[] PathPrefixes { get; private set; } = Array.Empty<string>();
+
+    /// <summary>Paths excluded from file-audit when matching ACL deny_paths (Wave 12).</summary>
+    public static string[] DenyPathPrefixes { get; private set; } = Array.Empty<string>();
+
+    public static void ConfigurePathFilters(IEnumerable<string>? pathPrefixes, IEnumerable<string>? denyPaths)
+    {
+        PathPrefixes = (pathPrefixes ?? Array.Empty<string>())
+            .Select(p => (p ?? "").Trim())
+            .Where(p => p.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(64)
+            .ToArray();
+        DenyPathPrefixes = (denyPaths ?? Array.Empty<string>())
+            .Select(p => (p ?? "").Trim())
+            .Where(p => p.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(64)
+            .ToArray();
+    }
 
     public UsbFileAuditor(ILogger log) => _log = log;
 
@@ -100,6 +123,10 @@ public sealed class UsbFileAuditor : IDisposable
     private void Add(string root, string path, string op, string account)
     {
         if (string.IsNullOrWhiteSpace(path)) return;
+        if (PathPrefixes.Length > 0 && !PathPrefixes.Any(p => path.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
+            return;
+        if (DenyPathPrefixes.Any(p => path.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
+            return;
         long bytes = 0;
         try { if (File.Exists(path)) bytes = new FileInfo(path).Length; } catch { /* ignore */ }
         lock (_gate)

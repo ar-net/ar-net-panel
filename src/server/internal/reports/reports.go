@@ -139,6 +139,26 @@ func CollectRows(ctx context.Context, db *pgxpool.Pool, kind, tenantID string, p
 		return imMessagesRows(ctx, db, tenantID, params)
 	case "map_devices_by_group":
 		return mapDevicesByGroupRows(ctx, db, tenantID, params)
+	case "asset_attributes":
+		return assetAttributesRows(ctx, db, tenantID, params)
+	case "asset_types_catalog":
+		return assetTypesCatalogRows(ctx, db, tenantID, params)
+	case "hd_custom_fields":
+		return hdCustomFieldsRows(ctx, db, tenantID, params)
+	case "winget_commands":
+		return wingetCommandsRows(ctx, db, tenantID, params)
+	case "trap_oid_detail":
+		return trapOidDetailRows(ctx, db, tenantID, params)
+	case "after_hours_apps":
+		return afterHoursAppsRows(ctx, db, tenantID, params)
+	case "software_patterns":
+		return softwarePatternsRows(ctx, db, tenantID, params)
+	case "ad_group_members":
+		return adGroupMembersRows(ctx, db, tenantID, params)
+	case "network_sites_summary":
+		return networkSitesSummaryRows(ctx, db, tenantID, params)
+	case "license_keys":
+		return licenseKeysRows(ctx, db, tenantID, params)
 	default:
 		return nil, fmt.Errorf("unknown report kind %q", kind)
 	}

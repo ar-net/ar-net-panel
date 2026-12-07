@@ -2,6 +2,17 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.14.9 — 2026-12-07 (Wave 12 depth)
+
+### DataGuard / Agent 0.13.3
+- ACL `path_prefix` / `deny_paths` pushed in `apply_dataguard_acls` payload; agent file-audit filters events accordingly.
+
+### Reports
+- New kinds (+10): `asset_attributes`, `asset_types_catalog`, `hd_custom_fields`, `winget_commands`,
+  `trap_oid_detail`, `after_hours_apps`, `software_patterns`, `ad_group_members`,
+  `network_sites_summary`, `license_keys`.
+- Migration `00079_wave12_depth`.
+
 ## 0.14.8 — 2026-12-07 (Wave 11 depth)
 
 ### DataGuard / Agent 0.13.2

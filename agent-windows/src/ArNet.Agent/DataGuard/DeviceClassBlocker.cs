@@ -69,9 +69,57 @@ internal static class DeviceClassBlocker
 
         var denyWrite = ResolveDenyWriteRemovable(payload);
         ApplyRemovableDenyWrite(denyWrite);
+        ApplyPathFilters(payload);
 
-        var msg = $"blocked={string.Join(",", blocked)}; unblocked={string.Join(",", unblocked)}; deny_write_removable={denyWrite}";
+        var msg = $"blocked={string.Join(",", blocked)}; unblocked={string.Join(",", unblocked)}; deny_write_removable={denyWrite}; path_filters={UsbFileAuditor.PathPrefixes.Length}/{UsbFileAuditor.DenyPathPrefixes.Length}";
         return (true, msg);
+    }
+
+    private static void ApplyPathFilters(JsonElement payload)
+    {
+        var prefixes = new List<string>();
+        var denies = new List<string>();
+        if (payload.TryGetProperty("path_prefixes", out var pp) && pp.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in pp.EnumerateArray())
+            {
+                var s = item.GetString()?.Trim();
+                if (!string.IsNullOrEmpty(s)) prefixes.Add(s);
+            }
+        }
+        if (payload.TryGetProperty("path_prefix", out var one) && one.ValueKind == JsonValueKind.String)
+        {
+            var s = one.GetString()?.Trim();
+            if (!string.IsNullOrEmpty(s)) prefixes.Add(s);
+        }
+        if (payload.TryGetProperty("deny_paths", out var dp) && dp.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in dp.EnumerateArray())
+            {
+                var s = item.GetString()?.Trim();
+                if (!string.IsNullOrEmpty(s)) denies.Add(s);
+            }
+        }
+        if (payload.TryGetProperty("acls", out var acls) && acls.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var a in acls.EnumerateArray())
+            {
+                if (a.TryGetProperty("path_prefix", out var ap) && ap.ValueKind == JsonValueKind.String)
+                {
+                    var s = ap.GetString()?.Trim();
+                    if (!string.IsNullOrEmpty(s)) prefixes.Add(s);
+                }
+                if (a.TryGetProperty("deny_paths", out var ad) && ad.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in ad.EnumerateArray())
+                    {
+                        var s = item.GetString()?.Trim();
+                        if (!string.IsNullOrEmpty(s)) denies.Add(s);
+                    }
+                }
+            }
+        }
+        UsbFileAuditor.ConfigurePathFilters(prefixes, denies);
     }
 
     private static bool ResolveDenyWriteRemovable(JsonElement payload)
