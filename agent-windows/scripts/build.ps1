@@ -15,7 +15,7 @@ param(
   [string]$SignThumbprint,
   [string]$TimestampUrl = 'http://timestamp.digicert.com',
   [string]$CaddyRootCrt = $(if ($env:ARNET_CADDY_ROOT_CRT) { $env:ARNET_CADDY_ROOT_CRT } else { '' }),
-  [string]$DefaultServerUrl = $(if ($env:ARNET_PANEL_URL) { $env:ARNET_PANEL_URL } else { 'https://panel.kolbaskowo.local:8443' }),
+  [string]$DefaultServerUrl = $(if ($env:ARNET_PANEL_URL) { $env:ARNET_PANEL_URL } else { 'https://panel.kolbaskowo.local:9443' }),
   [string]$DefaultServerPin = $(if ($env:ARNET_SERVER_PIN) { $env:ARNET_SERVER_PIN } else { '' }),
   [switch]$Msi,
   [switch]$SkipMsi
@@ -107,11 +107,6 @@ if ($pubCandidates) {
   Write-Warning 'Missing update-publisher.pem — OTA blocked until key is installed manually.'
 }
 
-$zipPath = "dist\ArNetAgent-$ver-win-x64.zip"
-if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
-Compress-Archive -Path (Join-Path $out '*') -DestinationPath $zipPath -CompressionLevel Optimal
-Write-Host "ZIP: $zipPath"
-
 if (-not $DefaultServerPin) {
   foreach ($pinFile in @('server-pin.txt', 'dist\server-pin.txt', (Join-Path $out 'server-pin.txt'))) {
     if ($pinFile -and (Test-Path $pinFile)) { $DefaultServerPin = (Get-Content -Raw $pinFile).Trim(); break }
@@ -121,6 +116,11 @@ if (-not $DefaultServerPin) {
 if ($DefaultServerPin) {
   [IO.File]::WriteAllText((Join-Path $out 'install-defaults.pin'), $DefaultServerPin.Trim(), (New-Object System.Text.UTF8Encoding $false))
 }
+
+$zipPath = "dist\ArNetAgent-$ver-win-x64.zip"
+if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+Compress-Archive -Path (Join-Path $out '*') -DestinationPath $zipPath -CompressionLevel Optimal
+Write-Host "ZIP: $zipPath"
 
 $wantMsi = $Msi -or (-not $SkipMsi)
 if ($wantMsi) {
