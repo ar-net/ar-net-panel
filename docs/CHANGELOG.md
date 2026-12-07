@@ -2,6 +2,19 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.14.8 — 2026-12-07 (Wave 11 depth)
+
+### DataGuard / Agent 0.13.2
+- `usb_policies.block_unencrypted` — Deny_Write until BitLocker-protected (optionally thumbprint-trusted) removable media is present.
+- File-audit API/UI path filter: `GET /dataguard/file-events?path_prefix=`.
+
+### Reports
+- New kinds (+15): `compliance_acks`, `whistleblower_inbox`, `startup_items`, `registry_inventory`,
+  `screenshot_summary`, `hd_broadcasts`, `hd_chat_summary`, `mobile_mdm_summary`,
+  `agent_rollouts`, `check_failures`, `msi_catalog`, `offline_scans`,
+  `remote_sessions`, `im_messages`, `map_devices_by_group`.
+- Migration `00078_wave11_depth`.
+
 ## 0.14.7 — 2026-12-07 (Wave 10 depth)
 
 ### Network

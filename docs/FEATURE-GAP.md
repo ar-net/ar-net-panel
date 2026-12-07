@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-07 · **Panel:** ≥ 0.14.7 · **Agent:** ≥ 0.13.1  
+**Data:** 2026-12-07 · **Panel:** ≥ 0.14.8 · **Agent:** ≥ 0.13.2  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.14.x).
 
@@ -52,7 +52,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | File distribution via WMI | OK / partial | — | — | Wave 7: `file_distribute` (URL/UNC → dest); klasyczny WMI remoting Out |
 | MIB full RFC 2578 compiler | Out | — | — | SMIv2 importer OK |
 | Custom tools w menu mapy | OK | — | — | Wave 5: `map_context_tools` + PPM menu |
-| Raport Atlas / mapa / grupa urządzeń | OK / partial | — | — | Wave 5: map/branch pickers + `network_map_uptime` % |
+| Raport Atlas / mapa / grupa urządzeń | OK | — | — | Wave 5 uptime + Wave 11 `map_devices_by_group` |
 
 ### 3.2 Inventory
 
@@ -87,7 +87,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 |---|---|---|---|---|
 | USB events / file-audit / Deny_Write / AllowDeviceIDs / device classes / AD group bind | OK / partial | — | — | Machine-wide |
 | ACL R/W/X per user (logon SID) | OK / partial | — | — | Wave 8 logon + Wave 10 host bind (`agent_id`) |
-| Encrypted org USB allow / private block | OK / partial | — | — | Wave 4: `allow_encrypted_removable` (best-effort) |
+| Encrypted org USB allow / private block | OK | — | — | Wave 9 cert thumbs + Wave 11 `block_unencrypted` |
 | Temporary unblock nośników | OK | — | — | Wave 3: `usb_temp_unblocks` |
 | Exclude printers from audit | OK | — | — | Wave 5: `exclude_printers` |
 | Central policy Atlas → mapa → AD → host | OK | — | — | Wave 8: host > mapa > oddział > tenant (+ AD enqueue) |
@@ -114,7 +114,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 
 | Feature | Status | Effort | Pri | Uwagi |
 |---|---|---|---|---|
-| ~20 report kinds + schedules CSV/PDF | OK / partial | — | — | Wave 8: +4 kinds (~28); vs ~130 templates |
+| ~20 report kinds + schedules CSV/PDF | OK / partial | — | — | Wave 11: ~56 kinds; vs ~130 templates (Out as literal count) |
 | Custom report wizard / spaces / favorites / history | OK | — | — | Wave 4 favorites/history + Wave 5 wizard + `report_spaces` |
 | Time-window / after-hours alert conditions | OK | — | — | Wave 2: `alert_rules.quiet_hours` |
 | Agent protect / OTA / Mobile MDM light / Relay | OK | — | — | Play listing = Out |
@@ -226,6 +226,14 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 4. Report pack +10. → **done** (ops/network kinds incl. syslog/netflow/file_scan/approvals/scripts).  
 5. Smart-map agent latency from linked devices. → **done**.  
 6. Full Android scanner app. → **deferred**.
+
+### Fala 11 — Depth (USB plain block / path filter / reports) — **done 2026-12-07** (migracja `00078`, agent **0.13.2**)
+
+1. Block unencrypted USB. → **done** (`usb_policies.block_unencrypted` + agent BitLocker gate).  
+2. File-audit path prefix filter. → **done** (`?path_prefix=` + SPA).  
+3. Report pack +15 (compliance/HD/inventory/ops/map groups). → **done**.  
+4. Full Android scanner app. → **deferred**.  
+5. ~130 literal nVision report templates / kernel MITM / MIB compiler. → **Out** (see §6).
 
 ---
 

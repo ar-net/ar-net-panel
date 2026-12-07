@@ -22,6 +22,7 @@ func (s *Server) handleDataGuardPolicies(w http.ResponseWriter, r *http.Request)
 			p.name, p.mode, p.enabled, p.allow_list,
 			COALESCE(p.ad_group_id::text,''), COALESCE(g.name,''),
 			COALESCE(p.allow_encrypted_removable,false),
+			COALESCE(p.block_unencrypted,false),
 			COALESCE(p.exclude_printers,false),
 			COALESCE(p.network_map_id::text,''), COALESCE(m.name,''),
 			COALESCE(p.agent_id::text,''), COALESCE(ag.hostname,''),
@@ -44,10 +45,10 @@ func (s *Server) handleDataGuardPolicies(w http.ResponseWriter, r *http.Request)
 	for rows.Next() {
 		var id, tenantID, tenant, branchID, branchName, name, mode, adGroupID, adGroupName string
 		var mapID, mapName, agentID, hostname string
-		var enabled, allowEnc, exclPrint bool
+		var enabled, allowEnc, blockUnenc, exclPrint bool
 		var allow, thumbs []byte
 		var created time.Time
-		if err := rows.Scan(&id, &tenantID, &tenant, &branchID, &branchName, &name, &mode, &enabled, &allow, &adGroupID, &adGroupName, &allowEnc, &exclPrint, &mapID, &mapName, &agentID, &hostname, &thumbs, &created); err != nil {
+		if err := rows.Scan(&id, &tenantID, &tenant, &branchID, &branchName, &name, &mode, &enabled, &allow, &adGroupID, &adGroupName, &allowEnc, &blockUnenc, &exclPrint, &mapID, &mapName, &agentID, &hostname, &thumbs, &created); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
@@ -58,7 +59,7 @@ func (s *Server) handleDataGuardPolicies(w http.ResponseWriter, r *http.Request)
 		list = append(list, map[string]any{
 			"id": id, "tenant_id": tenantID, "tenant": tenant, "branch_id": branchID, "branch": branchName,
 			"name": name, "mode": mode, "enabled": enabled, "allow_list": allowList,
-			"allow_encrypted_removable": allowEnc, "exclude_printers": exclPrint,
+			"allow_encrypted_removable": allowEnc, "block_unencrypted": blockUnenc, "exclude_printers": exclPrint,
 			"encrypted_cert_thumbprints": thumbList,
 			"ad_group_id": nzEmptyUSB(adGroupID), "ad_group_name": adGroupName,
 			"network_map_id": nzEmptyUSB(mapID), "network_map_name": mapName,
@@ -83,6 +84,7 @@ func (s *Server) handleDataGuardPolicyCreate(w http.ResponseWriter, r *http.Requ
 		Mode                       string   `json:"mode"`
 		AllowList                  []string `json:"allow_list"`
 		AllowEncryptedRemovable    bool     `json:"allow_encrypted_removable"`
+		BlockUnencrypted           bool     `json:"block_unencrypted"`
 		ExcludePrinters            bool     `json:"exclude_printers"`
 		EncryptedCertThumbprints   []string `json:"encrypted_cert_thumbprints"`
 		TOTPCode                   string   `json:"totp_code"`
@@ -147,16 +149,16 @@ func (s *Server) handleDataGuardPolicyCreate(w http.ResponseWriter, r *http.Requ
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		err := tx.QueryRow(r.Context(), `
 			INSERT INTO usb_policies (tenant_id, branch_id, name, mode, allow_list, ad_group_id,
-				allow_encrypted_removable, exclude_printers, network_map_id, agent_id, encrypted_cert_thumbprints)
-			VALUES ($1::uuid, NULLIF($2,'')::uuid, $3, $4, $5::jsonb, NULLIF($6,'')::uuid, $7, $8,
-				NULLIF($9,'')::uuid, NULLIF($10,'')::uuid, $11::jsonb) RETURNING id::text`,
+				allow_encrypted_removable, block_unencrypted, exclude_printers, network_map_id, agent_id, encrypted_cert_thumbprints)
+			VALUES ($1::uuid, NULLIF($2,'')::uuid, $3, $4, $5::jsonb, NULLIF($6,'')::uuid, $7, $8, $9,
+				NULLIF($10,'')::uuid, NULLIF($11,'')::uuid, $12::jsonb) RETURNING id::text`,
 			req.TenantID, req.BranchID, req.Name, req.Mode, allowJSON, adGroupID,
-			req.AllowEncryptedRemovable, req.ExcludePrinters, mapID, agentID, thumbsJSON).Scan(&id)
+			req.AllowEncryptedRemovable, req.BlockUnencrypted, req.ExcludePrinters, mapID, agentID, thumbsJSON).Scan(&id)
 		return audit.Entry{Action: "dataguard.policy_create", ObjectType: "usb_policy", ObjectID: id,
 			Details: map[string]any{"tenant_id": req.TenantID, "mode": req.Mode, "name": req.Name,
 				"network_map_id": mapID, "agent_id": agentID,
-				"allow_encrypted_removable": req.AllowEncryptedRemovable, "exclude_printers": req.ExcludePrinters,
-				"encrypted_cert_thumbprints": len(thumbs)}}, err
+				"allow_encrypted_removable": req.AllowEncryptedRemovable, "block_unencrypted": req.BlockUnencrypted,
+				"exclude_printers": req.ExcludePrinters, "encrypted_cert_thumbprints": len(thumbs)}}, err
 	})
 	if err != nil {
 		s.txErr(w, r, err)

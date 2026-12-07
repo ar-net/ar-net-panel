@@ -13,6 +13,7 @@ namespace ArNet.Agent.DataGuard;
 /// block + empty allow_list = Deny_Write on Removable + WPD + CD/DVD;
 /// block + allow_list = DeviceInstall Restrictions (DenyUnspecified + AllowDeviceIDs) so only listed HW IDs install/use; class Deny_Write cleared.
 /// allow_encrypted_removable + optional encrypted_cert_thumbprints = clear Deny_Write only when trusted encrypted media is present (Wave 9).
+/// block_unencrypted = Deny_Write unless an encrypted (optionally thumbprint-trusted) removable volume is present (Wave 11).
 /// </summary>
 [SupportedOSPlatform("windows")]
 public static class UsbPolicyEnforcer
@@ -70,19 +71,28 @@ public static class UsbPolicyEnforcer
 
             var allowEncrypted = el.TryGetProperty("allow_encrypted_removable", out var aer)
                 && aer.ValueKind == JsonValueKind.True;
+            var blockUnencrypted = el.TryGetProperty("block_unencrypted", out var bu)
+                && bu.ValueKind == JsonValueKind.True;
             // Org policy: trust BitLocker To Go / encrypted removable — lift class Deny_Write (best-effort).
-            if (allowEncrypted)
+            // block_unencrypted alone is the inverse: keep Deny_Write until encrypted media is present.
+            if (allowEncrypted || blockUnencrypted)
             {
                 var thumbs = ParseThumbprints(el);
-                if (thumbs.Count > 0 && !TrustedEncryptedPresent(thumbs, log))
+                var encryptedOk = thumbs.Count > 0
+                    ? TrustedEncryptedPresent(thumbs, log)
+                    : (blockUnencrypted ? AnyEncryptedPresent(log) : true);
+                if (!encryptedOk)
                 {
-                    // Strict mode: thumbprint allowlist set but no matching encrypted volume — keep block.
                     ClearDeviceInstallAllow();
                     SetDenyWrite(true);
                     log.LogInformation(
-                        "DataGuard USB: allow_encrypted_removable + {Count} cert thumbprints — brak zaufanego nośnika, Deny_Write ON.",
+                        "DataGuard USB: {Mode} — brak zaufanego zaszyfrowanego nośnika, Deny_Write ON (thumbs={Count}).",
+                        blockUnencrypted ? "block_unencrypted" : "allow_encrypted_removable",
                         thumbs.Count);
-                    TrayHub.Publish("dataguard", "DataGuard: oczekiwanie na zaufany zaszyfrowany USB (thumbprint).");
+                    TrayHub.Publish("dataguard",
+                        blockUnencrypted
+                            ? "DataGuard: zablokowano nieszyfrowane USB — podłącz zaszyfrowany nośnik."
+                            : "DataGuard: oczekiwanie na zaufany zaszyfrowany USB (thumbprint).");
                     return;
                 }
 
@@ -92,7 +102,8 @@ public static class UsbPolicyEnforcer
                 else
                     ClearDeviceInstallAllow();
                 log.LogInformation(
-                    "DataGuard USB: allow_encrypted_removable — Deny_Write cleared (encrypted USB org allow, thumbs={Count}).",
+                    "DataGuard USB: encrypted USB allowed ({Mode}, thumbs={Count}).",
+                    blockUnencrypted ? "block_unencrypted" : "allow_encrypted_removable",
                     thumbs.Count);
                 TrayHub.Publish("dataguard", "DataGuard: dozwolone zaszyfrowane nośniki USB.");
                 return;
@@ -200,6 +211,35 @@ public static class UsbPolicyEnforcer
     }
 
     /// <summary>
+    /// Best-effort: any BitLocker-protected encryptable volume (no thumbprint gate).
+    /// </summary>
+    private static bool AnyEncryptedPresent(ILogger log)
+    {
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(
+                @"root\CIMV2\Security\MicrosoftVolumeEncryption",
+                "SELECT * FROM Win32_EncryptableVolume");
+            foreach (ManagementObject vol in searcher.Get())
+            {
+                using (vol)
+                {
+                    if (VolumeProtectionOn(vol))
+                    {
+                        log.LogInformation("DataGuard USB: protected BitLocker volume present (block_unencrypted gate).");
+                        return true;
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            log.LogDebug(ex, "DataGuard USB: BitLocker WMI unavailable for encryption check.");
+        }
+        return false;
+    }
+
+    /// <summary>
     /// Best-effort: find BitLocker encryptable volumes that are protected and whose certificate
     /// key protector thumbprint intersects the org allowlist. When WMI is unavailable, returns false
     /// (strict — keep Deny_Write while thumbprints are configured).
@@ -215,21 +255,8 @@ public static class UsbPolicyEnforcer
             {
                 using (vol)
                 {
-                    uint protection = 0;
-                    try
-                    {
-                        var prot = vol.InvokeMethod("GetProtectionStatus", null, null);
-                        if (prot?["ProtectionStatus"] is uint ps)
-                            protection = ps;
-                        else if (prot?["ProtectionStatus"] is int psi)
-                            protection = (uint)psi;
-                    }
-                    catch
-                    {
+                    if (!VolumeProtectionOn(vol))
                         continue;
-                    }
-                    if (protection == 0)
-                        continue; // unprotected
 
                     string[]? protectors = null;
                     try
@@ -239,8 +266,7 @@ public static class UsbPolicyEnforcer
                     }
                     catch
                     {
-                        // Protected volume without readable protectors — treat as encrypted present
-                        // only when allowlist is empty (caller already gated). With allowlist, require cert match.
+                        // Protected volume without readable protectors — with allowlist, require cert match.
                         continue;
                     }
                     if (protectors is null || protectors.Length == 0)
@@ -270,6 +296,23 @@ public static class UsbPolicyEnforcer
         catch (Exception ex)
         {
             log.LogDebug(ex, "DataGuard USB: BitLocker WMI unavailable for cert trust check.");
+        }
+        return false;
+    }
+
+    private static bool VolumeProtectionOn(ManagementObject vol)
+    {
+        try
+        {
+            var prot = vol.InvokeMethod("GetProtectionStatus", null, null);
+            if (prot?["ProtectionStatus"] is uint ps)
+                return ps != 0;
+            if (prot?["ProtectionStatus"] is int psi)
+                return psi != 0;
+        }
+        catch
+        {
+            return false;
         }
         return false;
     }

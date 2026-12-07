@@ -109,6 +109,36 @@ func CollectRows(ctx context.Context, db *pgxpool.Pool, kind, tenantID string, p
 		return hdApprovalsPendingRows(ctx, db, tenantID, params)
 	case "script_runs_summary":
 		return scriptRunsSummaryRows(ctx, db, tenantID, params)
+	case "compliance_acks":
+		return complianceAcksRows(ctx, db, tenantID, params)
+	case "whistleblower_inbox":
+		return whistleblowerInboxRows(ctx, db, tenantID, params)
+	case "startup_items":
+		return startupItemsRows(ctx, db, tenantID, params)
+	case "registry_inventory":
+		return registryInventoryRows(ctx, db, tenantID, params)
+	case "screenshot_summary":
+		return screenshotSummaryRows(ctx, db, tenantID, params)
+	case "hd_broadcasts":
+		return hdBroadcastsRows(ctx, db, tenantID, params)
+	case "hd_chat_summary":
+		return hdChatSummaryRows(ctx, db, tenantID, params)
+	case "mobile_mdm_summary":
+		return mobileMDMSummaryRows(ctx, db, tenantID, params)
+	case "agent_rollouts":
+		return agentRolloutsRows(ctx, db, tenantID, params)
+	case "check_failures":
+		return checkFailuresRows(ctx, db, tenantID, params)
+	case "msi_catalog":
+		return msiCatalogRows(ctx, db, tenantID, params)
+	case "offline_scans":
+		return offlineScansRows(ctx, db, tenantID, params)
+	case "remote_sessions":
+		return remoteSessionsRows(ctx, db, tenantID, params)
+	case "im_messages":
+		return imMessagesRows(ctx, db, tenantID, params)
+	case "map_devices_by_group":
+		return mapDevicesByGroupRows(ctx, db, tenantID, params)
 	default:
 		return nil, fmt.Errorf("unknown report kind %q", kind)
 	}

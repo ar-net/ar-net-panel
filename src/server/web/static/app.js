@@ -5,6 +5,7 @@
   const state = { me: null, csrf: "", route: "", demo: false, contextTenant: localStorage.getItem("arnet_ctx_tenant") || "" };
   let shellRoot = null; // persistent console layout (nav reuse across routes)
   let statusClockTimer = null;
+  let dgFilePathPrefix = ""; // DataGuard file-audit path filter (Wave 11)
 
   function clearStatusClock() {
     if (statusClockTimer) { clearInterval(statusClockTimer); statusClockTimer = null; }
@@ -5284,6 +5285,21 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     ["file_scan_summary", "File scan", "Wyniki skanu plików"],
     ["hd_approvals_pending", "HD approvals", "Oczekujące akceptacje"],
     ["script_runs_summary", "Script runs", "Batchy PowerShell"],
+    ["compliance_acks", "Compliance acks", "Potwierdzenia notices"],
+    ["whistleblower_inbox", "Whistleblower", "Skrzynka zgłoszeń"],
+    ["startup_items", "Startup items", "Run keys / login items"],
+    ["registry_inventory", "Registry inventory", "Skan kluczy rejestru"],
+    ["screenshot_summary", "Screenshots", "Agregat zrzutów ekranu"],
+    ["hd_broadcasts", "HD broadcasts", "Komunikaty i ACK"],
+    ["hd_chat_summary", "HD chat", "Wątki chat HelpDesk"],
+    ["mobile_mdm_summary", "Mobile MDM", "Urządzenia mobile"],
+    ["agent_rollouts", "Agent rollouts", "OTA canary/staged"],
+    ["check_failures", "Check failures", "Nieudane checki sieci"],
+    ["msi_catalog", "MSI catalog", "Pakiety w katalogu"],
+    ["offline_scans", "Offline scans", "Sesje offline scanner"],
+    ["remote_sessions", "Remote sessions", "Sesje RD"],
+    ["im_messages", "Tray IM", "Wiadomości tray IM"],
+    ["map_devices_by_group", "Mapa wg grupy", "Firewall/NAS/Switch/Printer"],
   ];
 
   function reportRangeDefaults() {
@@ -5701,11 +5717,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       try { spaces = await api("GET", "/reports/spaces"); } catch (_) { /* ignore */ }
 
       const categories = [
-        ["inventory", "Inventory / CMDB", ["patch_compliance", "inventory_snapshot", "inventory_changes", "asset_relations", "asset_ops", "license_compliance", "software_seats", "exe_inventory", "mobile_inventory_audit"]],
-        ["users", "Users / Activity", ["login_audit", "security_summary", "work_time", "app_usage", "visited_websites", "print_audit", "email_headers", "productivity_summary", "bandwidth_summary", "block_violations", "smarttime_top_users"]],
-        ["network", "Network", ["network_uptime", "network_map_uptime", "alerts_summary", "snmp_oid_status", "port_map_summary", "port_traffic", "traps_summary", "syslog_summary", "netflow_summary"]],
+        ["inventory", "Inventory / CMDB", ["patch_compliance", "inventory_snapshot", "inventory_changes", "asset_relations", "asset_ops", "license_compliance", "software_seats", "exe_inventory", "mobile_inventory_audit", "startup_items", "registry_inventory", "msi_catalog", "offline_scans", "mobile_mdm_summary"]],
+        ["users", "Users / Activity", ["login_audit", "security_summary", "work_time", "app_usage", "visited_websites", "print_audit", "email_headers", "productivity_summary", "bandwidth_summary", "block_violations", "smarttime_top_users", "screenshot_summary", "compliance_acks", "whistleblower_inbox"]],
+        ["network", "Network", ["network_uptime", "network_map_uptime", "alerts_summary", "snmp_oid_status", "port_map_summary", "port_traffic", "traps_summary", "syslog_summary", "netflow_summary", "check_failures", "map_devices_by_group"]],
         ["dataguard", "DataGuard", ["usb_events", "usb_file_audit", "dataguard_acl_summary", "usb_temp_history"]],
-        ["ops", "Ops / HelpDesk", ["agent_outdated", "agent_online_summary", "backup_rpo", "helpdesk_sla", "helpdesk_aging", "hd_approvals_pending", "deploy_msi_status", "deferred_deploys", "script_runs_summary", "file_scan_summary"]],
+        ["ops", "Ops / HelpDesk", ["agent_outdated", "agent_online_summary", "agent_rollouts", "backup_rpo", "helpdesk_sla", "helpdesk_aging", "hd_approvals_pending", "hd_broadcasts", "hd_chat_summary", "deploy_msi_status", "deferred_deploys", "script_runs_summary", "file_scan_summary", "remote_sessions", "im_messages"]],
       ];
       const kindMeta = Object.fromEntries(REPORT_KINDS.map(([k, l, h]) => [k, { label: l, hint: h }]));
       let wizStep = 1, wizCat = null, wizKind = null;
@@ -5836,7 +5852,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       try { policies = await api("GET", "/dataguard/policies"); } catch (_) { /* table may be new */ }
       try { events = await api("GET", "/dataguard/usb-events"); } catch (_) { /* ignore */ }
       let fileEv = { events: [] };
-      try { fileEv = await api("GET", "/dataguard/file-events"); } catch (_) { /* ignore */ }
+      try {
+        const feQS = dgFilePathPrefix ? ("?path_prefix=" + encodeURIComponent(dgFilePathPrefix)) : "";
+        fileEv = await api("GET", "/dataguard/file-events" + feQS);
+      } catch (_) { /* ignore */ }
       try { hosts = await api("GET", "/agents"); } catch (_) { /* ignore */ }
       let tempUnblocks = { unblocks: [] };
       try { tempUnblocks = await api("GET", "/dataguard/usb-temp-unblocks"); } catch (_) { /* ignore */ }
@@ -5882,6 +5901,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           { name: "ad_group_id", label: "Grupa AD (opcjonalnie — push tylko na hosty z sesją)", options: usbGroupOpts },
           { name: "mode", label: "Tryb", options: [["audit", "Tylko audyt"], ["block", "Blokuj zapis removable"]], value: "audit" },
           { name: "allow_encrypted", label: "Zezwól na zaszyfrowane USB (org)", options: [["no", "Nie"], ["yes", "Tak — BitLocker To Go / encrypted"]], value: "no" },
+          { name: "block_unencrypted", label: "Blokuj nieszyfrowane USB", options: [["no", "Nie"], ["yes", "Tak — Deny_Write bez BitLocker"]], value: "no" },
           { name: "cert_thumbs", label: "Cert thumbprints (opcjonalnie, przecinki)", placeholder: "AABBCC…, 11:22:33…" },
           { name: "exclude_printers", label: "Wyklucz drukarki z audytu USB", options: [["no", "Nie"], ["yes", "Tak"]], value: "no" },
           { name: "name", label: "Nazwa", placeholder: "USB biuro", value: "USB policy" },
@@ -5896,6 +5916,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             network_map_id: a.network_map_id || "", agent_id: a.agent_id || "",
             name: a.name || "USB policy", mode: a.mode || "audit",
             allow_list: allow, allow_encrypted_removable: a.allow_encrypted === "yes",
+            block_unencrypted: a.block_unencrypted === "yes",
             encrypted_cert_thumbprints: thumbs,
             exclude_printers: a.exclude_printers === "yes", totp_code: "",
           });
@@ -5913,7 +5934,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         pageHead("Polityki i zdarzenia", "Atlas: host > mapa > oddział > klient · file-audit ≥ 0.10 · temp unblock ≥ 0.12.6"),
         h("section", { class: "card" }, h("h2", {}, `Polityki USB (${(policies.policies || []).length})`, addPol),
           h("p", { class: "note" }, "Heartbeat wybiera najbardziej szczegółową politykę (host → mapa urządzeń → oddział → tenant). Block bez allow-list → Deny_Write; z allow-list → AllowDeviceIDs (≥ 0.10.4)."),
-          table(["Klient", "Zakres Atlas", "Grupa AD", "Nazwa", "Tryb", "Encrypted USB", "Certs", "Allow-list", "Status", ""], (policies.policies || []).map((p) => {
+          table(["Klient", "Zakres Atlas", "Grupa AD", "Nazwa", "Tryb", "Encrypted", "Block plain", "Certs", "Allow-list", "Status", ""], (policies.policies || []).map((p) => {
             const scope = p.agent_hostname
               ? ("host: " + p.agent_hostname)
               : (p.network_map_name ? ("mapa: " + p.network_map_name)
@@ -5926,6 +5947,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             h("td", {}, p.name),
             h("td", {}, p.mode),
             h("td", {}, p.allow_encrypted_removable ? h("span", { class: "badge ok" }, "tak") : "nie"),
+            h("td", {}, p.block_unencrypted ? h("span", { class: "badge warn" }, "tak") : "nie"),
             h("td", { class: "mono muted" }, thumbs.length ? thumbs.length + " thumb" : "—"),
             h("td", { class: "mono muted" }, Array.isArray(p.allow_list) && p.allow_list.length ? p.allow_list.join(", ") : "—"),
             h("td", {}, p.enabled ? h("span", { class: "badge ok" }, "on") : "off"),
@@ -5970,8 +5992,18 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             h("td", {}, fmtDate(e.observed_at)), h("td", { class: "mono" }, e.hostname || "—"),
             h("td", {}, e.device_name || e.device_id || "—"), h("td", {}, e.device_class || "—"),
             h("td", {}, e.action || "connect"))), "Brak zdarzeń USB.")),
-        h("section", { class: "card" }, h("h2", {}, `File-audit na nośnikach (${(fileEv.events || []).length})`,
-            can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport("usb_file_audit", "csv") }, "CSV") : null),
+        h("section", { class: "card" }, h("h2", {}, `File-audit na nośnikach (${(fileEv.events || []).length})` +
+            (dgFilePathPrefix ? " · filtr: " + dgFilePathPrefix : ""),
+            can("operator") ? h("span", { class: "row-actions" },
+              h("button", { class: "btn sm", type: "button", onclick: async () => {
+                const a = await ask("Filtr ścieżki file-audit", [
+                  { name: "path_prefix", label: "Path prefix (puste = wyczyść)", placeholder: "E:\\\\USB\\\\", value: dgFilePathPrefix || "" },
+                ], "Filtruj");
+                if (!a) return;
+                dgFilePathPrefix = (a.path_prefix || "").trim();
+                render();
+              } }, "Filtr ścieżki"),
+              h("button", { class: "btn sm", onclick: () => downloadReport("usb_file_audit", "csv") }, "CSV")) : null),
           table(["Czas", "Host", "Nośnik", "Operacja", "Ścieżka", "Bajty"], (fileEv.events || []).map((e) => h("tr", {},
             h("td", {}, fmtDate(e.observed_at)), h("td", { class: "mono" }, e.hostname || "—"),
             h("td", { class: "mono" }, e.device_id || "—"), h("td", {}, e.operation || "—"),

@@ -1,0 +1,46 @@
+-- +goose Up
+-- Wave 11: unencrypted USB private block, report pack expansion toward nVision depth.
+
+ALTER TABLE usb_policies
+  ADD COLUMN IF NOT EXISTS block_unencrypted boolean NOT NULL DEFAULT false;
+
+ALTER TABLE report_jobs DROP CONSTRAINT IF EXISTS report_jobs_kind_check;
+ALTER TABLE report_jobs ADD CONSTRAINT report_jobs_kind_check
+  CHECK (kind IN (
+    'patch_compliance','backup_rpo','network_uptime',
+    'license_compliance','agent_outdated','security_summary',
+    'inventory_changes','usb_events',
+    'visited_websites','app_usage','work_time','print_audit',
+    'email_headers','productivity_summary','usb_file_audit',
+    'alerts_summary','helpdesk_sla','inventory_snapshot',
+    'block_violations','bandwidth_summary',
+    'asset_relations','asset_ops','login_audit','network_map_uptime',
+    'exe_inventory','snmp_oid_status','mobile_inventory_audit','port_map_summary',
+    'helpdesk_aging','software_seats','traps_summary','dataguard_acl_summary','smarttime_top_users',
+    'port_traffic','deploy_msi_status','usb_temp_history','deferred_deploys','agent_online_summary',
+    'syslog_summary','netflow_summary','file_scan_summary','hd_approvals_pending','script_runs_summary',
+    'compliance_acks','whistleblower_inbox','startup_items','registry_inventory',
+    'screenshot_summary','hd_broadcasts','hd_chat_summary','mobile_mdm_summary',
+    'agent_rollouts','check_failures','msi_catalog','offline_scans',
+    'remote_sessions','im_messages','map_devices_by_group'
+  ));
+
+-- +goose Down
+ALTER TABLE report_jobs DROP CONSTRAINT IF EXISTS report_jobs_kind_check;
+ALTER TABLE report_jobs ADD CONSTRAINT report_jobs_kind_check
+  CHECK (kind IN (
+    'patch_compliance','backup_rpo','network_uptime',
+    'license_compliance','agent_outdated','security_summary',
+    'inventory_changes','usb_events',
+    'visited_websites','app_usage','work_time','print_audit',
+    'email_headers','productivity_summary','usb_file_audit',
+    'alerts_summary','helpdesk_sla','inventory_snapshot',
+    'block_violations','bandwidth_summary',
+    'asset_relations','asset_ops','login_audit','network_map_uptime',
+    'exe_inventory','snmp_oid_status','mobile_inventory_audit','port_map_summary',
+    'helpdesk_aging','software_seats','traps_summary','dataguard_acl_summary','smarttime_top_users',
+    'port_traffic','deploy_msi_status','usb_temp_history','deferred_deploys','agent_online_summary',
+    'syslog_summary','netflow_summary','file_scan_summary','hd_approvals_pending','script_runs_summary'
+  ));
+
+ALTER TABLE usb_policies DROP COLUMN IF EXISTS block_unencrypted;
