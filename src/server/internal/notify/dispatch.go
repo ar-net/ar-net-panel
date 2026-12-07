@@ -94,7 +94,7 @@ func (d *Dispatcher) deliver(ctx context.Context, kind string, enc []byte, ev Ev
 		body += string(b) + "\n"
 	}
 	switch kind {
-	case "email":
+	case "email", "smtp": // smtp = legacy DB kind; seal AAD remains notify:email for new channels
 		var cfg EmailConfig
 		if err := json.Unmarshal(plain, &cfg); err != nil {
 			return err
