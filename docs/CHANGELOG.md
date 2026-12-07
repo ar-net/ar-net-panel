@@ -2,6 +2,11 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.15.1 — 2026-12-07 (Atlas alert inherit + agent 0.13.5)
+
+- Migracja `00089`: zakres reguł alertów mapa / lokalizacja / urządzenie + `inherit_children`.
+- Agent OTA **0.13.5**: USB device-class ACL per-SID (HKU) na logon.
+
 ## 0.15.0 — 2026-12-07 (Package 3 — UX SmartTime + reports ~130 + alerts/SMTP/USB)
 
 ### Phase 1 — UX Pakiet 3

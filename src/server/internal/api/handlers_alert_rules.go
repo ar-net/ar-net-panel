@@ -21,7 +21,9 @@ func (s *Server) handleAlertRules(w http.ResponseWriter, r *http.Request) {
 		       r.actions, COALESCE(r.channel_id::text,''), r.threshold, r.enabled, r.created_at,
 		       COALESCE(r.quiet_hours, '{}'::jsonb), COALESCE(r.match_oid_prefix,''),
 		       COALESCE(r.delay_sec,0), COALESCE(r.repeat_every_min,0), COALESCE(r.on_end,false),
-		       COALESCE(r.email_subject_tpl,''), COALESCE(r.email_body_html,'')
+		       COALESCE(r.email_subject_tpl,''), COALESCE(r.email_body_html,''),
+		       COALESCE(r.network_map_id::text,''), COALESCE(r.site_id::text,''), COALESCE(r.device_id::text,''),
+		       COALESCE(r.inherit_children,true)
 		FROM alert_rules r
 		LEFT JOIN tenants t ON t.id=r.tenant_id
 		WHERE ($1='' OR r.tenant_id IS NULL OR r.tenant_id=$1::uuid)
@@ -34,12 +36,13 @@ func (s *Server) handleAlertRules(w http.ResponseWriter, r *http.Request) {
 	var list []map[string]any
 	for rows.Next() {
 		var id, tenantID, tenant, name, evType, channelID, oidPrefix, subjTpl, bodyHTML string
+		var mapID, siteID, deviceID string
 		var actions, quietRaw []byte
 		var threshold, delaySec, repeatMin int
-		var enabled, onEnd bool
+		var enabled, onEnd, inherit bool
 		var created time.Time
 		if err := rows.Scan(&id, &tenantID, &tenant, &name, &evType, &actions, &channelID, &threshold, &enabled, &created, &quietRaw, &oidPrefix,
-			&delaySec, &repeatMin, &onEnd, &subjTpl, &bodyHTML); err != nil {
+			&delaySec, &repeatMin, &onEnd, &subjTpl, &bodyHTML, &mapID, &siteID, &deviceID, &inherit); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
@@ -54,6 +57,7 @@ func (s *Server) handleAlertRules(w http.ResponseWriter, r *http.Request) {
 			"quiet_hours": quiet, "match_oid_prefix": oidPrefix,
 			"delay_sec": delaySec, "repeat_every_min": repeatMin, "on_end": onEnd,
 			"email_subject_tpl": subjTpl, "email_body_html": bodyHTML,
+			"network_map_id": mapID, "site_id": siteID, "device_id": deviceID, "inherit_children": inherit,
 		})
 	}
 	if list == nil {
@@ -77,6 +81,10 @@ func (s *Server) handleAlertRuleCreate(w http.ResponseWriter, r *http.Request) {
 		OnEnd            bool           `json:"on_end"`
 		EmailSubjectTpl  string         `json:"email_subject_tpl"`
 		EmailBodyHTML    string         `json:"email_body_html"`
+		NetworkMapID     string         `json:"network_map_id"`
+		SiteID           string         `json:"site_id"`
+		DeviceID         string         `json:"device_id"`
+		InheritChildren  *bool          `json:"inherit_children"`
 		TOTPCode         string         `json:"totp_code"`
 	}
 	if !decode(w, r, &req) {
@@ -119,18 +127,26 @@ func (s *Server) handleAlertRuleCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	oidPrefix := cleanText(req.MatchOIDPrefix, 256)
+	inherit := true
+	if req.InheritChildren != nil {
+		inherit = *req.InheritChildren
+	}
 	var id string
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		err := tx.QueryRow(r.Context(), `
 			INSERT INTO alert_rules (tenant_id, name, event_type, actions, channel_id, threshold, quiet_hours, match_oid_prefix,
-			  delay_sec, repeat_every_min, on_end, email_subject_tpl, email_body_html)
+			  delay_sec, repeat_every_min, on_end, email_subject_tpl, email_body_html,
+			  network_map_id, site_id, device_id, inherit_children)
 			VALUES (NULLIF($1,'')::uuid, $2, $3, $4::jsonb, NULLIF($5,'')::uuid, $6, $7::jsonb, $8,
-			  $9, $10, $11, $12, $13)
+			  $9, $10, $11, $12, $13,
+			  NULLIF($14,'')::uuid, NULLIF($15,'')::uuid, NULLIF($16,'')::uuid, $17)
 			RETURNING id::text`,
 			req.TenantID, req.Name, req.EventType, acts, req.ChannelID, req.Threshold, quiet, oidPrefix,
-			req.DelaySec, req.RepeatEveryMin, req.OnEnd, cleanText(req.EmailSubjectTpl, 500), cleanText(req.EmailBodyHTML, 20000)).Scan(&id)
+			req.DelaySec, req.RepeatEveryMin, req.OnEnd, cleanText(req.EmailSubjectTpl, 500), cleanText(req.EmailBodyHTML, 20000),
+			strings.TrimSpace(req.NetworkMapID), strings.TrimSpace(req.SiteID), strings.TrimSpace(req.DeviceID), inherit).Scan(&id)
 		return audit.Entry{Action: "alert_rule.create", ObjectType: "alert_rule", ObjectID: id,
-			Details: map[string]any{"event_type": req.EventType, "name": req.Name, "match_oid_prefix": oidPrefix}}, err
+			Details: map[string]any{"event_type": req.EventType, "name": req.Name, "match_oid_prefix": oidPrefix,
+				"network_map_id": req.NetworkMapID, "site_id": req.SiteID, "device_id": req.DeviceID}}, err
 	})
 	if err != nil {
 		s.txErr(w, r, err)
@@ -158,6 +174,10 @@ func (s *Server) handleAlertRulePatch(w http.ResponseWriter, r *http.Request) {
 		OnEnd           *bool          `json:"on_end"`
 		EmailSubjectTpl *string        `json:"email_subject_tpl"`
 		EmailBodyHTML   *string        `json:"email_body_html"`
+		NetworkMapID    *string        `json:"network_map_id"`
+		SiteID          *string        `json:"site_id"`
+		DeviceID        *string        `json:"device_id"`
+		InheritChildren *bool          `json:"inherit_children"`
 		TOTPCode        string         `json:"totp_code"`
 	}
 	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
@@ -232,6 +252,26 @@ func (s *Server) handleAlertRulePatch(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.EmailBodyHTML != nil {
 			if _, e := tx.Exec(r.Context(), `UPDATE alert_rules SET email_body_html=$2 WHERE id=$1::uuid`, id, cleanText(*req.EmailBodyHTML, 20000)); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.NetworkMapID != nil {
+			if _, e := tx.Exec(r.Context(), `UPDATE alert_rules SET network_map_id=NULLIF($2,'')::uuid WHERE id=$1::uuid`, id, strings.TrimSpace(*req.NetworkMapID)); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.SiteID != nil {
+			if _, e := tx.Exec(r.Context(), `UPDATE alert_rules SET site_id=NULLIF($2,'')::uuid WHERE id=$1::uuid`, id, strings.TrimSpace(*req.SiteID)); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.DeviceID != nil {
+			if _, e := tx.Exec(r.Context(), `UPDATE alert_rules SET device_id=NULLIF($2,'')::uuid WHERE id=$1::uuid`, id, strings.TrimSpace(*req.DeviceID)); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.InheritChildren != nil {
+			if _, e := tx.Exec(r.Context(), `UPDATE alert_rules SET inherit_children=$2 WHERE id=$1::uuid`, id, *req.InheritChildren); e != nil {
 				return audit.Entry{}, e
 			}
 		}

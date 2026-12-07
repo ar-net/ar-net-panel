@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-07 · **Panel:** ≥ 0.15.0 · **Agent:** ≥ 0.13.4  
+**Data:** 2026-12-07 · **Panel:** ≥ 0.15.1 · **Agent:** ≥ 0.13.5  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.15.x).
 
@@ -12,11 +12,11 @@
 
 Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Inventory · Users · SmartTime · DataGuard · HelpDesk · Alarmowanie): większość pozycji z publicznej tabeli „Functionality of modules” jest **OK** albo świadomie **Out** z produktowym odpowiednikiem (PAC/proxy zamiast kernel MITM, LGPO zamiast GPO DC, UIA zamiast DPI, SMIv2 zamiast pełnego MIB, Relay dial-out, `agent-android/`).
 
-**FEATURE-AUDIT (Missing: 0)** dotyczy **własnej** zadeklarowanej macierzy — nie oznacza „parytetu głębokości z nVision 17/18”. Po Falach 2–8 realne luki to głównie:
+**FEATURE-AUDIT (Missing: 0)** dotyczy **własnej** zadeklarowanej macierzy — nie oznacza „parytetu głębokości z nVision 17/18”. Po Package 3 + agent 0.13.5 realne luki to głównie:
 
-1. **Raporty** — **~130 kinds** (Package 3 / 0.15.0) + wizard/spaces.  
-2. **DataGuard** — pełny cert-based encrypted USB trust nadal L; per-SID device-class ACL pogłębione (Package 3, bez kernel filter).  
-3. **Android** — pełna aplikacja skanera (panel barcode + audit compare Wave 8).
+1. **Android** — pełna aplikacja skanera (panel barcode + audit compare Wave 8 już OK).  
+2. **DataGuard** — cert-based encrypted USB trust nadal L (per-SID device-class ACL: panel 0.15.0 + agent 0.13.5).  
+3. **Out** — kernel MITM / MIB RFC compiler / netTools (świadomie).
 
 **Już nie proponować ponownie (wdrożone 0.12–0.14.x):** licencja AR-…, mapy user/smart, profile agentów, smart groups/merge, compliance/Regulacje, productivity per-user + account picker, installer MSI/ZIP per client, docs operatorskie, RD cursor 0.12.4 / soft-KVM, tray + ACK, report account select, usunięcie Axence z UI, IPFIX/sFlow, Cloud Relay dial-out, PAC/deny-default, RSoP/LGPO, UIA, mega patterns, SNMP v3 GET, itd.
 
@@ -85,8 +85,8 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 
 | Feature | Status | Effort | Pri | Uwagi |
 |---|---|---|---|---|
-| USB events / file-audit / Deny_Write / AllowDeviceIDs / device classes / AD group bind | OK / partial | — | — | Machine-wide |
-| ACL R/W/X per user (logon SID) | OK / partial | — | — | Wave 8–12 filters + Wave 15 NTFS `icacls` on path_prefix/deny_paths |
+| USB events / file-audit / Deny_Write / AllowDeviceIDs / device classes / AD group bind | OK | — | — | Machine-wide + per-SID class ACL (0.15.0 / agent 0.13.5 HKU) |
+| ACL R/W/X per user (logon SID) | OK | — | — | Wave 8–12 filters + Wave 15 NTFS + Package 3 principal device policies |
 | Encrypted org USB allow / private block | OK | — | — | Wave 9 cert thumbs + Wave 11 `block_unencrypted` |
 | Temporary unblock nośników | OK | — | — | Wave 3: `usb_temp_unblocks` |
 | Exclude printers from audit | OK | — | — | Wave 5: `exclude_printers` |
@@ -140,7 +140,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Quiet hours / time restriction na akcji | OK | — | — | `alert_rules.quiet_hours` |
 | Delay / On event end / Repeat every N min | OK | — | — | 0.15.0: `delay_sec` / `repeat_every_min` / `on_end` + `alert_rule_fire_state` |
 | Custom subject / HTML / XML / Adaptive Card template | OK / partial | — | — | 0.15.0: HTML + subject templates (`{{host}}`…); Teams card; XML Out |
-| Inherited alerts Atlas→mapa→host | partial | M | P2 | Reguły per tenant + scope; brak pełnej dziedziczonej hierarchii mapy |
+| Inherited alerts Atlas→mapa→host | OK | — | — | 0.15.1: `network_map_id` / `site_id` / `device_id` + `inherit_children` |
 | Speech synthesis desktop | Out | — | — | — |
 
 ---
@@ -165,7 +165,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | 14 | **File scan metadata + ZIP listing + preview** | OK | — | — | Wave 4 |
 | 15 | **Android inventory barcode** (audyt vs panel + diff) | OK / partial | — | — | Wave 4 + Wave 8 compare; full app later |
 
-**Runner-upy (P2–P3):** full Android inventory app; report template pack vs ~130; cert-based encrypted USB trust. (Wave 7–8 closed Atlas DG, logon ACL thin, mobile compare, report +4.)
+**Runner-upy (P2–P3):** full Android inventory app; cert-based encrypted USB trust. (Package 3 closed ~130 reports, OAuth2/HTML/delay, USB per-SID; 0.15.1 map-inherited alerts.)
 
 ---
 
@@ -299,20 +299,24 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 2. SPA cache-bust (`app.js?v=` stuck on 0.14.7). → **done**.  
 3. Server SMTP → default channel + baseline alert rules seed. → **done**.  
 4. Slack webhook channel in SPA. → **done**.  
-5. MS OAuth2 / HTML templates / alert delay-repeat / inherited map alerts. → **done 0.15.0** (OAuth2+HTML+delay/repeat/on_end; Atlas-inherited map alerts nadal partial).
+5. MS OAuth2 / HTML templates / alert delay-repeat / inherited map alerts. → **done 0.15.0–0.15.1** (OAuth2+HTML+delay/repeat/on_end; Atlas→map→host scope 0.15.1).
 
-### Package 3 — UX + deferred backlog — **done 2026-12-07** (migracje `00087`/`00088`, panel **0.15.0**)
+### Package 3 — UX + deferred backlog — **done 2026-12-07** (migracje `00087`/`00088`, panel **0.15.0**, agent **0.13.5**)
 
 1. SmartTime UX Pakiet 3 (KPI / prodBar / dayGrid / landinge / hub raportów). → **done**.  
 2. Report pack ~130 kinds. → **done**.  
 3. Alert delay/repeat/on_end + HTML email templates + MS OAuth2 SMTP. → **done**.  
-4. USB device-class ACL per-SID (logon hive). → **done**.  
+4. USB device-class ACL per-SID (logon hive) + OTA agent 0.13.5. → **done**.  
 5. Kernel MITM / MIB compiler / netTools. → **Out** (bez zmiany).
+
+### Package 3b — Atlas-inherited alert scope — **done 2026-12-07** (migracja `00089`, panel **0.15.1**)
+
+1. `alert_rules.network_map_id` / `site_id` / `device_id` / `inherit_children`. → **done**.  
+2. Engine match: tenant-wide · map members · site · host (+ branch inherit). → **done**.
 
 **Coverage stop / remaining (świadomie):**
 - Full Android inventory scanner app (panel barcode + audits already OK) — **odłożone**.
 - Kernel MITM / MIB RFC compiler / netTools product — **Out**.
-- Full Atlas-inherited map alerts — partial.
 - Cert-based encrypted USB trust — nadal L.
 
 ---
@@ -338,10 +342,10 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 |---|---|
 | Checklist modułowa (czy „jest pozycja”) | **~90%+** OK względem tabeli publicznej |
 | Głębia UX / CMDB / HD 17–18 | **~85–90%** po Falach 2–17 (Out/deferred wyłączone) |
-| Alarmowanie / powiadomienia (sekcja 3.7) | **~95%** baseline MSP; OAuth2/szablony/delay = done (0.15.0) |
+| Alarmowanie / powiadomienia (sekcja 3.7) | **~97%** baseline MSP; OAuth2/szablony/delay/map-inherit = done (0.15.1) |
 | Świadome Out | Udokumentowane; nie liczyć jako dług |
 
-Po Package 3 (0.15.0) głębokość MSP ≈ **~90%+**; pozostałe L to Android scanner oraz Out (MITM/MIB/netTools).
+Po Package 3 + 3b (0.15.1 / agent 0.13.5) głębokość MSP ≈ **~90–92%+**; pozostałe L to Android scanner, cert USB trust oraz Out (MITM/MIB/netTools).
 
 ---
 

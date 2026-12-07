@@ -1,5 +1,10 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.1 — Atlas-inherited alert scope + agent 0.13.5 (2026-12-07)
+
+- Alert rules: `network_map_id` / `site_id` / `device_id` + `inherit_children` (migration `00089`); engine matches map members / site / host.
+- Agent **0.13.5** OTA: per-SID device-class ACL apply on logon (`DeviceClassBlocker`).
+
 ## 0.15.0 — Package 3 UX + deferred backlog (2026-12-07)
 
 ### SmartTime / UX

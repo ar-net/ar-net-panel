@@ -244,7 +244,8 @@ func (s *Server) notifyOpenAlerts(ctx context.Context) int {
 
 func (s *Server) notifyNetworkCheckDown(ctx context.Context) int {
 	rows, err := s.Store.DB.Query(ctx, `
-		SELECT a.id::text, a.severity, a.title, COALESCE(s.tenant_id::text,''), COALESCE(host(d.ip),'')
+		SELECT a.id::text, a.severity, a.title, COALESCE(s.tenant_id::text,''), COALESCE(host(d.ip),''),
+		       COALESCE(a.site_id::text,''), COALESCE(a.device_id::text,'')
 		FROM network_alerts a
 		JOIN network_sites s ON s.id=a.site_id
 		LEFT JOIN network_devices d ON d.id=a.device_id
@@ -257,11 +258,11 @@ func (s *Server) notifyNetworkCheckDown(ctx context.Context) int {
 	defer rows.Close()
 	n := 0
 	for rows.Next() {
-		var id, sev, title, tid, ip string
-		if err := rows.Scan(&id, &sev, &title, &tid, &ip); err != nil {
+		var id, sev, title, tid, ip, siteID, deviceID string
+		if err := rows.Scan(&id, &sev, &title, &tid, &ip, &siteID, &deviceID); err != nil {
 			continue
 		}
-		det := map[string]any{"network_alert_id": id, "ip": ip}
+		det := map[string]any{"network_alert_id": id, "ip": ip, "site_id": siteID, "device_id": deviceID}
 		s.Notify.Send(ctx, notify.Event{Type: "check_down", Severity: sev, Title: title, TenantID: tid, Details: det, At: time.Now().UTC()})
 		s.Notify.Send(ctx, notify.Event{Type: "network_down", Severity: sev, Title: title, TenantID: tid, Details: det, At: time.Now().UTC()})
 		s.dispatchAlertRules(ctx, "check_down", tid, sev, title, det)
@@ -364,7 +365,9 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 		SELECT id::text, actions, COALESCE(channel_id::text,''), threshold, COALESCE(quiet_hours, '{}'::jsonb),
 		       COALESCE(match_oid_prefix,''), COALESCE(delay_sec,0), COALESCE(repeat_every_min,0),
 		       COALESCE(on_end,false), COALESCE(email_subject_tpl,''), COALESCE(email_body_html,''),
-		       COALESCE(name,'')
+		       COALESCE(name,''),
+		       COALESCE(network_map_id::text,''), COALESCE(site_id::text,''), COALESCE(device_id::text,''),
+		       COALESCE(inherit_children,true)
 		FROM alert_rules
 		WHERE enabled AND event_type=$1
 		  AND (tenant_id IS NULL OR ($2<>'' AND tenant_id=$2::uuid))`, eventType, tenantID)
@@ -380,11 +383,16 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 	}
 	for rows.Next() {
 		var id, channelID, oidPrefix, subjTpl, bodyHTML, ruleName string
+		var ruleMapID, ruleSiteID, ruleDeviceID string
 		var actionsRaw, quietRaw []byte
 		var threshold, delaySec, repeatMin int
-		var onEnd bool
+		var onEnd, inheritChildren bool
 		if err := rows.Scan(&id, &actionsRaw, &channelID, &threshold, &quietRaw, &oidPrefix,
-			&delaySec, &repeatMin, &onEnd, &subjTpl, &bodyHTML, &ruleName); err != nil {
+			&delaySec, &repeatMin, &onEnd, &subjTpl, &bodyHTML, &ruleName,
+			&ruleMapID, &ruleSiteID, &ruleDeviceID, &inheritChildren); err != nil {
+			continue
+		}
+		if !s.alertRuleScopeMatches(ctx, ruleMapID, ruleSiteID, ruleDeviceID, inheritChildren, details) {
 			continue
 		}
 		if eventType == "snmp_trap" {
@@ -519,6 +527,95 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 		}
 		_ = onEnd
 		_ = ruleName
+	}
+}
+
+// alertRuleScopeMatches applies Atlas→map→site→host scoping.
+// Tenant-wide rules (no map/site/device) always match. Narrower scopes require
+// matching IDs in details; map scope also matches map members when inherit_children.
+func (s *Server) alertRuleScopeMatches(ctx context.Context, ruleMapID, ruleSiteID, ruleDeviceID string, inherit bool, details map[string]any) bool {
+	ruleMapID = strings.TrimSpace(ruleMapID)
+	ruleSiteID = strings.TrimSpace(ruleSiteID)
+	ruleDeviceID = strings.TrimSpace(ruleDeviceID)
+	if ruleMapID == "" && ruleSiteID == "" && ruleDeviceID == "" {
+		return true
+	}
+	evDevice := detailString(details, "device_id")
+	evSite := detailString(details, "site_id")
+	if ruleDeviceID != "" {
+		return ruleDeviceID == evDevice
+	}
+	if ruleSiteID != "" {
+		if ruleSiteID == evSite {
+			return true
+		}
+		if !inherit || evDevice == "" {
+			return false
+		}
+		var ok bool
+		_ = s.Store.DB.QueryRow(ctx, `
+			SELECT true FROM network_devices WHERE id=$1::uuid AND site_id=$2::uuid`, evDevice, ruleSiteID).Scan(&ok)
+		return ok
+	}
+	if ruleMapID == "" {
+		return true
+	}
+	if evDevice == "" && evSite == "" {
+		return false
+	}
+	if evDevice != "" {
+		var ok bool
+		err := s.Store.DB.QueryRow(ctx, `
+			SELECT true FROM network_map_members WHERE map_id=$1::uuid AND device_id=$2::uuid`, ruleMapID, evDevice).Scan(&ok)
+		if err == nil && ok {
+			return true
+		}
+	}
+	if !inherit {
+		return false
+	}
+	// Inherit: site on same branch as the map, or device on such a site.
+	if evSite != "" {
+		var ok bool
+		err := s.Store.DB.QueryRow(ctx, `
+			SELECT true FROM network_maps m
+			JOIN network_sites s ON s.id=$2::uuid
+			WHERE m.id=$1::uuid
+			  AND (m.branch_id IS NULL OR s.branch_id IS NULL OR m.branch_id=s.branch_id)`,
+			ruleMapID, evSite).Scan(&ok)
+		if err == nil && ok {
+			return true
+		}
+	}
+	if evDevice != "" {
+		var ok bool
+		err := s.Store.DB.QueryRow(ctx, `
+			SELECT true FROM network_map_members WHERE map_id=$1::uuid AND device_id=$2::uuid
+			UNION ALL
+			SELECT true FROM network_maps m
+			JOIN network_devices d ON d.id=$2::uuid
+			JOIN network_sites s ON s.id=d.site_id
+			WHERE m.id=$1::uuid
+			  AND (m.branch_id IS NULL OR s.branch_id IS NULL OR m.branch_id=s.branch_id)
+			LIMIT 1`, ruleMapID, evDevice).Scan(&ok)
+		return err == nil && ok
+	}
+	return false
+}
+
+func detailString(details map[string]any, key string) string {
+	if details == nil {
+		return ""
+	}
+	v, ok := details[key]
+	if !ok || v == nil {
+		return ""
+	}
+	switch t := v.(type) {
+	case string:
+		return strings.TrimSpace(t)
+	default:
+		return strings.TrimSpace(fmt.Sprint(t))
 	}
 }
 

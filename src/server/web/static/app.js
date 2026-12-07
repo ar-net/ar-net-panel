@@ -7489,6 +7489,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         { name: "on_end", label: "Akcja na koniec zdarzenia", options: [["no", "Nie"], ["yes", "Tak"]], value: "no" },
         { name: "email_subject_tpl", label: "Szablon tematu ({{host}} {{rule}} {{message}})", placeholder: "Alert: {{message}}" },
         { name: "email_body_html", label: "Szablon HTML body", placeholder: "<p>{{message}} na {{host}}</p>" },
+        { name: "network_map_id", label: "Zakres mapa (UUID, puste = tenant)", placeholder: "network_maps.id" },
+        { name: "site_id", label: "Zakres lokalizacja (UUID)", placeholder: "network_sites.id" },
+        { name: "device_id", label: "Zakres urządzenie (UUID)", placeholder: "network_devices.id" },
+        { name: "inherit_children", label: "Dziedzicz na dzieci (mapa→site→host)", options: [["yes", "Tak"], ["no", "Nie"]], value: "yes" },
         totpField,
       ], "Utwórz");
       if (!a) return;
@@ -7517,6 +7521,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           on_end: a.on_end === "yes",
           email_subject_tpl: a.email_subject_tpl || "",
           email_body_html: a.email_body_html || "",
+          network_map_id: a.network_map_id || "",
+          site_id: a.site_id || "",
+          device_id: a.device_id || "",
+          inherit_children: a.inherit_children !== "no",
           totp_code: a.totp_code || "",
         });
         tabNotify(body);
@@ -7582,6 +7590,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               { name: "on_end", label: "On end", options: [["no", "Nie"], ["yes", "Tak"]], value: rule.on_end ? "yes" : "no" },
               { name: "email_subject_tpl", label: "Szablon tematu", value: rule.email_subject_tpl || "" },
               { name: "email_body_html", label: "Szablon HTML", value: rule.email_body_html || "" },
+              { name: "network_map_id", label: "Zakres mapa (UUID)", value: rule.network_map_id || "" },
+              { name: "site_id", label: "Zakres lokalizacja (UUID)", value: rule.site_id || "" },
+              { name: "device_id", label: "Zakres urządzenie (UUID)", value: rule.device_id || "" },
+              { name: "inherit_children", label: "Dziedzicz dzieci", options: [["yes", "Tak"], ["no", "Nie"]], value: rule.inherit_children === false ? "no" : "yes" },
               { name: "quiet_start", label: "Cicha od (HH:MM)", placeholder: "22:00", value: fmtMin(qh.start_min) },
               { name: "quiet_end", label: "Cicha do (HH:MM)", placeholder: "06:00", value: fmtMin(qh.end_min) },
               { name: "quiet_days", label: "Dni ciche", value: Array.isArray(qh.days) ? qh.days.join(",") : "0,1,2,3,4,5,6" },
@@ -7609,6 +7621,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                 on_end: a.on_end === "yes",
                 email_subject_tpl: a.email_subject_tpl || "",
                 email_body_html: a.email_body_html || "",
+                network_map_id: a.network_map_id || "",
+                site_id: a.site_id || "",
+                device_id: a.device_id || "",
+                inherit_children: a.inherit_children !== "no",
                 quiet_hours, clear_quiet_hours: a.clear_quiet === "yes",
                 totp_code: a.totp_code || "",
               });
