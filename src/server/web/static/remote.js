@@ -206,6 +206,69 @@
     endSession();
   };
 
+  let blockInputOn = qs.get("block_input") === "1";
+  const blockBtn = document.getElementById("rd-block");
+  const uploadLabel = document.getElementById("rd-upload-label");
+  const uploadInput = document.getElementById("rd-upload");
+  const pullBtn = document.getElementById("rd-pull");
+  if (!viewOnly) {
+    if (blockBtn) {
+      blockBtn.hidden = false;
+      blockBtn.textContent = blockInputOn ? "Odblokuj input" : "Blokuj input";
+      blockBtn.onclick = async (ev) => {
+        ev.preventDefault();
+        try {
+          const next = !blockInputOn;
+          await api("POST", "/remote/" + encodeURIComponent(sessionId) + "/block-input", { block: next, totp_code: "" });
+          blockInputOn = next;
+          blockBtn.textContent = blockInputOn ? "Odblokuj input" : "Blokuj input";
+          setStatus(blockInputOn ? "Input użytkownika zablokowany" : "Input użytkownika odblokowany");
+        } catch (e) {
+          setStatus("Blokada: " + (e.message || e));
+        }
+      };
+    }
+    if (uploadLabel && uploadInput) {
+      uploadLabel.hidden = false;
+      uploadInput.onchange = async () => {
+        const file = uploadInput.files && uploadInput.files[0];
+        if (!file) return;
+        try {
+          const fd = new FormData();
+          fd.append("file", file);
+          const opts = { method: "POST", credentials: "same-origin", body: fd, headers: { Accept: "application/json" } };
+          if (csrf) opts.headers["X-CSRF-Token"] = csrf;
+          const resp = await fetch("/api/v1/remote/" + encodeURIComponent(sessionId) + "/files", opts);
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) {
+            const e = (data && data.error) || {};
+            throw new Error(e.message || data.message || ("HTTP " + resp.status));
+          }
+          setStatus("Wysłano plik: " + (data.filename || file.name));
+        } catch (e) {
+          setStatus("Upload: " + (e.message || e));
+        }
+        uploadInput.value = "";
+      };
+    }
+    if (pullBtn) {
+      pullBtn.hidden = false;
+      pullBtn.onclick = async (ev) => {
+        ev.preventDefault();
+        const path = window.prompt("Ścieżka pliku na hoście (np. C:\\\\Users\\\\Public\\\\file.txt)");
+        if (!path) return;
+        try {
+          const data = await api("POST", "/remote/" + encodeURIComponent(sessionId) + "/files/request", {
+            path: path, totp_code: "",
+          });
+          setStatus("Pobieranie zlecone: " + (data.filename || path) + " · transfer " + (data.transfer_id || ""));
+        } catch (e) {
+          setStatus("Pobierz: " + (e.message || e));
+        }
+      };
+    }
+  }
+
   fitBtn.textContent = "1:1";
   fitBtn.onclick = (ev) => {
     ev.preventDefault();

@@ -6,14 +6,20 @@
   <meta name="robots" content="noindex,nofollow">
   <title>Pulpit — Ar-Net</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/remote.css?v=0124">
-  <script src="/remote.js?v=0124" defer></script>
+  <link rel="stylesheet" href="/remote.css?v=0126">
+  <script src="/remote.js?v=0126" defer></script>
 </head>
 <body>
   <header class="rd-bar">
     <div class="rd-title" id="rd-title">Pulpit</div>
     <div class="rd-status" id="rd-status">Łączenie…</div>
     <div class="rd-actions">
+      <button type="button" class="rd-btn" id="rd-block" title="Zablokuj mysz/klawiaturę użytkownika" hidden>Blokuj input</button>
+      <label class="rd-btn" id="rd-upload-label" title="Wyślij plik na host" hidden>
+        Plik…
+        <input type="file" id="rd-upload" hidden>
+      </label>
+      <button type="button" class="rd-btn" id="rd-pull" title="Pobierz plik z hosta" hidden>Pobierz…</button>
       <button type="button" class="rd-btn" id="rd-fit" title="Przełącz dopasowanie / 1:1">1:1</button>
       <button type="button" class="rd-btn danger" id="rd-end">Zakończ</button>
     </div>

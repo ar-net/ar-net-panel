@@ -3058,25 +3058,31 @@ Get-Service ArNetAgent
         ...steps));
   }
   async function openRemoteDesktop(agentId, hostname, viewOnly) {
-    const a = await ask(viewOnly ? "Podgląd pulpitu — " + hostname : "Pulpit zdalny — " + hostname, [
+    const fields = [
       { text: "Otworzy się nowa zakładka z pulpitem dopasowanym do okna przeglądarki" + (viewOnly ? " (bez sterowania)." : " — mysz i klawiatura.") },
       { name: "require_consent", label: "Wymagaj zgody użytkownika przed połączeniem", options: [["no", "Nie — połącz od razu"], ["yes", "Tak — wyślij powiadomienie do użytkownika (agent ≥ 0.10.16)"]], value: "no" },
-    ], "Połącz");
+    ];
+    if (!viewOnly) {
+      fields.push({ name: "block_input", label: "Zablokuj mysz/klawiaturę użytkownika (BlockInput)", options: [["no", "Nie"], ["yes", "Tak — użytkownik nie steruje podczas sesji"]], value: "no" });
+    }
+    const a = await ask(viewOnly ? "Podgląd pulpitu — " + hostname : "Pulpit zdalny — " + hostname, fields, "Połącz");
     if (!a) return;
     const requireConsent = a.require_consent === "yes";
+    const blockInput = !viewOnly && a.block_input === "yes";
     let sessionId;
     let startRes;
     try {
       startRes = await api("POST", "/agents/" + encodeURIComponent(agentId) + "/remote/start", {
-        totp_code: a.totp_code, view_only: !!viewOnly, require_consent: requireConsent,
+        totp_code: a.totp_code, view_only: !!viewOnly, require_consent: requireConsent, block_input: blockInput,
       });
       sessionId = startRes.session_id;
     } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); return; }
 
     const relayQ = startRes && (startRes.via_relay || startRes.use_relay) ? "&via_relay=1" : "";
+    const blockQ = blockInput || (startRes && startRes.block_input) ? "&block_input=1" : "";
     const url = "/remote.html?id=" + encodeURIComponent(sessionId)
       + "&host=" + encodeURIComponent(hostname)
-      + "&view_only=" + (viewOnly ? "1" : "0") + relayQ;
+      + "&view_only=" + (viewOnly ? "1" : "0") + relayQ + blockQ;
     const win = window.open(url, "arnet-remote-" + sessionId, "noopener,noreferrer");
     if (!win) {
       info("Pulpit", h("p", {}, "Przeglądarka zablokowała nową kartę. "),
@@ -3190,6 +3196,20 @@ Get-Service ArNetAgent
           d.status !== "revoked" && can("operator") ? h("span", { class: "row-actions" },
             h("button", { class: "btn primary", onclick: () => openRemoteDesktop(d.id, d.hostname, false) }, "Pulpit"),
             h("button", { class: "btn", onclick: () => openRemoteDesktop(d.id, d.hostname, true) }, "Podgląd"),
+            h("button", { class: "btn sm", type: "button", onclick: async () => {
+              const a = await ask("Wiadomość tray (IM) — " + d.hostname, [
+                { text: "Dwukierunkowy IM do tray agenta (≥ 0.12.6). Odpowiedzi użytkownika trafiają do historii IM hosta." },
+                { name: "body", label: "Treść", rows: 4, placeholder: "Dzień dobry, łączymy się w sprawie…" },
+                totpField,
+              ], "Wyślij");
+              if (!a || !(a.body || "").trim()) return;
+              try {
+                const r = await api("POST", "/agents/" + encodeURIComponent(d.id) + "/im", {
+                  body: a.body, totp_code: a.totp_code || "",
+                });
+                info("IM", h("p", {}, "Wysłano · message_id=" + (r.message_id || "") + " · cmd=" + (r.command_id || "")));
+              } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "IM tray"),
             h("a", { class: "btn sm", href: "#/users/czas?agent_id=" + encodeURIComponent(d.id) }, "Activity"),
             h("a", { class: "btn sm", href: "#/" + base + "/" + encodeURIComponent(d.id) + "/skrypty" }, "Skrypty"),
             h("button", { class: "btn sm", type: "button", onclick: async () => {
@@ -3746,9 +3766,10 @@ Get-Service ArNetAgent
             return;
           }
           const a = await ask("Zainstaluj oprogramowanie — " + d.hostname, [
-            { text: "Wymaga agenta ≥ 0.7.0. Pakiet zostanie pobrany z panelu i zainstalowany (msiexec /qn)." },
+            { text: "Wymaga agenta ≥ 0.7.0. Pakiet zostanie pobrany z panelu i zainstalowany (msiexec /qn). Offline → automatycznie odłóż do online." },
             { name: "package", label: "Pakiet", options: opts },
             { name: "args", label: "Dodatkowe argumenty (opcjonalnie)", placeholder: "PROPERTY=value" },
+            { name: "defer", label: "Odłóż do online (nawet gdy host online)", options: [["no", "Teraz"], ["yes", "Odłóż do kolejnego online"]], value: "no" },
             { name: "confirm", label: "Wpisz: INSTALUJ", placeholder: "INSTALUJ" },
           ], "Zainstaluj");
           if (!a) return;
@@ -3759,8 +3780,10 @@ Get-Service ArNetAgent
           try {
             const res = await api("POST", "/agents/" + encodeURIComponent(id) + "/deploy-msi", {
               package: a.package, args: a.args || "", totp_code: "",
+              defer_until_online: a.defer === "yes",
             });
-            info("Deploy MSI", h("p", {}, res.note || "OK"), h("p", { class: "mono" }, res.command_id || ""));
+            info("Deploy MSI", h("p", {}, res.note || "OK"),
+              h("p", { class: "mono" }, res.command_id || res.deferred_id || ""));
           } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
         } }, "Zainstaluj MSI…") : null;
         body = h("div", { class: "stack" },
@@ -5334,6 +5357,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       let fileEv = { events: [] };
       try { fileEv = await api("GET", "/dataguard/file-events"); } catch (_) { /* ignore */ }
       try { hosts = await api("GET", "/agents"); } catch (_) { /* ignore */ }
+      let tempUnblocks = { unblocks: [] };
+      try { tempUnblocks = await api("GET", "/dataguard/usb-temp-unblocks"); } catch (_) { /* ignore */ }
       const bitlockerRows = [];
       for (const a of (hosts.agents || []).filter((x) => x.status !== "revoked").slice(0, 12)) {
         let bl = "—", fw = "—";
@@ -5390,7 +5415,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
            h("a", { class: "btn sm", href: "#/dataguard/device-policy" }, "Klasy urządzeń"),
            h("a", { class: "btn sm", href: "#/raporty" }, "Raport USB"),
            h("a", { class: "btn sm", href: "#/powiadomienia" }, "Reguły alertów")]),
-        pageHead("Polityki i zdarzenia", "Agent ≥ 0.10.0 (file-audit) · USB policy od 0.8.0 · oddział = mapa sieci"),
+        pageHead("Polityki i zdarzenia", "Agent ≥ 0.10.0 (file-audit) · USB policy od 0.8.0 · oddział = mapa sieci · temp unblock ≥ 0.12.6"),
         h("section", { class: "card" }, h("h2", {}, `Polityki USB (${(policies.policies || []).length})`, addPol),
           h("p", { class: "note" }, "Heartbeat usb_policy (branch nadpisuje tenant). Block bez allow-list → Deny_Write Removable/WPD/CD. Block z allow-list → DeviceInstall AllowDeviceIDs (≥ 0.10.4). Oddział wiąże politykę z lokalizacją mapy (network_sites.branch_id)."),
           table(["Klient", "Oddział / mapa", "Grupa AD", "Nazwa", "Tryb", "Allow-list", "Status", ""], (policies.policies || []).map((p) => h("tr", {},
@@ -5405,6 +5430,37 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               try { await api("DELETE", "/dataguard/policies/" + encodeURIComponent(p.id), { totp_code: "" }); render(); }
               catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
             } }, "Usuń") : null))), "Brak polityk — bez reguły USB alert nie powstaje; włącz politykę audit/block.")),
+        h("section", { class: "card" }, h("h2", {}, `Tymczasowe odblokowanie USB (${(tempUnblocks.unblocks || []).length})`,
+          can("operator") ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+            const opts = (hosts.agents || []).filter((x) => x.status !== "revoked").map((a) => [a.id, a.hostname + (a.client ? " · " + a.client : "")]);
+            if (!opts.length) { info("Brak agentów", h("p", {}, "Brak hostów do odblokowania.")); return; }
+            const a = await ask("Tymczasowe odblokowanie USB", [
+              { text: "nVision 17.5 — TTL unblock z audytem. Puste Device ID = pełne tymczasowe zniesienie Deny_Write." },
+              { name: "agent_id", label: "Host", options: opts },
+              { name: "device_id", label: "Hardware ID (opcjonalnie)", placeholder: "USB\\VID_…&PID_…" },
+              { name: "minutes", label: "Czas (minuty)", placeholder: "60", value: "60" },
+              { name: "reason", label: "Powód", placeholder: "Serwis / instalacja" },
+              totpField,
+            ], "Odblokuj");
+            if (!a) return;
+            try {
+              await api("POST", "/dataguard/usb-temp-unblocks", {
+                agent_id: a.agent_id, device_id: a.device_id || "", reason: a.reason || "",
+                minutes: parseInt(a.minutes, 10) || 60, totp_code: a.totp_code || "",
+              });
+              info("OK", h("p", {}, "Tymczasowe odblokowanie aktywne."));
+              render();
+            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+          } }, "Odblokuj tymczasowo…") : null),
+          table(["Host", "Device ID", "Powód", "Wygasa", ""], (tempUnblocks.unblocks || []).map((u) => h("tr", {},
+            h("td", {}, u.hostname || u.agent_id),
+            h("td", { class: "mono muted" }, u.device_id || "(wszystkie)"),
+            h("td", {}, u.reason || "—"),
+            h("td", {}, fmtDate(u.expires_at)),
+            h("td", {}, can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+              try { await api("POST", "/dataguard/usb-temp-unblocks/" + encodeURIComponent(u.id) + "/revoke", {}); render(); }
+              catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Odwołaj") : null))), "Brak aktywnych odblokowań.")),
         h("section", { class: "card" }, h("h2", {}, `Zdarzenia USB (${(events.events || []).length})`),
           table(["Czas", "Host", "Urządzenie", "Klasa", ""], (events.events || []).map((e) => h("tr", {},
             h("td", {}, fmtDate(e.observed_at)), h("td", { class: "mono" }, e.hostname || "—"),
@@ -7046,6 +7102,9 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       const agentSel = h("select", { style: "min-width:220px" },
         h("option", { value: "" }, agentOpts.length ? "— host docelowy —" : "— brak agentów w kontekście —"),
         ...agentOpts.map(([id, label]) => h("option", { value: id }, label)));
+      const multiHosts = h("select", { multiple: true, size: Math.min(8, Math.max(3, agentOpts.length || 3)),
+        style: "min-width:280px;min-height:96px" },
+        ...agentOpts.map(([id, label]) => h("option", { value: id }, label)));
       const bodyArea = h("textarea", { rows: "7", class: "mono", style: "width:100%;font-size:12px",
         placeholder: "systeminfo lub Get-Service" });
       scriptSel.onchange = () => {
@@ -7055,19 +7114,31 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         bodyArea.value = s.body || "";
         outBox.textContent = (s.description || s.name) + "\n\n" + (s.body || "");
       };
+      let runHistory = { runs: [] };
+      try { runHistory = await api("GET", "/scripts/runs"); } catch (_) { /* ignore */ }
+      const selectedMulti = () => Array.from(multiHosts.selectedOptions || []).map((o) => o.value).filter(Boolean);
       const runBtn = can("operator") && agentOpts.length ? h("button", { class: "btn primary", type: "button", onclick: async () => {
-        if (!agentSel.value) { info("Host", h("p", { class: "err" }, "Wybierz agenta w kontekście klienta.")); return; }
-        const a = await ask("Uruchom skrypt", [{ text: "Podpisana komenda run_script (agent ≥ 0.11.0)." }, totpField], "Uruchom");
+        const ids = selectedMulti();
+        if (!ids.length && agentSel.value) ids.push(agentSel.value);
+        if (!ids.length) { info("Host", h("p", { class: "err" }, "Wybierz jednego lub wielu agentów (Ctrl/Cmd + lista).")); return; }
+        const a = await ask("Uruchom skrypt", [
+          { text: "Podpisana komenda run_script (agent ≥ 0.11.0). Multi-host: do 50 hostów, wspólny batch_id." },
+          { text: "Hosty: " + ids.length },
+          totpField,
+        ], "Uruchom");
         if (!a) return;
         try {
-          outBox.textContent = "Kolejkowanie…";
+          outBox.textContent = "Kolejkowanie na " + ids.length + " host(ów)…";
           const r = await api("POST", "/scripts/run", {
-            agent_id: agentSel.value, slug: scriptSel.value || "", engine: eng.value, body: bodyArea.value,
+            agent_ids: ids, agent_id: ids[0], slug: scriptSel.value || "", engine: eng.value, body: bodyArea.value,
             totp_code: a.totp_code || "",
           });
-          outBox.textContent = "Wysłano command_id=" + (r.command_id || "?");
+          const lines = ["batch_id=" + (r.batch_id || "—"), "count=" + (r.count || ids.length)];
+          (r.runs || []).forEach((x) => lines.push((x.agent_id || "").slice(0, 8) + " → " + (x.command_id || "?")));
+          if (r.command_id && !(r.runs || []).length) lines.push("command_id=" + r.command_id);
+          outBox.textContent = lines.join("\n");
         } catch (e) { outBox.textContent = e.message; }
-      } }, "Uruchom na hoście") : null;
+      } }, "Uruchom (1 lub multi)") : null;
       const addLib = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
         const a = await ask("Dodaj skrypt do biblioteki klienta", [
           { name: "slug", label: "Slug", placeholder: "moj-skrypt" },
@@ -7095,9 +7166,20 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         pageHead("Biblioteka skryptów", alive.length + " hostów w kontekście · " + scripts.length + " skryptów"),
         h("section", { class: "card" },
           h("div", { class: "row-actions", style: "flex-wrap:wrap;gap:8px" }, scriptSel, eng, agentSel, runBtn, addLib),
+          h("label", {}, "Multi-host (Ctrl/Cmd + klik)"), multiHosts,
           h("label", {}, "Treść"), bodyArea,
           h("h3", {}, "Podgląd / wynik"), outBox,
-          h("p", { class: "note" }, "Skrypty per host: Computers → szczegóły → zakładka Skrypty."))));
+          h("p", { class: "note" }, "Skrypty per host: Computers → szczegóły → zakładka Skrypty. Historia poniżej / HelpDesk.")),
+        h("section", { class: "card" },
+          h("h2", {}, "Historia run_script"),
+          table(["Czas", "Host", "Slug", "Status", "Wynik"],
+            (runHistory.runs || []).slice(0, 40).map((r) => h("tr", {},
+              h("td", {}, fmtDate(r.created_at)),
+              h("td", {}, r.hostname || r.agent_id),
+              h("td", { class: "mono" }, r.slug || "—"),
+              h("td", {}, r.status),
+              h("td", { class: "muted small" }, (r.log_tail || "").slice(0, 120) || "—"))),
+            "Brak uruchomień."))));
     });
   }
 
@@ -7771,13 +7853,17 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     return loadInto(async () => {
       const data = await api("GET", "/assets").catch(() => ({ assets: [] }));
       const assets = data.assets || [];
+      const typesRes = await api("GET", "/assets/types").catch(() => ({ types: [] }));
+      const assetTypes = typesRes.types || [];
 
       const patterns = await api("GET", "/assets/software-patterns").catch(() => ({ patterns: [] }));
       const addBtn = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
         const clients = await api("GET", "/clients").catch(() => ({ clients: [] }));
         const tenantOpts = [["", "— bez klienta —"], ...(clients.clients || []).map((c) => [c.id, c.name])];
+        const typeOpts = [["", "— typ CMDB —"], ...assetTypes.map((t) => [t.id, t.name + " (" + t.slug + ")"])];
         const a = await ask("Nowy zasób IT", [
           { name: "tenant_id", label: "Klient", options: tenantOpts },
+          { name: "type_id", label: "Typ CMDB", options: typeOpts },
           { name: "name", label: "Nazwa *", placeholder: "Laptop Dell XPS 15" },
           { name: "category", label: "Kategoria", placeholder: "laptop" },
           { name: "serial", label: "Numer seryjny", placeholder: "SN12345678" },
@@ -7788,13 +7874,34 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         ], "Dodaj");
         if (!a) return;
         try {
-          await api("POST", "/assets", {
+          const created = await api("POST", "/assets", {
             tenant_id: a.tenant_id || effectiveTenantId(), name: a.name, category: a.category,
             serial: a.serial, owner: a.owner, location: a.location, tag: a.tag, notes: a.notes,
           });
+          if (a.type_id && created && created.id) {
+            await api("PATCH", "/assets/" + encodeURIComponent(created.id) + "/attributes", {
+              type_id: a.type_id, attributes: {},
+            }).catch(() => null);
+          }
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "+ Dodaj zasób") : null;
+      const addTypeBtn = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+        const a = await ask("Nowy typ zasobu (CMDB)", [
+          { name: "slug", label: "Slug", placeholder: "monitor" },
+          { name: "name", label: "Nazwa", placeholder: "Monitor" },
+          { name: "icon", label: "Ikona", placeholder: "display" },
+          totpField,
+        ], "Utwórz");
+        if (!a) return;
+        try {
+          await api("POST", "/assets/types", {
+            slug: a.slug, name: a.name, icon: a.icon || "", totp_code: a.totp_code || "",
+            tenant_id: effectiveTenantId(),
+          });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "+ Typ CMDB") : null;
       const csvExport = h("button", { class: "btn sm", type: "button", onclick: async () => {
         try {
           const headers = { "X-CSRF-Token": state.csrf };
@@ -7847,7 +7954,17 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           ["Serial", "CSV", "Wzorce SW"],
           [h("a", { class: "btn sm", href: "#/computers" }, "Computers"),
            h("a", { class: "btn sm", href: "#/licencje" }, "Licencje")]),
-        pageHead("Rejestr zasobów IT", `Łącznie: ${assets.length}`, h("span", { class: "row-actions" }, addBtn, csvExport, csvImport)),
+        pageHead("Rejestr zasobów IT", `Łącznie: ${assets.length}`, h("span", { class: "row-actions" }, addBtn, addTypeBtn, csvExport, csvImport)),
+        h("section", { class: "card" },
+          h("h2", {}, `Typy CMDB (${assetTypes.length})`),
+          h("p", { class: "note" }, "Globalne typy (computer/server/printer/network/other) + typy klienta. Atrybuty per typ: API POST /assets/types/{id}/attributes."),
+          table(["Slug", "Nazwa", "Atrybuty", "Zakres"],
+            assetTypes.map((t) => h("tr", {},
+              h("td", { class: "mono" }, t.slug),
+              h("td", {}, t.name),
+              h("td", {}, String((t.attributes || []).length)),
+              h("td", {}, t.tenant_id ? "klient" : "global"))),
+            "Brak typów — uruchom migrację 00070.")),
         h("section", { class: "card" },
           h("div", { class: "row-actions" }, h("h2", {}, "Wzorce oprogramowania"), addPatternBtn),
           h("p", { class: "note" }, "Globalne wzorce (seed 00040/00046/00048 + mega 00054) + per tenant. Katalog nadal rosnący."),
@@ -7864,7 +7981,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         h("section", { class: "card" },
           table(
             ["Tag", "Nazwa", "Kategoria", "Seryjny", "Właściciel", "Lokalizacja", "Klient", "Zaktualizowany"],
-            assets.map((a) => h("tr", {},
+            assets.map((a) => h("tr", { style: "cursor:pointer", onclick: () => { location.hash = "#/assets/" + encodeURIComponent(a.id); } },
               h("td", { class: "mono" }, a.tag || "—"),
               h("td", {}, a.name),
               h("td", { class: "muted" }, a.category || "—"),

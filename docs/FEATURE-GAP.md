@@ -101,15 +101,15 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 |---|---|---|---|---|
 | Tickety / SLA / KPI / KB / chat panel / IMAP / categories / attachments / broadcasts ACK | OK | — | — | |
 | RD consent | OK | — | — | `require_consent` |
-| RD block mouse/keyboard u użytkownika | missing | M | P1 | view_only blokuje input operatora; nie lokalny BlockInput |
+| RD block mouse/keyboard u użytkownika | OK | — | — | Wave 3: `block_input` + `remote_control` / Windows BlockInput (agent ≥ 0.12.6) |
 | Multi-monitor / wybór ekranu / multi-admin session | partial | L | P1 | Helper multi-monitor edge; brak UI przełączania + concurrent admins |
 | Screen mask podczas supportu | missing | M | P2 | |
-| Two-way file transfer w sesji RD | missing | M | P1 | |
+| Two-way file transfer w sesji RD | OK | — | — | Wave 3: `/remote/{id}/files` + agent `fetch_file`/`push_file` |
 | Process manager / registry edit z HD | partial | M | P2 | Scripts katalog; brak UI HD „procesy/registry” |
-| Instant messenger agent↔operator (tray) | partial | M | P1 | Chat w panelu WWW; broadcast one-way; brak dwukierunkowego IM |
+| Instant messenger agent↔operator (tray) | OK | — | — | Wave 3: `hd_im` + `/agents/{id}/im` + agent `/helpdesk/im` reply |
 | Whistleblower (anonimowa strona + polityka) | missing | M | P0 | nVision 17; PL compliance |
 | Custom ticket fields / approval paths / substitutions | missing | L | P1 | |
-| PowerShell library w HD (multi-host + historia) | partial | M | P1 | `#/scripts` istnieje; nie zintegrowane z HD jak 17.5 |
+| PowerShell library w HD (multi-host + historia) | OK | — | — | Wave 3: `agent_ids` batch + `/scripts/runs` + multi-select w `#/scripts` |
 | Ticket screenshots (paste image) | partial | S | P2 | Załączniki OK; brak paste-to-body |
 | Business cards użytkowników (tel/email/przełożony) | missing | S | P3 | AD attrs partial |
 
@@ -132,16 +132,16 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | 1 | **Ticket ↔ asset linking** (+ „My assets” w portalu client) | missing | M | P0 | Synergia HD+Inventory (nVision 17); kontekst supportu |
 | 2 | **Asset relations** (asset–asset/user/license) + raport | missing | M | P0 | NIS2 / risk; nVision 17–18 |
 | 3 | **Whistleblower** — publiczna strona zgłoszeń + szablon polityki | missing | M | P0 | Compliance PL/EU; nVision 17 |
-| 4 | **Custom asset types + atrybuty** | partial | M | P1 | CMDB bez pełnego modelu typów |
+| 4 | **Custom asset types + atrybuty** | OK | — | — | Wave 3: `asset_types` + attributes + SPA |
 | 5 | **Bulk duplicate assets** | missing | S | P1 | Szybki win z 17.0 |
-| 6 | **RD: BlockInput lokalny** (opcjonalna blokada myszy/klawiatury użytkownika) | missing | M | P1 | Checklist HelpDesk |
-| 7 | **RD: file transfer** dwukierunkowy w sesji | missing | M | P1 | Codzienny support |
-| 8 | **Tray IM** (dwukierunkowy chat operator↔użytkownik) | partial | M | P1 | Chat dziś tylko WWW panel |
-| 9 | **Temporary USB unblock** (+ audit TTL) | missing | M | P1 | DataGuard 17.5 |
-| 10 | **Defer / retry deploy** po online + UX | partial | M | P1 | Parzystość „distribution after power-on” |
+| 6 | **RD: BlockInput lokalny** (opcjonalna blokada myszy/klawiatury użytkownika) | OK | — | — | Wave 3 done |
+| 7 | **RD: file transfer** dwukierunkowy w sesji | OK | — | — | Wave 3 done |
+| 8 | **Tray IM** (dwukierunkowy chat operator↔użytkownik) | OK | — | — | Wave 3 done |
+| 9 | **Temporary USB unblock** (+ audit TTL) | OK | — | — | Wave 3: `usb_temp_unblocks` |
+| 10 | **Defer / retry deploy** po online + UX | OK | — | — | Wave 3: `deploy_deferred` + heartbeat promote |
 | 11 | **Report pack expansion** (mapa/Atlas scope, login audit, asset ops) — bez pełnego wizard | partial | M | P1 | Mostek do 130 reports |
 | 12 | **Alert quiet hours / time window** | partial | S | P1 | nVision 17 alarm settings |
-| 13 | **HD PowerShell library UX** (multi-host + historia z `#/scripts`) | partial | M | P1 | 17.5; kod bazowy jest |
+| 13 | **HD PowerShell library UX** (multi-host + historia z `#/scripts`) | OK | — | — | Wave 3 done |
 | 14 | **File scan metadata + ZIP listing + preview** | partial | M | P2 | Głębia Inventory |
 | 15 | **Android inventory barcode** (audyt vs panel + diff) | missing | L | P1 | Osobna aplikacja od MDM |
 
@@ -161,13 +161,14 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 4. Alert quiet hours. → **done 2026-12-07** (`alert_rules.quiet_hours`).  
 5. Report kinds: asset relations/ops, login audit, scope po `network_map_id`. → **done 2026-12-07**.
 
-### Fala 3 — Remote / HelpDesk depth (≈ 4–8 tyg.)
+### Fala 3 — Remote / HelpDesk depth — **done 2026-12-07** (migracja `00070`, agent **0.12.6**)
 
-1. RD BlockInput + file transfer.  
-2. Tray bidirectional IM (rozszerzenie pipe tray / `hd_message`).  
-3. HD ↔ Scripts library (multi-run + historia w module HelpDesk).  
-4. Temporary DataGuard unblock.  
-5. Defer MSI/script deploy policy.
+1. RD BlockInput + file transfer. → **done** (`block_input`, `remote_file_transfers`, `remote_control`).  
+2. Tray bidirectional IM. → **done** (`hd_im`, `hd_tray_im_messages`, `/agents/{id}/im`, agent `/helpdesk/im`).  
+3. HD ↔ Scripts library (multi-run + historia). → **done** (`script_run_batches`, `/scripts/runs`, multi-select SPA).  
+4. Temporary DataGuard unblock. → **done** (`usb_temp_unblocks` + heartbeat `temp_unblocks`).  
+5. Defer MSI deploy policy. → **done** (`deploy_deferred` + promote on heartbeat).  
+6. Custom asset types + attributes. → **done** (`asset_types` / `asset_type_attributes`).
 
 ### Fala 4 — Depth & mobile inventory (≈ 6–10 tyg.)
 

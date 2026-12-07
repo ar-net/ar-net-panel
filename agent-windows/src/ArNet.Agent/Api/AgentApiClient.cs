@@ -234,6 +234,16 @@ public sealed class AgentApiClient : IDisposable
         File.Move(tmp, destPath, overwrite: true);
     }
 
+    /// <summary>Uploads a local file stream via mTLS POST (remote file transfer).</summary>
+    public async Task UploadFileAsync(string relativePath, Stream content, string contentType, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, relativePath);
+        req.Content = new StreamContent(content);
+        req.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(
+            string.IsNullOrWhiteSpace(contentType) ? "application/octet-stream" : contentType);
+        await SendOkAsync(req, ct).ConfigureAwait(false);
+    }
+
     public async Task RemoteHelloAsync(string sessionId, string token, int width, int height, string note, CancellationToken ct,
         string? desktop = null, bool secureDesktop = false, string? phase = null)
     {

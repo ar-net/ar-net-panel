@@ -120,6 +120,9 @@ func (h *Handler) Mount(r chi.Router) {
 			r.Post("/telemetry", h.handleTelemetry)
 			r.Post("/renew", h.handleRenew)
 			r.Post("/helpdesk/broadcasts/{id}/ack", h.handleHelpdeskBroadcastAck)
+			r.Post("/helpdesk/im", h.handleTrayIMReply)
+			r.Get("/remote/files/{id}/download", h.handleRemoteFileDownload)
+			r.Post("/remote/files/{id}/upload", h.handleRemoteFileUpload)
 			r.Get("/update-check", h.handleUpdateCheck)
 			r.Get("/package", h.handlePackageMeta)
 			r.Get("/package/download", h.handlePackageDownload)
@@ -700,10 +703,17 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		"min_agent_version":      minVer,
 		"server_sign_pubkey":     pub,
 	}
-	if pol := loadUSBPolicyForAgent(r.Context(), h.DB, a.ID, a.TenantID); pol != nil {
+	pol := loadUSBPolicyForAgent(r.Context(), h.DB, a.ID, a.TenantID)
+	pol = mergeTempUSBUnblocks(r.Context(), h.DB, a.ID, pol)
+	if pol != nil {
 		resp["usb_policy"] = pol
 	}
 	resp["activity_policy"] = loadActivityPolicyForAgent(r.Context(), h.DB, a.ID, a.TenantID)
+	if n := h.promoteDeferredDeploys(r.Context(), a.ID); n > 0 {
+		pending += n
+		resp["commands_pending"] = pending
+		resp["deferred_promoted"] = n
+	}
 	if h.RelayEnabled {
 		resp["relay_recommended"] = true
 		resp["relay_ws_path"] = "agent/v1/relay"
