@@ -83,7 +83,7 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 | 54 | Productivity categories | Produktywność | OK | CRUD + score per user |
 | 55 | Daily productivity digest | Digest | OK | productivity_digest |
 | 56 | AD LDAP connector sync | Sync AD | OK | `adldap.Fetch` + upsert users/groups/members; SPA konektory AD |
-| 57 | AD tree in Users UI | Drzewo AD | OK | /ad/tree endpoint + Users#AD tab |
+| 57 | AD tree in Users UI | Drzewo AD | OK | `GET /ad/tree` + SPA `#/users/ad-tree` (cache po sync LDAP) |
 | 58 | SmartTime productivity charts | Wykresy SmartTime | OK | /activity/productivity-trend endpoint + chart UI |
 
 ---
