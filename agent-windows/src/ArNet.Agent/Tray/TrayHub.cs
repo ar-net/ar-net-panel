@@ -67,6 +67,17 @@ public static class TrayHub
         while (Events.Count > 50 && Events.TryDequeue(out _)) { /* cap */ }
     }
 
+    /// <summary>
+    /// Shows a tray balloon notification by publishing a 'balloon' event to the tray app.
+    /// Returns false if tray is not running.
+    /// </summary>
+    public static bool ShowBalloon(string title, string body)
+    {
+        if (!ShowTray) return false;
+        Publish("balloon", body, id: null, requireAck: false);
+        return true;
+    }
+
     public static void ApplyPolicy(JsonElement o)
     {
         if (o.TryGetProperty("show_tray", out var st) && st.ValueKind == JsonValueKind.False)

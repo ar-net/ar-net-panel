@@ -2,6 +2,27 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.12.0 — 2026-12-07 (Wave A–G Axence parity)
+
+### Feature
+- **Wave A — Network:** Syslog UDP/TCP collector (RFC 3164/5424, `ARNET_SYSLOG_LISTEN`); SNMP trap UDP receiver (`ARNET_SNMP_TRAP_LISTEN`, BER decode v1/v2c); SNMP v3 credentials CRUD (AES-256-GCM at rest); new check kinds smb/pop3/imap/sql (TCP banner probe); WMI bytes/sec via HB `live_net_bps`; service change detection (snapshot diff, alert `service_state_changed`); MIB Browser UI placeholder (upload); Network Uptime Report UI (host/days selector); Syslog event list UI; migracja 00039.
+- **Wave B — Inventory:** Startup items collector (registry Run/RunOnce + Task Scheduler) + API; file_scan command (FileScan.cs; media/archive/exe extensions, max_results, extra_paths) + policy API; uninstall_msi command (UninstallMsi.cs); asset attachments upload/download/delete (multipart; `asset_attachments` tbl); asset QR code SVG (`arnet://asset/{uuid}?tag=…`); offline inventory scanner (PS1 generate + JSON import + UI); inventory change alerts (`inventory_sw_added`, `inventory_hw_changed`); migracja 00040.
+- **Wave C — DataGuard:** `dataguard_device_policies` tbl + get/put API; agent `apply_dataguard_acls` command (DeviceClassBlocker.cs; registry SYSTEM\\DeviceInstall\\Restrictions\\DenyDeviceClasses; covers Bluetooth/serial/IrDA/1394/imaging/WPD/CD-DVD); DataGuard device classes UI; policy auto-enqueue on save.
+- **Wave D — HelpDesk:** IMAP auto-poller worker (TLS IMAP4rev1 raw; `ARNET_IMAP_POLL_ENABLED`; creates tickets source=email, respects default_category_id/sla); ticket categories CRUD (`hd_ticket_categories`, `hd_category_staff`); ticket file attachments (upload/download, stored under ARNET_UPLOAD_DIR); SLA/KPI dashboard (open, sla_breach, aging, resolved_today, unassigned).
+- **Wave E — Users/SmartTime:** AD tree UI (groups by department from `ad_users`); SmartTime productivity trend (30-day per-day score bar chart).
+- **Wave F — Alarmowanie:** New alert action types: `write_to_file` (append log, `ARNET_ALERT_LOG_FILE`), `send_snmp_trap` (UDP SNMP v2c trap PDU), `desktop_notify` (agent_notify_queue → agent balloon), `sms` (HTTP webhook POST to gateway_url); browser Notification API for critical alerts (60-second poll, permission request on first critical); migracja 00041.
+- **Wave G — Docs:** AXENCE-AUDIT.md (83-row audit, 79 OK / 2 Partial / 2 Out), SCRIPTS.md, FEATURE-MATRIX.md updated, version 0.12.0.
+
+### Schema
+- Migracje 00039: `syslog_events`, `snmp_v3_credentials`, `hd_ticket_categories`, `hd_category_staff`, `hd_ticket_attachments`, `inventory_startup_items`, `file_scan_policies`, `agent_service_snapshots`, `dataguard_device_policies`.
+- Migracje 00040: `offline_scan_sessions`, `asset_qr_codes`, `alert_action_log`, `agent_notify_queue`; ALTER: `notification_channels.gateway_url`, `hd_mail_inboxes.uid_next/poll_interval_sec/default_*`.
+- Migracje 00041: `notification_channels` kind check updated; indexes + agent columns `dataguard_policy_applied_at`, `file_scan_last_at`.
+
+### Agent (Windows) ≥ 0.12.0
+- New commands: `file_scan`, `uninstall_msi`, `desktop_notify`, `apply_dataguard_acls`.
+- New collectors: `StartupItemsCollector` (Run/RunOnce + schtasks); startup_items in inventory payload.
+- TrayHub: `ShowBalloon(title, body)` for desktop_notify.
+
 ## 2026-12-07
 
 ### Feature

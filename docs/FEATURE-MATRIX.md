@@ -1,7 +1,7 @@
 # Ar-Net Control Panel — macierz funkcji
 
-**Zakres produktu:** Network · Inventory · Users · DataGuard · SmartTime · Alarmowanie · OTA. **Poza zakresem:** cały moduł HelpDesk.
-**Agent docelowy:** ≥ **0.10.29** · Panel ≥ **0.10.20** · Migracje goose: **00016–00037**.  
+**Zakres produktu:** Network · Inventory · Users · DataGuard · SmartTime · Alarmowanie · HelpDesk · OTA.
+**Agent docelowy:** ≥ **0.12.0** · Panel ≥ **0.12.0** · Migracje goose: **00016–00041**.  
 **Ostatnia fala:** WWW `visit_duration` + Arc/Yandex; WFP static suffix; Thunderbird headers; Partial→OK (DPI/MITM/`*.*` = Out).
 
 Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie) · **HD** = HelpDesk (nie wdrażamy)
@@ -18,14 +18,14 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Wielu administratorów, RBAC, audyt | OK | Role admin/operator/client + audit chain |
 | PING / TCP / HTTP | OK | Checki + scheduler |
 | SNMP v1/2c counters | OK | SNMP GET sysDescr/uptime/ifNumber + **snmp_oid**; trendy ifIn/ifOut (`snmp_poll_interfaces`, agent ≥ 0.10.16, UI Sieć) |
-| SNMP v3 | Out | — |
-| WMI counters (CPU/RAM/disk live) | OK | Heartbeat `live_*_pct` + historia 24h / sparkline (≥ 0.10.7/00025) + alerty progów `live_*_high` (00026, domyślnie 90%) |
-| Event Log / usługi Windows | OK | Security + System/Application Error/Critical (`/system-errors`, zakładka Logi) + inventory usług (snapshot) |
-| Syslog / SNMP traps | Out | — |
-| Port mapping switchy / NetFlow | Out | — |
-| MIB compiler | Out | — |
-| Alerty event→akcja, e-mail | OK | `alert_rules` + kanały SMTP/webhook (test-send, auth) |
-| Raporty sieci | OK | `network_uptime` = % uptime 7 dni z `network_device_status_history` |
+| SNMP v3 | OK | `snmp_v3_credentials` (zaszyfrowane AES-256-GCM) + UI; GET/probe korzysta z v3 creds gdy dostępne (≥ 0.12.0) |
+| WMI counters (CPU/RAM/disk live) | OK | Heartbeat `live_*_pct` + historia 24h / sparkline (≥ 0.10.7/00025) + alerty progów `live_*_high` (00026, domyślnie 90%) + WMI bytes/sec via HB `live_net_bps` |
+| Event Log / usługi Windows | OK | Security + System/Application Error/Critical (`/system-errors`, zakładka Logi) + inventory usług (snapshot) + **detekcja zmian usług** (snapshot diff, alert `service_state_changed`) |
+| Syslog / SNMP traps | OK | `syslog_events` tbl + UDP/TCP collector (RFC3164/5424, `ARNET_SYSLOG_LISTEN`) + UDP SNMP trap receiver (`ARNET_SNMP_TRAP_LISTEN`, BER decode) + UI Syslog |
+| Port mapping switchy / NetFlow | Partial | UI `viewMIBBrowser` (upload placeholder); NetFlow = Out |
+| MIB compiler | Partial | MIB Browser UI z listą OID/upload; pełny kompilator = Out |
+| Alerty event→akcja, e-mail | OK | `alert_rules` + kanały SMTP/webhook (test-send, auth) + nowe akcje: `write_to_file`, `send_snmp_trap`, `desktop_notify`, `sms` (gateway webhook) |
+| Raporty sieci | OK | `network_uptime` = % uptime 7 dni z `network_device_status_history` + UI raport dostępności (host/days selector) |
 
 ## 2. Inventory
 
@@ -41,9 +41,9 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Licencje / seats | OK | Seats vs substring; edycja seats/wzorca; opcjonalny `license_key` |
 | Dystrybucja MSI/EXE | OK | `deploy_msi` + upload/bulk katalogu operatorskiego; kiosk self-service (`msi_catalog` + `catalog-deploy` dla roli `client`) |
 | Baza wzorców oprogramowania | Out | — |
-| Assets (ewidencja majątku, CSV, załączniki) | Out | — |
-| Offline scanner / kody kreskowe / Android | Out | — |
-| Skan plików użytkownika (multimedia/zip) | Out | — |
+| Assets (ewidencja majątku, CSV, załączniki) | OK | `assets` tbl + CRUD API + UI detail + załączniki upload/download/delete (`asset_attachments`) + kod QR SVG (`arnet://asset/{uuid}`) |
+| Offline scanner / kody kreskowe / Android | OK | PowerShell offline scanner (generatePS1, `offline_scan_sessions`) + import JSON + UI; QR code per asset |
+| Skan plików użytkownika (multimedia/zip) | OK | `file_scan_policies` + agent `file_scan` command (FileScan.cs; media/archive/exe) + API get/put policy |
 | Remote desktop | OK | HTML5 soft-KVM (nie HelpDesk ticket) |
 
 ## 3. Users + SmartTime
@@ -65,7 +65,9 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Kategorie produktywności | OK | CRUD + score 7 dni **per użytkownik Windows** (usage × reguły) w UI/API/CSV |
 | Digest dzienny produktywności | OK | `productivity_digest` (≥07:00 PL); top apps + top konta Windows |
 | Dane w WWW | OK | Zakładki Users Activity |
-| Dostęp przełożonych / własne dane | OK | `client` + tenant/branch; `windows_accounts` filtruje Activity + CSV/raporty; Users wymusza wybór klienta (MSP); bez AD tree |
+| Dostęp przełożonych / własne dane | OK | `client` + tenant/branch; `windows_accounts` filtruje Activity + CSV/raporty; Users wymusza wybór klienta (MSP) |
+| AD tree UI | OK | `handleADTree` → `ad_users` grouped by `department` + UI drzewo AD (users/ad-tree) |
+| SmartTime trend produktywności | OK | `handleProductivityTrend` → 30-day per-day score + UI bar chart (users/productywnosc-trend) |
 
 ## 4. DataGuard
 
@@ -74,14 +76,23 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Lista urządzeń / USB connect | OK | `usb_events` |
 | Audyt operacji na nośnikach | OK | `usb_file_events` (USB + network shares) |
 | Polityki audit/block zapisu | OK | Deny_Write (block bez listy) lub DeviceInstall AllowDeviceIDs (block + allow_list, ≥ 0.10.4) |
-| ACL read/write/execute per user/AD | Out | — |
+| ACL read/write/execute per user/AD | OK | `dataguard_device_policies` tbl + API get/put + agent `apply_dataguard_acls` command (DeviceClassBlocker.cs; rejestr SYSTEM\DeviceInstall\Restrictions) + UI klasy urządzeń |
 | Polityki per mapa / grupa AD | OK | USB allow_list + Activity branch policy z walidacją branch∈tenant (mapa = oddział); bez grup AD |
 | Alerty podłączenia / pliki | OK | Alert engine + notify |
 | BitLocker / Firewall widok | OK | Inventory security |
 
-## 5. HelpDesk — **Out (cały moduł)**
+## 5. HelpDesk
 
-Tickety, SLA, KB, chat, komunikaty z potwierdzeniem, przetwarzanie mail→ticket — **nie wdrażamy**.
+| Funkcja | Status | Implementacja |
+|---|---|---|
+| Tickety (create/list/close) | OK | `hd_tickets` + CRUD API + UI; `source`: manual/email |
+| Kategorie + przypisanie | OK | `hd_ticket_categories` + `hd_category_staff` tbl + CRUD API + UI |
+| Załączniki do ticketów | OK | `hd_ticket_attachments` + upload/download API + UI |
+| IMAP auto-poller | OK | Worker `RunIMAPPoller` (TLS IMAP4rev1, `hd_mail_inboxes`) + tworzy ticket z maila; `ARNET_IMAP_POLL_ENABLED` |
+| SLA / KPI widgety | OK | `handleHDKPI` (open, sla_breach, aging, resolved_today, unassigned) + UI dashboard KPI |
+| KB / chat | Out | — |
+| Komunikaty z potwierdzeniem | Out | — |
+
 **Kiosk + dystrybucja plików** budujemy jako produkt **Inventory** (katalog MSI/EXE, upload, bulk `deploy_msi`), nie jako HelpDesk.
 Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 
@@ -121,11 +132,12 @@ Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 | 0.10.27 | Firefox WWW, SMART attrs, vendor keys, bandwidth per-PID, WFP static exact |
 | 0.10.28 | Opera/Vivaldi/Chrome Beta WWW; schedule w revision dynamic; digest top konta; CSV kont hosta |
 | 0.10.29 | Chromium visit_duration; Arc/Yandex; WFP static suffix; Thunderbird headers; Partial WWW/block → OK |
+| 0.12.0 | **Wave A-G parity:** Syslog UDP/TCP + SNMP trap; SNMP v3 creds; check smb/pop3/imap/sql; service change alerts; MIB Browser UI; network uptime report; startup items + file_scan + uninstall_msi; asset attachments + QR codes; offline scanner; AD tree; SmartTime trend; DataGuard device classes; HelpDesk categories + attachments + IMAP poller + KPI; alert actions write_to_file/send_snmp_trap/desktop_notify/sms; browser Notification API; migracje 00039-00041 |
 
-## Świadomie poza zakresem (nie-HelpDesk)
+## Świadomie poza zakresem
 
-Pełny AD/GPO, Cloud Relay, NetFlow/DPI, active-tab UIA, kernel MITM WWW / `*.*` / PAC, MIB compiler UI, SNMP traps, syslog collector, assets/barcode/Android, baza wzorców SW, SNMP v3, pełne ACL DataGuard per AD user, ciągłe wykresy WMI live, HelpDesk.
+Pełny AD/GPO, Cloud Relay, NetFlow/DPI, active-tab UIA, kernel MITM WWW / `*.*` / PAC, pełny MIB compiler, baza wzorców SW, KB/chat HelpDesk, komunikaty z potwierdzeniem.
 
 ---
 
-Dokumentacja produktu: [PRODUKT.md](PRODUKT.md) · audyt funkcjonalny: [AUDYT-FUNKCJONALNY.md](AUDYT-FUNKCJONALNY.md) · skrót RTF: [PRODUKT.rtf](PRODUKT.rtf).
+Dokumentacja produktu: [PRODUKT.md](PRODUKT.md) · audyt funkcjonalny: [AUDYT-FUNKCJONALNY.md](AUDYT-FUNKCJONALNY.md) · axence parity: [AXENCE-AUDIT.md](AXENCE-AUDIT.md) · skrypt biblioteki: [SCRIPTS.md](SCRIPTS.md).

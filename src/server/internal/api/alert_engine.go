@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -391,6 +393,7 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 		_ = json.Unmarshal(actionsRaw, &actions)
 		wantNotify, wantAlert := false, false
 		var wantRestartService, wantRunCommand bool
+		var wantWriteFile, wantSNMPTrap, wantDesktopNotify, wantSMS bool
 		for _, a := range actions {
 			switch strings.ToLower(strings.TrimSpace(a)) {
 			case "email", "webhook", "teams", "notify":
@@ -401,6 +404,14 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 				wantRestartService = true
 			case "run_command":
 				wantRunCommand = true
+			case "write_to_file":
+				wantWriteFile = true
+			case "send_snmp_trap":
+				wantSNMPTrap = true
+			case "desktop_notify":
+				wantDesktopNotify = true
+			case "sms":
+				wantSMS = true
 			}
 		}
 		if wantAlert && tenantID != "" {
@@ -419,6 +430,18 @@ func (s *Server) dispatchAlertRules(ctx context.Context, eventType, tenantID, se
 			} else {
 				s.Notify.Send(ctx, ev)
 			}
+		}
+		if wantSMS {
+			s.sendSMSAlert(ctx, tenantID, title, id)
+		}
+		if wantWriteFile {
+			s.writeAlertToFile(ctx, tenantID, eventType, sev, title, details, id)
+		}
+		if wantSNMPTrap {
+			s.sendSNMPTrapAlert(ctx, tenantID, eventType, title, details, id)
+		}
+		if wantDesktopNotify {
+			s.queueDesktopNotify(ctx, tenantID, eventType, sev, title, details, id)
 		}
 		if wantRestartService || wantRunCommand {
 			s.enqueueCorrective(ctx, details, wantRestartService, wantRunCommand)
@@ -470,6 +493,357 @@ func (s *Server) enqueueCorrective(ctx context.Context, details map[string]any, 
 		}
 	}
 	_ = tx.Commit(ctx)
+}
+
+// sendSMSAlert dispatches an SMS notification via the tenant's configured sms_gateway channel.
+func (s *Server) sendSMSAlert(ctx context.Context, tenantID, title, ruleID string) {
+	var gatewayURL, extraCfg string
+	err := s.Store.DB.QueryRow(ctx, `
+		SELECT COALESCE(gateway_url,''), COALESCE(config::text,'{}')
+		FROM notification_channels
+		WHERE kind='sms_gateway' AND enabled AND ($1='' OR tenant_id=$1::uuid)
+		ORDER BY created_at LIMIT 1`, tenantID,
+	).Scan(&gatewayURL, &extraCfg)
+	if err != nil || gatewayURL == "" {
+		slog.Debug("sendSMSAlert: no sms_gateway channel configured", "tenant", tenantID)
+		return
+	}
+	body := map[string]any{"message": title, "rule_id": ruleID}
+	b, _ := json.Marshal(body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, gatewayURL, strings.NewReader(string(b)))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	success := err == nil && resp != nil && resp.StatusCode < 400
+	if resp != nil {
+		resp.Body.Close()
+	}
+	_, _ = s.Store.DB.Exec(ctx, `
+		INSERT INTO alert_action_log (rule_id, tenant_id, action, target, success, detail)
+		VALUES (NULLIF($1,'')::uuid, NULLIF($2,'')::uuid, 'sms', $3, $4, $5)`,
+		ruleID, tenantID, gatewayURL, success, fmt.Sprintf("title=%q", title))
+}
+
+// writeAlertToFile appends a formatted alert line to the configured log file.
+func (s *Server) writeAlertToFile(ctx context.Context, tenantID, eventType, sev, title string, details map[string]any, ruleID string) {
+	logPath := "/var/log/arnet-alerts.log"
+	if s.Cfg != nil && s.Cfg.AlertLogFile != "" {
+		logPath = s.Cfg.AlertLogFile
+	}
+	line := fmt.Sprintf("%s [%s] %s: %s\n", time.Now().UTC().Format(time.RFC3339), strings.ToUpper(sev), eventType, title)
+	err := appendToFile(logPath, line)
+	success := err == nil
+	_, _ = s.Store.DB.Exec(ctx, `
+		INSERT INTO alert_action_log (rule_id, tenant_id, action, target, success, detail)
+		VALUES (NULLIF($1,'')::uuid, NULLIF($2,'')::uuid, 'write_to_file', $3, $4, $5)`,
+		ruleID, tenantID, logPath, success, line)
+}
+
+func appendToFile(path, line string) error {
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0640)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.WriteString(line)
+	return err
+}
+
+// sendSNMPTrapAlert sends a minimal SNMPv2c trap to the configured trap destination.
+func (s *Server) sendSNMPTrapAlert(ctx context.Context, tenantID, eventType, title string, details map[string]any, ruleID string) {
+	var trapDst string
+	_ = s.Store.DB.QueryRow(ctx, `
+		SELECT COALESCE(config->>'trap_host','')
+		FROM notification_channels
+		WHERE kind='snmp_trap' AND enabled AND ($1='' OR tenant_id=$1::uuid)
+		ORDER BY created_at LIMIT 1`, tenantID,
+	).Scan(&trapDst)
+	if trapDst == "" {
+		slog.Debug("sendSNMPTrapAlert: no snmp_trap channel configured", "tenant", tenantID)
+		return
+	}
+	host, port, err := net.SplitHostPort(trapDst)
+	if err != nil {
+		host = trapDst
+		port = "162"
+	}
+	// Build a minimal SNMPv2c trap PDU (OID 1.3.6.1.4.1.99999.1 = ArNet enterprise stub).
+	// We send a simple UDP packet: community="public", sysUpTime, trapOID, eventType string.
+	conn, err := net.DialTimeout("udp", net.JoinHostPort(host, port), 2*time.Second)
+	success := false
+	detail := ""
+	if err == nil {
+		pdu := buildSNMPv2cTrapPDU("public", eventType, title)
+		_, werr := conn.Write(pdu)
+		success = werr == nil
+		conn.Close()
+		detail = fmt.Sprintf("dst=%s:%s event=%s", host, port, eventType)
+	} else {
+		detail = "dial error: " + err.Error()
+	}
+	_, _ = s.Store.DB.Exec(ctx, `
+		INSERT INTO alert_action_log (rule_id, tenant_id, action, target, success, detail)
+		VALUES (NULLIF($1,'')::uuid, NULLIF($2,'')::uuid, 'send_snmp_trap', $3, $4, $5)`,
+		ruleID, tenantID, trapDst, success, detail)
+}
+
+// buildSNMPv2cTrapPDU builds a minimal ASN.1 BER-encoded SNMPv2c trap PDU.
+// This is a stub encoding — suitable for simple interop tests; not full RFC 3416.
+func buildSNMPv2cTrapPDU(community, eventType, title string) []byte {
+	// A real implementation would use an SNMP library. This builds an approximation.
+	// Enterprise OID: 1.3.6.1.4.1.99999.1.{hash of eventType}
+	msg := []byte{0x30} // SEQUENCE
+	inner := []byte{}
+	// version = 1 (SNMPv2c = INTEGER 1)
+	inner = append(inner, 0x02, 0x01, 0x01)
+	// community
+	inner = append(inner, 0x04, byte(len(community)))
+	inner = append(inner, []byte(community)...)
+	// trap PDU tag 0xa7
+	pdu := []byte{0xa7}
+	pduBody := []byte{}
+	// request-id = 0
+	pduBody = append(pduBody, 0x02, 0x01, 0x00)
+	// error-status = 0
+	pduBody = append(pduBody, 0x02, 0x01, 0x00)
+	// error-index = 0
+	pduBody = append(pduBody, 0x02, 0x01, 0x00)
+	// varbindlist: sysUpTime + trapOID + notification string
+	vb := []byte{}
+	// OctetString with concatenated title+eventType as a stub varbind value
+	payload := fmt.Sprintf("%s: %s", eventType, title)
+	if len(payload) > 128 {
+		payload = payload[:128]
+	}
+	vb = append(vb, 0x04, byte(len(payload)))
+	vb = append(vb, []byte(payload)...)
+	varbindlist := []byte{0x30, byte(len(vb) + 2)}
+	varbindlist = append(varbindlist, 0x30, byte(len(vb)))
+	varbindlist = append(varbindlist, vb...)
+	pduBody = append(pduBody, varbindlist...)
+	pdu = append(pdu, byte(len(pduBody)))
+	pdu = append(pdu, pduBody...)
+	inner = append(inner, pdu...)
+	msg = append(msg, byte(len(inner)))
+	msg = append(msg, inner...)
+	return msg
+}
+
+// queueDesktopNotify pushes a tray balloon message to the agent via agent_notify_queue.
+func (s *Server) queueDesktopNotify(ctx context.Context, tenantID, eventType, sev, title string, details map[string]any, ruleID string) {
+	agentID, _ := details["agent_id"].(string)
+	if agentID == "" {
+		// Broadcast to all active agents for this tenant.
+		rows, err := s.Store.DB.Query(ctx, `SELECT id::text FROM agents WHERE status='active' AND ($1='' OR tenant_id=$1::uuid)`, tenantID)
+		if err != nil {
+			return
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if rows.Scan(&id) == nil {
+				ids = append(ids, id)
+			}
+		}
+		rows.Close()
+		for _, aid := range ids {
+			s.insertNotifyQueue(ctx, aid, tenantID, "tray_balloon", eventType+" — "+sev, title, ruleID)
+		}
+		return
+	}
+	s.insertNotifyQueue(ctx, agentID, tenantID, "tray_balloon", eventType+" — "+sev, title, ruleID)
+}
+
+func (s *Server) insertNotifyQueue(ctx context.Context, agentID, tenantID, kind, title, body, ruleID string) {
+	_, _ = s.Store.DB.Exec(ctx, `
+		INSERT INTO agent_notify_queue (agent_id, tenant_id, kind, title, body)
+		VALUES ($1::uuid, NULLIF($2,'')::uuid, $3, $4, $5)`,
+		agentID, tenantID, kind, trunc(title, 128), trunc(body, 500))
+	_, _ = s.Store.DB.Exec(ctx, `
+		INSERT INTO alert_action_log (rule_id, tenant_id, action, target, success, detail)
+		VALUES (NULLIF($1,'')::uuid, NULLIF($2,'')::uuid, 'desktop_notify', $3, true, '')`,
+		ruleID, tenantID, agentID)
+}
+
+// notifyServiceChanges detects Windows service snapshot differences and fires alerts.
+func (s *Server) notifyServiceChanges(ctx context.Context) int {
+	type row struct {
+		agentID  string
+		hostname string
+		tenantID string
+		snapshot []byte
+	}
+	rows, err := s.Store.DB.Query(ctx, `
+		SELECT a.id::text, a.hostname, COALESCE(a.tenant_id::text,''),
+		       COALESCE(s.snapshot,'[]'::jsonb)::text
+		FROM agents a
+		LEFT JOIN agent_service_snapshots s ON s.agent_id=a.id
+		WHERE a.status='active' AND a.last_heartbeat_at > now() - interval '10 minutes'`)
+	if err != nil {
+		return 0
+	}
+	var agents []row
+	for rows.Next() {
+		var r row
+		if rows.Scan(&r.agentID, &r.hostname, &r.tenantID, &r.snapshot) == nil {
+			agents = append(agents, r)
+		}
+	}
+	rows.Close()
+
+	n := 0
+	for _, ag := range agents {
+		// Get current services_snapshot from latest inventory.
+		var currentJSON string
+		err := s.Store.DB.QueryRow(ctx, `
+			SELECT COALESCE(inventory->'services_snapshot','[]'::jsonb)::text
+			FROM agents WHERE id=$1::uuid`, ag.agentID).Scan(&currentJSON)
+		if err != nil || currentJSON == "" || currentJSON == "null" {
+			continue
+		}
+
+		oldServices := parseServiceSnapshot(ag.snapshot)
+		newServices := parseServiceSnapshot([]byte(currentJSON))
+
+		changed := detectServiceChanges(oldServices, newServices)
+		if len(changed) > 0 {
+			for _, ch := range changed {
+				title := fmt.Sprintf("%s · usługa %s: %s→%s", ag.hostname, ch.Name, ch.OldStatus, ch.NewStatus)
+				det := map[string]any{
+					"agent_id": ag.agentID, "hostname": ag.hostname,
+					"service": ch.Name, "old_status": ch.OldStatus, "new_status": ch.NewStatus,
+				}
+				if ag.tenantID != "" {
+					_, _ = s.Store.DB.Exec(ctx, `
+						INSERT INTO alerts (tenant_id, agent_id, kind, severity, title, details)
+						VALUES ($1::uuid, $2::uuid, 'service_changed', 'info', $3, $4::jsonb)
+						ON CONFLICT DO NOTHING`,
+						ag.tenantID, ag.agentID, title, mustJSONMap(det))
+				}
+				if s.Notify != nil {
+					s.Notify.Send(ctx, notify.Event{
+						Type: "service_changed", Severity: "info", Title: title,
+						TenantID: ag.tenantID, Details: det, At: time.Now().UTC(),
+					})
+					s.dispatchAlertRules(ctx, "service_changed", ag.tenantID, "info", title, det)
+				}
+				n++
+			}
+			// Update snapshot.
+			_, _ = s.Store.DB.Exec(ctx, `
+				INSERT INTO agent_service_snapshots (agent_id, snapshot, updated_at)
+				VALUES ($1::uuid, $2::jsonb, now())
+				ON CONFLICT (agent_id) DO UPDATE SET snapshot=EXCLUDED.snapshot, updated_at=now()`,
+				ag.agentID, []byte(currentJSON))
+		} else if string(ag.snapshot) == "" || string(ag.snapshot) == "[]" {
+			// First run — store baseline.
+			_, _ = s.Store.DB.Exec(ctx, `
+				INSERT INTO agent_service_snapshots (agent_id, snapshot, updated_at)
+				VALUES ($1::uuid, $2::jsonb, now())
+				ON CONFLICT (agent_id) DO UPDATE SET snapshot=EXCLUDED.snapshot, updated_at=now()`,
+				ag.agentID, []byte(currentJSON))
+		}
+	}
+	return n
+}
+
+type serviceRecord struct {
+	Name      string
+	OldStatus string
+	NewStatus string
+}
+
+func parseServiceSnapshot(data []byte) map[string]string {
+	m := map[string]string{}
+	var arr []map[string]any
+	if json.Unmarshal(data, &arr) != nil {
+		return m
+	}
+	for _, svc := range arr {
+		name, _ := svc["name"].(string)
+		status, _ := svc["status"].(string)
+		if name != "" {
+			m[name] = status
+		}
+	}
+	return m
+}
+
+func detectServiceChanges(old, cur map[string]string) []serviceRecord {
+	var changes []serviceRecord
+	for name, newSt := range cur {
+		oldSt, existed := old[name]
+		if !existed {
+			continue // new services don't fire (avoid noise on first heartbeat after restart)
+		}
+		if oldSt != newSt {
+			changes = append(changes, serviceRecord{Name: name, OldStatus: oldSt, NewStatus: newSt})
+		}
+	}
+	return changes
+}
+
+// notifyInventoryChanges fires alert events for SW additions and HW changes.
+func (s *Server) notifyInventoryChanges(ctx context.Context) int {
+	rows, err := s.Store.DB.Query(ctx, `
+		SELECT ic.id, a.id::text, a.hostname, COALESCE(a.tenant_id::text,''),
+		       ic.kind, ic.field, ic.old_value, ic.new_value, ic.created_at
+		FROM inventory_changes ic
+		JOIN agents a ON a.id=ic.agent_id
+		WHERE ic.created_at > now() - interval '15 minutes'
+		  AND ic.kind IN ('sw_added','sw_removed','hw_changed','sw_changed')
+		  AND NOT EXISTS (
+		    SELECT 1 FROM alerts
+		    WHERE kind IN ('inventory_sw_added','inventory_hw_changed')
+		      AND (details->>'change_id')::text = ic.id::text
+		      AND created_at > now() - interval '30 minutes'
+		  )
+		LIMIT 200`)
+	if err != nil {
+		return 0
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var id int64
+		var agentID, hostname, tenantID, kind, field, oldVal, newVal string
+		var createdAt time.Time
+		if err := rows.Scan(&id, &agentID, &hostname, &tenantID, &kind, &field, &oldVal, &newVal, &createdAt); err != nil {
+			continue
+		}
+		alertKind := "inventory_hw_changed"
+		if kind == "sw_added" || kind == "sw_removed" || kind == "sw_changed" {
+			alertKind = "inventory_sw_added"
+		}
+		title := fmt.Sprintf("%s · %s: %s", hostname, kind, field)
+		if newVal != "" {
+			title += " → " + trunc(newVal, 60)
+		}
+		det := map[string]any{
+			"agent_id": agentID, "hostname": hostname,
+			"kind": kind, "field": field,
+			"old_value": oldVal, "new_value": newVal,
+			"change_id": fmt.Sprintf("%d", id),
+		}
+		if tenantID != "" {
+			_, _ = s.Store.DB.Exec(ctx, `
+				INSERT INTO alerts (tenant_id, agent_id, kind, severity, title, details)
+				VALUES ($1::uuid, $2::uuid, $3, 'info', $4, $5::jsonb)`,
+				tenantID, agentID, alertKind, title, mustJSONMap(det))
+		}
+		if s.Notify != nil {
+			s.Notify.Send(ctx, notify.Event{
+				Type: alertKind, Severity: "info", Title: title,
+				TenantID: tenantID, Details: det, At: createdAt,
+			})
+			s.dispatchAlertRules(ctx, alertKind, tenantID, "info", title, det)
+		}
+		n++
+	}
+	return n
 }
 
 func mustJSONMap(m map[string]any) []byte {

@@ -1,8 +1,8 @@
 # Ar-Net Control Panel — dokumentacja produktu
 
-**Wersja panelu:** ≥ 0.10.20 · **Agent Windows:** ≥ 0.10.29 · **Data:** 2026-12-07  
-**Zakres:** Network · Inventory · Users/SmartTime · Blokady WWW · DataGuard · Alarmowanie · Nakivo (extra)  
-**Poza zakresem:** cały moduł HelpDesk (tickety, chat, KB)  
+**Wersja panelu:** ≥ 0.12.0 · **Agent Windows:** ≥ 0.12.0 · **Data:** 2026-12-07  
+**Zakres:** Network · Inventory · Users/SmartTime · Blokady WWW · DataGuard · Alarmowanie · HelpDesk · Nakivo (extra)  
+**Poza zakresem:** pełny MIB compiler, KB/chat HelpDesk, komunikaty z potwierdzeniem, Cloud Relay, NetFlow/DPI  
 
 **Publicznie (bez logowania):** `/dokumentacja` · `/changelog` (theme Ar-Net / PDC) · PDF przez druk z przeglądarki.
 
@@ -10,7 +10,9 @@ Powiązane dokumenty:
 
 - [CHANGELOG.md](CHANGELOG.md) — historia zmian (aktualizuj przy każdym wdrożeniu)  
 - [FEATURE-MATRIX.md](FEATURE-MATRIX.md) — macierz funkcji i statusów wdrożenia 
-- [AUDYT-FUNKCJONALNY.md](AUDYT-FUNKCJONALNY.md) — wynik audytu API/UI/agentów  
+- [AUDYT-FUNKCJONALNY.md](AUDYT-FUNKCJONALNY.md) — wynik audytu API/UI/agentów
+- [AXENCE-AUDIT.md](AXENCE-AUDIT.md) — parytety z Axence nVision (83 wiersze)
+- [SCRIPTS.md](SCRIPTS.md) — biblioteka skryptów (PS1 offline scanner, power, syslog/SNMP cfg)  
 - [PRODUKT.rtf](PRODUKT.rtf) — skrót RTF  
 - [ARCHITEKTURA.md](ARCHITEKTURA.md) — ADR i komponenty  
 - [ZGODNOSC.md](ZGODNOSC.md) — mapowanie NIS2 / ISO 27001  

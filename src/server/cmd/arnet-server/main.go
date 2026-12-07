@@ -410,6 +410,68 @@ func startBackground(ctx context.Context, srv *api.Server, st *store.Store) {
 			}
 		}
 	}()
+	// Service change detection (every 5 min).
+	go func() {
+		t := time.NewTicker(5 * time.Minute)
+		defer t.Stop()
+		time.Sleep(70 * time.Second)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				n := srv.RunServiceChangeDetection(ctx)
+				if n > 0 {
+					slog.Info("service changes detected", "count", n)
+				}
+			}
+		}
+	}()
+	// Inventory change alerts (every 10 min).
+	go func() {
+		t := time.NewTicker(10 * time.Minute)
+		defer t.Stop()
+		time.Sleep(80 * time.Second)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				n := srv.RunInventoryChangeAlerts(ctx)
+				if n > 0 {
+					slog.Info("inventory change alerts fired", "count", n)
+				}
+			}
+		}
+	}()
+	// Syslog collector (UDP+TCP).
+	if srv.Cfg != nil && srv.Cfg.SyslogListen != "" {
+		go srv.RunSyslogCollector(ctx, srv.Cfg.SyslogListen)
+	}
+	// SNMP trap receiver (UDP).
+	if srv.Cfg != nil && srv.Cfg.SNMPTrapListen != "" {
+		go srv.RunSNMPTrapReceiver(ctx, srv.Cfg.SNMPTrapListen)
+	}
+	// IMAP poller (HelpDesk email → ticket).
+	if srv.Cfg != nil && srv.Cfg.IMAPPollEnabled {
+		go func() {
+			t := time.NewTicker(5 * time.Minute)
+			defer t.Stop()
+			time.Sleep(2 * time.Minute)
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					if n, err := srv.RunIMAPPoller(ctx); err != nil {
+						slog.Warn("imap poller", "err", err)
+					} else if n > 0 {
+						slog.Info("imap tickets created", "count", n)
+					}
+				}
+			}
+		}()
+	}
 }
 
 // worker runs integration loops without the panel or agent HTTP servers.

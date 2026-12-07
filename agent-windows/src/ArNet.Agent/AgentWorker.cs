@@ -330,6 +330,42 @@ public sealed class AgentWorker : BackgroundService
                     var (rcOk, rcMsg) = Commands.CorrectiveActions.RunCommand(c.Payload);
                     await _client.ResultAsync(c.Id, new CommandResult(rcOk ? "succeeded" : "failed", rcOk ? 0 : 1, rcMsg, null), ct);
                     break;
+                case "uninstall_msi":
+                    await _client.AckAsync(c.Id, ct);
+                    var (umsOk, umsMsg) = Commands.UninstallMsi.Run(c.Payload);
+                    await _client.ResultAsync(c.Id, new CommandResult(umsOk ? "succeeded" : "failed", umsOk ? 0 : 1, umsMsg, null), ct);
+                    break;
+                case "file_scan":
+                {
+                    await _client.AckAsync(c.Id, ct);
+                    var (fsOk, fsMsg, fsResults) = Commands.FileScan.Run(c.Payload);
+                    var fsDet = new System.Collections.Generic.Dictionary<string, object?>
+                    {
+                        ["results"] = fsResults,
+                        ["count"] = fsResults.Count,
+                    };
+                    await _client.ResultAsync(c.Id, new CommandResult(fsOk ? "succeeded" : "failed", fsOk ? 0 : 1, fsMsg, fsDet), ct);
+                    break;
+                }
+                case "desktop_notify":
+                {
+                    // Show a tray balloon notification on behalf of the panel.
+                    await _client.AckAsync(c.Id, ct);
+                    var title = c.Payload.TryGetProperty("title", out var nt) ? nt.GetString() ?? "" : "Ar-Net";
+                    var body = c.Payload.TryGetProperty("body", out var nb) ? nb.GetString() ?? "" : "";
+                    var shown = TrayHub.ShowBalloon(title, body);
+                    await _client.ResultAsync(c.Id, new CommandResult(shown ? "succeeded" : "failed", shown ? 0 : 1,
+                        shown ? "balloon shown" : "tray not available", null), ct);
+                    break;
+                }
+                case "apply_dataguard_acls":
+                {
+                    // Apply DataGuard device class block flags from policy payload.
+                    await _client.AckAsync(c.Id, ct);
+                    var (dgOk, dgMsg) = DataGuard.DeviceClassBlocker.Apply(c.Payload);
+                    await _client.ResultAsync(c.Id, new CommandResult(dgOk ? "succeeded" : "failed", dgOk ? 0 : 1, dgMsg, null), ct);
+                    break;
+                }
                 case "remote_desktop":
                     await _client.AckAsync(c.Id, ct);
                     // Run in background so heartbeat continues; command result when session ends.
