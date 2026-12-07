@@ -4934,15 +4934,57 @@ Get-Service ArNetAgent
           info("Mapa", h("p", {}, "Układ zapisany."));
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Zapisz układ mapy") : null;
-      const gridLayoutBtn = canEditMap && mapDevs.length ? h("button", { class: "btn sm", type: "button", onclick: () => {
-        const next = layoutOnGrid(mapDevs);
-        Object.keys(next).forEach((id) => {
-          mapNodes[id] = next[id];
-          applyNodePos(nodeEls[id], next[id]);
+      const refreshMapPositions = () => {
+        Object.keys(mapNodes).forEach((id) => {
+          if (nodeEls[id]) applyNodePos(nodeEls[id], mapNodes[id]);
         });
         redrawLinks();
         mapBox.classList.add("dirty");
-      } }, "Rozmieść na siatce") : null;
+      };
+      const gridLayoutBtn = canEditMap && mapDevs.length ? h("button", { class: "btn sm", type: "button", title: "Gateway u góry, hosty w rzędach", onclick: () => {
+        const next = layoutOnGrid(mapDevs);
+        Object.keys(next).forEach((id) => { mapNodes[id] = next[id]; });
+        refreshMapPositions();
+      } }, "Siatka") : null;
+      const alignHBtn = canEditMap && mapDevs.length ? h("button", { class: "btn sm", type: "button", title: "Wyrównaj węzły w poziomie (średnia Y)", onclick: () => {
+        const ys = Object.values(mapNodes).map((p) => p.y);
+        if (!ys.length) return;
+        const y = snap(ys.reduce((a, b) => a + b, 0) / ys.length, 5, 95);
+        Object.keys(mapNodes).forEach((id) => { mapNodes[id] = { x: mapNodes[id].x, y }; });
+        refreshMapPositions();
+      } }, "Wyrównaj ↔") : null;
+      const alignVBtn = canEditMap && mapDevs.length ? h("button", { class: "btn sm", type: "button", title: "Wyrównaj węzły w pionie (średnia X)", onclick: () => {
+        const xs = Object.values(mapNodes).map((p) => p.x);
+        if (!xs.length) return;
+        const x = snap(xs.reduce((a, b) => a + b, 0) / xs.length, 5, 95);
+        Object.keys(mapNodes).forEach((id) => { mapNodes[id] = { x, y: mapNodes[id].y }; });
+        refreshMapPositions();
+      } }, "Wyrównaj ↕") : null;
+      const centerMapBtn = canEditMap && mapDevs.length ? h("button", { class: "btn sm", type: "button", title: "Wyśrodkuj układ względem 50/50", onclick: () => {
+        const ids = Object.keys(mapNodes);
+        if (!ids.length) return;
+        const xs = ids.map((id) => mapNodes[id].x);
+        const ys = ids.map((id) => mapNodes[id].y);
+        const cx = xs.reduce((a, b) => a + b, 0) / xs.length;
+        const cy = ys.reduce((a, b) => a + b, 0) / ys.length;
+        ids.forEach((id) => {
+          mapNodes[id] = {
+            x: snap(mapNodes[id].x + (50 - cx), 5, 95),
+            y: snap(mapNodes[id].y + (50 - cy), 5, 95),
+          };
+        });
+        refreshMapPositions();
+      } }, "Wyśrodkuj") : null;
+      const compactMapBtn = canEditMap && mapDevs.length ? h("button", { class: "btn sm", type: "button", title: "Zbliż węzły do środka (compact)", onclick: () => {
+        Object.keys(mapNodes).forEach((id) => {
+          const p = mapNodes[id];
+          mapNodes[id] = {
+            x: snap(50 + (p.x - 50) * 0.72, 5, 95),
+            y: snap(50 + (p.y - 50) * 0.72, 5, 95),
+          };
+        });
+        refreshMapPositions();
+      } }, "Zagęść") : null;
       const discAgents = discovery.agents_with_agent || [];
       const discMissing = (discovery.hosts_without_agent || []).filter((d) => !selected || d.site_id === selected);
       const host = location.hostname.includes(":") ? "[" + location.hostname + "]" : location.hostname;
@@ -4957,9 +4999,10 @@ Get-Service ArNetAgent
         h("section", { class: "card" }, h("h2", {}, "Lokalizacje"),
           h("p", { class: "note" }, "Odkrywanie ciągłe: panel/agent skanuje cały CIDR (nie tylko znane IP), domyślnie co 5 min. Ręczna „Sonda” uruchamia skan od razu."),
           table(["Nazwa", "Oddział", "CIDR", "Up / wszystkie", "Alerty", "Sonda", "Ostatni skan", "Status", ""], siteRows, "Brak lokalizacji — dodaj pierwszą.")),
-        h("section", { class: "card mt" }, h("h2", {}, "Mapa", h("span", { class: "net-map-toolbar" }, gridLayoutBtn, saveMap)), mapBox,
+        h("section", { class: "card mt" }, h("h2", {}, "Mapa", h("span", { class: "net-map-toolbar" },
+          gridLayoutBtn, alignHBtn, alignVBtn, centerMapBtn, compactMapBtn, saveMap)), mapBox,
           h("p", { class: "note" }, canEditMap
-            ? "Linie = powiązania gateway → host (ten sam /24). Przeciąganie przyciąga do siatki 5%. „Rozmieść na siatce” układa gateway u góry i hosty w rzędach — potem „Zapisz układ mapy”."
+            ? "Linie = gateway → host (/24). Drag ze snap 5%. Toolbar: Siatka · Wyrównaj · Wyśrodkuj · Zagęść · Zapisz układ."
             : "Podgląd mapy (tylko odczyt). Linie łączą gateway z hostami. Zielona obwódka = host z agentem.")),
         h("section", { class: "card mt" }, h("h2", {}, "Discovery — agenci vs hosty bez agenta"),
           h("p", { class: "muted" }, "Porównanie agentów zapisanych w panelu z hostami odkrytymi w lokalizacjach (sonda / ręczne IP). Na hostach bez agenta zainstaluj MSI z zakładki Agenci."),
@@ -5653,7 +5696,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     } catch (_) { /* ignore */ }
     return h("section", { class: "card" },
       h("h2", {}, "Zakres i format"),
-      h("p", { class: "note" }, "Daty/konto → Activity. Oddział → login audit / inventory. Mapa → network_map_uptime."),
+      h("p", { class: "note" }, "Daty/konto → Activity, login_audit i security_summary. Oddział → inventory/logowania. Mapa → network_map_uptime."),
       h("div", { class: "form-row row-actions", style: "flex-wrap:wrap;gap:.75rem;align-items:end" },
         h("label", {}, "Od", h("input", { type: "date", id: "report-from", value: def.from })),
         h("label", {}, "Do", h("input", { type: "date", id: "report-to", value: def.to })),
@@ -8964,13 +9007,40 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         pageHead("Rejestr zasobów IT", `Łącznie: ${assets.length}`, h("span", { class: "row-actions" }, addBtn, addTypeBtn, csvExport, csvImport)),
         h("section", { class: "card" },
           h("h2", {}, `Typy CMDB (${assetTypes.length})`),
-          h("p", { class: "note" }, "Globalne typy (computer/server/printer/network/other) + typy klienta. Atrybuty per typ: API POST /assets/types/{id}/attributes."),
-          table(["Slug", "Nazwa", "Atrybuty", "Zakres"],
+          h("p", { class: "note" }, "Globalne typy (computer/server/printer/network/other) + typy klienta. Atrybuty schematu definiujesz tutaj; wartości edytujesz na karcie zasobu."),
+          table(["Slug", "Nazwa", "Atrybuty", "Zakres", ""],
             assetTypes.map((t) => h("tr", {},
               h("td", { class: "mono" }, t.slug),
               h("td", {}, t.name),
-              h("td", {}, String((t.attributes || []).length)),
-              h("td", {}, t.tenant_id ? "klient" : "global"))),
+              h("td", {}, (() => {
+                const attrs = t.attributes || [];
+                if (!attrs.length) return "0";
+                return h("span", { title: attrs.map((a) => a.key + ":" + a.data_type).join(", ") },
+                  String(attrs.length) + " · " + attrs.map((a) => a.key).slice(0, 4).join(", ") + (attrs.length > 4 ? "…" : ""));
+              })()),
+              h("td", {}, t.tenant_id ? "klient" : "global"),
+              h("td", {}, can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+                const a = await ask("Atrybut typu: " + t.name, [
+                  { name: "key", label: "Klucz *", placeholder: "warranty_end" },
+                  { name: "label", label: "Etykieta *", placeholder: "Koniec gwarancji" },
+                  { name: "data_type", label: "Typ", options: [
+                    ["string", "string"], ["int", "int"], ["bool", "bool"], ["date", "date"], ["enum", "enum"],
+                  ], value: "string" },
+                  { name: "required", label: "Wymagany", options: [["false", "Nie"], ["true", "Tak"]], value: "false" },
+                  { name: "enum_values", label: "Enum (csv)", placeholder: "A,B,C" },
+                  totpField,
+                ], "Dodaj");
+                if (!a || !a.key || !a.label) return;
+                try {
+                  await api("POST", "/assets/types/" + encodeURIComponent(t.id) + "/attributes", {
+                    key: a.key, label: a.label, data_type: a.data_type || "string",
+                    required: a.required === "true",
+                    enum_values: (a.enum_values || "").split(",").map((x) => x.trim()).filter(Boolean),
+                    totp_code: a.totp_code || "",
+                  });
+                  render();
+                } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "+ Atrybut") : null))),
             "Brak typów — uruchom migrację 00070.")),
         h("section", { class: "card" },
           h("div", { class: "row-actions" }, h("h2", {}, "Wzorce oprogramowania"), addPatternBtn),
@@ -9225,14 +9295,19 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   // ---------- Assets with Attachments ----------
   function viewAssetDetail(assetId) {
     return loadInto(async () => {
-      const [asset, attRes, relRes] = await Promise.all([
+      const [asset, attRes, relRes, typesRes] = await Promise.all([
         api("GET", "/assets/" + assetId).catch(() => null),
         api("GET", "/assets/" + assetId + "/attachments").catch(() => ({ attachments: [] })),
         api("GET", "/assets/" + assetId + "/relations").catch(() => ({ relations: [], types: [] })),
+        api("GET", "/assets/types").catch(() => ({ types: [] })),
       ]);
       if (!asset) { info("Błąd", h("p", { class: "err" }, "Nie znaleziono zasobu.")); return; }
       const attachments = attRes.attachments || [];
       const relations = relRes.relations || [];
+      const assetTypes = typesRes.types || [];
+      const currentType = assetTypes.find((t) => t.id === asset.type_id) || null;
+      const schemaAttrs = (currentType && currentType.attributes) || [];
+      const attrValues = (asset.attributes && typeof asset.attributes === "object") ? asset.attributes : {};
       const uploadBtn = can("operator") ? h("label", { class: "btn sm", style: "cursor:pointer" },
         "Dodaj załącznik",
         h("input", { type: "file", style: "display:none", onchange: async (ev) => {
@@ -9290,6 +9365,64 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           viewAssetDetail(assetId);
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "+ Relacja") : null;
+      const typeOpts = [["", "— bez typu —"], ...assetTypes.map((t) => [t.id, t.name + " (" + t.slug + ")"])];
+      const editAttrsBtn = can("operator") ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+        const fields = [
+          { name: "type_id", label: "Typ CMDB", options: typeOpts, value: asset.type_id || "" },
+        ];
+        const typeForForm = currentType || assetTypes.find((t) => t.id === (asset.type_id || "")) || null;
+        const formSchema = ((typeForForm && typeForForm.attributes) || schemaAttrs);
+        // If operator changes type in the dialog, we still edit attrs of currently selected type;
+        // after save, detail reloads with the new schema.
+        formSchema.forEach((sa) => {
+          const cur = attrValues[sa.key];
+          if (sa.data_type === "bool") {
+            fields.push({
+              name: "attr_" + sa.key, label: sa.label + (sa.required ? " *" : ""),
+              options: [["false", "Nie"], ["true", "Tak"]],
+              value: cur === true || cur === "true" ? "true" : "false",
+            });
+          } else if (sa.data_type === "enum" && Array.isArray(sa.enum_values) && sa.enum_values.length) {
+            fields.push({
+              name: "attr_" + sa.key, label: sa.label + (sa.required ? " *" : ""),
+              options: [["", "—"], ...sa.enum_values.map((v) => [String(v), String(v)])],
+              value: cur != null ? String(cur) : "",
+            });
+          } else {
+            fields.push({
+              name: "attr_" + sa.key, label: sa.label + (sa.required ? " *" : ""),
+              placeholder: sa.data_type || "string",
+              value: cur != null ? String(cur) : "",
+            });
+          }
+        });
+        fields.push(totpField);
+        const a = await ask("Typ i atrybuty CMDB", fields, "Zapisz");
+        if (!a) return;
+        const nextAttrs = {};
+        const chosenType = assetTypes.find((t) => t.id === a.type_id) || currentType;
+        const writeSchema = (chosenType && chosenType.attributes) || formSchema;
+        writeSchema.forEach((sa) => {
+          const raw = a["attr_" + sa.key];
+          if (raw == null || raw === "") return;
+          if (sa.data_type === "int") {
+            const n = Number(raw);
+            if (!Number.isNaN(n)) nextAttrs[sa.key] = n;
+          } else if (sa.data_type === "bool") {
+            nextAttrs[sa.key] = raw === "true" || raw === true;
+          } else {
+            nextAttrs[sa.key] = raw;
+          }
+        });
+        try {
+          await api("PATCH", "/assets/" + encodeURIComponent(assetId) + "/attributes", {
+            type_id: a.type_id || "",
+            attributes: nextAttrs,
+            totp_code: a.totp_code || "",
+          });
+          viewAssetDetail(assetId);
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Edytuj atrybuty") : null;
       shell(h("div", { class: "stack" },
         h("div", { class: "row-actions" }, h("a", { class: "btn sm", href: "#/assets" }, "← Zasoby")),
         pageHead(asset.name, `Tag: ${asset.tag || "—"} · Kat: ${asset.category || "—"}`,
@@ -9299,7 +9432,21 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             h("dt", {}, "Seryjny"), h("dd", { class: "mono" }, asset.serial || "—"),
             h("dt", {}, "Właściciel"), h("dd", {}, asset.owner || "—"),
             h("dt", {}, "Lokalizacja"), h("dd", {}, asset.location || "—"),
+            h("dt", {}, "Typ CMDB"), h("dd", {}, currentType ? (currentType.name + " (" + currentType.slug + ")") : "—"),
             h("dt", {}, "Notatki"), h("dd", {}, asset.notes || "—"))),
+        h("section", { class: "card" },
+          h("div", { class: "row-actions" }, h("h2", {}, "Atrybuty CMDB"), editAttrsBtn),
+          schemaAttrs.length
+            ? table(["Klucz", "Etykieta", "Typ", "Wartość"],
+              schemaAttrs.map((sa) => h("tr", {},
+                h("td", { class: "mono" }, sa.key),
+                h("td", {}, sa.label + (sa.required ? " *" : "")),
+                h("td", { class: "muted" }, sa.data_type || "string"),
+                h("td", {}, attrValues[sa.key] != null && attrValues[sa.key] !== "" ? String(attrValues[sa.key]) : "—"))),
+              "Brak atrybutów.")
+            : h("p", { class: "note" }, currentType
+              ? "Ten typ nie ma jeszcze schematu atrybutów — dodaj je w Rejestrze zasobów → Typy CMDB."
+              : "Przypisz typ CMDB („Edytuj atrybuty”), potem uzupełnij wartości.")),
         h("section", { class: "card" },
           h("h2", {}, "Relacje (CMDB)", addRelBtn),
           table(["Typ", "Cel", "Etykieta", ""], relations.map((r) => h("tr", {},

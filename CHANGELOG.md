@@ -1,5 +1,11 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.8 — Login reports account filter + map/CMDB polish (2026-12-08)
+
+- `security_summary` and `login_audit` honor Windows account filter (picker + client self-scope).
+- Network map toolbar: align H/V, center, compact (plus grid + save).
+- CMDB: define type attributes in SPA; asset detail shows/edits schema values (`type_id` + `attributes` on GET).
+
 ## 0.15.7 — Scripts run without Atlas pick (2026-12-08)
 
 - `/scripts/run` inherits tenant from target agent(s) when Atlas context is empty.

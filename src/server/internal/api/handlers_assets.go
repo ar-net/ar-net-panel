@@ -4,14 +4,15 @@ package api
 // Thin CRUD layer over the `assets` and `software_patterns` tables from migration 00038.
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/ar-net/ar-net-panel/server/internal/audit"
-	"github.com/jackc/pgx/v5"
 )
 
 // ---------- Assets ----------
@@ -88,25 +89,32 @@ func (s *Server) handleAssetGet(w http.ResponseWriter, r *http.Request) {
 	}
 	tid, _ := requestScope(r)
 
-	var assetID, tenID, branchID, agentID, tag, name, serial, owner, location, category, notes string
+	var assetID, tenID, branchID, agentID, tag, name, serial, owner, location, category, notes, typeID string
+	var attrsRaw []byte
 	var createdAt, updatedAt time.Time
 	err := s.Store.DB.QueryRow(r.Context(), `
 		SELECT id::text, COALESCE(tenant_id::text,''), COALESCE(branch_id::text,''),
 		       COALESCE(agent_id::text,''), tag, name, serial, owner,
-		       location, category, notes, created_at, updated_at
+		       location, category, notes, created_at, updated_at,
+		       COALESCE(type_id::text,''), COALESCE(attributes, '{}'::jsonb)
 		FROM assets
 		WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)`,
 		id, tid,
 	).Scan(&assetID, &tenID, &branchID, &agentID, &tag, &name, &serial, &owner,
-		&location, &category, &notes, &createdAt, &updatedAt)
+		&location, &category, &notes, &createdAt, &updatedAt, &typeID, &attrsRaw)
 	if err != nil {
 		s.txErr(w, r, err)
 		return
+	}
+	var attrs map[string]any
+	if len(attrsRaw) == 0 || json.Unmarshal(attrsRaw, &attrs) != nil || attrs == nil {
+		attrs = map[string]any{}
 	}
 	writeJSON(w, 200, map[string]any{
 		"id": assetID, "tenant_id": tenID, "branch_id": branchID, "agent_id": agentID,
 		"tag": tag, "name": name, "serial": serial, "owner": owner,
 		"location": location, "category": category, "notes": notes,
+		"type_id": typeID, "attributes": attrs,
 		"created_at": createdAt, "updated_at": updatedAt,
 	})
 }

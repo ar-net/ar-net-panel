@@ -34,7 +34,7 @@ func CollectRows(ctx context.Context, db *pgxpool.Pool, kind, tenantID string, p
 	case "agent_outdated":
 		return agentOutdatedRows(ctx, db, tenantID, params)
 	case "security_summary":
-		return securityRows(ctx, db, tenantID, params)
+		return securityRows(ctx, db, tenantID, params, accounts)
 	case "inventory_changes":
 		return inventoryChangeRows(ctx, db, tenantID, params)
 	case "usb_events":
@@ -68,7 +68,7 @@ func CollectRows(ctx context.Context, db *pgxpool.Pool, kind, tenantID string, p
 	case "asset_ops":
 		return assetOpsRows(ctx, db, tenantID, params)
 	case "login_audit":
-		return loginAuditRows(ctx, db, tenantID, params)
+		return loginAuditRows(ctx, db, tenantID, params, accounts)
 	case "network_map_uptime":
 		return networkMapUptimeRows(ctx, db, tenantID, params)
 	case "exe_inventory":
@@ -501,7 +501,7 @@ func agentOutdatedRows(ctx context.Context, db *pgxpool.Pool, tenantID string, _
 	return rows, q.Err()
 }
 
-func securityRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+func securityRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params, accounts []string) ([][]string, error) {
 	from, to := p.Window(7)
 	rows := [][]string{{"time", "hostname", "event_id", "account", "ip", "status"}}
 	branch := strings.TrimSpace(p.BranchID)
@@ -524,6 +524,9 @@ func securityRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Para
 		var at, host, eid, acct, ip, st string
 		if err := q.Scan(&at, &host, &eid, &acct, &ip, &st); err != nil {
 			return nil, err
+		}
+		if !accountAllowedReport(acct, accounts) {
+			continue
 		}
 		rows = append(rows, []string{at, host, eid, acct, ip, st})
 	}
@@ -1050,7 +1053,7 @@ func assetOpsRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Para
 	return rows, q.Err()
 }
 
-func loginAuditRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+func loginAuditRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params, accounts []string) ([][]string, error) {
 	from, to := p.Window(7)
 	branch := strings.TrimSpace(p.BranchID)
 	rows := [][]string{{"time", "hostname", "event_id", "account", "domain", "logon_type", "ip", "status", "workstation"}}
@@ -1080,6 +1083,9 @@ func loginAuditRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Pa
 		var at, host, eid, acct, dom, ltype, ip, st, ws string
 		if err := q.Scan(&at, &host, &eid, &acct, &dom, &ltype, &ip, &st, &ws); err != nil {
 			return nil, err
+		}
+		if !accountAllowedReport(acct, accounts) {
+			continue
 		}
 		rows = append(rows, []string{at, host, eid, acct, dom, ltype, ip, st, ws})
 	}

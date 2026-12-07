@@ -48,6 +48,21 @@ func TestAllowedKindsCatalog(t *testing.T) {
 	t.Logf("ValidKind report kinds (%d): %s", len(AllowedKinds), strings.Join(AllowedKinds, ", "))
 }
 
+func TestAccountAllowedReport(t *testing.T) {
+	if !accountAllowedReport("DOMAIN\\alice", nil) {
+		t.Fatal("empty filter must allow")
+	}
+	if !accountAllowedReport("DOMAIN\\alice", []string{"alice"}) {
+		t.Fatal("SAM match expected")
+	}
+	if !accountAllowedReport("alice", []string{"CORP\\Alice"}) {
+		t.Fatal("case/domain-insensitive match expected")
+	}
+	if accountAllowedReport("bob", []string{"alice"}) {
+		t.Fatal("mismatch must deny")
+	}
+}
+
 func TestParamsWindowDefaults(t *testing.T) {
 	p := Params{}
 	from, to := p.Window(7)

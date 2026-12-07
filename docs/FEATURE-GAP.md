@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-07 · **Panel:** ≥ 0.15.3 · **Agent:** ≥ 0.13.5  
+**Data:** 2026-12-08 · **Panel:** ≥ 0.15.8 · **Agent:** ≥ 0.13.5  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.15.x).
 
@@ -16,7 +16,7 @@ Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Invent
 
 1. **Out** — kernel MITM / MIB RFC compiler / netTools / Play listing (świadomie).  
 2. **Nakivo (extra)** — read-only podgląd ostatnich kopii z API; restore/testy później.  
-3. **Nice-to-have** — głębszy polish UX mapy (toolbar P3); asset attribute schema depth.
+3. **Nice-to-have (domknięte 0.15.8)** — toolbar mapy (align/center/compact); CMDB schema atrybutów w SPA + edycja na karcie zasobu.
 
 **Już nie proponować ponownie (wdrożone 0.12–0.14.x):** licencja AR-…, mapy user/smart, profile agentów, smart groups/merge, compliance/Regulacje, productivity per-user + account picker, installer MSI/ZIP per client, docs operatorskie, RD cursor 0.12.4 / soft-KVM, tray + ACK, report account select, usunięcie Axence z UI, IPFIX/sFlow, Cloud Relay dial-out, PAC/deny-default, RSoP/LGPO, UIA, mega patterns, SNMP v3 GET, itd.
 
@@ -60,7 +60,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 |---|---|---|---|---|
 | HW/SW/WU/SMART/shares/startup/tasks/keys/seats/patterns/MSI | OK | — | — | |
 | Assets CRUD + CSV + załączniki + QR/Code128/protokół | OK | — | — | 0.14.2 |
-| Typy assetów + własne atrybuty (schema) | OK | — | — | Wave 3: `asset_types` + attributes |
+| Typy assetów + własne atrybuty (schema) | OK | — | — | Wave 3 API + 0.15.8 SPA schema/edit |
 | Relacje asset↔asset / user / license (NIS2) | OK / partial | — | — | Wave 2: relations CRUD + report |
 | Bulk create / duplicate assets | OK | — | — | Wave 2 single + Wave 5 `duplicate-bulk` |
 | Ticket ↔ asset linking | OK | — | — | Wave 2: `hd_ticket_assets` |
@@ -165,7 +165,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | 14 | **File scan metadata + ZIP listing + preview** | OK | — | — | Wave 4 |
 | 15 | **Android inventory barcode** (audyt vs panel + diff) | OK / partial | — | — | Wave 4 + Wave 8 compare; full app later |
 
-**Runner-upy (P2–P3):** Play listing MDM; głębszy toolbar mapy. (Package 3 + 3b + Android scanner 0.2.0; cert USB trust Wave 9/11 already OK.)
+**Runner-upy (P2–P3):** Play listing MDM. Toolbar mapy + CMDB attr schema → **0.15.8**. (Package 3 + 3b + Android scanner 0.2.0; cert USB trust Wave 9/11 already OK.)
 
 ---
 
@@ -175,7 +175,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 
 ### Fala 2 — Compliance + CMDB + HD context (≈ 4–6 tyg., P0–P1)
 
-1. Asset relations + typy/atrybuty + bulk duplicate. → **partial 2026-12-07**: relations CRUD + duplicate + report; typy/atrybuty schema = later.  
+1. Asset relations + typy/atrybuty + bulk duplicate. → **done 2026-12-08**: relations CRUD + duplicate + report; SPA schema atrybutów + edycja wartości (0.15.8).  
 2. Ticket↔asset + My assets (client). → **done 2026-12-07** (`hd_ticket_assets`, `/assets/mine`).  
 3. Whistleblower page (public + tenant policy PDF/ACK — spójne z `#/regulacje`). → **done 2026-12-07** (`/sygnalista`, policy + inbox; ACK via compliance notice seed).  
 4. Alert quiet hours. → **done 2026-12-07** (`alert_rules.quiet_hours`).  
@@ -348,7 +348,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Alarmowanie / powiadomienia (sekcja 3.7) | **~97%** baseline MSP; OAuth2/szablony/delay/map-inherit = done (0.15.1) |
 | Świadome Out | Udokumentowane; nie liczyć jako dług |
 
-Po Package 3 + 3b + Android scanner 0.2.0 + password guard 0.15.3 głębokość MSP ≈ **~92–94%+**; świadome Out: MITM / MIB / netTools / Play listing. Nakivo = extra monitoring (read-only).
+Po Package 3 + 3b + Android scanner + 0.15.8 (login account filter, map toolbar, CMDB attrs UI) głębokość MSP ≈ **~94–96%+**; świadome Out: MITM / MIB / netTools / Play listing. Nakivo = extra monitoring (read-only).
 
 ---
 
@@ -363,7 +363,7 @@ Porównanie z zrzutami ekranu (mapa urządzeń · mapa „Podłączone agenty”
 | Węzeł: ikona + **latency ms** + badge protokołu (SNMP) | Mapa lokalizacji: kropka + `hostname \|\| ip`; chips tylko w tabeli urządzeń | Latency + svc-chips na węźle mapy | P1 |
 | Etykieta: **hostname/DNS** nad IP (IP jako secondary) | Często samo IP / `gateway` gdy brak PTR | Preferencja hostname/DNS (agent → device → IP) | P0 |
 | Smart boxy po typie urządzenia | Brak grupowania wizualnego po `device_type` | Grupy smart map (Firewall/NAS/Switch/Printer/…) | P1 |
-| Toolbar edycji mapy | Drag + siatka + zapis układu lokalizacji | OK (partial vs bogaty toolbar) | P3 |
+| Toolbar edycji mapy | Drag + siatka + align/center/compact + zapis | OK (0.15.8) | P3 |
 
 ### 8.2 Mapa „Podłączone agenty” (grupy Windows 10 / 11)
 
@@ -391,6 +391,9 @@ Porównanie z zrzutami ekranu (mapa urządzeń · mapa „Podłączone agenty”
 | Smart map detail: agenci + grupowanie OS / device_type | done (ta fala) |
 | UI „Zadania dystrybucji” + API batch `deploy_msi` | done (ta fala) |
 | Packet-loss % / custom tools na mapie | done (Wave 5) |
+| Toolbar mapy align/center/compact | done (0.15.8) |
+| CMDB attribute schema SPA + asset detail edit | done (0.15.8) |
+| `security_summary` / `login_audit` filtr kont Windows | done (0.15.8) |
 
 ---
 
