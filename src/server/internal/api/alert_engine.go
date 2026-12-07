@@ -716,6 +716,17 @@ func (s *Server) insertNotifyQueue(ctx context.Context, agentID, tenantID, kind,
 		INSERT INTO agent_notify_queue (agent_id, tenant_id, kind, title, body)
 		VALUES ($1::uuid, NULLIF($2,'')::uuid, $3, $4, $5)`,
 		agentID, tenantID, kind, trunc(title, 128), trunc(body, 500))
+	// Also enqueue signed desktop_notify so agents ≥0.12 deliver via command path (tray balloon).
+	if s.CmdSigner != nil && agentID != "" {
+		tx, err := s.Store.DB.Begin(ctx)
+		if err == nil {
+			if _, err := store.EnqueueCommand(ctx, tx, s.CmdSigner, agentID, "desktop_notify",
+				map[string]any{"title": trunc(title, 128), "body": trunc(body, 500)}, 30*time.Minute, nil, nil); err != nil {
+				slog.Debug("desktop_notify enqueue", "agent", agentID, "err", err)
+			}
+			_ = tx.Commit(ctx)
+		}
+	}
 	_, _ = s.Store.DB.Exec(ctx, `
 		INSERT INTO alert_action_log (rule_id, tenant_id, action, target, success, detail)
 		VALUES (NULLIF($1,'')::uuid, NULLIF($2,'')::uuid, 'desktop_notify', $3, true, '')`,

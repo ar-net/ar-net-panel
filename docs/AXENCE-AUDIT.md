@@ -3,6 +3,8 @@
 **Audit date:** 2026-12-07 · **Panel target:** 0.12.0 · **Agent target:** 0.12.0  
 **Method:** Code review + API smoke test + UI marker scan + migration analysis.
 
+> **Honesty note (post-merge verification):** PR #3 Wave A–G landed schema/handlers/partial UI, but many rows below were over-marked OK. Re-verified: ~11 wave items DONE, ~20 PARTIAL, ~3 MISSING (mobile UI, DataGuard ACL enforcement+UI). Follow-up cloud agent + local wiring in progress (traps/port-map/netflow nav, check kinds, SMS/snmp_trap channels, desktop_notify command enqueue, autostart tab). Treat any “OK” without SPA+agent proof as suspect until the follow-up PR merges.
+
 Statuses: **OK** = fully implemented · **Partial** = implemented with known gaps · **Missing** = not yet implemented · **Out** = consciously out of scope
 
 ---

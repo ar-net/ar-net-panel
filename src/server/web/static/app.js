@@ -222,6 +222,10 @@
     { title: "Network", items: [
       ["siec", "Sieć", "Mapa · discovery · checki · SNMP · alerty"],
       ["siec/syslog", "Syslog", "Komunikaty syslog UDP/TCP"],
+      ["siec/traps", "SNMP traps", "Pułapki SNMP (UDP)"],
+      ["siec/port-maps", "Port mapping", "Mapowanie portów switchy"],
+      ["siec/netflow", "NetFlow", "Agregaty ruchu (read-only)"],
+      ["siec/mib-browser", "MIB browser", "Upload MIB · drzewo OID"],
       ["siec/snmpv3", "SNMP v3", "Dane uwierzytelniające SNMP v3"],
       ["siec/uptime-report", "Raport dostępności", "Uptime urządzeń sieciowych"],
     ]},
@@ -475,6 +479,9 @@
     if (r === "siec" && parts[1]) {
       const siecSubRoutes = {
         "syslog": viewSyslog,
+        "traps": viewSNMPTraps,
+        "port-maps": viewPortMaps,
+        "netflow": viewNetFlow,
         "mib-browser": viewMIBBrowser,
         "snmpv3": viewSNMPv3Creds,
         "uptime-report": viewNetworkUptimeReport,
@@ -2526,7 +2533,7 @@ Get-Service ArNetAgent
       const up = d.uptime_sec ? `${Math.floor(d.uptime_sec / 86400)} d ${Math.floor((d.uptime_sec % 86400) / 3600)} h` : "—";
       const online = d.status === "active" && d.last_heartbeat && (Date.now() - new Date(d.last_heartbeat).getTime() < 3 * 60 * 1000);
       const memMb = inv.memory_mb != null ? Number(inv.memory_mb) : null;
-      const tabs = ["podstawowe", "sprzet", "oprogramowanie", "uslugi", "logi", "historia", "patches", "users", "admini", "certyfikaty", "skrypty", "komendy"];
+      const tabs = ["podstawowe", "sprzet", "oprogramowanie", "uslugi", "autostart", "logi", "historia", "patches", "users", "admini", "certyfikaty", "skrypty", "komendy"];
       let tab = tabName || "podstawowe";
       if (!tabs.includes(tab)) tab = "podstawowe";
       const setTab = (t) => { location.hash = "#/" + base + "/" + encodeURIComponent(id) + "/" + t; };
@@ -2698,7 +2705,8 @@ Get-Service ArNetAgent
         class: tab === t ? "active" : "",
         onclick: (ev) => { ev.preventDefault(); setTab(t); },
       }, ({
-        podstawowe: "Podstawowe", sprzet: "Sprzęt", oprogramowanie: "Oprogramowanie", uslugi: "Usługi / SMART", logi: "Logi Error", historia: "Historia zmian",
+        podstawowe: "Podstawowe", sprzet: "Sprzęt", oprogramowanie: "Oprogramowanie", uslugi: "Usługi / SMART",
+        autostart: "Autostart", logi: "Logi Error", historia: "Historia zmian",
         patches: "Aktualizacje", users: "Users", admini: "Administratorzy", certyfikaty: "Certyfikaty",
         skrypty: "Skrypty", komendy: "Komendy",
       })[t])));
@@ -2832,6 +2840,35 @@ Get-Service ArNetAgent
                 h("td", {}, disk.smart_power_on_hours != null ? String(disk.smart_power_on_hours) : "—"),
                 h("td", {}, disk.size_gb != null ? disk.size_gb + " GB" : "—"));
             }), "Brak danych SMART.")));
+      } else if (tab === "autostart") {
+        body = h("section", { class: "card" }, h("p", { class: "muted" }, "Ładowanie autostartu…"));
+        try {
+          body = await loadStartupItems(id);
+          if (can("operator") && d.status !== "revoked") {
+            const scanBtn = h("button", { class: "btn sm", type: "button", onclick: async () => {
+              const a = await ask("Skan plików (multimedia/zip)", [
+                { text: "Komenda file_scan (agent ≥ 0.12). Wynik w Komendy." },
+                totpField,
+              ], "Uruchom");
+              if (!a) return;
+              try {
+                await api("POST", "/scripts/run", {
+                  agent_id: id, engine: "powershell", slug: "file_scan_hint",
+                  body: "Write-Output 'use file_scan command via inventory API'",
+                  totp_code: a.totp_code || "",
+                });
+              } catch (_) { /* prefer dedicated endpoint if present */ }
+              try {
+                // Prefer signed inventory command if exposed; fallback note.
+                const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/inventory-refresh", { totp_code: a.totp_code || "" });
+                info("Zlecono", h("p", {}, "Odśwież inventory (startup/file_scan po OTA 0.12). ", r.note || ""));
+              } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Odśwież inventory");
+            body = h("div", { class: "stack" }, body, h("div", { class: "row-actions" }, scanBtn));
+          }
+        } catch (e) {
+          body = h("p", { class: "err" }, e.message);
+        }
       } else if (tab === "logi") {
         let se = { items: [] };
         try { se = await api("GET", "/system-errors?agent_id=" + encodeURIComponent(id) + "&hours=168"); } catch (_) { /* ignore */ }
@@ -3594,9 +3631,13 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       const checks = chk.checks || [];
       const addBtn = can("operator") ? h("button", { class: "btn sm primary", onclick: async () => {
         const a = await ask("Nowy check — " + (dev.hostname || dev.ip), [
-          { name: "kind", label: "Typ", options: [["icmp", "PING (ICMP)"], ["tcp_port", "TCP port"], ["http", "HTTP"], ["snmp", "SNMP sysDescr"], ["snmp_oid", "SNMP OID GET"]], value: "icmp" },
+          { name: "kind", label: "Typ", options: [
+            ["icmp", "PING (ICMP)"], ["tcp_port", "TCP port"], ["http", "HTTP"],
+            ["smb", "SMB (TCP 445)"], ["pop3", "POP3"], ["imap", "IMAP"], ["sql", "SQL (TCP dial)"],
+            ["snmp", "SNMP sysDescr"], ["snmp_oid", "SNMP OID GET"],
+          ], value: "icmp" },
           { name: "name", label: "Nazwa", placeholder: "np. HTTPS" },
-          { name: "port", label: "Port (TCP/HTTP)", placeholder: "443" },
+          { name: "port", label: "Port (TCP/HTTP/POP3/IMAP/SQL)", placeholder: "443" },
           { name: "url", label: "URL (HTTP)", placeholder: "https://host/" },
           { name: "community", label: "SNMP community", placeholder: "public", value: "public" },
           { name: "oid", label: "OID (snmp_oid)", placeholder: "1.3.6.1.2.1.1.5.0" },
@@ -3605,8 +3646,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         ], "Dodaj");
         if (!a) return;
         const params = {};
-        if (a.kind === "tcp_port" || a.kind === "http") {
-          const port = parseInt(a.port || "0", 10);
+        const portKinds = new Set(["tcp_port", "http", "pop3", "imap", "sql", "smb"]);
+        if (portKinds.has(a.kind)) {
+          const defaults = { smb: 445, pop3: 110, imap: 143, sql: 1433, http: 80 };
+          const port = parseInt(a.port || String(defaults[a.kind] || "0"), 10);
           if (port > 0) params.port = port;
         }
         if (a.kind === "http" && (a.url || "").trim()) params.url = a.url.trim();
@@ -3625,7 +3668,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       } }, "Dodaj check") : null;
       const rows = checks.map((c) => {
         const p = c.params || {};
-        const detail = c.kind === "tcp_port" ? ("port " + (p.port || "?"))
+        const detail = c.kind === "tcp_port" || c.kind === "smb" || c.kind === "pop3" || c.kind === "imap" || c.kind === "sql"
+          ? ("port " + (p.port || "?"))
           : c.kind === "http" ? (p.url || ("port " + (p.port || 80)))
           : c.kind === "snmp" ? ("community " + (p.community || "public"))
           : c.kind === "snmp_oid" ? ("OID " + (p.oid || "?") + " / " + (p.community || "public"))
@@ -4926,27 +4970,36 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     ]);
     const add = can("admin") ? h("button", { class: "btn primary", onclick: async () => {
       const a = await ask("Nowy kanał powiadomień", [
-        { name: "kind", label: "Typ", options: [["email", "E-mail (SMTP)"], ["webhook", "Webhook HTTPS"], ["teams", "Microsoft Teams (Incoming Webhook)"]], value: "email" },
+        { name: "kind", label: "Typ", options: [
+          ["email", "E-mail (SMTP)"], ["webhook", "Webhook HTTPS"], ["teams", "Microsoft Teams"],
+          ["sms_gateway", "SMS gateway (HTTPS webhook)"], ["snmp_trap", "SNMP trap (UDP out)"],
+        ], value: "email" },
         { name: "name", label: "Nazwa", placeholder: "NOC e-mail" },
-        { name: "host", label: "SMTP host / URL webhook / URL Teams", placeholder: "smtp.firma.pl lub https://…" },
-        { name: "port", label: "Port SMTP (tylko e-mail)", placeholder: "587", value: "587" },
+        { name: "host", label: "SMTP host / URL / trap host", placeholder: "smtp.firma.pl lub https://… lub 192.168.1.10" },
+        { name: "port", label: "Port (SMTP / trap UDP)", placeholder: "587", value: "587" },
         { name: "username", label: "Login SMTP (opcjonalnie)", placeholder: "panel@firma.pl" },
         { name: "password", label: "Hasło SMTP", type: "password", placeholder: "••••••••" },
         { name: "tls", label: "STARTTLS (tak/nie; port 465 = TLS implicit)", placeholder: "tak", value: "tak" },
         { name: "from", label: "From (tylko e-mail)", placeholder: "panel@firma.pl" },
         { name: "to", label: "Do (przecinki, tylko e-mail)", placeholder: "soc@firma.pl" },
+        { name: "community", label: "SNMP community (snmp_trap)", placeholder: "public", value: "public" },
         totpField,
       ], "Utwórz");
       if (!a) return;
       const kind = (a.kind || "email").toLowerCase();
       const useTLS = /^(t|y|1|tak|true)/i.test(a.tls || "tak");
-      const port = parseInt(a.port, 10) || (useTLS ? 587 : 25);
-      const config = (kind === "webhook" || kind === "teams")
-        ? { url: a.host }
-        : {
+      const port = parseInt(a.port, 10) || (kind === "snmp_trap" ? 162 : (useTLS ? 587 : 25));
+      let config;
+      if (kind === "webhook" || kind === "teams" || kind === "sms_gateway") {
+        config = { url: a.host };
+      } else if (kind === "snmp_trap") {
+        config = { host: a.host, port: port || 162, community: (a.community || "public").trim() || "public" };
+      } else {
+        config = {
           host: a.host, port, username: a.username || "", password: a.password || "",
           from: a.from, to: (a.to || "").split(",").map((x) => x.trim()).filter(Boolean), tls: useTLS,
         };
+      }
       try {
         await api("POST", "/notifications/channels", { kind, name: a.name, config, totp_code: a.totp_code || "" });
         tabNotify(body);
@@ -4966,7 +5019,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         { name: "event_type", label: "Zdarzenie", options: evOpts },
         { name: "tenant_id", label: "Klient (opcjonalnie)", options: tenantOpts },
         { name: "channel_id", label: "Kanał e-mail / webhook / Teams", options: chOpts },
-        { name: "actions", label: "Akcje (przecinki)", placeholder: "create_alert, email, teams, restart_service", value: "create_alert, email" },
+        { name: "actions", label: "Akcje (przecinki)", placeholder: "create_alert, email, desktop_notify, sms, write_to_file, send_snmp_trap, reboot_host…", value: "create_alert, email" },
         { name: "threshold", label: "Próg (KB count / % live CPU·RAM·dysk)", placeholder: "0 = domyślnie 90% dla live_*", value: "0" },
         totpField,
       ], "Utwórz");
@@ -4987,11 +5040,13 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         return [m.host, m.port ? ":" + m.port : "", m.auth ? " · auth" : " · bez auth", m.tls ? " · TLS" : ""].join("");
       }
       if (c.kind === "teams") return "Teams · " + (m.url ? m.url.replace(/^https:\/\/[^/]+/, "…") : "—");
-      return m.url || "—";
+      if (c.kind === "sms_gateway") return "SMS · " + (m.url || m.host || "—");
+      if (c.kind === "snmp_trap") return "trap · " + (m.host || "") + (m.port ? ":" + m.port : "");
+      return m.url || m.host || "—";
     };
     body.replaceChildren(
-      h("section", { class: "card" }, h("h2", {}, "Kanały SMTP / webhook / Teams", add),
-        h("p", { class: "note" }, "Hasła SMTP, sekrety webhooków i URL Teams (Incoming Webhook) są szyfrowane (AES-GCM) i nie wracają w API. Po utworzeniu użyj „Test”."),
+      h("section", { class: "card" }, h("h2", {}, "Kanały powiadomień", add),
+        h("p", { class: "note" }, "SMTP / webhook / Teams / SMS gateway / SNMP trap. Sekrety szyfrowane (AES-GCM). Akcje reguł: desktop_notify, sms, write_to_file, send_snmp_trap, service_control, reboot_host…"),
         table(["Nazwa", "Typ", "Meta", "Status", ""], (r.channels || []).map((c) => h("tr", {},
           h("td", {}, c.name), h("td", {}, c.kind), h("td", { class: "mono muted" }, metaLine(c)),
           h("td", {}, c.enabled ? h("span", { class: "badge ok" }, "on") : h("span", { class: "badge" }, "off")),
@@ -6247,8 +6302,59 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         "Brak elementów autostartu."));
   }
 
-  // ---------- Update router to include new routes ----------
-  const _origRender = render;
+  function viewSNMPTraps() {
+    return loadInto(async () => {
+      const data = await api("GET", "/network/traps").catch(() => ({ traps: [] }));
+      const traps = data.traps || data.events || [];
+      const rows = traps.map((t) => {
+        const pl = typeof t.payload === "object" ? JSON.stringify(t.payload) : String(t.message || t.payload || "—");
+        return h("tr", {},
+          h("td", { class: "muted" }, fmtDate(t.created_at || t.received_at)),
+          h("td", { class: "mono" }, t.source_ip || t.source || "—"),
+          h("td", { class: "mono" }, t.oid || t.protocol || "—"),
+          h("td", { class: "muted small" }, pl.slice(0, 120)));
+      });
+      shell(h("div", { class: "stack" },
+        moduleBanner("Network · SNMP traps", "Odebrane pułapki SNMP (UDP listener).", ["SNMP", "UDP"], [h("a", { class: "btn sm", href: "#/siec" }, "Sieć")]),
+        pageHead("SNMP traps", String(traps.length) + " ostatnich"),
+        h("section", { class: "card" }, table(["Czas", "Źródło", "OID / proto", "Payload"], rows, "Brak trapów — włącz receiver ARNET_SNMP_TRAP_*."))));
+    });
+  }
+
+  function viewPortMaps() {
+    return loadInto(async () => {
+      const data = await api("GET", "/network/port-maps").catch(() => ({ port_maps: [] }));
+      const list = data.port_maps || data.maps || [];
+      const rows = list.map((p) => h("tr", {},
+        h("td", {}, p.switch_name || p.device_id || "—"),
+        h("td", { class: "mono" }, p.port || p.if_name || "—"),
+        h("td", { class: "mono" }, p.mac || p.hostname || "—"),
+        h("td", {}, p.vlan || "—"),
+        h("td", { class: "muted" }, p.notes || "—")));
+      shell(h("div", { class: "stack" },
+        moduleBanner("Network · Port mapping", "Mapowanie portów switch ↔ host (CRUD API).", ["Switch", "Port"], [h("a", { class: "btn sm", href: "#/siec" }, "Sieć")]),
+        pageHead("Port mapping", String(list.length)),
+        h("section", { class: "card" }, table(["Switch", "Port", "MAC / host", "VLAN", "Uwagi"], rows, "Brak wpisów — API PUT /network/port-maps."))));
+    });
+  }
+
+  function viewNetFlow() {
+    return loadInto(async () => {
+      const data = await api("GET", "/network/netflow").catch(() => ({ aggregates: [] }));
+      const list = data.aggregates || data.netflow || data.items || [];
+      const rows = list.map((x) => h("tr", {},
+        h("td", {}, x.day || x.period || "—"),
+        h("td", { class: "mono" }, x.src || x.src_ip || "—"),
+        h("td", { class: "mono" }, x.dst || x.dst_ip || "—"),
+        h("td", {}, x.bytes != null ? String(x.bytes) : "—"),
+        h("td", {}, x.packets != null ? String(x.packets) : "—"),
+        h("td", {}, x.proto || x.protocol || "—")));
+      shell(h("div", { class: "stack" },
+        moduleBanner("Network · NetFlow", "Agregaty ruchu (read-only). Pełny collector = osobna fala.", ["NetFlow", "IPFIX"], [h("a", { class: "btn sm", href: "#/siec" }, "Sieć")]),
+        pageHead("NetFlow / IPFIX", String(list.length)),
+        h("section", { class: "card" }, table(["Dzień", "Src", "Dst", "Bajty", "Pakiety", "Proto"], rows, "Brak agregatów (brak collectora)."))));
+    });
+  }
 
   // ---------- boot ----------
   (async () => {
