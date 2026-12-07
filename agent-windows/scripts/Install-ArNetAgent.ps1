@@ -4,12 +4,12 @@
 .SYNOPSIS
   Instalacja / aktualizacja agenta Ar-Net (usluga Windows "ArNetAgent") bez MSI.
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File .\Install-ArNetAgent.ps1 -ServerUrl https://panel.firma.pl:8443 -LicenseKey AR-XXXXX-XXXXX-XXXXX-XXXXX
+  powershell -ExecutionPolicy Bypass -File .\Install-ArNetAgent.ps1 -ServerUrl https://panel.firma.pl:9443 -LicenseKey AR-XXXXX-XXXXX-XXXXX-XXXXX
 .EXAMPLE
   .\Install-Client.cmd
   # personalized ZIP from panel — reads install-config.json (no manual -ServerUrl / -LicenseKey)
 .EXAMPLE
-  .\Install-ArNetAgent.ps1 -ServerUrl https://panel.firma.pl:8443 -EnrollToken arnet-enr-XXXX
+  .\Install-ArNetAgent.ps1 -ServerUrl https://panel.firma.pl:9443 -EnrollToken arnet-enr-XXXX
 #>
 [CmdletBinding()]
 param(
@@ -58,10 +58,10 @@ $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { Fail 'Uruchom PowerShell jako Administrator.' }
 if (-not [Environment]::Is64BitOperatingSystem) { Fail 'Wymagany 64-bitowy Windows (win-x64).' }
 if ([string]::IsNullOrWhiteSpace($ServerUrl)) {
-  Fail 'Podaj -ServerUrl https://HOST:8443 albo uzyj paczki klienta z install-config.json (panel -> Instalator).'
+  Fail 'Podaj -ServerUrl https://HOST:9443 albo uzyj paczki klienta z install-config.json (panel -> Instalator).'
 }
 $uri = $null
-if (-not [Uri]::TryCreate($ServerUrl.TrimEnd('/'), 'Absolute', [ref]$uri) -or $uri.Scheme -ne 'https') { Fail 'ServerUrl musi miec postac https://HOST:8443' }
+if (-not [Uri]::TryCreate($ServerUrl.TrimEnd('/'), 'Absolute', [ref]$uri) -or $uri.Scheme -ne 'https') { Fail 'ServerUrl musi miec postac https://HOST:9443' }
 if ($LicenseKey -and -not $LicenseKey.ToUpperInvariant().StartsWith('AR-')) { Fail 'LicenseKey musi zaczynac sie od AR-' }
 if ($EnrollToken -and -not $EnrollToken.StartsWith('arnet-enr-')) { Fail 'EnrollToken musi zaczynac sie od arnet-enr-' }
 if (-not (Test-Path -LiteralPath $SourceExe)) { Fail "Nie znaleziono $SourceExe" }
@@ -127,7 +127,7 @@ if (-not $LicenseKey -and -not $EnrollToken -and -not (Test-Path -LiteralPath $s
 
 $agentVer = try { [Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion } catch { '' }
 if (-not $agentVer) { $agentVer = try { [Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion } catch { 'unknown' } }
-$svcDescription = "Ar-Net Control Panel - agent $agentVer (heartbeat, inventory; outbound mTLS :8443 only)."
+$svcDescription = "Ar-Net Control Panel - agent $agentVer (heartbeat, inventory; outbound mTLS :9443 only)."
 
 if (-not [Diagnostics.EventLog]::SourceExists($ServiceName)) { New-EventLog -LogName Application -Source $ServiceName }
 if (-not $svc) {

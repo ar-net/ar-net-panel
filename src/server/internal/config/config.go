@@ -34,7 +34,7 @@ type Config struct {
 	// Agent PKI (F2). Both empty => agent enrollment disabled (503 pki_not_configured).
 	AgentCACertFile string
 	AgentCAKeyFile  string
-	// SHA-256 pin(s) of the server TLS chain on :8443 shown in the panel install hint (optional).
+	// SHA-256 pin(s) of the server TLS chain on :9443 shown in the panel install hint (optional).
 	AgentServerPin string
 	// Katalog z paczkami agenta Windows (ZIP + opcjonalnie caddy-local-root.crt) do pobrania z panelu.
 	AgentDistDir string

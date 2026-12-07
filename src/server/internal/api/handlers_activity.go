@@ -514,6 +514,7 @@ func (s *Server) handleActivityWebsitePages(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	defer rows.Close()
+	match := s.productivityMatcher(r.Context(), tid)
 	var list []map[string]any
 	for rows.Next() {
 		var day, last time.Time
@@ -523,10 +524,12 @@ func (s *Server) handleActivityWebsitePages(w http.ResponseWriter, r *http.Reque
 			s.internalErr(w, r, err)
 			return
 		}
+		level, category := match("website", host)
 		list = append(list, map[string]any{
 			"day": day.Format("2006-01-02"), "account": account, "host": host,
 			"url": url, "title": title, "visits": visits, "active_seconds": sec,
 			"last_seen_at": last, "hostname": hostname, "agent_id": agentID,
+			"level": level, "category": category,
 		})
 	}
 	if list == nil {

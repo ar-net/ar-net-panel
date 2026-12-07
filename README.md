@@ -4,7 +4,7 @@ Panel MSP (Network, Inventory, Users/SmartTime, DataGuard, Alarmy/Raporty) — *
  / Ar-Net: bezpieczeństwo (Event Log), sieć (PING/TCP/HTTP/SNMP OID), Inventory HW/SW, Activity użytkowników, DataGuard USB/file-audit, WU/OTA, Nakivo, portal klienta.
 
 Paczka instaluje **kompletny panel (frontend + backend + PostgreSQL + Caddy TLS) w Docker Compose** na **Ubuntu Server 22.04+ LTS (amd64)**.
-Agent Windows (.NET 8, ≥ **0.10.1**) łączy się wyłącznie wychodząco po mTLS (:8443); komendy ECDSA P-256.
+Agent Windows (.NET 8, ≥ **0.10.1**) łączy się wyłącznie wychodząco po mTLS (:9443); komendy ECDSA P-256.
 
 **Dokumentacja (od zera):** [docs/README.md](docs/README.md) · [docs/INSTALL-GUIDE.md](docs/INSTALL-GUIDE.md) · [docs/AGENT-INSTALL.md](docs/AGENT-INSTALL.md) · [docs/ADMIN-GUIDE.md](docs/ADMIN-GUIDE.md) · [docs/HOWTO.md](docs/HOWTO.md) · [docs/SECURITY-GUIDE.md](docs/SECURITY-GUIDE.md)  
 **Macierz / katalog:** [docs/FEATURE-MATRIX.md](docs/FEATURE-MATRIX.md) · [docs/FUNKCJE.md](docs/FUNKCJE.md) · [docs/FEATURE-AUDIT.md](docs/FEATURE-AUDIT.md) · [docs/PRODUKT.md](docs/PRODUKT.md)
@@ -38,9 +38,9 @@ Dane przykładowe na wszystkich ekranach (prezentacja): dodaj `--demo`. Bez dome
 # 1. Panel → O programie / Agenci → Podgląd klucza (TOTP) — skopiuj LICENSE_KEY klienta (AR-…)
 #    (legacy: Agenci → Generuj token arnet-enr-…, ≤ 24 h, jednorazowy)
 # 2a. MSI (zalecane) — CA osadzone; instalacja do C:\Program Files\ArNet\Agent:
-msiexec /i ArNetAgent-x64.msi /qn SERVER_URL=https://panel.firma.pl:8443 LICENSE_KEY=AR-XXXXX-XXXXX-XXXXX-XXXXX
+msiexec /i ArNetAgent-x64.msi /qn SERVER_URL=https://panel.firma.pl:9443 LICENSE_KEY=AR-XXXXX-XXXXX-XXXXX-XXXXX
 # 2b. albo ZIP + skrypt (Administrator), w rozpakowanym ArNetAgent-*-win-x64:
-powershell -ExecutionPolicy Bypass -File .\Install-ArNetAgent.ps1 -ServerUrl https://panel.firma.pl:8443 -LicenseKey AR-XXXXX-XXXXX-XXXXX-XXXXX
+powershell -ExecutionPolicy Bypass -File .\Install-ArNetAgent.ps1 -ServerUrl https://panel.firma.pl:9443 -LicenseKey AR-XXXXX-XXXXX-XXXXX-XXXXX
 # 3. Agent pojawia się w panelu w ciągu ~1 minuty; heartbeat co 60 s.
 # Budowa: agent-windows/scripts/build.ps1 (ZIP+MSI) lub build.sh (ZIP na Linux).
 # Pełna instrukcja: docs/AGENT-INSTALL.md
@@ -52,7 +52,7 @@ powershell -ExecutionPolicy Bypass -File .\Install-ArNetAgent.ps1 -ServerUrl htt
 2. Przekaż klientowi e-mail + hasło jednorazowe (bezpiecznym kanałem).
 3. Klient loguje się jak operator MSP (TOTP + zmiana hasła), widzi tylko dane swojego klienta (opcjonalnie jednego oddziału): przegląd, agenci, sieć, zdarzenia, kopie, brakujące KB.
 
-Test bez Windows (openssl + curl, z komputera Linux w allowliście agentów): `tools/test-agent-enroll.sh --server https://HOST:8443 --token arnet-enr-… --cacert caddy-local-root.crt`.
+Test bez Windows (openssl + curl, z komputera Linux w allowliście agentów): `tools/test-agent-enroll.sh --server https://HOST:9443 --token arnet-enr-… --cacert caddy-local-root.crt`.
 Szczegóły: **docs/AGENT-F2.md**, **agent-windows/README.md**.
 
 ## Co zawiera paczka

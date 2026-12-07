@@ -5,9 +5,13 @@
 	servers {
 		protocols h1 h2
 	}
-	# :8443 obsługuje JEDNĄ witrynę (API agentów), więc wymuszanie SNI==Host nie chroni tu
-	# przed obejściem client_auth, a blokowałoby agentów łączących się po adresie IP (bez SNI).
+	# API agentów (9443 primary, 8443 legacy) — jedna witryna na porcie; strict_sni_host insecure_off
+	# pozwala agentom łączyć się po IP (bez SNI).
 	servers :443 {
+		protocols h1 h2
+		strict_sni_host insecure_off
+	}
+	servers :9443 {
 		protocols h1 h2
 		strict_sni_host insecure_off
 	}
@@ -52,12 +56,12 @@ __SITE_BLOCK__ {
 	}
 }
 
-# API agentów (8443) — F2: mTLS.
+# API agentów — F2: mTLS. Domyślnie :9443; :8443 pozostaje dla agentów z legacy server_url.
 # client_auth verify_if_given: certyfikat klienta jest weryfikowany względem CA agentów, jeśli
 # zostanie przedstawiony. Bez certyfikatu dostępny jest wyłącznie POST /agent/v1/enroll
 # (jednorazowy token). Backend dodatkowo sprawdza odcisk certyfikatu w bazie przy KAŻDYM
 # żądaniu (revoke działa natychmiast) oraz allowlistę IP scope "agent".
-__SITE_BLOCK_8443__ {
+__SITE_BLOCK_AGENT__ {
 	# TLS 1.2+ (nie tylko 1.3): Windows Server 2019 / Windows 10 nie obsługują TLS 1.3 w SChannel.
 	tls __TLS__ {
 		protocols tls1.2 tls1.3

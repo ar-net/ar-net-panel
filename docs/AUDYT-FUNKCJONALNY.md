@@ -19,7 +19,7 @@ Wszystkie kluczowe endpointy API odpowiedziały **HTTP 200**. UI zawiera komplet
 |---|---|
 | `arnet-server` | Up, healthy |
 | PostgreSQL | Up, healthy |
-| Caddy | Up (443/80/8443) |
+| Caddy | Up (443/80/9443/8443) |
 | Healthcheck `/arnet-server healthcheck` | OK |
 
 ---

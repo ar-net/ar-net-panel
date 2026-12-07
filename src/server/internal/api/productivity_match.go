@@ -1,32 +1,21 @@
 package api
 
-import "strings"
+import "github.com/ar-net/ar-net-panel/server/internal/productivity"
 
-// productivityRule is a substring classifier for apps/websites.
+// productivityRule is a substring classifier for apps/websites (tests + legacy helpers).
 type productivityRule struct {
 	Kind, Pattern, Level, Category string
 }
 
 // matchProductivityRule picks the longest matching pattern for kind+name.
-// Returns ("unclassified", "") when nothing matches.
 func matchProductivityRule(rules []productivityRule, kind, name string) (level, category string) {
-	name = strings.ToLower(strings.TrimSpace(name))
-	bestLen := -1
-	level, category = "unclassified", ""
+	converted := make([]productivity.Rule, 0, len(rules))
 	for _, rr := range rules {
-		if rr.Kind != kind || rr.Pattern == "" {
-			continue
-		}
-		pat := strings.ToLower(rr.Pattern)
-		if !strings.Contains(name, pat) {
-			continue
-		}
-		if len(pat) > bestLen {
-			bestLen = len(pat)
-			level, category = rr.Level, rr.Category
-		}
+		converted = append(converted, productivity.Rule{
+			Kind: rr.Kind, Pattern: rr.Pattern, Level: rr.Level, Category: rr.Category,
+		})
 	}
-	return level, category
+	return productivity.Match(converted, kind, name)
 }
 
 // matchProductivityLevel is the level-only view used by score aggregation.

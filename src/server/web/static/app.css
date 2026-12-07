@@ -532,6 +532,73 @@ body.console-mode .side .brand img { width: 24px; height: 24px; }
 .svc-chip.ok { color: var(--ok); border-color: rgba(57, 255, 136, .45); background: rgba(57, 255, 136, .08); }
 .svc-chip.fail { color: #ff8cc4; border-color: rgba(226, 30, 128, .5); background: rgba(226, 30, 128, .1); }
 .svc-chip.na { opacity: .55; }
+.net-node-meta {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  margin: 0 0 2px; min-height: 0;
+}
+.net-latency {
+  font: 700 10px/1.1 var(--font-head); color: #7ec8ff; letter-spacing: .02em;
+}
+.net-ip { font-size: 10px; color: var(--faint); max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.net-node .svc-chip-row { max-width: 110px; justify-content: center; transform: scale(.92); transform-origin: top center; }
+.net-node .svc-chip.na { display: none; }
+
+/* Smart map groups (connected agents / device types) */
+.smart-map { display: flex; flex-direction: column; gap: 14px; }
+.smart-map-group {
+  background: rgba(80, 140, 190, .08); border: 1px solid rgba(100, 160, 210, .22);
+  border-radius: 6px; padding: 10px 12px 12px; min-height: 88px;
+}
+.smart-map-group-title {
+  font: 600 13px var(--font-head); margin: 0 0 10px; color: var(--text);
+}
+.smart-map-nodes {
+  display: flex; flex-wrap: wrap; gap: 14px 18px; align-items: flex-start;
+}
+.smart-node {
+  width: 108px; text-align: center; padding: 4px 2px;
+}
+.smart-node.offline { opacity: .55; }
+.smart-node-icon {
+  width: 36px; height: 28px; margin: 0 auto 4px; border-radius: 3px;
+  background: linear-gradient(180deg, #5a7a94, #3a5266);
+  box-shadow: 0 0 0 2px rgba(120, 160, 190, .25); position: relative;
+}
+.smart-node-icon.pc {
+  background: linear-gradient(180deg, #6b8aa8, #3d556c);
+  border-radius: 2px 2px 1px 1px;
+}
+.smart-node-icon.pc::after {
+  content: ""; position: absolute; left: 10px; right: 10px; bottom: -4px; height: 3px;
+  background: #4a6478; border-radius: 0 0 2px 2px;
+}
+.smart-node.online .smart-node-icon { box-shadow: 0 0 0 2px rgba(57, 255, 136, .35); }
+.smart-os-badge {
+  position: absolute; right: -6px; top: -6px; font: 700 8px/1.2 var(--font-head);
+  background: #1e3a5f; color: #9fd0ff; border: 1px solid rgba(120, 180, 230, .45);
+  border-radius: 2px; padding: 1px 3px;
+}
+.smart-map-empty { padding: 24px; text-align: center; }
+
+/* Distribution tasks progress */
+.dist-progress {
+  position: relative; height: 18px; min-width: 120px; max-width: 220px;
+  background: rgba(255,255,255,.06); border: 1px solid var(--line); border-radius: 2px; overflow: hidden;
+}
+.dist-progress-fill {
+  position: absolute; inset: 0 auto 0 0; background: rgba(90, 200, 120, .55);
+}
+.dist-progress.in_progress .dist-progress-fill { background: rgba(90, 200, 120, .45); }
+.dist-progress.failed .dist-progress-fill { background: rgba(226, 30, 128, .45); }
+.dist-progress-label {
+  position: relative; z-index: 1; display: flex; align-items: center; justify-content: center;
+  height: 100%; font: 700 11px/1 var(--font-head); color: var(--text);
+}
+.dist-group-title {
+  margin: 8px 0 6px; font: 700 13px var(--font-head); color: var(--text);
+  padding: 4px 8px; background: rgba(80, 140, 190, .1); border-radius: 2px;
+}
+.dist-group-title.done { background: rgba(59, 120, 200, .12); }
 .summary-strip {
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
   margin: 0 0 10px; padding: 6px 0; border-bottom: 1px solid rgba(183, 189, 214, .08);
@@ -631,6 +698,11 @@ body.console-mode .card.dense table th { padding: 4px 8px; font-size: 12.5px; }
 .rp-prod-bar > i.bad { background: #d6456e; }
 .rp-prod-bar > i.unk { background: #c4cad9; }
 .rp-prod-pct { text-align: right; font-family: var(--font-mono); color: #1e30f3; font-weight: 600; }
+.rp-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin: 10px 0 14px; }
+.rp-kpi { border: 1px solid #d7dceb; border-radius: 8px; padding: 10px 12px; background: #f7f8fc; }
+.rp-kpi-l { font-size: 11px; color: #5b6788; text-transform: uppercase; letter-spacing: .03em; }
+.rp-kpi-v { font-size: 18px; font-weight: 700; color: #1a2440; margin-top: 2px; }
+.rp-kpi-s { font-size: 11px; color: #5b6788; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 960px) {
   .rp-layout { grid-template-columns: 1fr; }
   .rp-side { border-left: 0; border-top: 1px solid var(--border); max-height: 42vh; }

@@ -5,7 +5,7 @@ using System.Security.Cryptography.X509Certificates;
 namespace ArNet.Agent.Security;
 
 /// <summary>
-/// Validates the panel's TLS certificate on :8443.
+/// Validates the panel's TLS certificate on :9443.
 ///  - ServerCaFile set  → chain must build to THAT root only (custom root trust; e.g. Caddy "tls internal" root).
 ///  - otherwise         → normal Windows trust store validation (e.g. Let's Encrypt).
 ///  - ServerPins set    → additionally, the SHA-256 of the SubjectPublicKeyInfo of at least one certificate

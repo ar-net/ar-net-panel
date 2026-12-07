@@ -17,7 +17,9 @@ import (
 const (
 	LicenseKeyPlaceholder = "AR-00000-00000-00000-00000"
 	// ServerURLPlaceholder is exactly 96 ASCII characters (see TestPlaceholdersLength).
-	ServerURLPlaceholder = "https://arnet-server-url-placeholder.invalid:8443/______________________________________________"
+	ServerURLPlaceholder = "https://arnet-server-url-placeholder.invalid:9443/______________________________________________"
+	// LegacyServerURLPlaceholder keeps older MSI builds personalizable after the 9443 cutover.
+	LegacyServerURLPlaceholder = "https://arnet-server-url-placeholder.invalid:8443/______________________________________________"
 )
 
 // InstallConfig is written into personalized ZIP as install-config.json.
@@ -141,7 +143,10 @@ func countAndReplace(buf []byte, oldToken, newValue string) (int, error) {
 // (replaced in-place when the new URL fits).
 var knownServerURLFallbacks = []string{
 	ServerURLPlaceholder,
+	LegacyServerURLPlaceholder,
+	"https://panel.kolbaskowo.local:9443",
 	"https://panel.kolbaskowo.local:8443",
+	"https://panel.firma.pl:9443",
 	"https://panel.firma.pl:8443",
 }
 

@@ -1,6 +1,6 @@
 // Package agentapi implements the agent-facing API (/agent/v1) — phase F2.
 //
-// Transport: mTLS on :8443 is terminated by Caddy (client_auth verify_if_given,
+// Transport: mTLS on :9443 (legacy :8443) is terminated by Caddy (client_auth verify_if_given,
 // trust_pool = agent CA). Caddy forwards the SHA-256 fingerprint of the verified
 // client certificate in X-Arnet-Client-Cert-Fingerprint; the header is honoured only
 // from a trusted proxy address. When the backend itself terminates TLS (tests, native

@@ -35,7 +35,7 @@ Ar-Net Control Panel to konsola MSP utrzymania IT (Network, Inventory, Users/Sma
 | Warstwa | Technologia |
 |---|---|
 | Panel WWW | SPA (vanilla JS), Go API `/api/v1`, TLS przez Caddy |
-| Agenci | Windows .NET 8, mTLS na `:8443`, OTA podpisane ECDSA |
+| Agenci | Windows .NET 8, mTLS na `:9443` (legacy `:8443`), OTA podpisane ECDSA |
 | Dane | PostgreSQL 16, migracje goose (**00016–00067**) |
 | Extra | Nakivo Director — sync jobów, RPO, restore dual-approve |
 

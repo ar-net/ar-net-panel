@@ -12,7 +12,7 @@ Jedna paczka uruchamia komplet:
 
 | Usługa | Rola | Port zewnętrzny |
 |---|---|---|
-| `caddy` | TLS, allowlist IP, reverse proxy | **443** (panel), **80** (redirect / ACME), **8443** (API agentów, mTLS) |
+| `caddy` | TLS, allowlist IP, reverse proxy | **443** (panel), **80** (redirect / ACME), **9443** (API agentów, mTLS; legacy **8443**) |
 | `server` | Go API + SPA (distroless) | tylko sieć Docker |
 | `db` | PostgreSQL 16 | tylko sieć Docker |
 
@@ -25,7 +25,7 @@ Katalog docelowy: `/opt/arnet`. Sterowanie: `arnetctl`.
 - **OS:** Ubuntu Server **22.04+ LTS amd64** (przetestowane: 22.04 / 24.04 / 26.04)
 - **Zasoby:** ≥ 2 vCPU, ≥ 2 GB RAM, ≥ 20 GB dysku (+ miejsce na `/opt/arnet/backups`)
 - **Sieć:** stały adres IP do administracji; dostęp do Internetu w trakcie instalacji (obrazy Docker, opcjonalnie Let's Encrypt)
-- **Porty:** 443, 80, 8443/tcp wolne
+- **Porty:** 443, 80, 9443/tcp wolne (8443 opcjonalnie dla legacy)
 - **Uprawnienia:** root (`sudo`)
 
 PostgreSQL i Caddy pochodzą z obrazów Docker — lokalna wersja PostgreSQL z apt nie ma znaczenia.
@@ -80,7 +80,7 @@ Log: `/var/log/arnet-install.log`.
 | `custom` | certyfikat firmowy | `cert.pem` + `key.pem` w `/opt/arnet/tls/`, potem `sudo arnetctl restart caddy` |
 
 - Panel (**443**): tylko **TLS 1.3**, HSTS, CSP.  
-- API agentów (**8443**): **TLS 1.2+** (zgodność ze SChannel Windows 10 / Server 2019) + **mTLS**.
+- API agentów (**9443**, legacy **8443**): **TLS 1.2+** (zgodność ze SChannel Windows 10 / Server 2019) + **mTLS**.
 
 Domena + IP jednocześnie: `--domain panel.firma.local --domain-alias 192.168.2.9`.
 
@@ -109,7 +109,7 @@ sudo arnetctl allowlist add --cidr 203.0.113.50/32 --desc "awaryjnie"
 
 | Warstwa | Gdzie | Zakres |
 |---|---|---|
-| **Caddy** | `ARNET_ALLOWLIST_CIDRS` / `ARNET_AGENT_ALLOWLIST_CIDRS` w `/opt/arnet/.env` | Panel (443) vs agenci (8443) |
+| **Caddy** | `ARNET_ALLOWLIST_CIDRS` / `ARNET_AGENT_ALLOWLIST_CIDRS` w `/opt/arnet/.env` | Panel (443) vs agenci (9443/8443) |
 | **Aplikacja** | *Ustawienia → Allowlist* w SPA (wymaga TOTP) | Fail-closed: pusta lista / błąd DB = odmowa |
 
 Adres musi być dozwolony **w obu** warstwach. Prefiksy szersze niż `/8` (IPv4) / `/16` (IPv6) są odrzucane.

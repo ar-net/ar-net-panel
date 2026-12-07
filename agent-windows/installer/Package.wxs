@@ -6,7 +6,7 @@
 
   UI (msiexec bez /qn): pyta o SERVER_URL, ENROLL_TOKEN, SERVER_PIN (prefill z builda).
   Silent:
-    msiexec /i ArNetAgent-0.5.1-x64.msi /qn SERVER_URL=https://panel…:8443 LICENSE_KEY=AR-…
+    msiexec /i ArNetAgent-0.5.1-x64.msi /qn SERVER_URL=https://panel…:9443 LICENSE_KEY=AR-…
   Per-client packages: panel replaces fixed-width SERVER_URL / LICENSE_KEY placeholders on download.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
@@ -15,7 +15,7 @@
   <Package Name="Ar-Net Agent" Manufacturer=" / Ar-Net" Version="$(var.ProductVersion)"
            UpgradeCode="7C3E1F2A-5B8D-4E6F-9A1C-2D4B6E8F0A13" Scope="perMachine" Compressed="yes" InstallerVersion="500"
            Language="1033" Codepage="1252">
-    <SummaryInformation Description="Ar-Net Control Panel - agent Windows (mTLS outbound :8443)" />
+    <SummaryInformation Description="Ar-Net Control Panel - agent Windows (mTLS outbound :9443)" />
     <MajorUpgrade DowngradeErrorMessage="Zainstalowana jest nowsza wersja agenta Ar-Net." Schedule="afterInstallInitialize" />
     <MediaTemplate EmbedCab="yes" />
 
@@ -23,7 +23,7 @@
       Fixed-width placeholders (96 / 26 chars) — panel agentpkg.PatchMSI replaces them in-place.
       Do not shorten these Value= strings without updating agentpkg.ServerURLPlaceholder / LicenseKeyPlaceholder.
     -->
-    <Property Id="SERVER_URL" Secure="yes" Value="https://arnet-server-url-placeholder.invalid:8443/______________________________________________" />
+    <Property Id="SERVER_URL" Secure="yes" Value="https://arnet-server-url-placeholder.invalid:9443/______________________________________________" />
     <Property Id="ENROLL_TOKEN" Secure="yes" Hidden="yes" />
     <Property Id="LICENSE_KEY" Secure="yes" Hidden="yes" Value="AR-00000-00000-00000-00000" />
     <Property Id="SERVER_CA_FILE" Secure="yes" />
@@ -40,7 +40,7 @@
 
     <!-- Silent bez URL: blad. Interaktywny UI (UILevel>=5) moze uzupelnic w dialogu. -->
     <Launch Condition="Installed OR SERVER_URL OR EXISTING_SERVER_URL OR UILevel &gt;= 5"
-            Message="Provide SERVER_URL=https://HOST:8443 and LICENSE_KEY=AR-… (or legacy ENROLL_TOKEN) on first install, or run MSI without /qn." />
+            Message="Provide SERVER_URL=https://HOST:9443 and LICENSE_KEY=AR-… (or legacy ENROLL_TOKEN) on first install, or run MSI without /qn." />
 
     <SetProperty Id="SERVER_CA_FILE" Value="[CommonAppDataFolder]ArNet\Agent\server-ca.crt"
                  After="CostFinalize" Sequence="execute" Condition="NOT SERVER_CA_FILE" />
@@ -65,7 +65,7 @@
         <File Id="ArNetAgentExe" Source="$(var.PublishDir)ArNetAgent.exe" KeyPath="yes" />
         <ServiceInstall Id="SvcInstall" Name="ArNetAgent" DisplayName="Ar-Net Agent" Type="ownProcess" Start="auto" ErrorControl="normal"
                         Account="LocalSystem" Vital="yes"
-                        Description="Ar-Net Control Panel — agent $(var.ProductVersion) (heartbeat, inwentaryzacja; polaczenia wylacznie wychodzace mTLS :8443).">
+                        Description="Ar-Net Control Panel — agent $(var.ProductVersion) (heartbeat, inwentaryzacja; polaczenia wylacznie wychodzace mTLS :9443).">
           <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart"
                               RestartServiceDelayInSeconds="60" ResetPeriodInDays="1" />
         </ServiceInstall>

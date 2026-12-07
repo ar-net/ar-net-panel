@@ -13,7 +13,7 @@ internal static class AgentInfo
 
     /// <summary>Windows service Description shown in services.msc (includes version).</summary>
     public static string ServiceDescription =>
-        $"Ar-Net Control Panel — agent {Version} (heartbeat, inwentaryzacja; polaczenia wylacznie wychodzace mTLS :8443).";
+        $"Ar-Net Control Panel — agent {Version} (heartbeat, inwentaryzacja; polaczenia wylacznie wychodzace mTLS :9443).";
 
     /// <summary>Best-effort refresh of the installed service description (e.g. after OTA).</summary>
     public static void RefreshWindowsServiceDescription()

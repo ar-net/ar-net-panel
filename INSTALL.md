@@ -11,7 +11,7 @@ Domyślny i zalecany sposób wdrożenia to **Docker Compose** (instaluje go `ins
 - Docker: oficjalne repozytorium `download.docker.com` (gałęzie jammy/noble/…); gdy dla nowego wydania gałąź jeszcze nie istnieje, instalator automatycznie użyje pakietów Ubuntu (`docker.io` + `docker-compose-v2`).
 - 2 vCPU, 2 GB RAM, 20 GB dysku (+ miejsce na kopie w `/opt/arnet/backups`).
 - Dostęp do Internetu podczas instalacji (pakiety Ubuntu, `download.docker.com`, obrazy `postgres:16`, `caddy:2`, `golang:1.26`, `gcr.io/distroless/static-debian12`).
-- Porty: **443/tcp** (panel), **80/tcp** (tylko przekierowanie / Let's Encrypt), **8443/tcp** (API agentów, mTLS — od 0.2.0).
+- Porty: **443/tcp** (panel), **80/tcp** (tylko przekierowanie / Let's Encrypt), **9443/tcp** (API agentów, mTLS — od 0.2.0; legacy **8443** nadal wspierane).
 - Stały adres IP, z którego będziesz administrować (allowlist).
 
 ## 2. Instalacja
@@ -41,7 +41,7 @@ sudo ./install.sh --yes \
 | `--domain` | `ARNET_DOMAIN` | domena lub IP panelu |
 | `--admin-email` | `ARNET_ADMIN_EMAIL` | login pierwszego administratora |
 | `--allow` | `ARNET_ALLOWLIST_CIDRS` | **wymagane** — adresy/CIDR z dostępem do panelu (max /8 IPv4, /16 IPv6). Domyślnie proponowany jest adres Twojej sesji SSH |
-| `--agent-allow` | `ARNET_AGENT_ALLOWLIST_CIDRS` | adresy agentów (port 8443) |
+| `--agent-allow` | `ARNET_AGENT_ALLOWLIST_CIDRS` | adresy agentów (port 9443; legacy 8443) |
 | `--tls internal\|acme\|custom` | `ARNET_TLS_MODE` | patrz §4 |
 | `--acme-email` | `ARNET_ACME_EMAIL` | e-mail Let's Encrypt |
 | `--prebuilt` / `--build-from-source` | `ARNET_BUILD_MODE` | binarka z paczki / kompilacja w Dockerze (domyślnie, z automatycznym fallbackiem na prebuilt) |
@@ -93,7 +93,7 @@ sudo arnetctl allowlist add --cidr 203.0.113.50/32 --desc "awaryjnie"   # gdy za
 | `acme` | publiczna domena | Let's Encrypt (HTTP-01) — port 80 musi być osiągalny z Internetu |
 | `custom` | certyfikat firmowy | umieść `cert.pem` (pełny łańcuch) i `key.pem` w `/opt/arnet/tls/`, potem `sudo arnetctl restart caddy` |
 
-Panel (443): tylko **TLS 1.3**, HSTS, nagłówki CSP / X-Frame-Options / Referrer-Policy. API agentów (8443): **TLS 1.2+** (Windows Server 2019 / Windows 10 nie mają TLS 1.3 w SChannel) + mTLS.
+Panel (443): tylko **TLS 1.3**, HSTS, nagłówki CSP / X-Frame-Options / Referrer-Policy. API agentów (9443, legacy 8443): **TLS 1.2+** (Windows Server 2019 / Windows 10 nie mają TLS 1.3 w SChannel) + mTLS.
 
 Bez domeny (testy): `--domain 10.0.0.5` (IP serwera) lub `--domain localhost`, `--tls internal`. Dla adresu IP instalator dodaje w Caddy `default_sni`, żeby mTLS działał także bez SNI.
 
@@ -108,10 +108,10 @@ Adres musi być dozwolony **w obu warstwach**.
 
 ## 6. Firewall — UWAGA na Docker
 
-**Docker publikuje porty z pominięciem łańcucha INPUT** — reguły `ufw` / `nftables input` NIE chronią portów 443/8443 kontenerów. Ochrona w paczce:
+**Docker publikuje porty z pominięciem łańcucha INPUT** — reguły `ufw` / `nftables input` NIE chronią portów 443/9443/8443 kontenerów. Ochrona w paczce:
 
 - allowlist w Caddy (403) + allowlist aplikacji (zawsze aktywne),
-- opcjonalnie `--firewall`: usługa `arnet-firewall.service` dodaje do łańcucha **DOCKER-USER** regułę: 443 tylko z `ARNET_ALLOWLIST_CIDRS`, 8443 tylko z `ARNET_AGENT_ALLOWLIST_CIDRS` (port 80 otwarty dla ACME/redirect). Status: `sudo arnetctl firewall status`, wyłączenie: `sudo arnetctl firewall remove`.
+- opcjonalnie `--firewall`: usługa `arnet-firewall.service` dodaje do łańcucha **DOCKER-USER** regułę: 443 tylko z `ARNET_ALLOWLIST_CIDRS`, 9443/8443 tylko z `ARNET_AGENT_ALLOWLIST_CIDRS` (port 80 otwarty dla ACME/redirect). Status: `sudo arnetctl firewall status`, wyłączenie: `sudo arnetctl firewall remove`.
 
 **SSH nigdy nie jest modyfikowany** przez instalator. Jeśli używasz `ufw` dla SSH — skonfiguruj go niezależnie.
 
@@ -160,10 +160,10 @@ sudo ./uninstall.sh --purge    # usuwa także bazę, sekrety i kopie (podwójne 
 
 ## 10. Agenci Windows (F2)
 
-1. Instalacja/aktualizacja z `--agent-allow "CIDR,…"` (adresy, z których łączą się agenci; bez tego port 8443 odpowiada 403). Można też: *Ustawienia → Allowlist → zakres „agent”* **i** ponownie `install.sh --agent-allow …` (warstwa Caddy).
+1. Instalacja/aktualizacja z `--agent-allow "CIDR,…"` (adresy, z których łączą się agenci; bez tego port 9443/8443 odpowiada 403). Można też: *Ustawienia → Allowlist → zakres „agent”* **i** ponownie `install.sh --agent-allow …` (warstwa Caddy).
 2. Token: panel → *Agenci → Tokeny rejestracji* (TOTP) albo `sudo arnetctl agent token --tenant default`.
-3. Windows: `Install-ArNetAgent.ps1 -ServerUrl https://HOST:8443 -EnrollToken arnet-enr-…` (+ `-ServerCaFile caddy-local-root.crt -ServerPin PIN` w trybie TLS internal). Pełny opis: `agent-windows/README.md`, model PKI/mTLS i testy: `docs/AGENT-F2.md`.
-4. Test bez Windows: `tools/test-agent-enroll.sh --server https://HOST:8443 --token arnet-enr-… [--cacert caddy-local-root.crt]` — z komputera Linux, którego adres jest w allowliście agentów (uruchomiony na samym serwerze łączy się przez Docker i Caddy widzi adres bramki Docker).
+3. Windows: `Install-ArNetAgent.ps1 -ServerUrl https://HOST:9443 -EnrollToken arnet-enr-…` (+ `-ServerCaFile caddy-local-root.crt -ServerPin PIN` w trybie TLS internal). Pełny opis: `agent-windows/README.md`, model PKI/mTLS i testy: `docs/AGENT-F2.md`.
+4. Test bez Windows: `tools/test-agent-enroll.sh --server https://HOST:9443 --token arnet-enr-… [--cacert caddy-local-root.crt]` — z komputera Linux, którego adres jest w allowliście agentów (uruchomiony na samym serwerze łączy się przez Docker i Caddy widzi adres bramki Docker).
 
 Aktualizacja z 0.1.0: `sudo ./install.sh --yes` w katalogu nowej paczki — zachowuje dane, generuje CA agentów, wykonuje migrację `00003_agent_f2.sql`.
 

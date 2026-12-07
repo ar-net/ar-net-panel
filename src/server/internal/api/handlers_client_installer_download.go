@@ -14,7 +14,7 @@ import (
 	"github.com/ar-net/ar-net-panel/server/internal/auth"
 )
 
-// agentURLForTenant returns the agent mTLS URL (:8443) derived from PublicURL / request host.
+// agentURLForTenant returns the agent mTLS URL (:9443) derived from PublicURL / request host.
 func (s *Server) agentURLForTenant(r *http.Request) string {
 	pub := ""
 	if s.Cfg != nil {
@@ -24,11 +24,12 @@ func (s *Server) agentURLForTenant(r *http.Request) string {
 		pub = "https://" + r.Host
 	}
 	agentURL := pub
-	if strings.HasPrefix(agentURL, "https://") && !strings.Contains(agentURL, ":8443") {
+	hasAgentPort := strings.Contains(agentURL, ":9443") || strings.Contains(agentURL, ":8443")
+	if strings.HasPrefix(agentURL, "https://") && !hasAgentPort {
 		host := strings.TrimPrefix(agentURL, "https://")
 		host = strings.Split(host, "/")[0]
 		host = strings.Split(host, ":")[0]
-		agentURL = "https://" + host + ":8443"
+		agentURL = "https://" + host + ":9443"
 	}
 	return agentURL
 }

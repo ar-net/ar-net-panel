@@ -522,7 +522,7 @@ func (s *Server) PanelHandler() http.Handler {
 }
 
 // AgentHandler serves the agent API (/agent/v1, phase F2): agent-scope IP allowlist,
-// mTLS terminated by Caddy on :8443 (client cert fingerprint forwarded by the trusted proxy).
+// mTLS terminated by Caddy on :9443 (legacy :8443; client cert fingerprint forwarded by the trusted proxy).
 func (s *Server) AgentHandler() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)

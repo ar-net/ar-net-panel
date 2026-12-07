@@ -27,7 +27,7 @@ Dwie niezależne warstwy (obie muszą przepuścić adres):
 
 | Warstwa | Konfiguracja | Zachowanie |
 |---|---|---|
-| Caddy | `ARNET_ALLOWLIST_CIDRS` (panel 443), `ARNET_AGENT_ALLOWLIST_CIDRS` (8443) | `remote_ip` → 403 |
+| Caddy | `ARNET_ALLOWLIST_CIDRS` (panel 443), `ARNET_AGENT_ALLOWLIST_CIDRS` (9443/8443) | `remote_ip` → 403 |
 | Aplikacja | *Ustawienia → Allowlist* | Fail-closed: pusta lista / błąd DB = odmowa |
 
 - Prefiksy szersze niż `/8` IPv4 / `/16` IPv6 — odrzucane.  
@@ -44,7 +44,7 @@ Break-glass: `sudo arnetctl allowlist add --cidr …`.
 | Powierzchnia | Wymaganie |
 |---|---|
 | Panel :443 | TLS **1.3**, HSTS, CSP, `frame-ancestors 'none'` |
-| Agenci :8443 | TLS **1.2+**, **mTLS** (CA agentów), allowlista agentów |
+| Agenci :9443 (legacy :8443) | TLS **1.2+**, **mTLS** (CA agentów), allowlista agentów |
 
 ### Rejestracja agenta
 

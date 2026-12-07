@@ -2,12 +2,12 @@
 # Build Windows agent ZIP + MSI entirely on Linux (.NET 8 SDK + WiX 5).
 # Usage:
 #   ./scripts/build-linux.sh
-#   ARNET_PANEL_URL=https://panel.example:8443 ./scripts/build-linux.sh
+#   ARNET_PANEL_URL=https://panel.example:9443 ./scripts/build-linux.sh
 #   SKIP_MSI=1 ./scripts/build-linux.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-PANEL_URL="${ARNET_PANEL_URL:-https://panel.kolbaskowo.local:8443}"
+PANEL_URL="${ARNET_PANEL_URL:-https://panel.kolbaskowo.local:9443}"
 PANEL_PIN="${ARNET_SERVER_PIN:-}"
 SKIP_MSI="${SKIP_MSI:-0}"
 SKIP_TESTS="${SKIP_TESTS:-0}"

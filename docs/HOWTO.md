@@ -35,7 +35,7 @@ API: `POST /api/v1/clients/{id}/product-license/reveal` · `PUT /api/v1/clients/
 
 ```powershell
 msiexec /i ArNetAgent-<wersja>-x64.msi /qn `
-  SERVER_URL=https://panel.firma.pl:8443 `
+  SERVER_URL=https://panel.firma.pl:9443 `
   LICENSE_KEY=AR-XXXXX-XXXXX-XXXXX-XXXXX
 ```
 

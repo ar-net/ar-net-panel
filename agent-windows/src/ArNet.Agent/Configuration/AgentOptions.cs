@@ -95,7 +95,7 @@ public sealed class AgentOptions
     public List<string> Validate(bool requireToken)
     {
         var errs = new List<string>();
-        if (ServerUrl == null) errs.Add("brak ServerUrl (np. https://panel.firma.pl:8443)");
+        if (ServerUrl == null) errs.Add("brak ServerUrl (np. https://panel.firma.pl:9443)");
         else if (ServerUrl.Scheme != Uri.UriSchemeHttps) errs.Add("ServerUrl musi używać https://");
         var hasLicense = !string.IsNullOrEmpty(LicenseKey);
         var hasToken = !string.IsNullOrEmpty(EnrollToken);

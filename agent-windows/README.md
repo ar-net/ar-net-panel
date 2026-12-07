@@ -1,7 +1,7 @@
 # Ar-Net Agent (Windows)
 
 Usługa Windows `ArNetAgent` (.NET 8, self-contained, jeden plik `ArNetAgent.exe`). Łączy się **wyłącznie wychodząco** z panelem
-(`https://PANEL:8443`, mTLS) — nie otwiera żadnych portów. Wspierane: Windows Server 2016/2019/2022/2025, Windows 10/11 (x64).
+(`https://PANEL:9443`, mTLS) — nie otwiera żadnych portów. Wspierane: Windows Server 2016/2019/2022/2025, Windows 10/11 (x64).
 
 Funkcje F2: rejestracja jednorazowym tokenem, klucz ECDSA P-256 nieeksportowalny (CNG, magazyn maszynowy; TPM 2.0 gdy dostępny),
 certyfikat klienta w `LocalMachine\My`, heartbeat co 60 s (±10 s), inwentaryzacja (host, OS, wersja agenta, CPU/RAM, dyski, IPv4, domena)
@@ -23,26 +23,26 @@ Administrator (cmd / PowerShell):
 ```powershell
 # CA jest w MSI → %ProgramData%\ArNet\Agent\server-ca.crt (nie trzeba podawać SERVER_CA_FILE)
 msiexec /i ArNetAgent-0.5.0-x64.msi /qn `
-  SERVER_URL=https://panel.kolbaskowo.local:8443 `
+  SERVER_URL=https://panel.kolbaskowo.local:9443 `
   ENROLL_TOKEN=arnet-enr-XXXX
 
 # Opcjonalnie pin SPKI i wyłączenie TPM:
 msiexec /i ArNetAgent-0.5.0-x64.msi /qn `
-  SERVER_URL=https://panel.kolbaskowo.local:8443 `
+  SERVER_URL=https://panel.kolbaskowo.local:9443 `
   ENROLL_TOKEN=arnet-enr-XXXX `
   SERVER_PIN=375e0cfc… `
   USE_TPM=0
 
 # Własny plik CA zamiast osadzonego:
 msiexec /i ArNetAgent-0.5.0-x64.msi /qn `
-  SERVER_URL=https://panel.firma.pl:8443 `
+  SERVER_URL=https://panel.firma.pl:9443 `
   ENROLL_TOKEN=arnet-enr-XXXX `
   SERVER_CA_FILE="C:\Temp\other-ca.crt"
 ```
 
 | Parametr | Wymagany | Opis |
 |---|---|---|
-| `SERVER_URL` | tak (1. instalacja) | `https://HOST:8443` |
+| `SERVER_URL` | tak (1. instalacja) | `https://HOST:9443` |
 | `ENROLL_TOKEN` | przy rejestracji | `arnet-enr-…` (Hidden w logu MSI) |
 | `SERVER_CA_FILE` | nie | domyślnie osadzony CA w ProgramData; nadpisanie ścieżką zewnętrzną |
 | `SERVER_PIN` | nie | SHA-256 SPKI CA (hex) |
@@ -64,7 +64,7 @@ Budowa MSI **tylko na Windows** (.NET SDK 8 + WiX via NuGet):
 ```powershell
 cd C:\Temp\ArNetAgent-0.5.0-win-x64
 powershell -ExecutionPolicy Bypass -File .\Install-ArNetAgent.ps1 `
-  -ServerUrl https://panel.kolbaskowo.local:8443 `
+  -ServerUrl https://panel.kolbaskowo.local:9443 `
   -EnrollToken arnet-enr-XXXX `
   -ServerPin 375e0cfc…
 # -UpdatePublisherKey C:\Zaufane\public.pem
@@ -82,8 +82,8 @@ i sprawdza brak nasłuchu na portach. Token usuwany z `agent.json` po udanej rej
 - Diagnostyka: `& 'C:\Program Files\ArNet\Agent\ArNetAgent.exe' --check-config` (Administrator), `--version`.
 
 ### Wymagania sieciowe
-- Wyjście TCP 8443 do panelu; adres publiczny/NAT komputera w **allowliście agentów** (instalacja panelu `--agent-allow` + *Ustawienia → Allowlist*, zakres `agent`).
-- TLS 1.2 lub 1.3 (Windows Server 2019 / Windows 10 używają TLS 1.2 — serwer to wspiera na 8443).
+- Wyjście TCP 9443 do panelu; adres publiczny/NAT komputera w **allowliście agentów** (instalacja panelu `--agent-allow` + *Ustawienia → Allowlist*, zakres `agent`).
+- TLS 1.2 lub 1.3 (Windows Server 2019 / Windows 10 używają TLS 1.2 — serwer to wspiera na 9443).
 - Proxy: używane jest proxy domyślne .NET (zmienne `HTTPS_PROXY`/`NO_PROXY` lub ustawienia systemowe konta SYSTEM).
 
 ## Budowanie
@@ -201,7 +201,7 @@ Podpis Authenticode i polityki Windows pozostają osobnymi zabezpieczeniami.
 
 | agent.json | Rejestr (MSI) | Zmienna (dev) | Opis |
 |---|---|---|---|
-| `server_url` | `ServerUrl` | `ARNET_AGENT_SERVER_URL` | `https://HOST:8443` |
+| `server_url` | `ServerUrl` | `ARNET_AGENT_SERVER_URL` | `https://HOST:9443` |
 | `enroll_token` | `EnrollToken` | `ARNET_AGENT_ENROLL_TOKEN` | jednorazowy, usuwany po rejestracji |
 | `server_ca_file` | `ServerCaFile` | `ARNET_AGENT_SERVER_CA_FILE` | CA certyfikatu serwera (kopiowane do ProgramData) |
 | `server_pin` | `ServerPin` | `ARNET_AGENT_SERVER_PIN` | SHA-256 SPKI (hex), wiele — po przecinku |
@@ -211,7 +211,7 @@ Podpis Authenticode i polityki Windows pozostają osobnymi zabezpieczeniami.
 ## Tryb deweloperski (Linux/macOS)
 
 ```bash
-ARNET_AGENT_SERVER_URL=https://127.0.0.1:8443 ARNET_AGENT_ENROLL_TOKEN=arnet-enr-… \
+ARNET_AGENT_SERVER_URL=https://127.0.0.1:9443 ARNET_AGENT_ENROLL_TOKEN=arnet-enr-… \
 ARNET_AGENT_SERVER_CA_FILE=./caddy-local-root.crt ARNET_AGENT_DATA_DIR=/tmp/arnet-agent \
 dotnet run --project src/ArNet.Agent
 ```

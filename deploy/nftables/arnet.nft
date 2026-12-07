@@ -20,7 +20,7 @@ table inet arnet {
     ip saddr @admin_ssh tcp dport 22 accept
     ip saddr @panel_allow tcp dport 443 accept
     ip6 saddr @panel_allow6 tcp dport 443 accept
-    ip saddr @agent_allow tcp dport 8443 accept
+    ip saddr @agent_allow tcp dport { 9443, 8443 } accept
     tcp dport 80 accept   # przekierowanie HTTPS / ACME HTTP-01
     limit rate 10/minute log prefix "arnet-drop " level info
   }

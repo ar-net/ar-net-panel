@@ -33,7 +33,7 @@ public class AgentTests
     [Fact]
     public void ValidateRequiresHttpsAndToken()
     {
-        var o = new AgentOptions { ServerUrl = new Uri("http://panel:8443") };
+        var o = new AgentOptions { ServerUrl = new Uri("http://panel:9443") };
         var errs = o.Validate(requireToken: true);
         Assert.Contains(errs, e => e.Contains("https"));
         Assert.Contains(errs, e => e.Contains("EnrollToken"));

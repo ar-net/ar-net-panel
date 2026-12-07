@@ -4,9 +4,9 @@
 
 ```
 Internet ──► :443 Caddy (TLS 1.3, allowlist #1) ──proxy (internal)──► server :8080 (Go, SPA, allowlist #2) ──backend (internal)──► PostgreSQL 16
-            :8443 Caddy (agenci, mTLS verify_if_given, allowlist #1) ─X-Arnet-Client-Cert-Fingerprint─► server :8081 (Agent API /agent/v1, allowlist #2, revoke check)
+            :9443/:8443 Caddy (agenci, mTLS verify_if_given, allowlist #1) ─X-Arnet-Client-Cert-Fingerprint─► server :8081 (Agent API /agent/v1, allowlist #2, revoke check)
 
-Agent Windows (.NET 8, usługa ArNetAgent) ──wyłącznie wychodząco──► :8443   (enroll bez certu → potem tylko mTLS)
+Agent Windows (.NET 8, usługa ArNetAgent) ──wyłącznie wychodząco──► :9443   (legacy :8443; enroll bez certu → potem tylko mTLS)
 
 worker (ten sam obraz, `arnet-server worker`) ──backend──► PostgreSQL
         Nakivo Director, harmonogram Windows Update, discovery/checki, alerty, raporty, restore
@@ -43,7 +43,7 @@ worker (ten sam obraz, `arnet-server worker`) ──backend──► PostgreSQL
 |---|---|---|
 | F1 | fundament: instalator, TLS, allowlist, auth + TOTP, RBAC, audyt, kopie panelu | **gotowe** |
 | F1+ | pełny UI i API dla wszystkich widoków (dane z bazy / demo) | **gotowe** |
-| F2 | agent Windows (.NET 8), enrollment, CA/PKI, mTLS 8443, heartbeat, inventory, revoke, renew, offline-alert | **gotowe** |
+| F2 | agent Windows (.NET 8), enrollment, CA/PKI, mTLS 9443 (legacy 8443), heartbeat, inventory, revoke, renew, offline-alert | **gotowe** |
 | F3 | telemetria Security Event Log z agentów + reguły alertów | telemetria z agentów gotowa; reguły anomalii — dalszy rozwój |
 | F4 | konektor Nakivo (joby, punkty, RPO) | HTTP client + sync; weryfikacja ścieżek API vs Director przed produkcją |
 | F5 | podpisane komendy, WU install, OTA canary/rollback | **gotowe w 0.5.0** (Authenticode nadal opcjonalne) |

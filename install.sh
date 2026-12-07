@@ -36,7 +36,7 @@ Użycie: sudo ./install.sh [opcje]
   --domain-alias LISTA    dodatkowe hosty (IP/domeny) po przecinku, ten sam panel  [ARNET_DOMAIN_ALIASES]
   --admin-email E         login pierwszego administratora                         [ARNET_ADMIN_EMAIL]
   --allow CIDRY           dozwolone adresy panelu, np. "203.0.113.10/32,10.0.0.0/8" [ARNET_ALLOWLIST_CIDRS]
-  --agent-allow CIDRY     dozwolone adresy agentów (port 8443, F2)                [ARNET_AGENT_ALLOWLIST_CIDRS]
+  --agent-allow CIDRY     dozwolone adresy agentów (port 9443/8443, F2)           [ARNET_AGENT_ALLOWLIST_CIDRS]
   --tls internal|acme|custom
                           internal = własne CA Caddy (domyślnie, certyfikat do zaimportowania)
                           acme     = Let's Encrypt (wymaga domeny i publicznego portu 80)
@@ -45,7 +45,7 @@ Użycie: sudo ./install.sh [opcje]
   --prebuilt              użyj binarki z paczki zamiast kompilacji w Dockerze     [ARNET_BUILD_MODE=prebuilt]
   --build-from-source     kompilacja w multi-stage Dockerfile (domyślnie)
   --demo                  dane przykładowe na Przeglądzie (prezentacje)           [ARNET_DEMO_DATA=true]
-  --firewall              włącz filtr DOCKER-USER (443/8443 tylko z allowlist)    [ARNET_FIREWALL=yes]
+  --firewall              włącz filtr DOCKER-USER (443/9443/8443 z allowlist)    [ARNET_FIREWALL=yes]
   --no-backup-timer       nie instaluj codziennego backupu (systemd timer)
   --docker-from-ubuntu    Docker z repozytorium Ubuntu (docker.io) zamiast download.docker.com
   --yes                   tryb nieinteraktywny
@@ -372,7 +372,8 @@ AGENT_C="$(caddy_list "${AGENT_ALLOW:-127.0.0.1/32}")"
 # Format hosta Caddy: IPv6 w nawiasach.
 caddy_host() { local h="$1"; [[ "$h" == *:* && "$h" != \[* ]] && echo "[$h]" || echo "$h"; }
 SITE_BLOCK="https://$(caddy_host "$DOMAIN")"
-SITE_BLOCK_8443="https://$(caddy_host "$DOMAIN"):8443"
+# Primary agent port 9443; keep 8443 for existing agents with legacy server_url.
+SITE_BLOCK_AGENT="https://$(caddy_host "$DOMAIN"):9443, https://$(caddy_host "$DOMAIN"):8443"
 DEFAULT_SNI=""
 if [[ "$DOMAIN" =~ ^[0-9.]+$ || "$DOMAIN" == *:* ]]; then
   DEFAULT_SNI="$DOMAIN"
@@ -380,7 +381,7 @@ fi
 for _a in $(echo "$DOMAIN_ALIASES" | tr ',' ' '); do
   [[ -z "$_a" || "$_a" == "$DOMAIN" ]] && continue
   SITE_BLOCK+=", https://$(caddy_host "$_a")"
-  SITE_BLOCK_8443+=", https://$(caddy_host "$_a"):8443"
+  SITE_BLOCK_AGENT+=", https://$(caddy_host "$_a"):9443, https://$(caddy_host "$_a"):8443"
   # Preferuj IPv4 alias jako default_sni (klient bez SNI / połączenie po IP).
   if [[ -z "$DEFAULT_SNI" && "$_a" =~ ^[0-9.]+$ ]]; then
     DEFAULT_SNI="$_a"
@@ -393,7 +394,7 @@ fi
 # Escape & for sed replacement safety on site blocks (no & expected in hosts).
 sed -e "s|__GLOBAL_OPTIONS__|${GLOBAL_OPTS}|" \
     -e "s|__SITE_BLOCK__|${SITE_BLOCK}|g" \
-    -e "s|__SITE_BLOCK_8443__|${SITE_BLOCK_8443}|g" \
+    -e "s|__SITE_BLOCK_AGENT__|${SITE_BLOCK_AGENT}|g" \
     -e "s|__TLS__|${TLS_DIRECTIVE}|g" \
     -e "s|__PANEL_CIDRS__|${PANEL_C}|" -e "s|__AGENT_CIDRS__|${AGENT_C}|" \
     "$ARNET_HOME/deploy/caddy/Caddyfile.tmpl" > "$ARNET_HOME/Caddyfile"
@@ -580,7 +581,7 @@ fi
 # ---------- 9. firewall (opcjonalnie) ----------
 install -m 0755 deploy/firewall/arnet-docker-user.sh /usr/local/sbin/arnet-docker-user
 if [[ "$FIREWALL" == "yes" ]]; then
-  step "Filtr DOCKER-USER (443/8443 tylko z allowlist)"
+  step "Filtr DOCKER-USER (443/9443/8443 tylko z allowlist)"
   install -m 0644 deploy/systemd/arnet-firewall.service /etc/systemd/system/arnet-firewall.service
   systemctl daemon-reload
   systemctl enable --now arnet-firewall.service
@@ -633,11 +634,11 @@ echo " Allowlist CLI:  arnetctl allowlist list | arnetctl allowlist add --scope 
 echo " Log instalacji: $LOG_FILE"
 echo
 echo " Agenci Windows (F2):"
-echo "   API agentów:   https://${SITE}:8443  (mTLS; allowlist: ${AGENT_ALLOW:-BRAK — dodaj: arnetctl allowlist add --scope agent --cidr X i ponów install.sh --agent-allow X})"
+echo "   API agentów:   https://${SITE}:9443  (mTLS; legacy :8443 nadal nasłuchuje; allowlist: ${AGENT_ALLOW:-BRAK — dodaj: arnetctl allowlist add --scope agent --cidr X i ponów install.sh --agent-allow X})"
 echo "   Token:         panel → Agenci → Tokeny rejestracji  (lub: arnetctl agent token --tenant default)"
 echo "   CA agentów:    $ARNET_HOME/pki/agent-ca.pem  (klucz: secrets/agent_ca.key — w kopii zapasowej)"
 [[ -n "${SERVER_PIN:-}" ]] && echo "   ServerPin:     ${SERVER_PIN}  (+ plik CA dla agenta: $ARNET_HOME/caddy-local-root.crt)"
 echo "   Paczka agenta: $ARNET_HOME/downloads/ArNetAgent-*-win-x64.zip  (zawsze zawiera caddy-local-root.crt)"
-echo "   Test bez Windows (z komputera w allowliście agentów): tools/test-agent-enroll.sh --server https://${SITE}:8443 --token TOKEN${SERVER_PIN:+ --cacert caddy-local-root.crt}"
+echo "   Test bez Windows (z komputera w allowliście agentów): tools/test-agent-enroll.sh --server https://${SITE}:9443 --token TOKEN${SERVER_PIN:+ --cacert caddy-local-root.crt}"
 echo
 echo " Wersja F2: panel + API agentów (enrollment, mTLS, heartbeat, inventory). Telemetria Event Log (F3), Nakivo (F4), Windows Update/restore/OTA (F5) — w kolejnych wersjach."

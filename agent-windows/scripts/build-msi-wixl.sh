@@ -2,12 +2,12 @@
 # Build ArNetAgent MSI on Linux using native msitools/wixl (no Wine/WiX Docker).
 # Prerequisite: publish dir dist/ArNetAgent-<ver>-win-x64/ already exists (run build.sh first).
 # Usage: ./scripts/build-msi-wixl.sh
-# Optional: ARNET_PANEL_URL=https://host:8443 ARNET_DOWNLOADS_DIR=/opt/arnet/downloads
+# Optional: ARNET_PANEL_URL=https://host:9443 ARNET_DOWNLOADS_DIR=/opt/arnet/downloads
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VER="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/ArNet.Agent/ArNet.Agent.csproj | head -1)"
 PUB="dist/ArNetAgent-${VER}-win-x64"
-PANEL_URL="${ARNET_PANEL_URL:-https://192.168.2.9:8443}"
+PANEL_URL="${ARNET_PANEL_URL:-https://192.168.2.9:9443}"
 command -v wixl >/dev/null || { echo "Install msitools/wixl (apt install wixl)" >&2; exit 1; }
 [[ -f "$PUB/ArNetAgent.exe" ]] || { echo "Missing $PUB — run scripts/build.sh first" >&2; exit 1; }
 [[ -f "$PUB/ArNetRemoteHelper.exe" ]] || { echo "Missing RemoteHelper in $PUB" >&2; exit 1; }

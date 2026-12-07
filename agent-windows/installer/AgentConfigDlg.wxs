@@ -13,7 +13,7 @@
         <Control Id="Description" Type="Text" X="20" Y="52" Width="330" Height="24" Transparent="yes" NoPrefix="yes"
                  Text="Enter panel URL and client LICENSE_KEY (AR-...) from Panel - About / Clients." />
 
-        <Control Id="ServerUrlLabel" Type="Text" X="20" Y="78" Width="330" Height="12" Text="Panel URL (https://HOST:8443):" />
+        <Control Id="ServerUrlLabel" Type="Text" X="20" Y="78" Width="330" Height="12" Text="Panel URL (https://HOST:9443):" />
         <Control Id="ServerUrlEdit" Type="Edit" X="20" Y="92" Width="330" Height="18" Property="SERVER_URL" />
 
         <Control Id="LicenseLabel" Type="Text" X="20" Y="114" Width="330" Height="12" Text="Product license key (AR-XXXXX-...):" />
@@ -44,7 +44,7 @@
 
       <Dialog Id="AgentConfigInvalidDlg" Width="280" Height="100" Title="Ar-Net Agent">
         <Control Id="Text" Type="Text" X="15" Y="12" Width="250" Height="50"
-                 Text="Enter panel URL (https://HOST:8443) and LICENSE_KEY AR-... (or legacy enroll token). Not required for upgrade." />
+                 Text="Enter panel URL (https://HOST:9443) and LICENSE_KEY AR-... (or legacy enroll token). Not required for upgrade." />
         <Control Id="Ok" Type="PushButton" X="112" Y="70" Width="56" Height="17" Default="yes" Cancel="yes" Text="OK">
           <Publish Event="EndDialog" Value="Return" />
         </Control>

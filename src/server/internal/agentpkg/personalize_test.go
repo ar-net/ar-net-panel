@@ -46,7 +46,7 @@ func TestPersonalizeZIP(t *testing.T) {
 
 	key := "AR-ABCDE-FGHIJ-KLMNO-PQRST"
 	out, err := PersonalizeZIP(base, PersonalizeInput{
-		ServerURL:  "https://panel.example:8443",
+		ServerURL:  "https://panel.example:9443",
 		LicenseKey: key,
 		TenantSlug: "ug",
 		ServerPin:  "deadbeef",
@@ -77,12 +77,12 @@ func TestPersonalizeZIP(t *testing.T) {
 	if !names["install-config.json"] || !names["Install-Client.cmd"] || !names["Install-ArNetAgent.ps1"] {
 		t.Fatalf("names=%v", names)
 	}
-	if cfg.LicenseKey != key || cfg.ServerURL != "https://panel.example:8443" || cfg.TenantSlug != "ug" {
+	if cfg.LicenseKey != key || cfg.ServerURL != "https://panel.example:9443" || cfg.TenantSlug != "ug" {
 		t.Fatalf("cfg=%+v", cfg)
 	}
 	// Must not leak unexpected fields in a second personalize of already-personalized zip
 	out2, err := PersonalizeZIP(mustWriteZip(t, out), PersonalizeInput{
-		ServerURL: "https://panel.example:8443", LicenseKey: key, TenantSlug: "ug",
+		ServerURL: "https://panel.example:9443", LicenseKey: key, TenantSlug: "ug",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -124,7 +124,7 @@ func TestPatchMSIPlaceholders(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := "AR-ABCDE-FGHIJ-KLMNO-PQRST"
-	url := "https://192.168.2.9:8443"
+	url := "https://192.168.2.9:9443"
 	out, err := PatchMSI(path, PersonalizeInput{ServerURL: url, LicenseKey: key})
 	if err != nil {
 		t.Fatal(err)
@@ -145,9 +145,9 @@ func TestPatchMSIPlaceholders(t *testing.T) {
 
 func TestPatchMSIMissingPlaceholder(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "old.msi")
-	_ = os.WriteFile(path, []byte("no placeholders here https://panel.kolbaskowo.local:8443"), 0o644)
+	_ = os.WriteFile(path, []byte("no placeholders here https://panel.kolbaskowo.local:9443"), 0o644)
 	_, err := PatchMSI(path, PersonalizeInput{
-		ServerURL: "https://192.168.2.9:8443", LicenseKey: "AR-ABCDE-FGHIJ-KLMNO-PQRST",
+		ServerURL: "https://192.168.2.9:9443", LicenseKey: "AR-ABCDE-FGHIJ-KLMNO-PQRST",
 	})
 	if err == nil {
 		t.Fatal("expected error")
@@ -158,7 +158,7 @@ func TestMSIFallbackZIP(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "ArNetAgent-0.9.0-x64.msi")
 	_ = os.WriteFile(path, []byte("MSI-BYTES"), 0o644)
 	out, err := MSIFallbackZIP(path, PersonalizeInput{
-		ServerURL: "https://panel:8443", LicenseKey: "AR-ABCDE-FGHIJ-KLMNO-PQRST", TenantSlug: "ug",
+		ServerURL: "https://panel:9443", LicenseKey: "AR-ABCDE-FGHIJ-KLMNO-PQRST", TenantSlug: "ug",
 	}, "ArNetAgent-0.9.0-x64.msi")
 	if err != nil {
 		t.Fatal(err)
@@ -176,7 +176,7 @@ func TestMSIFallbackZIP(t *testing.T) {
 			_, _ = buf.ReadFrom(rc)
 			rc.Close()
 			s := buf.String()
-			if !strings.Contains(s, "LICENSE_KEY=AR-ABCDE-FGHIJ-KLMNO-PQRST") || !strings.Contains(s, "SERVER_URL=https://panel:8443") {
+			if !strings.Contains(s, "LICENSE_KEY=AR-ABCDE-FGHIJ-KLMNO-PQRST") || !strings.Contains(s, "SERVER_URL=https://panel:9443") {
 				t.Fatalf("cmd=%q", s)
 			}
 		}

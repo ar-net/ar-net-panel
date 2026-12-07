@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/ar-net/ar-net-panel/server/internal/productivity"
 )
 
 // CollectRows builds tabular report data (header row first).
@@ -393,8 +395,24 @@ func accountAllowedReport(account string, accounts []string) bool {
 func visitedWebsiteRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params, accounts []string) ([][]string, error) {
 	from, to := p.Window(30)
 	branch := strings.TrimSpace(p.BranchID)
-	rows := [][]string{{"day", "hostname", "account", "host", "visits", "active_seconds", "level", "category"}}
+	rows := [][]string{{"section", "day", "hostname", "account", "host", "visits", "active_seconds", "level", "category", "examples"}}
 	match := loadProductivityMatcher(ctx, db, tenantID)
+	type agg struct {
+		sec, visits int64
+		hosts       []struct {
+			host string
+			sec  int64
+		}
+	}
+	byLevel := map[string]*agg{}
+	ensure := func(lvl string) *agg {
+		a := byLevel[lvl]
+		if a == nil {
+			a = &agg{}
+			byLevel[lvl] = a
+		}
+		return a
+	}
 	q, err := db.Query(ctx, `
 		SELECT w.day::text, COALESCE(a.hostname,'—'), w.account, w.host, w.visits::text, w.active_seconds::text
 		FROM activity_websites w LEFT JOIN agents a ON a.id=w.agent_id
@@ -408,6 +426,7 @@ func visitedWebsiteRows(ctx context.Context, db *pgxpool.Pool, tenantID string, 
 		return nil, err
 	}
 	defer q.Close()
+	var details [][]string
 	for q.Next() {
 		var day, host, acct, site, visits, sec string
 		if err := q.Scan(&day, &host, &acct, &site, &visits, &sec); err != nil {
@@ -417,9 +436,45 @@ func visitedWebsiteRows(ctx context.Context, db *pgxpool.Pool, tenantID string, 
 			continue
 		}
 		level, category := match("website", site)
-		rows = append(rows, []string{day, host, acct, site, visits, sec, level, category})
+		var secN, visN int64
+		fmt.Sscanf(sec, "%d", &secN)
+		fmt.Sscanf(visits, "%d", &visN)
+		a := ensure(level)
+		a.sec += secN
+		a.visits += visN
+		a.hosts = append(a.hosts, struct {
+			host string
+			sec  int64
+		}{host: site, sec: secN})
+		details = append(details, []string{"detail", day, host, acct, site, visits, sec, level, category, ""})
 	}
-	return rows, q.Err()
+	if err := q.Err(); err != nil {
+		return nil, err
+	}
+	// Builtin taxonomy examples (for empty usage / operator reference).
+	for _, c := range productivity.DefaultCategories {
+		ex := strings.Join(productivity.ExamplePatterns(c.Name, "website", 8), ", ")
+		rows = append(rows, []string{"taxonomy_example", "", "", "", "", "", "", c.Level, c.Name, ex})
+	}
+	for _, lvl := range []string{"productive", "neutral", "unproductive", "unclassified"} {
+		a := byLevel[lvl]
+		if a == nil {
+			continue
+		}
+		sort.Slice(a.hosts, func(i, j int) bool { return a.hosts[i].sec > a.hosts[j].sec })
+		exParts := make([]string, 0, 5)
+		for i, h := range a.hosts {
+			if i >= 5 {
+				break
+			}
+			exParts = append(exParts, h.host)
+			rows = append(rows, []string{"top_example", "", "", "", h.host, "", fmt.Sprintf("%d", h.sec), lvl, "", ""})
+		}
+		rows = append(rows, []string{"level_summary", "", "", "", "",
+			fmt.Sprintf("%d", a.visits), fmt.Sprintf("%d", a.sec), lvl, "", strings.Join(exParts, ", ")})
+	}
+	rows = append(rows, details...)
+	return rows, nil
 }
 
 func appUsageRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params, accounts []string) ([][]string, error) {
@@ -550,39 +605,16 @@ func emailHeaderRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p P
 }
 
 func loadProductivityMatcher(ctx context.Context, db *pgxpool.Pool, tenantID string) func(kind, name string) (level, category string) {
-	type rule struct{ kind, pattern, level, category string }
-	var rules []rule
-	rq, err := db.Query(ctx, `
-		SELECT r.kind, lower(r.pattern), c.level, c.name
-		FROM productivity_rules r JOIN productivity_categories c ON c.id=r.category_id
-		WHERE ($1='' OR r.tenant_id=$1::uuid)`, tenantID)
-	if err == nil {
-		for rq.Next() {
-			var rr rule
-			if rq.Scan(&rr.kind, &rr.pattern, &rr.level, &rr.category) == nil && rr.pattern != "" {
-				rules = append(rules, rr)
-			}
-		}
-		rq.Close()
-	}
-	return func(kind, name string) (string, string) {
-		name = strings.ToLower(strings.TrimSpace(name))
-		best, lvl, cat := -1, "unclassified", ""
-		for _, rr := range rules {
-			if rr.kind != kind || !strings.Contains(name, rr.pattern) {
-				continue
-			}
-			if len(rr.pattern) > best {
-				best, lvl, cat = len(rr.pattern), rr.level, rr.category
-			}
-		}
-		return lvl, cat
-	}
+	return productivity.Matcher(ctx, db, tenantID)
 }
 
 func productivitySummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params, accounts []string) ([][]string, error) {
 	from, to := p.Window(7)
 	rows := [][]string{{"section", "account", "label", "kind", "level", "active_ms", "productive_pct", "category"}}
+	for _, c := range productivity.DefaultCategories {
+		ex := strings.Join(productivity.ExamplePatterns(c.Name, "website", 8), ", ")
+		rows = append(rows, []string{"taxonomy_example", "", ex, "website", c.Level, "", "", c.Name})
+	}
 	matchFull := loadProductivityMatcher(ctx, db, tenantID)
 	type uAgg struct {
 		by map[string]int64
@@ -655,11 +687,17 @@ func productivitySummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID str
 		sums = append(sums, sumRow{account: account, total: total, by: u.by})
 	}
 	sort.Slice(sums, func(i, j int) bool { return sums[i].total > sums[j].total })
+	overall := map[string]int64{}
+	var overallTotal int64
 	for _, s := range sums {
 		prod := s.by["productive"]
 		pct := 0.0
 		if s.total > 0 {
 			pct = float64(prod) * 100 / float64(s.total)
+		}
+		overallTotal += s.total
+		for k, v := range s.by {
+			overall[k] += v
 		}
 		rows = append(rows, []string{"user_summary", s.account, "", "all", "productive",
 			fmt.Sprintf("%d", s.total), fmt.Sprintf("%.1f", pct), ""})
@@ -670,6 +708,17 @@ func productivitySummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID str
 				lp = float64(ms) * 100 / float64(s.total)
 			}
 			rows = append(rows, []string{"user_level", s.account, lvl, "all", lvl,
+				fmt.Sprintf("%d", ms), fmt.Sprintf("%.1f", lp), ""})
+		}
+	}
+	if overallTotal > 0 {
+		op := float64(overall["productive"]) * 100 / float64(overallTotal)
+		rows = append(rows, []string{"overall_summary", "", "", "all", "productive",
+			fmt.Sprintf("%d", overallTotal), fmt.Sprintf("%.1f", op), ""})
+		for _, lvl := range []string{"productive", "neutral", "unproductive", "unclassified"} {
+			ms := overall[lvl]
+			lp := float64(ms) * 100 / float64(overallTotal)
+			rows = append(rows, []string{"overall_level", "", lvl, "all", lvl,
 				fmt.Sprintf("%d", ms), fmt.Sprintf("%.1f", lp), ""})
 		}
 	}

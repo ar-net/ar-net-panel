@@ -4,11 +4,11 @@
 # po mTLS wysyła heartbeat, inventory, pobiera komendy, wysyła telemetrię (gzip) i sprawdza update-check.
 #
 # Użycie:
-#   ./tools/test-agent-enroll.sh --server https://panel.example:8443 --token arnet-enr-XXXX \
+#   ./tools/test-agent-enroll.sh --server https://panel.example:9443 --token arnet-enr-XXXX \
 #        [--cacert /opt/arnet/caddy-local-root.crt] [--host TEST-PC-01] [--dir ./agent-sim] [--loop N]
 #
 # Token: panel → Agenci → Tokeny rejestracji (lub na serwerze: arnetctl agent token --tenant default).
-# Uwaga: adres IP, z którego uruchamiasz skrypt, musi być na allowliście "agent" (port 8443).
+# Uwaga: adres IP, z którego uruchamiasz skrypt, musi być na allowliście "agent" (port 9443).
 set -euo pipefail
 SERVER=""; TOKEN=""; CACERT=""; HOST="SIM-$(hostname -s | tr -cd 'A-Za-z0-9-' | cut -c1-20)"; DIR="./agent-sim"; LOOP=0
 while [[ $# -gt 0 ]]; do
@@ -23,11 +23,11 @@ while [[ $# -gt 0 ]]; do
     *) echo "Nieznana opcja: $1" >&2; exit 2 ;;
   esac
 done
-[[ -n "$SERVER" ]] || { echo "Podaj --server https://HOST:8443" >&2; exit 2; }
+[[ -n "$SERVER" ]] || { echo "Podaj --server https://HOST:9443" >&2; exit 2; }
 for b in openssl curl python3; do command -v "$b" >/dev/null || { echo "Brak programu: $b" >&2; exit 2; }; done
 mkdir -p "$DIR"; chmod 700 "$DIR"
 TLS=(--tlsv1.3 -sS --max-time 20)
-# dodatkowe opcje curl, np. ARNET_CURL_EXTRA="--resolve panel.example:8443:203.0.113.10"
+# dodatkowe opcje curl, np. ARNET_CURL_EXTRA="--resolve panel.example:9443:203.0.113.10"
 # shellcheck disable=SC2206
 [[ -n "${ARNET_CURL_EXTRA:-}" ]] && TLS+=(${ARNET_CURL_EXTRA})
 [[ -n "$CACERT" ]] && TLS+=(--cacert "$CACERT")

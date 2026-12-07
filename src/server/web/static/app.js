@@ -1588,8 +1588,9 @@
             h("section", { class: "card" },
               h("h2", {}, host ? ("URL · " + host) : "Strony (per URL)",
                 host ? h("button", { class: "btn sm", type: "button", onclick: () => loadPages("") }, "Wszystkie") : null),
-              table(["Dzień", "Host", "Konto", "Tytuł", "URL", "Wizyty", "Ostatnio"], list.map((p) => h("tr", {},
+              table(["Dzień", "Host", "Konto", "Kategoria", "Poziom", "Tytuł", "URL", "Wizyty", "Ostatnio"], list.map((p) => h("tr", {},
                 h("td", {}, p.day), h("td", { class: "mono" }, p.hostname || "—"), h("td", {}, fmtAccountLabel(p.account)),
+                h("td", {}, p.category || "—"), h("td", {}, fmtProdLevel(p.level)),
                 h("td", {}, p.title || "—"),
                 h("td", { class: "mono" }, String(p.url || "").slice(0, 100)),
                 h("td", {}, String(p.visits)), h("td", {}, fmtDate(p.last_seen_at)))),
@@ -1604,7 +1605,28 @@
           const r = await api("GET", "/activity/websites" + activityQS(fromEl.value, toEl.value));
           const list = r.websites || [];
           const acct = activityAccountParam();
+          const byLvl = { productive: 0, neutral: 0, unproductive: 0, unclassified: 0 };
+          const topByLvl = { productive: [], neutral: [], unproductive: [], unclassified: [] };
+          list.forEach((w) => {
+            const lvl = w.level || "unclassified";
+            const sec = Number(w.active_seconds) || 0;
+            byLvl[lvl] = (byLvl[lvl] || 0) + sec;
+            (topByLvl[lvl] || (topByLvl[lvl] = [])).push({ host: w.host, sec });
+          });
+          Object.keys(topByLvl).forEach((k) => {
+            topByLvl[k].sort((a, b) => b.sec - a.sec);
+            topByLvl[k] = topByLvl[k].slice(0, 5).map((x) => x.host);
+          });
+          const fmtSecShort = (sec) => {
+            const m = Math.round((Number(sec) || 0) / 60);
+            return m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min";
+          };
           body.replaceChildren(
+            h("div", { class: "kpis" },
+              kpi("Produktywne", fmtSecShort(byLvl.productive), (topByLvl.productive || []).slice(0, 3).join(", ") || "—", "ok"),
+              kpi("Nieproduktywne", fmtSecShort(byLvl.unproductive), (topByLvl.unproductive || []).slice(0, 3).join(", ") || "—", (byLvl.unproductive || 0) > 0 ? "warn" : "ok"),
+              kpi("Neutralne", fmtSecShort(byLvl.neutral), (topByLvl.neutral || []).slice(0, 3).join(", ") || "—", "ok"),
+              kpi("Bez kategorii", fmtSecShort(byLvl.unclassified), (topByLvl.unclassified || []).slice(0, 3).join(", ") || "—", "ok")),
             h("p", { class: "note" },
               `Zakres ${r.from ? String(r.from).slice(0, 10) : fromEl.value} → ${r.to ? String(r.to).slice(0, 10) : toEl.value}` +
               (acct ? (" · " + fmtAccountLabel(acct)) : "") +
@@ -2336,16 +2358,22 @@
           can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport("productivity_summary", "csv") }, "CSV") : null,
           h("a", { class: "btn sm", href: "#/users/productywnosc-trend" }, "Trend"),
         ].filter(Boolean)),
-        pageHead("Produktywność", "Kategorie własne · score per użytkownik Windows (usage × reguły)"),
+        pageHead("Produktywność", "Poziomy: produktywne / nieproduktywne / neutralne · score per użytkownik (usage × reguły WWW/app)"),
         activityRangeBar(fromEl, toEl, () => loadScore(), null, acctSel),
         scoreBody,
         h("section", { class: "card" }, h("h2", {}, `Kategorie (${(data.categories || []).length})`, addCat),
-          table(["Nazwa", "Poziom", "Klient"], (data.categories || []).map((c) => h("tr", {},
-            h("td", {}, c.name), h("td", {}, fmtProdLevel(c.level)), h("td", {}, tenantNameProd(c.tenant_id)))),
-            "Brak kategorii — dodaj własne (produktywne / neutralne / nieproduktywne).")),
+          h("p", { class: "note" }, "Domyślne przykłady domen jak w klasycznym SmartTime (office/github vs facebook/youtube vs wikipedia). Reguły można edytować."),
+          table(["Nazwa", "Poziom", "Przykłady WWW", "Klient"], (data.categories || []).map((c) => {
+            const ex = (c.examples_website || []).slice(0, 8).join(", ") || "—";
+            return h("tr", {},
+              h("td", {}, c.name), h("td", {}, fmtProdLevel(c.level)),
+              h("td", { class: "mono small", title: (c.examples_website || []).join(", ") }, ex),
+              h("td", {}, tenantNameProd(c.tenant_id)));
+          }), "Brak kategorii — wybierz klienta Atlas (seed domyślnych) albo dodaj własne.")),
         h("section", { class: "card" }, h("h2", {}, `Reguły (${(data.rules || []).length})`, addRule),
           table(["Typ", "Wzorzec", "Kategoria", "Poziom", ""], (data.rules || []).map((r) => h("tr", {},
-            h("td", {}, r.kind), h("td", { class: "mono" }, r.pattern), h("td", {}, r.category), h("td", {}, fmtProdLevel(r.level)),
+            h("td", {}, r.kind === "website" ? "WWW" : (r.kind || "—")),
+            h("td", { class: "mono" }, r.pattern), h("td", {}, r.category), h("td", {}, fmtProdLevel(r.level)),
             h("td", {}, can("admin") ? h("button", { class: "btn sm", onclick: async () => {
               const a = await ask("Usuń regułę", [totpField], "Usuń");
               if (!a) return;
@@ -2900,7 +2928,7 @@
       }
       if (!isClient()) {
         parts.push(h("p", { class: "note" }, r.enrollment_enabled
-          ? "Rejestracja: LICENSE_KEY klienta (AR-…) wiąże host z tenantem i zjada seat z puli. Legacy ENROLL_TOKEN nadal działa. Agent: mTLS :8443."
+          ? "Rejestracja: LICENSE_KEY klienta (AR-…) wiąże host z tenantem i zjada seat z puli. Legacy ENROLL_TOKEN nadal działa. Agent: mTLS :9443."
           : "Rejestracja agentów jest wyłączona — serwer nie ma skonfigurowanego CA agentów (ARNET_AGENT_CA_*)."));
       } else {
         parts.push(h("p", { class: "note" }, "Podgląd agentów Twojej organizacji. Licencję i instalatory zarządza administrator MSP."));
@@ -2921,7 +2949,7 @@
     const pin = pkg.server_pin || (latestZip && latestZip.server_pin) || (latestMsi && latestMsi.server_pin) || "";
     const sizeOf = (p) => p ? (p.size / 1e6).toFixed(1) + " MB" : "—";
     const host = location.hostname.includes(":") ? "[" + location.hostname + "]" : location.hostname;
-    const srv = `https://${host}:8443`;
+    const srv = `https://${host}:9443`;
     const msiName = (latestMsi && latestMsi.name) || "ArNetAgent-0.5.0-x64.msi";
     const zipName = (latestZip && latestZip.name) || "ArNetAgent-0.5.0-win-x64.zip";
     const zipDir = zipName.replace(/\.zip$/i, "");
@@ -3012,7 +3040,7 @@ powershell -ExecutionPolicy Bypass -File .\\Install-ArNetAgent.ps1 \`
 Get-Service ArNetAgent
 # Logi: Podglad zdarzen → Dzienniki aplikacji Windows → zrodlo ArNetAgent`),
       pin ? h("p", { class: "muted mono" }, "ServerPin: " + pin) : null,
-      h("p", { class: "note" }, "Wymagania: wyjście TCP 8443 do panelu, host w allowliście agentów. Preferuj instalator klienta (per tenant), nie pakiet bazowy."));
+      h("p", { class: "note" }, "Wymagania: wyjście TCP 9443 do panelu, host w allowliście agentów. Preferuj instalator klienta (per tenant), nie pakiet bazowy."));
 
     return h("section", { class: "card" },
       h("h2", {}, tid ? ("Instalator klienta — " + labelClient) : "Pobieranie agenta Windows"),
@@ -3927,7 +3955,7 @@ Get-Service ArNetAgent
       if (!a) return;
       try {
         const res = await api("POST", "/enrollment-tokens", { tenant_id: tenant.value, description: desc.value, ttl_hours: Number(ttl.value), totp_code: a.totp_code });
-        const srv = `https://${location.hostname.includes(":") ? "[" + location.hostname + "]" : location.hostname}:8443`;
+        const srv = `https://${location.hostname.includes(":") ? "[" + location.hostname + "]" : location.hostname}:9443`;
         const pin = r.agent_server_pin ? ` -ServerPin ${r.agent_server_pin}` : "";
         const msiPin = r.agent_server_pin ? ` SERVER_PIN=${r.agent_server_pin}` : "";
         info("Token rejestracji agenta", h("p", {}, "Skopiuj teraz — nie zostanie wyświetlony ponownie. Ważny do " + fmtDate(res.expires_at) + "."), h("div", { class: "secret mono" }, res.token),
@@ -4398,7 +4426,7 @@ Get-Service ArNetAgent
       const discAgents = discovery.agents_with_agent || [];
       const discMissing = (discovery.hosts_without_agent || []).filter((d) => !selected || d.site_id === selected);
       const host = location.hostname.includes(":") ? "[" + location.hostname + "]" : location.hostname;
-      const srv = `https://${host}:8443`;
+      const srv = `https://${host}:9443`;
       shell(h("div", { class: "stack" },
         moduleBanner("Network · Sieć",
           "Moduł Network: lokalizacje (oddziały/CIDR), discovery, mapa interaktywna, checki (PING/TCP/HTTP/SNMP), trendy ifIn/ifOut, alerty. SNMP v3 / traps / NetFlow — wdrażane.",
@@ -5021,6 +5049,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     if (kind === "productivity_summary") {
       const summaries = rows.filter((r) => r[0] === "user_summary");
       const levels = rows.filter((r) => r[0] === "user_level");
+      const overallLevels = rows.filter((r) => r[0] === "overall_level");
+      const taxo = rows.filter((r) => r[0] === "taxonomy_example");
       const details = rows.filter((r) => r[0] === "detail").slice(0, 80);
       const bars = summaries.slice(0, 12).map((s) => {
         const acct = s[1] || "";
@@ -5036,6 +5066,17 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             h("i", { class: "unk", style: "width:" + Math.max(0, Math.min(100, byLvl.unclassified || 0)) + "%" })),
           h("div", { class: "rp-prod-pct" }, pct.toFixed(1) + "%"));
       });
+      const overallBox = overallLevels.length ? h("div", { class: "rp-kpis" },
+        ...overallLevels.map((l) => h("div", { class: "rp-kpi" },
+          h("div", { class: "rp-kpi-l" }, reportLevelLabel(l[4] || l[2])),
+          h("div", { class: "rp-kpi-v" }, reportMsLabel(l[5])),
+          h("div", { class: "rp-kpi-s" }, (Number(l[6]) || 0).toFixed(1) + "%")))) : null;
+      const taxoTable = taxo.length ? h("table", { class: "rp-table" },
+        h("thead", {}, h("tr", {}, ["Poziom", "Kategoria", "Przykłady domen"].map((x) => h("th", {}, x)))),
+        h("tbody", {}, ...taxo.map((r) => h("tr", {},
+          h("td", {}, reportLevelLabel(r[4])),
+          h("td", {}, r[7] || "—"),
+          h("td", { class: "mono" }, r[2] || "—"))))) : null;
       const detTable = details.length ? h("table", { class: "rp-table" },
         h("thead", {}, h("tr", {}, ["Konto", "Pozycja", "Typ", "Poziom", "Czas", "Kategoria"].map((x) => h("th", {}, x)))),
         h("tbody", {}, ...details.map((r) => h("tr", {},
@@ -5046,6 +5087,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           h("td", { class: "mono" }, reportMsLabel(r[5])),
           h("td", {}, r[7] || "—"))))) : h("p", { class: "rp-empty" }, "Brak szczegółów aplikacji/WWW w okresie.");
       return h("article", { class: "rp-doc" }, head,
+        taxoTable ? h("section", { class: "rp-section" },
+          h("h2", {}, "Klasyfikacja stron (przykłady)"),
+          h("p", { class: "note" }, "Poziomy produktywne / nieproduktywne / neutralne z przykładowymi domenami."),
+          taxoTable) : null,
         h("section", { class: "rp-section" },
           h("h2", {}, "Produktywność użytkowników"),
           h("p", { class: "rp-legend" },
@@ -5053,10 +5098,81 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             h("span", { class: "rp-lg neu" }, "Neutralny"),
             h("span", { class: "rp-lg bad" }, "Nieproduktywny"),
             h("span", { class: "rp-lg unk" }, "Bez kategorii")),
+          overallBox,
           bars.length ? h("div", { class: "rp-prod-list" }, ...bars) : h("p", { class: "rp-empty" }, "Brak danych produktywności.")),
         h("section", { class: "rp-section" },
           h("h2", {}, "Szczegóły (aplikacje / WWW)"),
           detTable));
+    }
+
+    if (kind === "visited_websites") {
+      const taxo = rows.filter((r) => r[0] === "taxonomy_example");
+      const summaries = rows.filter((r) => r[0] === "level_summary");
+      const tops = rows.filter((r) => r[0] === "top_example");
+      const details = rows.filter((r) => r[0] === "detail").slice(0, 120);
+      // Backward-compatible: flat CSV without section column.
+      const flat = (!taxo.length && !summaries.length && !details.length)
+        ? rows.filter((r) => r[0] !== "section").slice(0, 120) : [];
+      const secLabel = (sec) => {
+        const n = Number(sec) || 0;
+        if (n < 60) return n + " s";
+        const m = Math.floor(n / 60);
+        return m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min";
+      };
+      const sumBox = summaries.length ? h("div", { class: "rp-kpis" },
+        ...summaries.map((s) => h("div", { class: "rp-kpi" },
+          h("div", { class: "rp-kpi-l" }, reportLevelLabel(s[7])),
+          h("div", { class: "rp-kpi-v" }, secLabel(s[6])),
+          h("div", { class: "rp-kpi-s" }, (s[9] || s[4] || "—"))))) : null;
+      const taxoTable = taxo.length ? h("table", { class: "rp-table" },
+        h("thead", {}, h("tr", {}, ["Poziom", "Kategoria", "Przykłady domen"].map((x) => h("th", {}, x)))),
+        h("tbody", {}, ...taxo.map((r) => h("tr", {},
+          h("td", {}, reportLevelLabel(r[7])),
+          h("td", {}, r[8] || "—"),
+          h("td", { class: "mono" }, r[9] || "—"))))) : null;
+      const topTable = tops.length ? h("table", { class: "rp-table" },
+        h("thead", {}, h("tr", {}, ["Poziom", "Domena", "Czas"].map((x) => h("th", {}, x)))),
+        h("tbody", {}, ...tops.slice(0, 30).map((r) => h("tr", {},
+          h("td", {}, reportLevelLabel(r[7])),
+          h("td", { class: "mono" }, r[4] || "—"),
+          h("td", { class: "mono" }, secLabel(r[6])))))) : null;
+      const detTable = (details.length || flat.length) ? h("table", { class: "rp-table" },
+        h("thead", {}, h("tr", {},
+          (details.length
+            ? ["Dzień", "Host", "Konto", "Domena", "Wizyty", "Czas", "Poziom", "Kategoria"]
+            : ["Dzień", "Host", "Konto", "Domena", "Wizyty", "Czas", "Poziom", "Kategoria"]
+          ).map((x) => h("th", {}, x)))),
+        h("tbody", {}, ...(details.length ? details : flat).map((r) => {
+          if (details.length) {
+            return h("tr", {},
+              h("td", {}, r[1] || "—"), h("td", {}, r[2] || "—"),
+              h("td", {}, fmtAccountLabel(r[3]) || r[3] || "—"),
+              h("td", { class: "mono" }, r[4] || "—"),
+              h("td", {}, r[5] || "—"), h("td", { class: "mono" }, secLabel(r[6])),
+              h("td", {}, reportLevelLabel(r[7])), h("td", {}, r[8] || "—"));
+          }
+          return h("tr", {},
+            h("td", {}, r[0] || "—"), h("td", {}, r[1] || "—"),
+            h("td", {}, fmtAccountLabel(r[2]) || r[2] || "—"),
+            h("td", { class: "mono" }, r[3] || "—"),
+            h("td", {}, r[4] || "—"), h("td", { class: "mono" }, secLabel(r[5])),
+            h("td", {}, reportLevelLabel(r[6])), h("td", {}, r[7] || "—"));
+        }))) : h("p", { class: "rp-empty" }, "Brak odwiedzin WWW w okresie.");
+      return h("article", { class: "rp-doc" }, head,
+        taxoTable ? h("section", { class: "rp-section" },
+          h("h2", {}, "Klasyfikacja stron (przykłady)"), taxoTable) : null,
+        h("section", { class: "rp-section" },
+          h("h2", {}, "Czas wg poziomu"),
+          h("p", { class: "rp-legend" },
+            h("span", { class: "rp-lg ok" }, "Produktywny"),
+            h("span", { class: "rp-lg neu" }, "Neutralny"),
+            h("span", { class: "rp-lg bad" }, "Nieproduktywny"),
+            h("span", { class: "rp-lg unk" }, "Bez kategorii")),
+          sumBox || h("p", { class: "rp-empty" }, "Brak podsumowania czasu.")),
+        topTable ? h("section", { class: "rp-section" },
+          h("h2", {}, "Top domeny per poziom"), topTable) : null,
+        h("section", { class: "rp-section" },
+          h("h2", {}, "Odwiedzone domeny"), detTable));
     }
 
     const colCount = Math.max(headers.length, ...(rows.slice(0, 1).map((r) => r.length)), 1);
@@ -5498,9 +5614,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       ]);
     }
     return loadInto(async () => {
-      const [pkgs, catalog] = await Promise.all([
+      const [pkgs, catalog, tasksRes] = await Promise.all([
         api("GET", "/msi-packages").catch(() => ({ packages: [] })),
         api("GET", "/msi-catalog").catch(() => ({ catalog: [] })),
+        api("GET", "/msi-distribution-tasks").catch(() => ({ tasks: [] })),
       ]);
       let agents = { agents: [] };
       try { agents = await api("GET", "/agents?limit=500"); } catch (_) { /* ignore */ }
@@ -5518,12 +5635,12 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           } catch (e) { info("Błąd uploadu", h("p", { class: "err" }, e.message)); }
         };
         document.body.appendChild(input); input.click(); input.remove();
-      } }, "Wgraj paczkę") : null;
+      } }, "Dodaj") : null;
       const bulkBtn = can("operator") ? h("button", { class: "btn sm", onclick: async () => {
         const list = pkgs.packages || [];
         if (!list.length) { info("Brak paczek", h("p", {}, "Najpierw wgraj .msi/.exe.")); return; }
         if (!alive.length) { info("Brak agentów", h("p", {}, "Brak hostów w kontekście klienta.")); return; }
-        const a = await ask("Deploy bulk MSI/EXE", [
+        const a = await ask("Nowe zadanie dystrybucji", [
           { name: "package", label: "Paczka", options: list.map((p) => [p.name, p.name]) },
           { name: "args", label: "Argumenty", placeholder: "/qn /norestart" },
           { text: "Zostanie zlecone na " + alive.length + " host(ów) w kontekście Atlas." },
@@ -5533,17 +5650,48 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           const res = await api("POST", "/agents/deploy-msi-bulk", {
             package: a.package, args: a.args || "", agent_ids: alive.map((x) => x.id), totp_code: "",
           });
-          info("Deploy bulk", h("p", {}, res.note || "OK"));
+          info("Zadanie dystrybucji", h("p", {}, res.note || "OK"));
+          setTimeout(render, 800);
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Deploy bulk (kontekst)") : null;
+      const tasks = tasksRes.tasks || [];
+      const inProgress = tasks.filter((t) => t.state === "in_progress");
+      const done = tasks.filter((t) => t.state !== "in_progress");
+      const taskRows = (list) => list.map((t) => h("tr", {},
+        h("td", {}, t.name || t.package || "—"),
+        h("td", {}, distProgressBar(t.progress, t.state)),
+        h("td", {}, fmtDate(t.created_at)),
+        h("td", {}, h("span", {
+          class: "badge " + (t.state === "in_progress" ? "warn" : t.state === "failed" ? "hot" : "ok"),
+          title: (t.succeeded || 0) + " OK · " + (t.failed || 0) + " fail · " + (t.queued || 0) + " kolejka",
+        }, t.state_label || t.state)),
+        h("td", {}, h("button", { class: "btn sm", type: "button", onclick: () => {
+          info("Status · " + (t.name || ""),
+            h("p", { class: "muted" }, (t.succeeded || 0) + " / " + (t.total || 0) + " hostów · batch " + (t.id || "").slice(0, 8)),
+            table(["Host", "IP", "Status"], (t.hosts || []).map((x) => h("tr", {},
+              h("td", {}, x.hostname || "—"),
+              h("td", { class: "mono" }, x.ip || "—"),
+              h("td", {}, x.status || "—"))), "Brak hostów."));
+        } }, "Status"))));
       shell(h("div", { class: "stack" },
-        moduleBanner("Inventory · Dystrybucja MSI",
-          "Paczki operatorskie, katalog kiosk i deploy na hosty wybranego klienta.",
-          ["MSI", "kiosk", "bulk"],
+        moduleBanner("Inventory · Dystrybucja",
+          "Zadania dystrybucji paczek MSI/EXE, katalog kiosk i deploy na hosty klienta.",
+          ["Zadania", "MSI", "kiosk"],
           [h("a", { class: "btn sm", href: "#/licencje" }, "Licencje"),
            h("a", { class: "btn sm", href: "#/computers" }, "Computers")]),
-        pageHead("Dystrybucja MSI/EXE", ctxLabel, h("span", { class: "row-actions" }, uploadBtn, bulkBtn)),
+        pageHead("Zadania dystrybucji", ctxLabel, h("span", { class: "row-actions" }, uploadBtn, bulkBtn)),
+        h("section", { class: "card dense" },
+          h("p", { class: "note" }, "Postęp = zakończone hosty / wszystkie w zadaniu (batch deploy_msi). Odśwież widok, by zobaczyć aktualny stan."),
+          inProgress.length
+            ? h("div", {},
+                h("h3", { class: "dist-group-title" }, "W trakcie"),
+                table(["Nazwa", "Postęp", "Utworzono", "Stan", ""], taskRows(inProgress), "—"))
+            : null,
+          h("h3", { class: "dist-group-title done" }, "Ukończone"),
+          table(["Nazwa", "Postęp", "Utworzono", "Stan", ""], taskRows(done),
+            tasks.length ? "Brak ukończonych zadań." : "Brak zadań dystrybucji — wgraj paczkę i użyj Deploy bulk.")),
         h("section", { class: "card" },
+          h("h2", {}, "Paczki"),
           h("p", { class: "note" }, "Bulk deploy obejmuje tylko agentów przypisanych do aktywnego kontekstu Atlas."),
           table(["Nazwa", "Rozmiar", "Zmodyfikowano", ""], (pkgs.packages || []).map((p) => {
             const inCatalog = (catalog.catalog || []).some((c) => c.pkg_name === p.name);
@@ -6570,7 +6718,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       } }, "Usuń"))));
     body.replaceChildren(
       h("section", { class: "card" }, h("h2", {}, "Lista dozwolonych adresów IP", h("span", { class: "badge ok" }, "Twój adres: " + (r.your_ip || "—"))),
-        h("p", { class: "note" }, "Fail-closed: pusta lista lub błąd bazy = brak dostępu. Zakres „panel” chroni panel WWW, „agent” — API agentów (8443). Zmiany trafiają do audytu."),
+        h("p", { class: "note" }, "Fail-closed: pusta lista lub błąd bazy = brak dostępu. Zakres „panel” chroni panel WWW, „agent” — API agentów (9443). Zmiany trafiają do audytu."),
         h("p", { class: "note hot" }, "Warstwa zewnętrzna (Caddy / DOCKER-USER / nftables) ma własną listę z instalatora (.env → ARNET_ALLOWLIST_CIDRS). Nowy adres musi być dozwolony w obu warstwach."),
         h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Zakres", "CIDR", "Opis", "Dodał", "Data", ""].map((x) => h("th", {}, x)))), h("tbody", {}, rows))),
         alItems.length ? null : h("div", { class: "empty" }, "Lista pusta — panel jest zablokowany dla wszystkich adresów.")),
@@ -8873,8 +9021,53 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     });
   }
 
+  function renderSmartMapCanvas(detail) {
+    const groups = detail.groups || [];
+    if (!groups.length) {
+      return h("div", { class: "smart-map-empty muted" },
+        "Brak węzłów — dla mapy agentów ustaw filtr source=agents; dla urządzeń dodaj członków.");
+    }
+    return h("div", { class: "smart-map" },
+      groups.map((g) => h("section", { class: "smart-map-group" },
+        h("header", { class: "smart-map-group-title" }, g.name || "Grupa",
+          h("span", { class: "muted" }, " · " + String(g.count || (g.nodes || []).length))),
+        h("div", { class: "smart-map-nodes" },
+          (g.nodes || []).map((n) => {
+            const isAgent = n.node_kind === "agent" || !!n.agent_id;
+            const online = n.online || n.status === "up" || n.agent_online;
+            return h("div", {
+              class: "smart-node" + (isAgent ? " agent" : "") + (online ? " online" : " offline"),
+              title: [deviceDisplayName(n), n.ip || n.last_ip || "", n.os || n.device_type || ""].filter(Boolean).join(" · "),
+            },
+              h("div", { class: "smart-node-icon" + (isAgent ? " pc" : " host") },
+                isAgent ? h("span", { class: "smart-os-badge" }, osGroupLabel(n.os || n.group).replace(/Windows\s*/i, "W")) : null),
+              ...mapNodeMeta(n));
+          })))));
+  }
+
   function viewNetworkMaps() {
+    const mapId = (state.route.split("/")[2] || "").trim();
     return loadInto(async () => {
+      if (mapId) {
+        const detail = await api("GET", "/network/maps/" + encodeURIComponent(mapId) + "?include=check_summary");
+        shell(h("div", { class: "stack" },
+          moduleBanner(detail.name || "Mapa",
+            (detail.kind === "smart" ? "Smart map" : "Mapa użytkownika") +
+              (detail.include_agents ? " · podłączone agenty" : "") +
+              " · grupowanie: " + (detail.group_by || "—"),
+            [detail.kind || "map", detail.visibility || "private", String(detail.members || 0) + " węzłów"],
+            [h("a", { class: "btn sm", href: "#/siec/mapy" }, "← Mapy"),
+             h("a", { class: "btn sm", href: "#/siec" }, "Sieć"),
+             h("a", { class: "btn sm", href: "#/agenci" }, "Agenci")]),
+          h("section", { class: "card" },
+            h("h2", {}, "Mapa inteligentna"),
+            h("p", { class: "note" },
+              detail.include_agents
+                ? "Węzły agentów pogrupowane według systemu operacyjnego (np. Windows 10 / Windows 11). Nazwa = hostname, pod spodem IP."
+                : "Urządzenia pogrupowane według typu (Firewall / NAS / Switch / Printer / …). Latency i chipy usług z checków."),
+            renderSmartMapCanvas(detail))));
+        return;
+      }
       const [maps, devices, tree] = await Promise.all([
         api("GET", "/network/maps"),
         api("GET", "/network/devices").catch(() => ({ devices: [] })),
@@ -8884,31 +9077,67 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         const a = await ask("Nowa mapa", [
           { name: "name", label: "Nazwa", value: "" },
           { name: "kind", label: "Typ", options: [["user", "Użytkownika"], ["smart", "Smart"]] },
+          { name: "preset", label: "Preset smart", options: [
+            ["", "—"],
+            ["agents", "Podłączone agenty (grupuj OS)"],
+            ["devices", "Urządzenia (grupuj typ)"],
+          ] },
           { name: "visibility", label: "Widoczność", options: [["private", "Prywatna"], ["public", "Publiczna"]] },
           { name: "description", label: "Opis", value: "" },
           totpField,
         ], "Utwórz");
         if (!a) return;
+        const filter = {};
+        if (a.preset === "agents" || (a.kind === "smart" && /agent/i.test(a.name || ""))) {
+          filter.source = "agents";
+          filter.group_by = "os";
+          filter.include_agents = true;
+        } else if (a.preset === "devices" || a.kind === "smart") {
+          filter.group_by = "device_type";
+        }
         try {
-          await api("POST", "/network/maps", {
-            name: a.name, kind: a.kind || "user", visibility: a.visibility || "private",
-            description: a.description || "", totp_code: a.totp_code || "",
+          const created = await api("POST", "/network/maps", {
+            name: a.name || (a.preset === "agents" ? "Podłączone agenty" : "Mapa"),
+            kind: a.kind || "user", visibility: a.visibility || "private",
+            description: a.description || "", filter,
+            totp_code: a.totp_code || "",
             tenant_id: state.contextTenant || undefined,
           });
-          render();
+          if (created && created.id) location.hash = "#/siec/mapy/" + created.id;
+          else render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Nowa mapa") : null;
+      const agentsMapBtn = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+        const a = await ask("Mapa: Podłączone agenty", [
+          { text: "Utworzy smart mapę agentów z grupowaniem Windows 10 / 11 (i inne OS)." },
+          { name: "name", label: "Nazwa", value: "Podłączone agenty" },
+          totpField,
+        ], "Utwórz");
+        if (!a) return;
+        try {
+          const created = await api("POST", "/network/maps", {
+            name: a.name || "Podłączone agenty", kind: "smart", visibility: "private",
+            description: "Agenty online/offline pogrupowane według OS",
+            filter: { source: "agents", group_by: "os", include_agents: true },
+            totp_code: a.totp_code || "",
+            tenant_id: state.contextTenant || undefined,
+          });
+          if (created && created.id) location.hash = "#/siec/mapy/" + created.id;
+          else render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Podłączone agenty") : null;
       const rows = (maps.maps || []).map((m) => h("tr", {},
-        h("td", {}, m.name),
+        h("td", {}, h("a", { href: "#/siec/mapy/" + m.id }, m.name)),
         h("td", {}, m.kind),
         h("td", {}, m.visibility),
         h("td", {}, String(m.members || 0)),
         h("td", {}, m.description || "—"),
-        h("td", {}, can("operator") ? h("span", { class: "row-actions" },
-          h("button", { class: "btn sm", type: "button", onclick: async () => {
+        h("td", {}, h("span", { class: "row-actions" },
+          h("a", { class: "btn sm", href: "#/siec/mapy/" + m.id }, "Otwórz"),
+          can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
             const ids = (devices.devices || []).slice(0, 50).map((d) => d.id);
             const a = await ask("Członkostwo mapy · " + m.name, [
-              { text: "Przypisz pierwsze 50 urządzeń z listy (lub zostaw puste = wyczyść)." },
+              { text: "Przypisz pierwsze 50 urządzeń z listy (lub zostaw puste = wyczyść). Mapy agentów nie wymagają członkostwa urządzeń." },
               { name: "assign", label: "Przypisz urządzenia", options: [["", "Wyczyść"], ["1", "Tak — pierwsze 50"]] },
               totpField,
             ], "Zapisz");
@@ -8920,17 +9149,18 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               });
               render();
             } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-          } }, "Członkowie"),
-          h("button", { class: "btn sm danger", type: "button", onclick: async () => {
+          } }, "Członkowie") : null,
+          can("operator") ? h("button", { class: "btn sm danger", type: "button", onclick: async () => {
             const a = await ask("Usuń mapę " + m.name, [totpField], "Usuń");
             if (!a) return;
             try { await api("DELETE", "/network/maps/" + m.id, { totp_code: a.totp_code || "" }); render(); }
             catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-          } }, "Usuń")) : null)));
+          } }, "Usuń") : null))));
       shell(h("div", { class: "stack" },
-        moduleBanner("Mapy sieci", "User / smart maps · prywatne / publiczne", ["User", "Smart"],
-          [create, h("a", { class: "btn sm", href: "#/siec" }, "Sieć")].filter(Boolean)),
-        h("p", { class: "note" }, "Drzewo: prywatne " + ((tree.maps_private || []).length) + " · publiczne " + ((tree.maps_public || []).length)),
+        moduleBanner("Mapy sieci", "User / smart maps · prywatne / publiczne · agenty po OS", ["User", "Smart", "Agenty"],
+          [create, agentsMapBtn, h("a", { class: "btn sm", href: "#/siec" }, "Sieć")].filter(Boolean)),
+        h("p", { class: "note" }, "Drzewo: prywatne " + ((tree.maps_private || []).length) + " · publiczne " + ((tree.maps_public || []).length) +
+          " · Smart „Podłączone agenty” grupuje hosty z agentem według Windows 10/11."),
         h("section", { class: "card dense" },
           table(["Nazwa", "Typ", "Widoczność", "Członków", "Opis", ""], rows, "Brak map — utwórz pierwszą."))));
     });

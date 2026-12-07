@@ -72,6 +72,6 @@ Potem — według potrzeby: katalog funkcji, macierz statusów, skrypty, archite
 ## Konwencje
 
 - Trasy SPA: `#/…` (np. `#/agenci`, `#/o-programie`).
-- API panelu: `/api/v1/…` (sesja + CSRF); API agentów: `https://HOST:8443/agent/v1/…` (mTLS).
+- API panelu: `/api/v1/…` (sesja + CSRF); API agentów: `https://HOST:9443/agent/v1/…` (mTLS).
 - Role: `admin` · `operator` · `readonly` · `client` (portal klienta).
 - **Poza zakresem** — sekcje „Out of scope” w podręcznikach i w [FEATURE-MATRIX.md](FEATURE-MATRIX.md); nie obiecujemy funkcji marketingowych spoza monorepo.

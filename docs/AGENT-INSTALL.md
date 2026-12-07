@@ -38,7 +38,7 @@ UI: `#/o-programie` / `#/agenci` → **Pobierz MSI/ZIP dla klienta**.
 
 - Windows 10/11 lub Windows Server 2016–2025 (**x64**)  
 - Uprawnienia **Administrator** (instalacja usługi LocalSystem)  
-- Wyjście **TCP 8443** do panelu; publiczny/NAT adres hosta w **allowliście agentów** (`--agent-allow` + *Ustawienia → Allowlist*, zakres `agent`)  
+- Wyjście **TCP 9443** do panelu; publiczny/NAT adres hosta w **allowliście agentów** (`--agent-allow` + *Ustawienia → Allowlist*, zakres `agent`)  
 - TLS 1.2+ (SChannel)  
 
 Katalog instalacji: `C:\Program Files\ArNet\Agent`  
@@ -64,12 +64,12 @@ Paczki muszą leżeć na serwerze w `/opt/arnet/downloads` (wgraj wynik `build.p
 ```powershell
 # Silent — klucz produktu klienta
 msiexec /i ArNetAgent-<wersja>-x64.msi /qn `
-  SERVER_URL=https://panel.firma.pl:8443 `
+  SERVER_URL=https://panel.firma.pl:9443 `
   LICENSE_KEY=AR-XXXXX-XXXXX-XXXXX-XXXXX
 
 # Opcjonalnie pin SPKI (TLS internal) / bez TPM:
 msiexec /i ArNetAgent-<wersja>-x64.msi /qn `
-  SERVER_URL=https://panel.firma.pl:8443 `
+  SERVER_URL=https://panel.firma.pl:9443 `
   LICENSE_KEY=AR-XXXXX-XXXXX-XXXXX-XXXXX `
   SERVER_PIN=<hex-spki> `
   USE_TPM=0
@@ -77,7 +77,7 @@ msiexec /i ArNetAgent-<wersja>-x64.msi /qn `
 
 | Parametr MSI | Wymagany | Opis |
 |---|---|---|
-| `SERVER_URL` | tak (1. instalacja) | `https://HOST:8443` |
+| `SERVER_URL` | tak (1. instalacja) | `https://HOST:9443` |
 | `LICENSE_KEY` | tak\* | `AR-…` (Hidden w logu MSI) |
 | `ENROLL_TOKEN` | alternatywa\* | `arnet-enr-…` (legacy) |
 | `SERVER_CA_FILE` | nie | nadpisanie osadzonego CA |
@@ -97,7 +97,7 @@ Odinstalowanie: `msiexec /x … /qn` **oraz** odwołanie agenta w panelu.
 ```powershell
 cd C:\Temp\ArNetAgent-<wersja>-win-x64
 powershell -ExecutionPolicy Bypass -File .\Install-ArNetAgent.ps1 `
-  -ServerUrl https://panel.firma.pl:8443 `
+  -ServerUrl https://panel.firma.pl:9443 `
   -LicenseKey AR-XXXXX-XXXXX-XXXXX-XXXXX
 # opcjonalnie: -ServerPin …  -ServerCaFile '' (publiczne CA)
 ```
@@ -105,7 +105,7 @@ powershell -ExecutionPolicy Bypass -File .\Install-ArNetAgent.ps1 `
 Legacy:
 
 ```powershell
-.\Install-ArNetAgent.ps1 -ServerUrl https://panel.firma.pl:8443 -EnrollToken arnet-enr-XXXX
+.\Install-ArNetAgent.ps1 -ServerUrl https://panel.firma.pl:9443 -EnrollToken arnet-enr-XXXX
 ```
 
 Skrypt kopiuje exe, tworzy ProgramData (ACL), `agent.json`, usługę, czeka na rejestrację i sprawdza brak nasłuchu na portach. Po udanym enroll klucz/token jest usuwany z pliku konfiguracyjnego.
@@ -132,7 +132,7 @@ Get-Service ArNetAgent
 
 | Objaw | Co sprawdzić |
 |---|---|
-| Brak hosta w panelu | Allowlista agentów (Caddy + aplikacja); firewall wyjściowy 8443 |
+| Brak hosta w panelu | Allowlista agentów (Caddy + aplikacja); firewall wyjściowy 9443 |
 | `403` / enroll fail | Zły klucz, wyczerpane seats, CA agentów nieskonfigurowane (`ARNET_AGENT_CA_*`) |
 | TLS internal | `caddy-local-root.crt` + `SERVER_PIN` |
 | `agent_revoked` | Odwołany w panelu — nowa instalacja z `LICENSE_KEY` |

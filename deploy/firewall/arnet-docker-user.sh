@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Filtr ruchu do opublikowanych portów Dockera (łańcuch DOCKER-USER).
 # Docker publikuje porty przez DNAT w PREROUTING — reguły INPUT (nftables/ufw) ich NIE obejmują.
-# Ten skrypt ogranicza 443 do allowlist panelu, 8443 do allowlist agentów. Port 80 pozostaje otwarty
+# Ten skrypt ogranicza 443 do allowlist panelu, 9443/8443 do allowlist agentów. Port 80 pozostaje otwarty
 # (przekierowanie na HTTPS / ACME HTTP-01). SSH (22) nie jest dotykany.
 set -euo pipefail
 ARNET_HOME="${ARNET_HOME:-/opt/arnet}"
@@ -38,17 +38,18 @@ apply_rules() {
     done
     $ipt -A ARNET-PANEL -m limit --limit 10/min -j LOG --log-prefix "arnet-drop-443 " || true
     $ipt -A ARNET-PANEL -j DROP
-    $ipt -A ARNET-AGENT -m limit --limit 10/min -j LOG --log-prefix "arnet-drop-8443 " || true
+    $ipt -A ARNET-AGENT -m limit --limit 10/min -j LOG --log-prefix "arnet-drop-agent " || true
     $ipt -A ARNET-AGENT -j DROP
     # Only inbound DNAT to published ports. Matching ctorigdstport alone also hits
     # container *egress* to HTTPS :443 (e.g. CERT.pl dynamic lists) and drops it.
     $ipt -A ARNET-FILTER -p tcp -m conntrack --ctstate DNAT --ctorigdstport 443 --ctdir ORIGINAL -j ARNET-PANEL
     $ipt -A ARNET-FILTER -p udp -m conntrack --ctstate DNAT --ctorigdstport 443 --ctdir ORIGINAL -j ARNET-PANEL
+    $ipt -A ARNET-FILTER -p tcp -m conntrack --ctstate DNAT --ctorigdstport 9443 --ctdir ORIGINAL -j ARNET-AGENT
     $ipt -A ARNET-FILTER -p tcp -m conntrack --ctstate DNAT --ctorigdstport 8443 --ctdir ORIGINAL -j ARNET-AGENT
     $ipt -A ARNET-FILTER -j RETURN
     $ipt -I DOCKER-USER 1 -j ARNET-FILTER
   done
-  echo "Reguły DOCKER-USER zastosowane (panel: $panel | agent: ${agent:-brak → 8443 zablokowany})."
+  echo "Reguły DOCKER-USER zastosowane (panel: $panel | agent: ${agent:-brak → 9443/8443 zablokowane})."
 }
 
 case "$ACTION" in

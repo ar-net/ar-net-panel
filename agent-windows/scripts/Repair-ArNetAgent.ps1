@@ -11,7 +11,7 @@
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\Repair-ArNetAgent.ps1 -ZipPath C:\Temp\ArNetAgent-0.10.16-win-x64.zip
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File .\Repair-ArNetAgent.ps1 -PackageDir C:\Temp\ArNetAgent-0.10.16-win-x64 -ServerUrl https://192.168.2.9:8443
+  powershell -ExecutionPolicy Bypass -File .\Repair-ArNetAgent.ps1 -PackageDir C:\Temp\ArNetAgent-0.10.16-win-x64 -ServerUrl https://192.168.2.9:9443
 #>
 [CmdletBinding()]
 param(
@@ -133,9 +133,9 @@ if (-not $PackageDir -or -not (Test-Path -LiteralPath (Join-Path $PackageDir $Ex
   Write-Err2 @'
 Start nadal nie działa. Na MAPY (admin PowerShell):
 
-1) Skopiuj ArNetAgent-0.10.16-win-x64.zip z panelu (\\192.168.2.9 lub https://192.168.2.9:8443 po zalogowaniu)
+1) Skopiuj ArNetAgent-0.10.16-win-x64.zip z panelu (\\192.168.2.9 lub https://192.168.2.9:9443 po zalogowaniu)
 2) Rozpakuj i uruchom:
-   powershell -ExecutionPolicy Bypass -File .\Repair-ArNetAgent.ps1 -PackageDir C:\Temp\ArNetAgent-0.10.16-win-x64 -ServerUrl https://192.168.2.9:8443
+   powershell -ExecutionPolicy Bypass -File .\Repair-ArNetAgent.ps1 -PackageDir C:\Temp\ArNetAgent-0.10.16-win-x64 -ServerUrl https://192.168.2.9:9443
 
 Albo z istniejącego Install-ArNetAgent.ps1 w paczce (zachowa agent.json w ProgramData).
 '@

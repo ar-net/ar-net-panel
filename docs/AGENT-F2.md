@@ -5,7 +5,7 @@
 ```
 Admin (panel, TOTP) ──► token arnet-enr-… (jednorazowy, ≤ 24 h, w bazie tylko SHA-256)
 Agent: klucz ECDSA P-256 (CNG/TPM, nieeksportowalny) + CSR
-Agent ──HTTPS (bez certu)──► Caddy :8443 ──► POST /agent/v1/enroll {enrollment_token, csr_pem, hostname, machine_guid, os_version, agent_version}
+Agent ──HTTPS (bez certu)──► Caddy :9443 ──► POST /agent/v1/enroll {enrollment_token, csr_pem, hostname, machine_guid, os_version, agent_version}
                                            ◄── 201 {agent_id, cert_pem (90 dni), ca_chain_pem, heartbeat_interval_sec: 60}
 Agent ──mTLS──► heartbeat co 60 s ±10 s, inventory (start + co 6 h), GET /commands, POST /telemetry, POST /renew (14 dni przed końcem)
 Panel „Odwołaj” ──► agents.status=revoked + agent_certs.revoked_at ──► następne żądanie agenta: 403 agent_revoked → agent zatrzymuje się
@@ -13,7 +13,7 @@ Panel „Odwołaj” ──► agents.status=revoked + agent_certs.revoked_at �
 
 Brak 3 heartbeatów (3 min) → `offline` + alert `agent_offline` (sprawdzane co 30 s); kolejny heartbeat → `active`, alert zamknięty.
 
-## 2. Endpointy `/agent/v1` (port 8443)
+## 2. Endpointy `/agent/v1` (port 9443; legacy 8443)
 
 | Metoda | Ścieżka | mTLS | Opis |
 |---|---|---|---|
@@ -39,9 +39,9 @@ Błędy: `{"error":{"code","message"}}` — m.in. `client_cert_required` (401), 
 ## 4. Caddy (mTLS)
 
 ```
-servers :8443 { strict_sni_host insecure_off }          # 1 witryna na porcie; pozwala łączyć się po IP
+servers :9443 { strict_sni_host insecure_off }          # primary; also configure :8443 legacy
 default_sni <IP>                                          # tylko gdy --domain jest adresem IP
-https://HOST:8443 {
+https://HOST:9443, https://HOST:8443 {
   tls … { protocols tls1.2 tls1.3; client_auth { mode verify_if_given; trust_pool file /etc/arnet/pki/agent-ca.pem } }
   @denied not remote_ip <ALLOWLIST AGENTÓW> → 403
   @nocert { not path /agent/v1/enroll; expression `{http.request.tls.client.fingerprint} in ["", "e3b0c442…"]` } → 401
@@ -53,7 +53,7 @@ Uwaga (zweryfikowane z Caddy 2.11.7): bez certyfikatu klienta placeholder `finge
 dlatego matcher i backend traktują tę wartość jako „brak certyfikatu”. Nagłówek jest zawsze nadpisywany (klient nie może go podrobić), a backend ufa mu
 tylko od adresu Caddy (`ARNET_TRUSTED_PROXIES`). Certyfikat z obcego CA jest odrzucany w handshake (`unknown ca`).
 
-TLS 1.2 na 8443: Windows Server 2019 / Windows 10 nie mają TLS 1.3 w SChannel. Panel (443) pozostaje TLS 1.3-only.
+TLS 1.2 na 9443/8443: Windows Server 2019 / Windows 10 nie mają TLS 1.3 w SChannel. Panel (443) pozostaje TLS 1.3-only.
 
 ## 5. Weryfikacja serwera przez agenta
 
@@ -73,13 +73,13 @@ TOKEN=$(sudo arnetctl agent token --tenant default --desc test)
 # test z komputera Linux, którego adres jest w allowliście agentów (skrypt: /opt/arnet/tools/ lub tools/ w paczce;
 # CA: kopia /opt/arnet/caddy-local-root.crt). Uwaga: uruchomiony NA serwerze łączy się przez Docker — Caddy widzi wtedy
 # adres bramki sieci Docker, nie adres serwera.
-./test-agent-enroll.sh --server https://HOST:8443 --token "$TOKEN" --cacert caddy-local-root.crt
+./test-agent-enroll.sh --server https://HOST:9443 --token "$TOKEN" --cacert caddy-local-root.crt
 #   → 201 enroll, 200 heartbeat, 200 inventory, 200 commands, 200 telemetry, 204 update-check; agent widoczny w panelu (online)
 sudo arnetctl agent revoke --id <agent_id>
-./test-agent-enroll.sh --server https://HOST:8443 --cacert caddy-local-root.crt   # ponownie (ten sam katalog ./agent-sim) → 403 agent_revoked
+./test-agent-enroll.sh --server https://HOST:9443 --cacert caddy-local-root.crt   # ponownie (ten sam katalog ./agent-sim) → 403 agent_revoked
 ```
 
-Ręcznie (curl): `curl --cert agent.crt --key agent.key --cacert ca.crt https://HOST:8443/agent/v1/heartbeat -d '{}'`.
+Ręcznie (curl): `curl --cert agent.crt --key agent.key --cacert ca.crt https://HOST:9443/agent/v1/heartbeat -d '{}'`.
 Bez certyfikatu: `401 client_cert_required`. Agent .NET działa też na Linuksie (tryb deweloperski, klucz w pliku 0600) —
 `ARNET_AGENT_SERVER_URL=… ARNET_AGENT_ENROLL_TOKEN=… ARNET_AGENT_SERVER_CA_FILE=… dotnet run --project agent-windows/src/ArNet.Agent`.
 

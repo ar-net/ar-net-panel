@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/ar-net/ar-net-panel/server/internal/audit"
+	"github.com/ar-net/ar-net-panel/server/internal/productivity"
 	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
 
@@ -131,10 +132,20 @@ func (s *Server) handleProductivityCategories(w http.ResponseWriter, r *http.Req
 	if tid == "" {
 		tid = strings.TrimSpace(r.URL.Query().Get("tenant_id"))
 	}
+	seeded := false
+	if tid != "" {
+		if ok, err := productivity.EnsureDefaults(r.Context(), s.Store.DB, tid); err != nil {
+			s.internalErr(w, r, err)
+			return
+		} else {
+			seeded = ok
+		}
+	}
 	cats := []map[string]any{}
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT id::text, tenant_id::text, name, level FROM productivity_categories
-		WHERE ($1='' OR tenant_id=$1::uuid) ORDER BY name`, tid)
+		WHERE ($1='' OR tenant_id=$1::uuid)
+		ORDER BY CASE level WHEN 'productive' THEN 0 WHEN 'neutral' THEN 1 WHEN 'unproductive' THEN 2 ELSE 3 END, name`, tid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -143,14 +154,21 @@ func (s *Server) handleProductivityCategories(w http.ResponseWriter, r *http.Req
 	for rows.Next() {
 		var id, tenantID, name, level string
 		if rows.Scan(&id, &tenantID, &name, &level) == nil {
-			cats = append(cats, map[string]any{"id": id, "tenant_id": tenantID, "name": name, "level": level})
+			examplesWWW := productivity.ExamplePatterns(name, "website", 10)
+			examplesApp := productivity.ExamplePatterns(name, "app", 6)
+			cats = append(cats, map[string]any{
+				"id": id, "tenant_id": tenantID, "name": name, "level": level,
+				"examples_website": examplesWWW, "examples_app": examplesApp,
+			})
 		}
 	}
+	// Prefer live rule patterns as examples when tenant already customized taxonomy.
+	ruleExamples := map[string][]string{}
 	rules := []map[string]any{}
 	r2, err := s.Store.DB.Query(r.Context(), `
 		SELECT r.id::text, r.tenant_id::text, r.category_id::text, c.name, c.level, r.kind, r.pattern
 		FROM productivity_rules r JOIN productivity_categories c ON c.id=r.category_id
-		WHERE ($1='' OR r.tenant_id=$1::uuid) ORDER BY c.name, r.pattern LIMIT 500`, tid)
+		WHERE ($1='' OR r.tenant_id=$1::uuid) ORDER BY c.name, r.kind, r.pattern LIMIT 2000`, tid)
 	if err == nil {
 		defer r2.Close()
 		for r2.Next() {
@@ -160,35 +178,31 @@ func (s *Server) handleProductivityCategories(w http.ResponseWriter, r *http.Req
 					"id": id, "tenant_id": tenantID, "category_id": catID, "category": catName,
 					"level": level, "kind": kind, "pattern": pattern,
 				})
+				if kind == "website" {
+					key := catName
+					if len(ruleExamples[key]) < 12 {
+						ruleExamples[key] = append(ruleExamples[key], pattern)
+					}
+				}
 			}
+		}
+	}
+	for i := range cats {
+		name, _ := cats[i]["name"].(string)
+		if ex := ruleExamples[name]; len(ex) > 0 {
+			cats[i]["examples_website"] = ex
 		}
 	}
 	from, to := activityRange(r)
 	score := s.productivityScore(r.Context(), tid, requestActivityAccounts(r), from, to)
-	writeJSON(w, 200, map[string]any{"categories": cats, "rules": rules, "score": score})
+	writeJSON(w, 200, map[string]any{
+		"categories": cats, "rules": rules, "score": score, "defaults_seeded": seeded,
+	})
 }
 
 // productivityMatcher returns a function matching app/website labels to (level, category name).
 func (s *Server) productivityMatcher(ctx context.Context, tenantID string) func(kind, name string) (level, category string) {
-	var rules []productivityRule
-	if strings.TrimSpace(tenantID) != "" {
-		rq, err := s.Store.DB.Query(ctx, `
-			SELECT r.kind, lower(r.pattern), c.level, c.name
-			FROM productivity_rules r JOIN productivity_categories c ON c.id=r.category_id
-			WHERE r.tenant_id=$1::uuid`, tenantID)
-		if err == nil {
-			for rq.Next() {
-				var rr productivityRule
-				if rq.Scan(&rr.Kind, &rr.Pattern, &rr.Level, &rr.Category) == nil && rr.Pattern != "" {
-					rules = append(rules, rr)
-				}
-			}
-			rq.Close()
-		}
-	}
-	return func(kind, name string) (string, string) {
-		return matchProductivityRule(rules, kind, name)
-	}
+	return productivity.Matcher(ctx, s.Store.DB, tenantID)
 }
 
 // productivityScore joins app/WWW usage with productivity rules (substring match),
