@@ -1,6 +1,6 @@
 package api
 
-// handlers_assets.go — IT Asset Registry module: list/create assets, list software_patterns.
+// handlers_assets.go — IT Asset Registry module: assets CRUD, software_patterns CRUD.
 // Thin CRUD layer over the `assets` and `software_patterns` tables from migration 00038.
 
 import (
@@ -212,6 +212,165 @@ func (s *Server) handleSoftwarePatternList(w http.ResponseWriter, r *http.Reques
 		})
 	}
 	writeJSON(w, 200, map[string]any{"patterns": nz(list)})
+}
+
+// handleSoftwarePatternCreate inserts a tenant-scoped software match pattern.
+func (s *Server) handleSoftwarePatternCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TenantID       string `json:"tenant_id"`
+		Name           string `json:"name"`
+		Pattern        string `json:"pattern"`
+		ProductPattern string `json:"product_pattern"`
+		ProductRegex   string `json:"product_regex"`
+		PublisherRegex string `json:"publisher_regex"`
+		Category       string `json:"category"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	tid, _ := requestScope(r)
+	if tid == "" {
+		tid = strings.TrimSpace(req.TenantID)
+	}
+	if tid == "" {
+		writeErr(w, 400, "tenant_required", "Wybierz klienta (tenant).")
+		return
+	}
+	name := cleanText(req.Name, 120)
+	if name == "" {
+		writeErr(w, 400, "name_required", "Nazwa wzorca jest wymagana.")
+		return
+	}
+	prodRe := strings.TrimSpace(req.ProductPattern)
+	if prodRe == "" {
+		prodRe = strings.TrimSpace(req.ProductRegex)
+	}
+	if prodRe == "" {
+		prodRe = strings.TrimSpace(req.Pattern)
+	}
+	pubRe := cleanText(req.PublisherRegex, 512)
+	prodRe = cleanText(prodRe, 512)
+	category := cleanText(req.Category, 80)
+
+	var id string
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		e := tx.QueryRow(r.Context(), `
+			INSERT INTO software_patterns (tenant_id, name, publisher_regex, product_regex, category)
+			VALUES ($1::uuid, $2, $3, $4, $5) RETURNING id::text`,
+			tid, name, pubRe, prodRe, category,
+		).Scan(&id)
+		return audit.Entry{
+			Action: "assets.software_pattern.create", ObjectType: "software_pattern", ObjectID: id,
+			Details: map[string]any{"name": name, "tenant_id": tid},
+		}, e
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"id": id})
+}
+
+// handleSoftwarePatternPatch updates a tenant-owned software pattern (not global catalog rows).
+func (s *Server) handleSoftwarePatternPatch(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono wzorca.")
+		return
+	}
+	var req struct {
+		Name           *string `json:"name"`
+		Pattern        *string `json:"pattern"`
+		ProductPattern *string `json:"product_pattern"`
+		PublisherRegex *string `json:"publisher_regex"`
+		Category       *string `json:"category"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	tid, _ := requestScope(r)
+
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var exists bool
+		if err := tx.QueryRow(r.Context(), `
+			SELECT EXISTS(
+			  SELECT 1 FROM software_patterns
+			  WHERE id=$1::uuid AND tenant_id IS NOT NULL
+			    AND ($2='' OR tenant_id=$2::uuid)
+			)`, id, tid).Scan(&exists); err != nil {
+			return audit.Entry{}, err
+		}
+		if !exists {
+			return audit.Entry{}, store_ErrNotFound()
+		}
+		if req.Name != nil {
+			n := cleanText(*req.Name, 120)
+			if n == "" {
+				return audit.Entry{}, userErr{400, "name_required", "Nazwa wzorca jest wymagana."}
+			}
+			if _, err := tx.Exec(r.Context(), `UPDATE software_patterns SET name=$2 WHERE id=$1::uuid`, id, n); err != nil {
+				return audit.Entry{}, err
+			}
+		}
+		if req.PublisherRegex != nil {
+			if _, err := tx.Exec(r.Context(), `UPDATE software_patterns SET publisher_regex=$2 WHERE id=$1::uuid`,
+				id, cleanText(*req.PublisherRegex, 512)); err != nil {
+				return audit.Entry{}, err
+			}
+		}
+		prod := req.ProductPattern
+		if prod == nil {
+			prod = req.Pattern
+		}
+		if prod != nil {
+			if _, err := tx.Exec(r.Context(), `UPDATE software_patterns SET product_regex=$2 WHERE id=$1::uuid`,
+				id, cleanText(*prod, 512)); err != nil {
+				return audit.Entry{}, err
+			}
+		}
+		if req.Category != nil {
+			if _, err := tx.Exec(r.Context(), `UPDATE software_patterns SET category=$2 WHERE id=$1::uuid`,
+				id, cleanText(*req.Category, 80)); err != nil {
+				return audit.Entry{}, err
+			}
+		}
+		return audit.Entry{
+			Action: "assets.software_pattern.patch", ObjectType: "software_pattern", ObjectID: id,
+		}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// handleSoftwarePatternDelete removes a tenant-owned software pattern.
+func (s *Server) handleSoftwarePatternDelete(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono wzorca.")
+		return
+	}
+	tid, _ := requestScope(r)
+
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		tag, err := tx.Exec(r.Context(), `
+			DELETE FROM software_patterns
+			WHERE id=$1::uuid AND tenant_id IS NOT NULL
+			  AND ($2='' OR tenant_id=$2::uuid)`, id, tid)
+		if err == nil && tag.RowsAffected() == 0 {
+			err = store_ErrNotFound()
+		}
+		return audit.Entry{
+			Action: "assets.software_pattern.delete", ObjectType: "software_pattern", ObjectID: id,
+		}, err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 // handleAssetsCSVExport downloads tenant-scoped assets as CSV (Axence inventory export style).

@@ -1,8 +1,8 @@
 # Ar-Net Control Panel — macierz funkcji
 
 **Zakres produktu:** Network · Inventory · Users · DataGuard · SmartTime · Alarmowanie · HelpDesk · OTA.
-**Agent docelowy:** ≥ **0.12.1** · Panel ≥ **0.12.1** · Migracje goose: **00016–00045**.  
-**Ostatnia fala:** `live_net_bps` + SNMPv3 GET (SharpSnmpLib) + enqueue/egzekucja DataGuard ACL Deny_Write.
+**Agent docelowy:** ≥ **0.12.1** · Panel ≥ **0.12.2** · Migracje goose: **00016–00046**.  
+**Ostatnia fala:** NetFlow/MIB/port-maps SPA + patterns CRUD/seed + dźwięk alertów; wcześniej `live_net_bps` / SNMPv3 / DataGuard ACL.
 
 Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie) · **HD** = HelpDesk (nie wdrażamy)
 
@@ -22,8 +22,8 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | WMI counters (CPU/RAM/disk/net live) | OK | Heartbeat `live_*_pct` + `live_net_bps` (≥ 0.12.1 / 00045) + historia 24h / sparkline + alerty `live_*_high` |
 | Event Log / usługi Windows | OK | Security + System/Application Error/Critical (`/system-errors`, zakładka Logi) + inventory usług (snapshot) + **detekcja zmian usług** (snapshot diff, alert `service_state_changed`) |
 | Syslog / SNMP traps | OK | `syslog_events` tbl + UDP/TCP collector (RFC3164/5424, `ARNET_SYSLOG_LISTEN`) + UDP SNMP trap receiver (`ARNET_SNMP_TRAP_LISTEN`, BER decode) + UI Syslog |
-| Port mapping switchy / NetFlow | Partial | UI `viewMIBBrowser` (upload placeholder); NetFlow = Out |
-| MIB compiler | Partial | MIB Browser UI z listą OID/upload; pełny kompilator = Out |
+| Port mapping switchy / NetFlow | OK / Partial | Port-maps CRUD UI OK; NetFlow agregaty+ingest OK; **live collector z routerów = Out** |
+| MIB compiler | Partial | MIB Browser: JSON/plik + drzewo OID; pełny kompilator ASN.1 = Out |
 | Alerty event→akcja, e-mail | OK | `alert_rules` + kanały SMTP/webhook (test-send, auth) + nowe akcje: `write_to_file`, `send_snmp_trap`, `desktop_notify`, `sms` (gateway webhook) |
 | Raporty sieci | OK | `network_uptime` = % uptime 7 dni z `network_device_status_history` + UI raport dostępności (host/days selector) |
 
@@ -40,7 +40,7 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Historia zmian HW/SW | OK | SW add/remove/**zmiana wersji** + MB/CPU/RAM/dyski + SMART status/predict_failure |
 | Licencje / seats | OK | Seats vs substring; edycja seats/wzorca; opcjonalny `license_key` |
 | Dystrybucja MSI/EXE | OK | `deploy_msi` + upload/bulk katalogu operatorskiego; kiosk self-service (`msi_catalog` + `catalog-deploy` dla roli `client`) |
-| Baza wzorców oprogramowania | Out | — |
+| Baza wzorców oprogramowania | Partial | Seed globalny (00040/00046) + CRUD per tenant; wielka baza kuratorska Axence = Out |
 | Assets (ewidencja majątku, CSV, załączniki) | OK | `assets` tbl + CRUD API + UI detail + załączniki upload/download/delete (`asset_attachments`) + kod QR SVG (`arnet://asset/{uuid}`) |
 | Offline scanner / kody kreskowe / Android | OK | PowerShell offline scanner (generatePS1, `offline_scan_sessions`) + import JSON + UI; QR code per asset |
 | Skan plików użytkownika (multimedia/zip) | OK | `file_scan_policies` + agent `file_scan` command (FileScan.cs; media/archive/exe) + API get/put policy |

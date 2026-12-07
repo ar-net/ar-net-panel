@@ -2,6 +2,14 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.12.2 — 2026-12-07 (NetFlow/MIB/port-maps SPA + patterns + alert sound)
+
+### Feature
+- NetFlow UI reads `records` + days filter + POST ingest (sidecar/smoke); live router collector remains Out.
+- Port mapping UI aligned with API + PUT form; MIB Browser JSON/file import + OID tree viewer.
+- Software patterns CRUD (tenant) + seed catalog expansion (`00046`); Assets UI add/delete.
+- Browser critical-alert beep + toggles on Powiadomienia (`arnet_alert_notify` / `arnet_alert_sound`).
+
 ## 0.12.1 — 2026-12-07 (live_net_bps + SNMPv3 GET + DataGuard ACL push)
 
 ### Feature

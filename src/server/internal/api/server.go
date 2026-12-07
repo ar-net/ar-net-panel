@@ -265,6 +265,9 @@ func (s *Server) PanelHandler() http.Handler {
 						// ---------- Assets (write — operator+) ----------
 						r.Post("/assets", s.handleAssetCreate)
 						r.Post("/assets/import", s.handleAssetsCSVImport)
+						r.Post("/assets/software-patterns", s.handleSoftwarePatternCreate)
+						r.Patch("/assets/software-patterns/{id}", s.handleSoftwarePatternPatch)
+						r.Delete("/assets/software-patterns/{id}", s.handleSoftwarePatternDelete)
 						r.Post("/assets/{id}/attachments", s.handleAssetAttachmentUpload)
 						r.Delete("/assets/{id}/attachments/{attID}", s.handleAssetAttachmentDelete)
 						// ---------- Inventory extended (write) ----------
@@ -307,6 +310,7 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Delete("/reports/schedules/{id}", s.handleReportScheduleDelete)
 						r.Post("/activity/collect", s.handleActivityCollect)
 						r.Post("/network/traps", s.handleNetworkTrapIngest)
+						r.Post("/network/netflow", s.handleNetworkNetflowIngest)
 						r.Post("/network/mibs", s.handleNetworkMIBCreate)
 						r.Put("/network/port-maps", s.handleNetworkPortMapUpsert)
 						r.Post("/mobile/devices", s.handleMobileDeviceRegister)

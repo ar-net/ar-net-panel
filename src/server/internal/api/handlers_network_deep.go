@@ -157,6 +157,76 @@ func (s *Server) handleNetworkNetflow(w http.ResponseWriter, r *http.Request) {
 		"note": "Dane NetFlow zbierane przez kolektor zewnętrzny (nv-flow) lub integrację IPFIX/sFlow."})
 }
 
+// handleNetworkNetflowIngest upserts a day-level NetFlow aggregate row for the
+// current tenant (collector / IPFIX sidecar). Counters add on key conflict.
+func (s *Server) handleNetworkNetflowIngest(w http.ResponseWriter, r *http.Request) {
+	tid, _ := requestScope(r)
+	var req struct {
+		TenantID string `json:"tenant_id"`
+		SiteID   string `json:"site_id"`
+		Day      string `json:"day"`
+		SrcIP    string `json:"src_ip"`
+		DstIP    string `json:"dst_ip"`
+		Proto    int    `json:"proto"`
+		BytesIn  int64  `json:"bytes_in"`
+		BytesOut int64  `json:"bytes_out"`
+		Flows    int64  `json:"flows"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	tenantID := strings.TrimSpace(req.TenantID)
+	if tid != "" {
+		tenantID = tid
+	}
+	if req.SrcIP == "" || net.ParseIP(req.SrcIP) == nil {
+		writeErr(w, 400, "bad_src_ip", "src_ip musi być prawidłowym adresem IPv4/IPv6.")
+		return
+	}
+	if req.DstIP == "" || net.ParseIP(req.DstIP) == nil {
+		writeErr(w, 400, "bad_dst_ip", "dst_ip musi być prawidłowym adresem IPv4/IPv6.")
+		return
+	}
+	day := time.Now().UTC().Truncate(24 * time.Hour)
+	if d := strings.TrimSpace(req.Day); d != "" {
+		parsed, err := time.Parse("2006-01-02", d)
+		if err != nil {
+			writeErr(w, 400, "bad_day", "day musi być datą w formacie RRRR-MM-DD.")
+			return
+		}
+		day = parsed
+	}
+	if req.BytesIn < 0 || req.BytesOut < 0 || req.Flows < 0 {
+		writeErr(w, 400, "bad_counters", "bytes_in, bytes_out i flows nie mogą być ujemne.")
+		return
+	}
+
+	var id int64
+	err := s.Store.DB.QueryRow(r.Context(), `
+		INSERT INTO network_netflow_agg
+		  (tenant_id, site_id, day, src_ip, dst_ip, proto, bytes_in, bytes_out, flows)
+		VALUES (
+		  NULLIF($1,'')::uuid,
+		  NULLIF($2,'')::uuid,
+		  $3::date,
+		  $4::inet, $5::inet,
+		  $6, $7, $8, $9
+		)
+		ON CONFLICT (tenant_id, site_id, day, src_ip, dst_ip, proto) DO UPDATE SET
+		  bytes_in  = network_netflow_agg.bytes_in  + EXCLUDED.bytes_in,
+		  bytes_out = network_netflow_agg.bytes_out + EXCLUDED.bytes_out,
+		  flows     = network_netflow_agg.flows     + EXCLUDED.flows
+		RETURNING id`,
+		tenantID, strings.TrimSpace(req.SiteID), day.Format("2006-01-02"),
+		req.SrcIP, req.DstIP, req.Proto, req.BytesIn, req.BytesOut, req.Flows,
+	).Scan(&id)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"ok": true, "id": id})
+}
+
 // ─── MIB store ───────────────────────────────────────────────────────────────
 
 // handleNetworkMIBs returns all uploaded MIB descriptors for the tenant.

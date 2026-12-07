@@ -3,7 +3,7 @@
 **Audit date:** 2026-12-07 · **Panel target:** 0.12.1 · **Agent target:** 0.12.1  
 **Method:** Code review + API smoke test + UI marker scan + migration analysis.
 
-> **Honesty note:** Wave A–G initially over-claimed OK. Follow-up closed: HD detail/ACL UI/mobile/file_scan, network deep nav, alert channels, `live_net_bps` (00045), SNMPv3 GET (SharpSnmpLib + cred inject), DataGuard ACL enqueue + Deny_Write. Remaining Partial: NetFlow (no collector), SW pattern catalog, browser alert sound. MIB/port-map = light UI.
+> **Honesty note:** Follow-ups through 0.12.2 closed SPA/API gaps (NetFlow records+ingest, port-maps form, MIB JSON tree, patterns CRUD+seed, alert beep). Remaining Partial: live NetFlow collector from routers, huge curated SW catalog, full MIB ASN.1 compiler.
 
 Statuses: **OK** = fully implemented · **Partial** = implemented with known gaps · **Missing** = not yet implemented · **Out** = consciously out of scope
 
@@ -26,7 +26,7 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 | 11 | Syslog UDP/TCP collector | Syslog | OK | syslog_events table + UDP/TCP listener |
 | 12 | SNMP trap listener | SNMP traps | OK | network_trap_events + UDP listener |
 | 13 | Port mapping (switch ports) | Port mapping | OK | network_port_maps CRUD + UI |
-| 14 | NetFlow aggregates UI | NetFlow | Partial | network_netflow_agg table + UI; no real collector |
+| 14 | NetFlow aggregates UI | NetFlow | Partial | UI+ingest OK; live router collector Out |
 | 15 | MIB browser (upload + OID tree) | MIB compiler | OK | network_mibs upload + OID tree UI |
 | 16 | SMB check | Sprawdzenia SMB | OK | smb check kind in panel probe |
 | 17 | POP3 / IMAP check | Sprawdzenia pocztowe | OK | pop3/imap check kinds |
@@ -60,7 +60,7 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 | 38 | Offline inventory scanner | Skaner offline | OK | PowerShell export + import API |
 | 39 | Barcode / QR for asset tags | Kody QR | OK | QR SVG generation + scan field |
 | 40 | Mobile device inventory | Mobile | OK | mobile_devices register + list |
-| 41 | Software pattern base | Baza wzorców | Partial | software_patterns CRUD; no bundled catalog |
+| 41 | Software pattern base | Baza wzorców | Partial | CRUD + seed ~30; Axence-size catalog Out |
 | 42 | Inventory alerts (sw_added / hw_changed) | Alerty inv. | OK | inventory_sw_added / inventory_hw_changed events |
 
 ---
@@ -130,7 +130,7 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 | 80 | Send SNMP trap action | Wyślij trap | OK | send_snmp_trap UDP action |
 | 81 | Desktop notify (tray balloon) | Powiadomienie | OK | desktop_notify → hd_message cmd to agent |
 | 82 | SMS channel (webhook gateway) | SMS | OK | sms_gateway URL + notify channel |
-| 83 | Browser notification sound | Dźwięk alarmu | Partial | Notification API sound on critical alert in UI |
+| 83 | Browser notification sound | Dźwięk alarmu | OK | Notification + Web Audio beep; toggles on Powiadomienia |
 
 ---
 
@@ -139,11 +139,11 @@ Statuses: **OK** = fully implemented · **Partial** = implemented with known gap
 | Status | Count |
 |---|---|
 | **OK** | 79 |
-| **Partial** | 3 (NetFlow no live collector; SW patterns no catalog; Browser sound) |
+| **Partial** | 2 (NetFlow no live collector; SW patterns no Axence-size catalog) + MIB compiler light |
 | **Missing** | 0 |
-| **Out** | 0 |
+| **Out** | live NetFlow collector, full MIB ASN.1, curated mega-catalog |
 
-**Coverage: 79/83 fully OK (95%); 3 Partial with documented reasons.**
+**Coverage: ~80/83 OK; Partial = collector/catalog/compiler depth only.**
 
 ---
 

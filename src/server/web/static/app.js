@@ -536,11 +536,28 @@
   }
   ["click", "keydown"].forEach((ev) => document.addEventListener(ev, resetIdle, { passive: true }));
 
-  // Browser notification sound for critical alerts (Axence Alarmowanie parity).
-  // Requests Notification permission only when user has previously enabled it.
+  // Browser notification + optional beep for critical alerts (Axence Alarmowanie).
   let _lastCriticalAlertId = null;
+  function playAlertBeep() {
+    if (localStorage.getItem("arnet_alert_sound") === "0") return;
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = "sine";
+      o.frequency.value = 880;
+      g.gain.value = 0.08;
+      o.connect(g);
+      g.connect(ctx.destination);
+      o.start();
+      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.35);
+      o.stop(ctx.currentTime + 0.4);
+      setTimeout(() => ctx.close().catch(() => {}), 500);
+    } catch (_) { /* ignore */ }
+  }
   async function checkCriticalAlerts() {
     if (!state.me) return;
+    if (localStorage.getItem("arnet_alert_notify") !== "1") return;
     try {
       const res = await api("GET", "/alerts?severity=critical&limit=1").catch(() => null);
       if (!res || !res.alerts || !res.alerts.length) return;
@@ -549,11 +566,7 @@
         _lastCriticalAlertId = latest.id;
         if ("Notification" in window && Notification.permission === "granted") {
           new Notification("Ar-Net Alert", { body: latest.title || "Nowy alert krytyczny", icon: "/favicon.ico" });
-        } else if ("Notification" in window && Notification.permission !== "denied") {
-          const perm = await Notification.requestPermission();
-          if (perm === "granted") {
-            new Notification("Ar-Net Alert", { body: latest.title || "Nowy alert krytyczny", icon: "/favicon.ico" });
-          }
+          playAlertBeep();
         }
       }
     } catch (_) { /* ignore */ }
@@ -4707,14 +4720,52 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
 
   function viewNotifications() {
     return loadInto(async () => {
+      const notifyOn = localStorage.getItem("arnet_alert_notify") === "1";
+      const soundOn = localStorage.getItem("arnet_alert_sound") !== "0";
+      const browserCard = h("section", { class: "card" },
+        h("h2", {}, "Powiadomienia w przeglądarce"),
+        h("p", { class: "note" }, "Alerty krytyczne (poll 60 s): Notification API + opcjonalny sygnał dźwiękowy."),
+        h("div", { class: "row-actions" },
+          h("button", { class: "btn sm" + (notifyOn ? " primary" : ""), type: "button", onclick: async () => {
+            if (notifyOn) {
+              localStorage.setItem("arnet_alert_notify", "0");
+              render();
+              return;
+            }
+            if (!("Notification" in window)) {
+              info("Powiadomienia", h("p", { class: "err" }, "Ta przeglądarka nie obsługuje Notification API."));
+              return;
+            }
+            const perm = await Notification.requestPermission();
+            if (perm !== "granted") {
+              localStorage.setItem("arnet_alert_notify", "0");
+              info("Powiadomienia", h("p", { class: "err" }, "Brak zgody przeglądarki."));
+              render();
+              return;
+            }
+            localStorage.setItem("arnet_alert_notify", "1");
+            if (localStorage.getItem("arnet_alert_sound") == null) localStorage.setItem("arnet_alert_sound", "1");
+            new Notification("Ar-Net", { body: "Powiadomienia o alertach krytycznych włączone.", icon: "/favicon.ico" });
+            playAlertBeep();
+            render();
+          } }, notifyOn ? "Wyłącz powiadomienia" : "Włącz powiadomienia + dźwięk"),
+          h("button", { class: "btn sm" + (soundOn ? " primary" : ""), type: "button", onclick: () => {
+            localStorage.setItem("arnet_alert_sound", soundOn ? "0" : "1");
+            if (!soundOn) playAlertBeep();
+            render();
+          } }, soundOn ? "Dźwięk: włączony" : "Dźwięk: wyłączony")));
+
       if (!can("admin")) {
-        shell(h("div", { class: "stack" }, pageHead("Powiadomienia", "SMTP, webhooki i reguły zdarzenie→akcja."),
+        shell(h("div", { class: "stack" },
+          pageHead("Powiadomienia", "Alerty w przeglądarce (kanały SMTP wymagają admina)."),
+          browserCard,
           h("section", { class: "card" }, h("p", { class: "err" }, "Konfiguracja kanałów wymaga roli administratora."))));
         return;
       }
       const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
       shell(h("div", { class: "stack" },
         pageHead("Powiadomienia", "Kanały SMTP / HTTPS webhook · reguły alertów · test wysyłki"),
+        browserCard,
         body));
       try { await tabNotify(body); }
       catch (e) { body.replaceChildren(errorCard(e)); }
@@ -5989,6 +6040,22 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "CSV ↑") : null;
+      const addPatternBtn = can("operator") ? h("button", { class: "btn sm primary", onclick: async () => {
+        const a = await ask("Nowy wzorzec oprogramowania", [
+          { name: "name", label: "Nazwa *", placeholder: "Moja aplikacja" },
+          { name: "pattern", label: "Product regex *", placeholder: "(?i)myapp" },
+          { name: "publisher_regex", label: "Publisher regex", placeholder: "(?i)publisher" },
+          { name: "category", label: "Kategoria", placeholder: "productivity" },
+        ], "Dodaj");
+        if (!a || !a.name || !a.pattern) return;
+        try {
+          await api("POST", "/assets/software-patterns", {
+            name: a.name, product_pattern: a.pattern, publisher_regex: a.publisher_regex || "",
+            category: a.category || "",
+          });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "+ Dodaj wzorzec") : null;
 
       shell(h("div", { class: "stack" },
         moduleBanner("Inventory · Zasoby (Assets)",
@@ -5998,13 +6065,18 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
            h("a", { class: "btn sm", href: "#/licencje" }, "Licencje")]),
         pageHead("Rejestr zasobów IT", `Łącznie: ${assets.length}`, h("span", { class: "row-actions" }, addBtn, csvExport, csvImport)),
         h("section", { class: "card" },
-          h("h2", {}, "Wzorce oprogramowania"),
-          h("p", { class: "note" }, "Globalne wzorce (Office, Chrome…) + per tenant — dopasowanie licencji."),
-          table(["Nazwa", "Publisher RE", "Product RE", "Kategoria"],
+          h("div", { class: "row-actions" }, h("h2", {}, "Wzorce oprogramowania"), addPatternBtn),
+          h("p", { class: "note" }, "Globalne wzorce (seed 00040/00046) + per tenant. Pełny katalog Axence = Out."),
+          table(["Nazwa", "Publisher RE", "Product RE", "Kategoria", ""],
             (patterns.patterns || []).map((p) => h("tr", {},
               h("td", {}, p.name), h("td", { class: "mono muted" }, p.publisher_regex || "—"),
-              h("td", { class: "mono muted" }, p.product_regex || "—"), h("td", {}, p.category || "—"))),
-            "Brak wzorców (uruchom migrację 00040).")),
+              h("td", { class: "mono muted" }, p.product_regex || "—"), h("td", {}, p.category || "—"),
+              h("td", {}, (can("operator") && p.tenant_id) ? h("button", { class: "btn sm danger", onclick: async () => {
+                if (!confirm("Usunąć wzorzec " + p.name + "?")) return;
+                try { await api("DELETE", "/assets/software-patterns/" + p.id); render(); }
+                catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Usuń") : null))),
+            "Brak wzorców (uruchom migrację 00040/00046).")),
         h("section", { class: "card" },
           table(
             ["Tag", "Nazwa", "Kategoria", "Seryjny", "Właściciel", "Lokalizacja", "Klient", "Zaktualizowany"],
@@ -6046,31 +6118,81 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   }
 
   // ---------- MIB Browser View ----------
+  let _mibExpandId = null;
+  function mibOidTreeBlocks(tree, depth) {
+    depth = depth || 0;
+    if (tree == null) return [];
+    if (Array.isArray(tree)) return tree.flatMap((n) => mibOidTreeBlocks(n, depth));
+    if (typeof tree === "object") {
+      const oid = tree.oid != null ? String(tree.oid) : (tree.id != null ? String(tree.id) : "");
+      const name = tree.name || tree.label || tree.descr || tree.symbol || "";
+      const line = [oid, name].filter(Boolean).join(" — ") || "—";
+      const kids = tree.children || tree.nodes || tree.subtree;
+      return [
+        h("div", { class: "mono small", style: "padding-left:" + (depth * 14) + "px" }, line),
+        ...(kids ? mibOidTreeBlocks(kids, depth + 1) : []),
+      ];
+    }
+    return [h("div", { class: "mono small", style: "padding-left:" + (depth * 14) + "px" }, String(tree))];
+  }
+  function mibOidNodeCount(tree) {
+    if (tree == null) return 0;
+    if (Array.isArray(tree)) return tree.reduce((s, n) => s + mibOidNodeCount(n), 0);
+    if (typeof tree === "object") {
+      const kids = tree.children || tree.nodes || tree.subtree;
+      return 1 + (kids ? mibOidNodeCount(kids) : 0);
+    }
+    return 1;
+  }
   function viewMIBBrowser() {
     return loadInto(async () => {
       const res = await api("GET", "/network/mibs").catch(() => ({ mibs: [] }));
       const mibs = res.mibs || [];
-      const uploadMIB = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
-        const a = await ask("Importuj MIB (prześlij definicję JSON/MIB)", [
-          { name: "name", label: "Nazwa MIB", placeholder: "IF-MIB" },
-          { name: "source_filename", label: "Plik źródłowy (opcjonalnie)" },
-        ], "Importuj");
-        if (!a) return;
-        try {
-          await api("POST", "/network/mibs", { name: a.name, source_filename: a.source_filename || "", oid_tree: [] });
-          render();
-        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-      } }, "+ Importuj MIB") : null;
+      const fileImport = can("operator") ? h("label", { class: "btn primary", style: "cursor:pointer" },
+        "Importuj plik JSON",
+        h("input", {
+          type: "file", accept: ".json,application/json", style: "display:none",
+          onchange: async (ev) => {
+            const f = ev.target.files && ev.target.files[0];
+            ev.target.value = "";
+            if (!f) return;
+            try {
+              const parsed = JSON.parse(await f.text());
+              const oid_tree = parsed.oid_tree != null ? parsed.oid_tree : parsed;
+              let name = (parsed.name || "").trim() || f.name.replace(/\.json$/i, "");
+              await api("POST", "/network/mibs", { name, source_filename: f.name, oid_tree });
+              render();
+            } catch (e) { info("Błąd importu", h("p", { class: "err" }, e.message || String(e))); }
+          },
+        })) : null;
+      const mibRows = [];
+      mibs.forEach((m) => {
+        const expanded = _mibExpandId === m.id;
+        mibRows.push(h("tr", {
+          style: "cursor:pointer",
+          onclick: () => { _mibExpandId = expanded ? null : m.id; render(); },
+        },
+        h("td", {}, (expanded ? "▼ " : "▶ ") + m.name),
+        h("td", { class: "mono muted" }, m.source_filename || "—"),
+        h("td", { class: "muted" }, mibOidNodeCount(m.oid_tree) || "—"),
+        h("td", { class: "muted" }, fmtDate(m.created_at))));
+        if (expanded) {
+          const blocks = mibOidTreeBlocks(m.oid_tree);
+          mibRows.push(h("tr", {},
+            h("td", { colspan: 4 },
+              h("div", { style: "max-height:320px;overflow:auto;padding:.35rem 0" },
+                blocks.length ? blocks : h("p", { class: "muted" }, "Puste drzewo OID.")))));
+        }
+      });
       shell(h("div", { class: "stack" },
-        moduleBanner("Network · MIB Browser", "Przeglądarka plików MIB — importuj i przeglądaj drzewo OID.", ["Nazwa", "Plik źródłowy", "Data"], []),
-        pageHead("MIB Browser", `${mibs.length} wgranych`, uploadMIB),
+        moduleBanner("Network · MIB Browser", "Import JSON (pole oid_tree) i przegląd drzewa OID — kliknij wiersz.", ["MIB", "OID"], []),
+        pageHead("MIB Browser", `${mibs.length} wgranych`, fileImport),
         h("section", { class: "card" },
-          table(["Nazwa", "Plik", "Wpisy OID", "Data"], mibs.map((m) => h("tr", {},
-            h("td", {}, m.name),
-            h("td", { class: "mono muted" }, m.source_filename || "—"),
-            h("td", { class: "muted" }, Array.isArray(m.oid_tree) ? m.oid_tree.length : "—"),
-            h("td", { class: "muted" }, fmtDate(m.created_at)))),
-            "Brak definicji MIB. Importuj plik .mib lub JSON z drzewem OID."))));
+          mibRows.length
+            ? h("div", { class: "table-wrap" }, h("table", {},
+              h("thead", {}, h("tr", {}, ["Nazwa", "Plik", "Węzły OID", "Data"].map((x) => h("th", {}, x)))),
+              h("tbody", {}, mibRows)))
+            : h("div", { class: "empty" }, "Brak definicji MIB. Zaimportuj plik JSON z drzewem OID."))));
     });
   }
 
@@ -6517,36 +6639,94 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
 
   function viewPortMaps() {
     return loadInto(async () => {
-      const data = await api("GET", "/network/port-maps").catch(() => ({ port_maps: [] }));
-      const list = data.port_maps || data.maps || [];
+      const [data, devRes] = await Promise.all([
+        api("GET", "/network/port-maps").catch(() => ({ port_maps: [] })),
+        api("GET", "/network/devices").catch(() => ({ devices: [] })),
+      ]);
+      const list = data.port_maps || [];
+      const deviceOpts = [["", "— urządzenie —"], ...(devRes.devices || []).map((d) => [d.id, (d.hostname || d.ip || d.id) + (d.ip ? " (" + d.ip + ")" : "")])];
+      const mkSel = () => h("select", {}, deviceOpts.map(([v, l]) => h("option", { value: v }, l)));
+      const devSel = mkSel();
+      const peerSel = mkSel();
+      const ifIdxEl = h("input", { type: "number", min: "0", placeholder: "ifIndex" });
+      const ifNameEl = h("input", { type: "text", placeholder: "Gi1/0/1" });
+      const peerIfEl = h("input", { type: "text", placeholder: "port peer" });
+      const notesEl = h("input", { type: "text", placeholder: "uwagi" });
+      const saveForm = can("operator") ? h("section", { class: "card" },
+        h("h3", {}, "Dodaj / aktualizuj mapowanie"),
+        h("p", { class: "note" }, "Klucz: device_id + if_index (UPSERT — PUT /network/port-maps)."),
+        h("div", { class: "filter-grid" },
+          field("pm-dev", "Urządzenie", devSel),
+          field("pm-idx", "ifIndex", ifIdxEl),
+          field("pm-if", "Nazwa portu", ifNameEl),
+          field("pm-peer", "Peer urządzenie", peerSel),
+          field("pm-peer-if", "Peer port", peerIfEl),
+          field("pm-notes", "Uwagi", notesEl),
+          h("div", { style: "align-self:end" },
+            h("button", { class: "btn primary", type: "button", onclick: async () => {
+              if (!devSel.value) { info("Błąd", h("p", { class: "err" }, "Wybierz urządzenie.")); return; }
+              const if_index = parseInt(ifIdxEl.value, 10);
+              if (!Number.isFinite(if_index) || if_index < 0) {
+                info("Błąd", h("p", { class: "err" }, "Podaj prawidłowy ifIndex (≥ 0)."));
+                return;
+              }
+              try {
+                await api("PUT", "/network/port-maps", {
+                  device_id: devSel.value,
+                  if_index,
+                  if_name: ifNameEl.value.trim(),
+                  peer_device_id: peerSel.value || "",
+                  peer_if_name: peerIfEl.value.trim(),
+                  notes: notesEl.value.trim(),
+                });
+                render();
+              } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Zapisz")))) : null;
       const rows = list.map((p) => h("tr", {},
-        h("td", {}, p.switch_name || p.device_id || "—"),
-        h("td", { class: "mono" }, p.port || p.if_name || "—"),
-        h("td", { class: "mono" }, p.mac || p.hostname || "—"),
-        h("td", {}, p.vlan || "—"),
+        h("td", {}, p.device_name || p.device_id || "—"),
+        h("td", { class: "mono" }, p.if_name || (p.if_index != null ? "ifIndex " + p.if_index : "—")),
+        h("td", {}, p.peer_device_name || (p.peer_device_id ? p.peer_device_id.slice(0, 8) + "…" : "—")),
+        h("td", { class: "mono" }, p.peer_if_name || "—"),
         h("td", { class: "muted" }, p.notes || "—")));
       shell(h("div", { class: "stack" },
-        moduleBanner("Network · Port mapping", "Mapowanie portów switch ↔ host (CRUD API).", ["Switch", "Port"], [h("a", { class: "btn sm", href: "#/siec" }, "Sieć")]),
-        pageHead("Port mapping", String(list.length)),
-        h("section", { class: "card" }, table(["Switch", "Port", "MAC / host", "VLAN", "Uwagi"], rows, "Brak wpisów — API PUT /network/port-maps."))));
+        moduleBanner("Network · Port mapping", "Mapowanie portu switch ↔ peer (UPSERT).", ["Switch", "Port"], [h("a", { class: "btn sm", href: "#/siec" }, "Sieć")]),
+        pageHead("Port mapping", list.length + " wpisów"),
+        saveForm,
+        h("section", { class: "card" }, table(["Urządzenie", "Port", "Peer urządzenie", "Peer port", "Uwagi"], rows, "Brak wpisów — użyj formularza powyżej."))));
     });
   }
 
   function viewNetFlow() {
     return loadInto(async () => {
-      const data = await api("GET", "/network/netflow").catch(() => ({ aggregates: [] }));
-      const list = data.aggregates || data.netflow || data.items || [];
+      const qs = new URLSearchParams(location.hash.split("?")[1] || "");
+      const rawDays = Number(qs.get("days") || 7);
+      const days = [7, 14, 30, 90].includes(rawDays) ? rawDays : 7;
+      const data = await api("GET", "/network/netflow?days=" + days).catch(() => ({ records: [] }));
+      const list = data.records || [];
+      const fmtProto = (p) => {
+        const n = Number(p);
+        const names = { 1: "ICMP", 6: "TCP", 17: "UDP", 58: "ICMPv6" };
+        if (Number.isNaN(n)) return p != null ? String(p) : "—";
+        return names[n] ? names[n] + " (" + n + ")" : String(n);
+      };
+      const dayBtns = [7, 14, 30, 90].map((d) => h("a", {
+        class: "btn sm" + (days === d ? " active" : ""),
+        href: "#/siec/netflow?days=" + d,
+      }, d + " dni"));
       const rows = list.map((x) => h("tr", {},
-        h("td", {}, x.day || x.period || "—"),
-        h("td", { class: "mono" }, x.src || x.src_ip || "—"),
-        h("td", { class: "mono" }, x.dst || x.dst_ip || "—"),
-        h("td", {}, x.bytes != null ? String(x.bytes) : "—"),
-        h("td", {}, x.packets != null ? String(x.packets) : "—"),
-        h("td", {}, x.proto || x.protocol || "—")));
+        h("td", { class: "mono" }, x.day || "—"),
+        h("td", { class: "mono" }, x.src_ip || "—"),
+        h("td", { class: "mono" }, x.dst_ip || "—"),
+        h("td", {}, fmtBytes(x.bytes_in)),
+        h("td", {}, fmtBytes(x.bytes_out)),
+        h("td", {}, x.flows != null ? String(x.flows) : "—"),
+        h("td", { class: "muted" }, fmtProto(x.proto))));
+      const noteEl = data.note ? h("p", { class: "note" }, data.note) : null;
       shell(h("div", { class: "stack" },
-        moduleBanner("Network · NetFlow", "Agregaty ruchu (read-only). Pełny collector = osobna fala.", ["NetFlow", "IPFIX"], [h("a", { class: "btn sm", href: "#/siec" }, "Sieć")]),
-        pageHead("NetFlow / IPFIX", String(list.length)),
-        h("section", { class: "card" }, table(["Dzień", "Src", "Dst", "Bajty", "Pakiety", "Proto"], rows, "Brak agregatów (brak collectora)."))));
+        moduleBanner("Network · NetFlow", "Agregaty dzienne ruchu (read-only). Kolektor zewnętrzny lub IPFIX/sFlow.", ["NetFlow", "IPFIX"], [h("a", { class: "btn sm", href: "#/siec" }, "Sieć")]),
+        pageHead("NetFlow / IPFIX", list.length + " rekordów · " + days + " dni", h("span", { class: "row-actions" }, ...dayBtns)),
+        noteEl,
+        h("section", { class: "card" }, table(["Dzień", "Źródło", "Cel", "Bajty wej.", "Bajty wyj.", "Przepływy", "Protokół"], rows, "Brak agregatów — skonfiguruj kolektor NetFlow/IPFIX/sFlow."))));
     });
   }
 
