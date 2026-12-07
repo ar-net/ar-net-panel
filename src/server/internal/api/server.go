@@ -389,6 +389,7 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/helpdesk/tickets/{id}/assets", s.handleHDTicketAssetLink)
 						r.Delete("/helpdesk/tickets/{id}/assets/{assetID}", s.handleHDTicketAssetUnlink)
 						r.Post("/helpdesk/ticket-fields", s.handleHDTicketFieldCreate)
+						r.Post("/helpdesk/seed-defaults", s.handleHDSeedDefaults)
 						r.Put("/helpdesk/tickets/{id}/fields", s.handleHDTicketFieldValuesPut)
 						r.Post("/helpdesk/tickets/{id}/approvals", s.handleHDTicketApprovalRequest)
 						r.Post("/helpdesk/tickets/{id}/approvals/{approvalID}/decide", s.handleHDTicketApprovalDecide)

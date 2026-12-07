@@ -1,5 +1,11 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.10 — HelpDesk default templates (2026-12-08)
+
+- Seed global HD defaults: 10 categories, 4 SLA policies, 10 custom fields (migration `00091`).
+- Lists include global (`tenant_id IS NULL`) templates; copy onto empty tenants.
+- SPA: „Wzorce domyślne” → `POST /helpdesk/seed-defaults` (force fills missing names).
+
 ## 0.15.9 — HelpDesk operator depth (2026-12-08)
 
 - Tickets: host (`agent_id`), SLA due badges, time log (`time_spent_min`), typed custom fields.

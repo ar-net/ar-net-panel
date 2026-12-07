@@ -109,7 +109,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 
 | Feature | Status | Effort | Pri | Uwagi |
 |---|---|---|---|---|
-| Tickety / SLA / KPI / KB / chat / IMAP / categories / attachments / broadcasts ACK | OK / partial | — | — | Core OK; IMAP bez PATCH; chat client reply **0.15.9** |
+| Tickety / SLA / KPI / KB / chat / IMAP / categories / attachments / broadcasts ACK | OK / partial | — | — | Core OK; IMAP bez PATCH; chat client reply **0.15.9**; seed wzorców **0.15.10** |
 | Ticket ↔ host + due badges + time log | OK | — | — | **0.15.9** `agent_id` / due / `time_spent_min` |
 | Ticket → IM / Pulpit / Skrypty | OK | — | — | **0.15.9** skróty gdy host powiązany |
 | RD consent | OK | — | — | `require_consent` |

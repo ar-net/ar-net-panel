@@ -8076,10 +8076,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       moduleBanner("HelpDesk",
         "Centrum zgłoszeń — tickety, KPI, komunikaty i raporty. Dane izolowane per klient SaaS.",
         ["Tickety", "SLA", "KB", "Broadcast"],
-        [h("a", { class: "btn sm primary", href: "#/helpdesk/tickety" }, "Otwórz tickety")]),
+        [h("a", { class: "btn sm primary", href: "#/helpdesk/tickety" }, "Otwórz tickety"),
+         hdSeedDefaultsBtn()]),
       hdModuleTabs(""),
       nextSteps("Co dalej",
-        "Przejrzyj otwarte tickety i SLA, wyślij komunikat broadcast albo uzupełnij KB."),
+        "Wstaw wzorce domyślne (kategorie/SLA/pola), potem przejrzyj tickety albo KB."),
       moduleLanding("HelpDesk — przejścia",
         "Wybierz narzędzie. Operator MSP: najpierw wybierz klienta w Atlas dla komunikatów i KPI.",
         tiles)));
@@ -8194,6 +8195,33 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
          ["kb", "KB"], ["chat", "Chat"], ["komunikaty", "Komunikaty"], ["poczta", "Poczta"],
          ["raporty", "Raporty"], ["kpi", "KPI"], ["kategorie", "Kategorie"]];
     return subTabs("helpdesk", tabs, active);
+  }
+
+  function hdSeedDefaultsBtn() {
+    if (!can("operator")) return null;
+    return h("button", { class: "btn sm", type: "button", onclick: async () => {
+      const a = await ask("Wzorce domyślne HelpDesk", [
+        { text: "Wstawi katalog: kategorie · SLA · pola własne (telefon, wpływ, pilność…)." },
+        { name: "force", label: "Tryb", options: [
+          ["", "Tylko gdy klient nie ma żadnych"],
+          ["force", "Uzupełnij brakujące nazwy (force)"],
+        ], value: "force" },
+        totpField,
+      ], "Wstaw");
+      if (!a) return;
+      try {
+        const r = await api("POST", "/helpdesk/seed-defaults", {
+          force: a.force === "force",
+          totp_code: a.totp_code || "",
+          tenant_id: effectiveTenantId() || "",
+        });
+        info("Wzorce domyślne", h("p", {},
+          "Kategorie +" + (r.categories_inserted || 0) +
+          " · SLA +" + (r.sla_inserted || 0) +
+          " · Pola +" + (r.fields_inserted || 0)));
+        render();
+      } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+    } }, "Wzorce domyślne");
   }
 
   function hdShell(active, title, sub, ...body) {
@@ -8653,7 +8681,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           "Polityki czasu odpowiedzi i rozwiązania — przypisane do zgłoszeń.",
           ["respond_minutes", "resolve_minutes", "business_hours"],
           [h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Tickety")]),
-        pageHead("Polityki SLA", `Łącznie: ${policies.length}`, addBtn),
+        pageHead("Polityki SLA", `Łącznie: ${policies.length}`, h("span", { class: "row-actions" }, addBtn, hdSeedDefaultsBtn())),
         h("section", { class: "card" },
           table(
             ["Nazwa", "Priorytet", "Odpowiedź (min)", "Rozwiązanie (min)", "Utworzona"],
@@ -10183,7 +10211,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "+ Pole") : null;
       hdShell("pola", "Pola własne ticketów", `Definicje: ${fields.length}`,
-        h("div", { class: "row-actions" }, addBtn),
+        h("div", { class: "row-actions" }, addBtn, hdSeedDefaultsBtn()),
         h("section", { class: "card" },
           h("p", { class: "note" }, "Schemat pól per tenant/Atlas. Wartości edytujesz na karcie ticketa."),
           table(["Klucz", "Etykieta", "Typ", "Wymagane", "Opcje"],
@@ -10257,7 +10285,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       } }, "+ Nowa kategoria") : null;
       shell(h("div", { class: "stack" },
         moduleBanner("HelpDesk · Kategorie", "Kategorie zgłoszeń i przypisanie pracowników.", [], []),
-        pageHead("Kategorie zgłoszeń HD", `${cats.length} kategorii`, addBtn),
+        pageHead("Kategorie zgłoszeń HD", `${cats.length} kategorii`, h("span", { class: "row-actions" }, addBtn, hdSeedDefaultsBtn())),
         h("section", { class: "card" },
           table(["Nazwa", "Opis", "Personel", "Akcje"],
             cats.map((c) => h("tr", {},

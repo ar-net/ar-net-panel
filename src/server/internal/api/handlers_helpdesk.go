@@ -479,8 +479,8 @@ func (s *Server) handleHDSLAList(w http.ResponseWriter, r *http.Request) {
 		SELECT id::text, COALESCE(tenant_id::text,''), name, priority,
 		       respond_minutes, resolve_minutes, business_hours, created_at
 		FROM hd_sla_policies
-		WHERE ($1='' OR tenant_id=$1::uuid)
-		ORDER BY name`, tid)
+		WHERE ($1='' OR tenant_id IS NULL OR tenant_id=$1::uuid)
+		ORDER BY CASE WHEN tenant_id IS NULL THEN 1 ELSE 0 END, name`, tid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return

@@ -1088,8 +1088,8 @@ func (s *Server) handleHDCategoryList(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT c.id::text, COALESCE(c.tenant_id::text,''), c.name, c.description, c.created_at
 		FROM hd_ticket_categories c
-		WHERE ($1='' OR c.tenant_id=$1::uuid)
-		ORDER BY c.name`, tid)
+		WHERE ($1='' OR c.tenant_id IS NULL OR c.tenant_id=$1::uuid)
+		ORDER BY CASE WHEN c.tenant_id IS NULL THEN 1 ELSE 0 END, c.name`, tid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
