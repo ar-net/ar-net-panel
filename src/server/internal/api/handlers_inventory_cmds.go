@@ -13,8 +13,51 @@ import (
 )
 
 // handleAgentFileScan queues a signed file_scan command (Ar-Net multimedia/zip inventory).
+// Payload is filled from the tenant file_scan_policies row when present.
 func (s *Server) handleAgentFileScan(w http.ResponseWriter, r *http.Request) {
-	s.enqueueAgentTypedCmd(w, r, "file_scan", map[string]any{"timeout_sec": 300})
+	payload := map[string]any{"timeout_sec": 300}
+	id := chi.URLParam(r, "id")
+	var tenantID string
+	if reUUID.MatchString(id) {
+		_ = s.Store.DB.QueryRow(r.Context(), `SELECT COALESCE(tenant_id::text,'') FROM agents WHERE id=$1::uuid`, id).Scan(&tenantID)
+	}
+	tid, _ := requestScope(r)
+	if tid == "" {
+		tid = tenantID
+	}
+	var enabled, scanProfiles, scanPF bool
+	var extraPaths, exts []string
+	var maxSizeMB, maxResults int
+	err := s.Store.DB.QueryRow(r.Context(), `
+		SELECT enabled, scan_user_profiles, scan_program_files,
+		       extra_paths, include_extensions, max_file_size_mb, max_results
+		FROM file_scan_policies
+		WHERE ($1='' OR tenant_id=$1::uuid)
+		ORDER BY CASE WHEN tenant_id IS NOT NULL THEN 0 ELSE 1 END, created_at
+		LIMIT 1`, tid).Scan(&enabled, &scanProfiles, &scanPF, &extraPaths, &exts, &maxSizeMB, &maxResults)
+	if err == nil {
+		payload["scan_user_profiles"] = scanProfiles
+		payload["scan_program_files"] = scanPF
+		if len(extraPaths) > 0 {
+			payload["extra_paths"] = extraPaths
+		}
+		if len(exts) > 0 {
+			payload["include_extensions"] = exts
+		}
+		if maxSizeMB > 0 {
+			payload["max_file_size_mb"] = maxSizeMB
+		}
+		if maxResults > 0 {
+			payload["max_results"] = maxResults
+		}
+		payload["policy_enabled"] = enabled
+	} else {
+		payload["scan_user_profiles"] = true
+		payload["scan_program_files"] = false
+		payload["max_file_size_mb"] = 100
+		payload["max_results"] = 2000
+	}
+	s.enqueueAgentTypedCmd(w, r, "file_scan", payload)
 }
 
 // handleAgentUninstallMSI queues uninstall_msi with product code / name from body.

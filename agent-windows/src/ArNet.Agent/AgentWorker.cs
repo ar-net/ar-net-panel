@@ -371,6 +371,13 @@ public sealed class AgentWorker : BackgroundService
                     await _client.ResultAsync(c.Id, new CommandResult(fsOk ? "succeeded" : "failed", fsOk ? 0 : 1, fsMsg, fsDet), ct);
                     break;
                 }
+                case "winget_upgrade":
+                {
+                    await _client.AckAsync(c.Id, ct);
+                    var (wgOk, wgMsg) = Commands.WingetUpgrade.Run(c.Payload);
+                    await _client.ResultAsync(c.Id, new CommandResult(wgOk ? "succeeded" : "failed", wgOk ? 0 : 1, wgMsg, null), ct);
+                    break;
+                }
                 case "desktop_notify":
                 {
                     // Show a tray balloon notification on behalf of the panel.

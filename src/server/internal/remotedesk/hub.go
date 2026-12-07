@@ -52,6 +52,7 @@ type Live struct {
 	AgentID       string
 	ViewOnly      bool
 	BlockInput    bool // local user mouse/keyboard blocked (Windows BlockInput)
+	MonitorIndex  int  // 0 = virtual/all; 1..N = specific display
 	TokenHash     string
 	FrameJPEG     []byte
 	Width         int
@@ -286,6 +287,8 @@ func (l *Live) StatusSnapshot() map[string]any {
 		"height":             l.Height,
 		"block_input":        l.BlockInput,
 		"view_only":          l.ViewOnly,
+		"monitor_index":      l.MonitorIndex,
+		"viewer_count":       len(l.viewers),
 	}
 }
 
@@ -294,6 +297,17 @@ func (l *Live) SetBlockInput(block bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.BlockInput = block
+	l.signalWaitersLocked()
+}
+
+// SetMonitorIndex selects which display the agent should capture (0 = virtual desktop).
+func (l *Live) SetMonitorIndex(idx int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if idx < 0 {
+		idx = 0
+	}
+	l.MonitorIndex = idx
 	l.signalWaitersLocked()
 }
 

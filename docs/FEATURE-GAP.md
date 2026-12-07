@@ -71,7 +71,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | EXE + registry entries inventory | partial | M | P2 | file_scan EXE + scripts; brak pełnego katalogu exe/registry jak nVision |
 | Offline scanner | OK | — | — | PS1 |
 | Android barcode inventory + porównanie audytów | missing | L | P1 | `agent-android/` = MDM lock/wipe, nie skaner majątku |
-| WinGet remote software updates | missing | L | P2 | nVision 18 |
+| WinGet remote software updates | OK | — | — | Wave 4: `winget_upgrade` (agent ≥ 0.12.7) |
 | Defer deploy gdy host offline → po online | partial | M | P1 | Kolejka komend TTL; brak UX „po włączeniu” + retry policy |
 
 ### 3.3 Users / SmartTime
@@ -102,7 +102,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Tickety / SLA / KPI / KB / chat panel / IMAP / categories / attachments / broadcasts ACK | OK | — | — | |
 | RD consent | OK | — | — | `require_consent` |
 | RD block mouse/keyboard u użytkownika | OK | — | — | Wave 3: `block_input` + `remote_control` / Windows BlockInput (agent ≥ 0.12.6) |
-| Multi-monitor / wybór ekranu / multi-admin session | partial | L | P1 | Helper multi-monitor edge; brak UI przełączania + concurrent admins |
+| Multi-monitor / wybór ekranu / multi-admin session | OK | — | — | Wave 4: monitor_index + multi_admin + screen mask |
 | Screen mask podczas supportu | missing | M | P2 | |
 | Two-way file transfer w sesji RD | OK | — | — | Wave 3: `/remote/{id}/files` + agent `fetch_file`/`push_file` |
 | Process manager / registry edit z HD | partial | M | P2 | Scripts katalog; brak UI HD „procesy/registry” |
@@ -118,7 +118,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Feature | Status | Effort | Pri | Uwagi |
 |---|---|---|---|---|
 | ~20 report kinds + schedules CSV/PDF | OK / partial | — | — | vs ~130 + wizard |
-| Custom report wizard / spaces / favorites / history | missing | L | P1 | nVision 17–18 |
+| Custom report wizard / spaces / favorites / history | partial | — | — | Wave 4: favorites + history (bez pełnego wizard/spaces) |
 | Time-window / after-hours alert conditions | partial | S | P1 | Schedules WU/restore; alert rules bez quiet hours |
 | Agent protect / OTA / Mobile MDM light / Relay | OK | — | — | Play listing = Out |
 | netTools-class utilities | Out | — | — | |
@@ -170,13 +170,13 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 5. Defer MSI deploy policy. → **done** (`deploy_deferred` + promote on heartbeat).  
 6. Custom asset types + attributes. → **done** (`asset_types` / `asset_type_attributes`).
 
-### Fala 4 — Depth & mobile inventory (≈ 6–10 tyg.)
+### Fala 4 — Depth & mobile inventory — **done 2026-12-07** (migracja `00071`, agent **0.12.7**)
 
-1. File scan metadata/preview.  
-2. Android **inventory** barcode (osobny flow od MDM).  
-3. RD multi-monitor / multi-admin polish + screen mask.  
-4. Encrypted USB org allow (best-effort).  
-5. WinGet update channel **albo** custom report wizard (wybrać jedno jako L — nie oba naraz).
+1. File scan metadata/preview. → **done** (mtime/sha256/mime/ZIP/preview + `/file-scan-results`).  
+2. Android **inventory** barcode. → **done** (panel `mobile_inventory_scans` + match do assets; MDM app remain light).  
+3. RD multi-monitor / multi-admin polish + screen mask. → **done** (`monitor_index`, `multi_admin`, screen mask overlay).  
+4. Encrypted USB org allow (best-effort). → **done** (`allow_encrypted_removable`).  
+5. WinGet **and** report favorites/history. → **done** (`winget_upgrade` + `report_favorites` / history API).
 
 ---
 

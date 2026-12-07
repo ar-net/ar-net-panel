@@ -267,6 +267,44 @@
         }
       };
     }
+    const monBtn = document.getElementById("rd-monitor");
+    if (monBtn) {
+      monBtn.hidden = false;
+      monBtn.onclick = async (ev) => {
+        ev.preventDefault();
+        const raw = window.prompt("Indeks monitora (0 = cały pulpit wirtualny)", "0");
+        if (raw == null) return;
+        const idx = parseInt(raw, 10);
+        if (Number.isNaN(idx) || idx < 0) return;
+        try {
+          await api("POST", "/remote/" + encodeURIComponent(sessionId) + "/monitor", { monitor_index: idx, totp_code: "" });
+          setStatus("Monitor " + idx);
+        } catch (e) { setStatus("Monitor: " + (e.message || e)); }
+      };
+    }
+    const maskBtn = document.getElementById("rd-mask");
+    if (maskBtn) {
+      maskBtn.hidden = false;
+      let masked = false;
+      maskBtn.onclick = async (ev) => {
+        ev.preventDefault();
+        try {
+          if (masked) {
+            await api("POST", "/remote/" + encodeURIComponent(sessionId) + "/screen-mask", { clear: true, totp_code: "" });
+            masked = false;
+            maskBtn.textContent = "Maska";
+            setStatus("Maska wyłączona");
+          } else {
+            await api("POST", "/remote/" + encodeURIComponent(sessionId) + "/screen-mask", {
+              clear: false, x: 0.35, y: 0.35, w: 0.3, h: 0.3, totp_code: "",
+            });
+            masked = true;
+            maskBtn.textContent = "Zdejmij maskę";
+            setStatus("Maska prywatności (środek ekranu)");
+          }
+        } catch (e) { setStatus("Maska: " + (e.message || e)); }
+      };
+    }
   }
 
   fitBtn.textContent = "1:1";

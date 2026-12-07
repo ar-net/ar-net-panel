@@ -62,6 +62,21 @@ public static class UsbPolicyEnforcer
                 return;
             }
 
+            var allowEncrypted = el.TryGetProperty("allow_encrypted_removable", out var aer)
+                && aer.ValueKind == JsonValueKind.True;
+            // Org policy: trust BitLocker To Go / encrypted removable — lift class Deny_Write (best-effort).
+            if (allowEncrypted)
+            {
+                ClearDenyWrite();
+                if (allow.Count > 0)
+                    ApplyDeviceInstallAllow(allow);
+                else
+                    ClearDeviceInstallAllow();
+                log.LogInformation("DataGuard USB: allow_encrypted_removable — Deny_Write cleared (encrypted USB org allow).");
+                TrayHub.Publish("dataguard", "DataGuard: dozwolone zaszyfrowane nośniki USB.");
+                return;
+            }
+
             string? dgMsg = null;
             if (el.TryGetProperty("dataguard_message", out var dm) && dm.ValueKind == JsonValueKind.String)
                 dgMsg = dm.GetString();

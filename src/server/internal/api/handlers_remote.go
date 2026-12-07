@@ -21,6 +21,8 @@ func (s *Server) handleRemoteStart(w http.ResponseWriter, r *http.Request) {
 		ViewOnly       bool   `json:"view_only"`
 		RequireConsent bool   `json:"require_consent"`
 		BlockInput     bool   `json:"block_input"`
+		MonitorIndex   int    `json:"monitor_index"`
+		MultiAdmin     bool   `json:"multi_admin"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -66,15 +68,24 @@ func (s *Server) handleRemoteStart(w http.ResponseWriter, r *http.Request) {
 	expires := time.Now().Add(30 * time.Minute)
 	uid := current(r).User.ID
 	var sessionID, cmdID string
+	monitorIdx := req.MonitorIndex
+	if monitorIdx < 0 {
+		monitorIdx = 0
+	}
+	if monitorIdx > 15 {
+		monitorIdx = 15
+	}
 	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
-		// End previous active sessions for this agent.
-		_, _ = tx.Exec(r.Context(), `UPDATE remote_sessions SET status='ended', ended_at=now()
-			WHERE agent_id=$1::uuid AND status IN ('pending','active')`, agentID)
+		// End previous active sessions unless multi-admin join (second viewer keeps stream).
+		if !req.MultiAdmin {
+			_, _ = tx.Exec(r.Context(), `UPDATE remote_sessions SET status='ended', ended_at=now()
+				WHERE agent_id=$1::uuid AND status IN ('pending','active')`, agentID)
+		}
 		blockInput := req.BlockInput && !req.ViewOnly
 		if err := tx.QueryRow(r.Context(), `
-			INSERT INTO remote_sessions (agent_id, started_by, view_only, block_input, status, token_hash, expires_at)
-			VALUES ($1::uuid,$2::uuid,$3,$4,'pending',$5,$6) RETURNING id::text`,
-			agentID, uid, req.ViewOnly, blockInput, hash, expires).Scan(&sessionID); err != nil {
+			INSERT INTO remote_sessions (agent_id, started_by, view_only, block_input, monitor_index, multi_admin, status, token_hash, expires_at)
+			VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,'pending',$7,$8) RETURNING id::text`,
+			agentID, uid, req.ViewOnly, blockInput, monitorIdx, req.MultiAdmin, hash, expires).Scan(&sessionID); err != nil {
 			return audit.Entry{}, err
 		}
 		payload := map[string]any{
@@ -82,6 +93,7 @@ func (s *Server) handleRemoteStart(w http.ResponseWriter, r *http.Request) {
 			"token":           plain,
 			"view_only":       req.ViewOnly,
 			"block_input":     blockInput,
+			"monitor_index":   monitorIdx,
 			"require_consent": req.RequireConsent, // agent ≥ 0.10.16: show consent dialog to logged-on user
 			"fps":             12,
 			"quality":         72,
@@ -107,7 +119,8 @@ func (s *Server) handleRemoteStart(w http.ResponseWriter, r *http.Request) {
 	}
 	blockInput := req.BlockInput && !req.ViewOnly
 	live := &remotedesk.Live{
-		SessionID: sessionID, AgentID: agentID, ViewOnly: req.ViewOnly, BlockInput: blockInput, TokenHash: hash,
+		SessionID: sessionID, AgentID: agentID, ViewOnly: req.ViewOnly, BlockInput: blockInput,
+		MonitorIndex: monitorIdx, TokenHash: hash,
 		StreamPhase: remotedesk.PhaseConnecting, ViaRelay: useRelay,
 	}
 	s.Remote.Put(live)
@@ -116,7 +129,8 @@ func (s *Server) handleRemoteStart(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"ok": true, "session_id": sessionID, "hostname": host, "view_only": req.ViewOnly,
-		"block_input": blockInput, "expires_at": expires, "command_id": cmdID,
+		"block_input": blockInput, "monitor_index": monitorIdx, "multi_admin": req.MultiAdmin,
+		"expires_at": expires, "command_id": cmdID,
 		"ws_path":    "/api/v1/remote/" + sessionID + "/ws",
 		"use_relay":  useRelay,
 		"via_relay":  useRelay,

@@ -21,6 +21,7 @@ func (s *Server) handleDataGuardPolicies(w http.ResponseWriter, r *http.Request)
 		SELECT p.id::text, p.tenant_id::text, t.name, COALESCE(p.branch_id::text,''), COALESCE(b.name,''),
 			p.name, p.mode, p.enabled, p.allow_list,
 			COALESCE(p.ad_group_id::text,''), COALESCE(g.name,''),
+			COALESCE(p.allow_encrypted_removable,false),
 			p.created_at
 		FROM usb_policies p
 		JOIN tenants t ON t.id=p.tenant_id
@@ -36,10 +37,10 @@ func (s *Server) handleDataGuardPolicies(w http.ResponseWriter, r *http.Request)
 	var list []map[string]any
 	for rows.Next() {
 		var id, tenantID, tenant, branchID, branchName, name, mode, adGroupID, adGroupName string
-		var enabled bool
+		var enabled, allowEnc bool
 		var allow []byte
 		var created time.Time
-		if err := rows.Scan(&id, &tenantID, &tenant, &branchID, &branchName, &name, &mode, &enabled, &allow, &adGroupID, &adGroupName, &created); err != nil {
+		if err := rows.Scan(&id, &tenantID, &tenant, &branchID, &branchName, &name, &mode, &enabled, &allow, &adGroupID, &adGroupName, &allowEnc, &created); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
@@ -48,6 +49,7 @@ func (s *Server) handleDataGuardPolicies(w http.ResponseWriter, r *http.Request)
 		list = append(list, map[string]any{
 			"id": id, "tenant_id": tenantID, "tenant": tenant, "branch_id": branchID, "branch": branchName,
 			"name": name, "mode": mode, "enabled": enabled, "allow_list": allowList,
+			"allow_encrypted_removable": allowEnc,
 			"ad_group_id": nzEmptyUSB(adGroupID), "ad_group_name": adGroupName,
 			"created_at": created,
 		})
@@ -60,13 +62,14 @@ func (s *Server) handleDataGuardPolicies(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleDataGuardPolicyCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TenantID  string   `json:"tenant_id"`
-		BranchID  string   `json:"branch_id"`
-		ADGroupID string   `json:"ad_group_id"`
-		Name      string   `json:"name"`
-		Mode      string   `json:"mode"`
-		AllowList []string `json:"allow_list"`
-		TOTPCode  string   `json:"totp_code"`
+		TenantID                string   `json:"tenant_id"`
+		BranchID                string   `json:"branch_id"`
+		ADGroupID               string   `json:"ad_group_id"`
+		Name                    string   `json:"name"`
+		Mode                    string   `json:"mode"`
+		AllowList               []string `json:"allow_list"`
+		AllowEncryptedRemovable bool     `json:"allow_encrypted_removable"`
+		TOTPCode                string   `json:"totp_code"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -115,11 +118,12 @@ func (s *Server) handleDataGuardPolicyCreate(w http.ResponseWriter, r *http.Requ
 	var id string
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		err := tx.QueryRow(r.Context(), `
-			INSERT INTO usb_policies (tenant_id, branch_id, name, mode, allow_list, ad_group_id)
-			VALUES ($1::uuid, NULLIF($2,'')::uuid, $3, $4, $5::jsonb, NULLIF($6,'')::uuid) RETURNING id::text`,
-			req.TenantID, req.BranchID, req.Name, req.Mode, allowJSON, adGroupID).Scan(&id)
+			INSERT INTO usb_policies (tenant_id, branch_id, name, mode, allow_list, ad_group_id, allow_encrypted_removable)
+			VALUES ($1::uuid, NULLIF($2,'')::uuid, $3, $4, $5::jsonb, NULLIF($6,'')::uuid, $7) RETURNING id::text`,
+			req.TenantID, req.BranchID, req.Name, req.Mode, allowJSON, adGroupID, req.AllowEncryptedRemovable).Scan(&id)
 		return audit.Entry{Action: "dataguard.policy_create", ObjectType: "usb_policy", ObjectID: id,
-			Details: map[string]any{"tenant_id": req.TenantID, "mode": req.Mode, "name": req.Name}}, err
+			Details: map[string]any{"tenant_id": req.TenantID, "mode": req.Mode, "name": req.Name,
+				"allow_encrypted_removable": req.AllowEncryptedRemovable}}, err
 	})
 	if err != nil {
 		s.txErr(w, r, err)

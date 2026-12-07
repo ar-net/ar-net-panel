@@ -24,6 +24,8 @@ public static class DesktopSession
         var blockInput = !viewOnly && payload.TryGetProperty("block_input", out var bi)
             && (bi.ValueKind == JsonValueKind.True
                 || (bi.ValueKind == JsonValueKind.String && bi.GetString() is "1" or "true" or "yes"));
+        if (payload.TryGetProperty("monitor_index", out var mi) && mi.TryGetInt32(out var monIdx))
+            RemoteControl.SetMonitorIndexBootstrap(Math.Clamp(monIdx, 0, 15));
         var requireConsent = payload.TryGetProperty("require_consent", out var rc)
             && (rc.ValueKind == JsonValueKind.True
                 || (rc.ValueKind == JsonValueKind.String && rc.GetString() is "1" or "true" or "yes"));
@@ -441,6 +443,7 @@ public static class DesktopSession
                 width = maxWidth; height = nh;
             }
             DrawCursorOverlay(bmp, left, top, scaleX, scaleY);
+            ApplyScreenMaskOverlay(bmp);
             return bmp;
         }
         catch (Exception ex)
@@ -448,6 +451,21 @@ public static class DesktopSession
             error = ex.Message;
             return null;
         }
+    }
+
+    /// <summary>Paint an opaque black rectangle over the normalized mask (support privacy).</summary>
+    private static void ApplyScreenMaskOverlay(Bitmap bmp)
+    {
+        var mask = RemoteControl.ScreenMask;
+        if (mask is null) return;
+        var (nx, ny, nw, nh) = mask.Value;
+        var x = (int)(nx * bmp.Width);
+        var y = (int)(ny * bmp.Height);
+        var w = Math.Max(1, (int)(nw * bmp.Width));
+        var h = Math.Max(1, (int)(nh * bmp.Height));
+        using var g = Graphics.FromImage(bmp);
+        using var brush = new SolidBrush(Color.Black);
+        g.FillRectangle(brush, x, y, w, h);
     }
 
     private static void AttachInputDesktop()
