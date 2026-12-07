@@ -15,6 +15,7 @@ var AllowedKinds = []string{
 	"exe_inventory", "snmp_oid_status", "mobile_inventory_audit", "port_map_summary",
 	"helpdesk_aging", "software_seats", "traps_summary", "dataguard_acl_summary", "smarttime_top_users",
 	"port_traffic", "deploy_msi_status", "usb_temp_history", "deferred_deploys", "agent_online_summary",
+	"syslog_summary", "netflow_summary", "file_scan_summary", "hd_approvals_pending", "script_runs_summary",
 }
 
 var allowedKindSet map[string]struct{}
@@ -111,6 +112,16 @@ func KindTitle(kind string) string {
 		return "Defer deploy — kolejka offline"
 	case "agent_online_summary":
 		return "Agenci — online / offline summary"
+	case "syslog_summary":
+		return "Syslog — summary"
+	case "netflow_summary":
+		return "NetFlow — summary"
+	case "file_scan_summary":
+		return "File scan — summary"
+	case "hd_approvals_pending":
+		return "HelpDesk — pending approvals"
+	case "script_runs_summary":
+		return "Scripts — run batches"
 	default:
 		return kind
 	}

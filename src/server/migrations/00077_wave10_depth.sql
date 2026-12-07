@@ -2,9 +2,14 @@
 -- Wave 10: port-map traffic join readiness, ACL host bind, SNMP trap alert match, report pack.
 
 ALTER TABLE dataguard_acls
-  ADD COLUMN IF NOT EXISTS agent_id uuid REFERENCES agents(id) ON DELETE CASCADE;
+  ADD COLUMN IF NOT EXISTS agent_id uuid REFERENCES agents(id) ON DELETE CASCADE,
+  ADD COLUMN IF NOT EXISTS network_map_id uuid REFERENCES network_maps(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS path_prefix text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS deny_paths jsonb NOT NULL DEFAULT '[]'::jsonb;
 CREATE INDEX IF NOT EXISTS dataguard_acls_agent
   ON dataguard_acls(agent_id) WHERE agent_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS dataguard_acls_map
+  ON dataguard_acls(network_map_id) WHERE network_map_id IS NOT NULL;
 
 CREATE UNIQUE INDEX IF NOT EXISTS network_port_maps_device_if
   ON network_port_maps (device_id, if_index)
@@ -34,7 +39,8 @@ ALTER TABLE report_jobs ADD CONSTRAINT report_jobs_kind_check
     'asset_relations','asset_ops','login_audit','network_map_uptime',
     'exe_inventory','snmp_oid_status','mobile_inventory_audit','port_map_summary',
     'helpdesk_aging','software_seats','traps_summary','dataguard_acl_summary','smarttime_top_users',
-    'port_traffic','deploy_msi_status','usb_temp_history','deferred_deploys','agent_online_summary'
+    'port_traffic','deploy_msi_status','usb_temp_history','deferred_deploys','agent_online_summary',
+    'syslog_summary','netflow_summary','file_scan_summary','hd_approvals_pending','script_runs_summary'
   ));
 
 -- +goose Down
@@ -63,5 +69,10 @@ ALTER TABLE alert_rules ADD CONSTRAINT alert_rules_event_type_check CHECK (event
 
 ALTER TABLE alert_rules DROP COLUMN IF EXISTS match_oid_prefix;
 DROP INDEX IF EXISTS network_port_maps_device_if;
+DROP INDEX IF EXISTS dataguard_acls_map;
 DROP INDEX IF EXISTS dataguard_acls_agent;
-ALTER TABLE dataguard_acls DROP COLUMN IF EXISTS agent_id;
+ALTER TABLE dataguard_acls
+  DROP COLUMN IF EXISTS deny_paths,
+  DROP COLUMN IF EXISTS path_prefix,
+  DROP COLUMN IF EXISTS network_map_id,
+  DROP COLUMN IF EXISTS agent_id;

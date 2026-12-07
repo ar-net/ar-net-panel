@@ -221,10 +221,11 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 ### Fala 10 — Depth (port traffic / ACL host / trap alerts / reports) — **done 2026-12-07** (migracja `00077`)
 
 1. Port map + SNMP traffic rates. → **done** (`attachPortTrafficRates`, `/network/port-maps/traffic`).  
-2. DataGuard ACL host binding. → **done** (`dataguard_acls.agent_id`).  
+2. DataGuard ACL host/map/path scope. → **done** (`agent_id`, `network_map_id`, `path_prefix`, `deny_paths`).  
 3. SNMP trap → alert rules. → **done** (`event_type=snmp_trap`, `match_oid_prefix`).  
-4. Report pack +5. → **done** (`port_traffic`, `deploy_msi_status`, `usb_temp_history`, `deferred_deploys`, `agent_online_summary`).  
-5. Full Android scanner app. → **deferred**.
+4. Report pack +10. → **done** (ops/network kinds incl. syslog/netflow/file_scan/approvals/scripts).  
+5. Smart-map agent latency from linked devices. → **done**.  
+6. Full Android scanner app. → **deferred**.
 
 ---
 
