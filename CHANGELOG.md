@@ -1,5 +1,37 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.12.4 — merge Wave H into main (2026-12-07)
+
+Wave H API/SPA items landed on main alongside Full Out / reports / console UI. Residual DB: `00058_snmp_v3_check_bind.sql`.
+
+## 0.12.1 — Wave H parity (2026-12-07)
+
+### Network
+- SNMPv3 GET checks: `snmp_v3` kind; bind `snmp_v3_cred_id` to network checks; credentials decrypted in command payload to agent (migration 00045 live_net_bps; SNMPv3 bind in 00058).
+- Check kinds extended: `smb`, `pop3`, `imap`, `sql` (UI + server validator).
+- SPA check create form: `snmp_v3_cred_id` field visible for `snmp_v3` kind.
+
+### Agent heartbeat
+- `live_net_bps` (NIC aggregate bytes/sec) accepted in heartbeat, persisted in `agents`, returned in `/agents/{id}/live-metrics` (migration 00045 live_net_bps; SNMPv3 bind in 00058).
+
+### DataGuard
+- DataGuard ACL section in `viewDataGuard` SPA: list / create / delete ACL entries.
+- ACL create/delete dispatches `apply_dataguard_acls` command to affected active agents.
+- USB policy create also enqueues `apply_dataguard_acls` to tenant/branch agents.
+
+### Inventory
+- Dedicated `POST /agents/{id}/file-scan` and `POST /agents/{id}/uninstall-msi` endpoints — enqueue signed commands; replaces workaround script fallback.
+- SPA autostart tab shows "Skan plików" and "Deinstalacja MSI" buttons.
+
+### HelpDesk
+- Ticket detail view `#/helpdesk/tickety/{id}` — comments history, attachment upload/download.
+- HD Category staff API: `GET/POST /helpdesk/categories/{id}/staff`, `DELETE .../staff/{userID}`.
+- SPA `viewHDCategories` shows assigned staff; "Przypisz" / "Usuń" staff buttons.
+
+### Mobile
+- SPA `#/mobile` view listing registered mobile devices (`viewMobileDevices`).
+- Nav link "Urządzenia mobilne" added under Inventory sidebar group.
+
 ## 0.10.1 — Feature wave (no HelpDesk) (2026-12-05)
 
 ### Users / SmartTime

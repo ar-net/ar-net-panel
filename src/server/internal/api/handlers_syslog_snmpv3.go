@@ -1061,6 +1061,49 @@ func (s *Server) handleHDCategoryDelete(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(204)
 }
 
+
+// handleHDCategoryStaffAdd assigns a user to a category.
+func (s *Server) handleHDCategoryStaffAdd(w http.ResponseWriter, r *http.Request) {
+	catID := chi.URLParam(r, "id")
+	if !reUUID.MatchString(catID) {
+		writeErr(w, 404, "not_found", "Nie znaleziono kategorii.")
+		return
+	}
+	var req struct{ UserID string `json:"user_id"` }
+	if !decode(w, r, &req) {
+		return
+	}
+	if !reUUID.MatchString(req.UserID) {
+		writeErr(w, 400, "bad_user_id", "user_id musi być UUID.")
+		return
+	}
+	_, err := s.Store.DB.Exec(r.Context(), `
+		INSERT INTO hd_category_staff (category_id, user_id)
+		VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING`, catID, req.UserID)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// handleHDCategoryStaffRemove removes a user from a category.
+func (s *Server) handleHDCategoryStaffRemove(w http.ResponseWriter, r *http.Request) {
+	catID := chi.URLParam(r, "id")
+	userID := chi.URLParam(r, "userID")
+	if !reUUID.MatchString(catID) || !reUUID.MatchString(userID) {
+		writeErr(w, 404, "not_found", "Nie znaleziono.")
+		return
+	}
+	_, err := s.Store.DB.Exec(r.Context(), `
+		DELETE FROM hd_category_staff WHERE category_id=$1::uuid AND user_id=$2::uuid`, catID, userID)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
 // ─── HelpDesk KPI ─────────────────────────────────────────────────────────────
 
 func (s *Server) handleHDKPI(w http.ResponseWriter, r *http.Request) {

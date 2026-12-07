@@ -23,7 +23,9 @@ func (s *Server) handleDeviceChecks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := s.Store.DB.Query(r.Context(), `
-		SELECT c.id::text, c.device_id::text, c.kind, c.name, c.params, c.interval_sec, c.enabled,
+		SELECT c.id::text, c.device_id::text, c.kind, c.name, c.params,
+			COALESCE(c.snmp_v3_cred_id::text,''),
+			c.interval_sec, c.enabled,
 			c.threshold_ms, c.fail_threshold, c.consecutive_fails, c.last_run_at, c.last_ok,
 			c.last_latency_ms, c.last_message, c.created_at
 		FROM network_checks c WHERE c.device_id=$1::uuid
@@ -35,14 +37,14 @@ func (s *Server) handleDeviceChecks(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	var list []map[string]any
 	for rows.Next() {
-		var id, did, kind, name, lastMsg string
+		var id, did, kind, name, lastMsg, snmpV3CredID string
 		var params []byte
 		var interval, failTh, consec int
 		var enabled bool
 		var thr, lastLat *float64
 		var lastOK *bool
 		var lastRun, created *time.Time
-		if err := rows.Scan(&id, &did, &kind, &name, &params, &interval, &enabled,
+		if err := rows.Scan(&id, &did, &kind, &name, &params, &snmpV3CredID, &interval, &enabled,
 			&thr, &failTh, &consec, &lastRun, &lastOK, &lastLat, &lastMsg, &created); err != nil {
 			s.internalErr(w, r, err)
 			return
@@ -51,6 +53,7 @@ func (s *Server) handleDeviceChecks(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(params, &p)
 		list = append(list, map[string]any{
 			"id": id, "device_id": did, "kind": kind, "name": name, "params": p,
+			"snmp_v3_cred_id": snmpV3CredID,
 			"interval_sec": interval, "enabled": enabled, "threshold_ms": thr,
 			"fail_threshold": failTh, "consecutive_fails": consec,
 			"last_run_at": lastRun, "last_ok": lastOK, "last_latency_ms": lastLat,
@@ -73,10 +76,11 @@ func (s *Server) handleDeviceCheckCreate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req struct {
-		Kind          string         `json:"kind"`
-		Name          string         `json:"name"`
-		Params        map[string]any `json:"params"`
-		IntervalSec   int            `json:"interval_sec"`
+		Kind         string         `json:"kind"`
+		Name         string         `json:"name"`
+		Params       map[string]any `json:"params"`
+		SNMPV3CredID string         `json:"snmp_v3_cred_id"` // for snmp_v3 checks
+		IntervalSec  int            `json:"interval_sec"`
 		ThresholdMs   *float64       `json:"threshold_ms"`
 		FailThreshold int            `json:"fail_threshold"`
 		Enabled       *bool          `json:"enabled"`
@@ -87,9 +91,9 @@ func (s *Server) handleDeviceCheckCreate(w http.ResponseWriter, r *http.Request)
 	}
 	kind := strings.ToLower(strings.TrimSpace(req.Kind))
 	switch kind {
-	case "icmp", "tcp_port", "http", "snmp", "snmp_oid":
+	case "icmp", "tcp_port", "http", "snmp", "snmp_oid", "snmp_v3", "smb", "pop3", "imap", "sql":
 	default:
-		writeErr(w, 400, "bad_kind", "kind: icmp | tcp_port | http | snmp | snmp_oid")
+		writeErr(w, 400, "bad_kind", "kind: icmp | tcp_port | http | snmp | snmp_oid | snmp_v3 | smb | pop3 | imap | sql")
 		return
 	}
 	if req.IntervalSec == 0 {
@@ -110,12 +114,16 @@ func (s *Server) handleDeviceCheckCreate(w http.ResponseWriter, r *http.Request)
 		req.Params = map[string]any{}
 	}
 	params, _ := json.Marshal(req.Params)
+	snmpV3CredID := strings.TrimSpace(req.SNMPV3CredID)
+	if snmpV3CredID != "" && !reUUID.MatchString(snmpV3CredID) {
+		snmpV3CredID = ""
+	}
 	var id string
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		err := tx.QueryRow(r.Context(), `
-			INSERT INTO network_checks (device_id, kind, name, params, interval_sec, enabled, threshold_ms, fail_threshold)
-			VALUES ($1::uuid,$2,$3,$4::jsonb,$5,$6,$7,$8) RETURNING id::text`,
-			deviceID, kind, cleanText(req.Name, 120), params, req.IntervalSec, enabled, req.ThresholdMs, req.FailThreshold,
+			INSERT INTO network_checks (device_id, kind, name, params, snmp_v3_cred_id, interval_sec, enabled, threshold_ms, fail_threshold)
+			VALUES ($1::uuid,$2,$3,$4::jsonb,NULLIF($5,'')::uuid,$6,$7,$8,$9) RETURNING id::text`,
+			deviceID, kind, cleanText(req.Name, 120), params, snmpV3CredID, req.IntervalSec, enabled, req.ThresholdMs, req.FailThreshold,
 		).Scan(&id)
 		return audit.Entry{Action: "network.check_create", ObjectType: "network_check", ObjectID: id,
 			Details: map[string]any{"device_id": deviceID, "kind": kind}}, err
@@ -295,12 +303,13 @@ func (s *Server) handleCheckRun(w http.ResponseWriter, r *http.Request) {
 	var params []byte
 	err := s.Store.DB.QueryRow(r.Context(), `
 		SELECT c.id::text, c.device_id::text, d.site_id::text, host(d.ip), c.kind, c.params,
-			c.interval_sec, c.threshold_ms, c.fail_threshold, COALESCE(s.probe_agent_id::text,''), c.name
+			c.interval_sec, c.threshold_ms, c.fail_threshold, COALESCE(s.probe_agent_id::text,''), c.name,
+			COALESCE(c.snmp_v3_cred_id::text,'')
 		FROM network_checks c
 		JOIN network_devices d ON d.id=c.device_id
 		JOIN network_sites s ON s.id=d.site_id
 		WHERE c.id=$1::uuid`, id).Scan(&c.ID, &c.DeviceID, &c.SiteID, &c.IP, &c.Kind, &params,
-		&c.IntervalSec, &c.ThresholdMs, &c.FailThreshold, &c.ProbeAgentID, &c.Name)
+		&c.IntervalSec, &c.ThresholdMs, &c.FailThreshold, &c.ProbeAgentID, &c.Name, &c.SNMPV3CredID)
 	if err != nil {
 		writeErr(w, 404, "not_found", "Nie znaleziono checka.")
 		return

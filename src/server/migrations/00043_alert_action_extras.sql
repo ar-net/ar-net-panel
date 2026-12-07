@@ -5,26 +5,37 @@
 -- and misc cleanup for 0.12.0 compatibility.
 
 -- Ensure notification_channels allows the new kind values used by sms_gateway/snmp_trap.
--- The existing constraint may already have been defined without these kinds.
--- We use a DO block to safely conditionally drop and recreate the constraint.
+-- Must be one goose statement (nested $$ / $q$ otherwise splits on ';').
+-- +goose StatementBegin
 DO $$
 BEGIN
-  -- Only alter if the check constraint exists and is too restrictive.
   IF EXISTS (
     SELECT 1 FROM pg_constraint
     WHERE conname = 'notification_channels_kind_check'
       AND conrelid = 'notification_channels'::regclass
   ) THEN
-    EXECUTE $q$
-      ALTER TABLE notification_channels
-        DROP CONSTRAINT IF EXISTS notification_channels_kind_check
-    $q$;
+    ALTER TABLE notification_channels
+      DROP CONSTRAINT IF EXISTS notification_channels_kind_check;
   END IF;
-END$$;
+END
+$$;
+-- +goose StatementEnd
 
-ALTER TABLE notification_channels
-  ADD CONSTRAINT notification_channels_kind_check
-    CHECK (kind IN ('smtp','webhook','teams','slack','sms_gateway','snmp_trap'));
+-- +goose StatementBegin
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'notification_channels_kind_check'
+      AND conrelid = 'notification_channels'::regclass
+  ) THEN
+    ALTER TABLE notification_channels
+      ADD CONSTRAINT notification_channels_kind_check
+        CHECK (kind IN ('smtp','webhook','teams','slack','sms_gateway','snmp_trap'));
+  END IF;
+END
+$$;
+-- +goose StatementEnd
 
 -- Index to speed up desktop_notify polling by agents (agent_notify_queue).
 CREATE INDEX IF NOT EXISTS agent_notify_queue_agent_pending ON agent_notify_queue(agent_id, delivered, created_at DESC);

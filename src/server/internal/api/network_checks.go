@@ -26,6 +26,7 @@ type dueCheck struct {
 	FailThreshold                  int
 	ProbeAgentID                   string
 	Name                           string
+	SNMPV3CredID                   string // for snmp_v3 checks
 }
 
 // RunNetworkChecks finds enabled checks whose interval elapsed and runs them
@@ -33,7 +34,8 @@ type dueCheck struct {
 func (s *Server) RunNetworkChecks(ctx context.Context) (int, error) {
 	rows, err := s.Store.DB.Query(ctx, `
 		SELECT c.id::text, c.device_id::text, d.site_id::text, host(d.ip), c.kind, c.params,
-		       c.interval_sec, c.threshold_ms, c.fail_threshold, COALESCE(s.probe_agent_id::text,''), c.name
+		       c.interval_sec, c.threshold_ms, c.fail_threshold, COALESCE(s.probe_agent_id::text,''), c.name,
+		       COALESCE(c.snmp_v3_cred_id::text,'')
 		FROM network_checks c
 		JOIN network_devices d ON d.id = c.device_id
 		JOIN network_sites s ON s.id = d.site_id
@@ -52,7 +54,7 @@ func (s *Server) RunNetworkChecks(ctx context.Context) (int, error) {
 		var it dueCheck
 		var params []byte
 		if err := rows.Scan(&it.ID, &it.DeviceID, &it.SiteID, &it.IP, &it.Kind, &params,
-			&it.IntervalSec, &it.ThresholdMs, &it.FailThreshold, &it.ProbeAgentID, &it.Name); err != nil {
+			&it.IntervalSec, &it.ThresholdMs, &it.FailThreshold, &it.ProbeAgentID, &it.Name, &it.SNMPV3CredID); err != nil {
 			return 0, err
 		}
 		it.Params = params
@@ -155,6 +157,9 @@ func (s *Server) checkToTarget(ctx context.Context, c dueCheck) map[string]any {
 	_ = json.Unmarshal(c.Params, &params)
 	for k, v := range params {
 		m[k] = v
+	}
+	if c.SNMPV3CredID != "" {
+		m["snmp_v3_cred_id"] = c.SNMPV3CredID
 	}
 	s.attachSNMPv3Creds(ctx, m)
 	return m

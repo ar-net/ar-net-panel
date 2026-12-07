@@ -297,6 +297,8 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/helpdesk/categories", s.handleHDCategoryCreate)
 						r.Delete("/helpdesk/categories/{id}", s.handleHDCategoryDelete)
 						r.Put("/helpdesk/categories/{id}/staff", s.handleHDCategoryStaffSet)
+						r.Post("/helpdesk/categories/{id}/staff", s.handleHDCategoryStaffAdd)
+						r.Delete("/helpdesk/categories/{id}/staff/{userID}", s.handleHDCategoryStaffRemove)
 						r.Post("/helpdesk/tickets/{id}/attachments", s.handleHDTicketAttachmentUpload)
 						r.Post("/helpdesk/mail/inboxes", s.handleHDMailInboxCreate)
 						r.Post("/helpdesk/mail/ingest", s.handleHDMailIngest)
