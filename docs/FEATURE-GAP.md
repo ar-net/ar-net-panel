@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-07 · **Panel:** ≥ 0.14.4 · **Agent:** ≥ 0.13.0  
+**Data:** 2026-12-07 · **Panel:** ≥ 0.14.5 · **Agent:** ≥ 0.13.0  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.14.x).
 
@@ -12,12 +12,11 @@
 
 Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Inventory · Users · SmartTime · DataGuard · HelpDesk · Alarmowanie): większość pozycji z publicznej tabeli „Functionality of modules” jest **OK** albo świadomie **Out** z produktowym odpowiednikiem (PAC/proxy zamiast kernel MITM, LGPO zamiast GPO DC, UIA zamiast DPI, SMIv2 zamiast pełnego MIB, Relay dial-out, `agent-android/`).
 
-**FEATURE-AUDIT (Missing: 0)** dotyczy **własnej** zadeklarowanej macierzy — nie oznacza „parytetu głębokości z nVision 17/18”. Po Falach 2–7 realne luki to głównie:
+**FEATURE-AUDIT (Missing: 0)** dotyczy **własnej** zadeklarowanej macierzy — nie oznacza „parytetu głębokości z nVision 17/18”. Po Falach 2–8 realne luki to głównie:
 
-1. **Raporty** — ~24 kinds + wizard/spaces vs ~130 nVision templates.  
-2. **DataGuard** — per-SID ACL przy logowaniu; pełny cert-based encrypted USB trust.  
-3. **Android** — pełna aplikacja skanera majątku (panel `mobile_inventory_scans` już jest).  
-4. **Atlas hierarchy** DataGuard policy depth (tenant/branch/AD done; full Atlas tree partial).
+1. **Raporty** — ~28 kinds + wizard/spaces vs ~130 nVision templates (pełny pack nadal L).  
+2. **DataGuard** — pełny cert-based encrypted USB trust; per-SID ACL = thin `apply_on_logon` (Wave 8).  
+3. **Android** — pełna aplikacja skanera (panel barcode + audit compare Wave 8).
 
 **Już nie proponować ponownie (wdrożone 0.12–0.14.x):** licencja AR-…, mapy user/smart, profile agentów, smart groups/merge, compliance/Regulacje, productivity per-user + account picker, installer MSI/ZIP per client, docs operatorskie, RD cursor 0.12.4 / soft-KVM, tray + ACK, report account select, usunięcie Axence z UI, IPFIX/sFlow, Cloud Relay dial-out, PAC/deny-default, RSoP/LGPO, UIA, mega patterns, SNMP v3 GET, itd.
 
@@ -68,7 +67,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | File scan media/zip | OK | — | — | Wave 4: mtime/sha256/ZIP/preview |
 | EXE + registry entries inventory | OK | — | — | Wave 7: `collect_exe_registry` + `inventory_exe_files` / Run keys UI |
 | Offline scanner | OK | — | — | PS1 |
-| Android barcode inventory + porównanie audytów | partial | — | — | Wave 4: `mobile_inventory_scans` (MDM app remain light) |
+| Android barcode inventory + porównanie audytów | OK / partial | — | — | Wave 4 scans + Wave 8 compare/audit_label (pełna app deferred) |
 | WinGet remote software updates | OK | — | — | Wave 4: `winget_upgrade` (agent ≥ 0.12.7) |
 | Defer deploy gdy host offline → po online | OK | — | — | Wave 3: `deploy_deferred` |
 
@@ -87,11 +86,11 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Feature | Status | Effort | Pri | Uwagi |
 |---|---|---|---|---|
 | USB events / file-audit / Deny_Write / AllowDeviceIDs / device classes / AD group bind | OK / partial | — | — | Machine-wide |
-| ACL R/W/X per user (logon SID) | partial | L | P2 | ACL enqueue + Deny_Write; **bez** per-SID przy logowaniu |
+| ACL R/W/X per user (logon SID) | OK / partial | — | — | Wave 8: `apply_on_logon` + push ACL przy sesji Activity |
 | Encrypted org USB allow / private block | OK / partial | — | — | Wave 4: `allow_encrypted_removable` (best-effort) |
 | Temporary unblock nośników | OK | — | — | Wave 3: `usb_temp_unblocks` |
 | Exclude printers from audit | OK | — | — | Wave 5: `exclude_printers` |
-| Central policy Atlas → mapa → AD → host | partial | M | P2 | Tenant/branch/AD group; brak pełnej hierarchii Atlas |
+| Central policy Atlas → mapa → AD → host | OK | — | — | Wave 8: host > mapa > oddział > tenant (+ AD enqueue) |
 
 ### 3.5 HelpDesk / Remote
 
@@ -115,7 +114,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 
 | Feature | Status | Effort | Pri | Uwagi |
 |---|---|---|---|---|
-| ~20 report kinds + schedules CSV/PDF | OK / partial | — | — | vs ~130 + wizard |
+| ~20 report kinds + schedules CSV/PDF | OK / partial | — | — | Wave 8: +4 kinds (~28); vs ~130 templates |
 | Custom report wizard / spaces / favorites / history | OK | — | — | Wave 4 favorites/history + Wave 5 wizard + `report_spaces` |
 | Time-window / after-hours alert conditions | OK | — | — | Wave 2: `alert_rules.quiet_hours` |
 | Agent protect / OTA / Mobile MDM light / Relay | OK | — | — | Play listing = Out |
@@ -141,9 +140,9 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | 12 | **Alert quiet hours / time window** | OK | — | — | Wave 2: `quiet_hours` |
 | 13 | **HD PowerShell library UX** (multi-host + historia z `#/scripts`) | OK | — | — | Wave 3 done |
 | 14 | **File scan metadata + ZIP listing + preview** | OK | — | — | Wave 4 |
-| 15 | **Android inventory barcode** (audyt vs panel + diff) | partial | — | — | Wave 4 panel scans; full app later |
+| 15 | **Android inventory barcode** (audyt vs panel + diff) | OK / partial | — | — | Wave 4 + Wave 8 compare; full app later |
 
-**Runner-upy (P2–P3):** full Android inventory app; report template pack vs ~130; DataGuard per-SID ACL at logon; Atlas DataGuard hierarchy depth. (Wave 7 closed: SNMP profiles, self-service portal, EXE/Run inventory, file_distribute.)
+**Runner-upy (P2–P3):** full Android inventory app; report template pack vs ~130; cert-based encrypted USB trust. (Wave 7–8 closed Atlas DG, logon ACL thin, mobile compare, report +4.)
 
 ---
 
@@ -203,6 +202,13 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 3. EXE + Run-key inventory. → **done** (`collect_exe_registry`, host tab EXE / Run).  
 4. File distribute (WMI-copy thin). → **done** (`file_distribute` URL/UNC → dest).  
 5. Full Android scanner app. → **deferred** (panel barcode already Wave 4).
+
+### Fala 8 — Atlas / audit / reports — **done 2026-12-07** (migracja `00075`)
+
+1. DataGuard Atlas hierarchy (host > mapa > oddział > tenant). → **done** (`usb_policies.network_map_id` / `agent_id`).  
+2. ACL apply-on-logon (thin per-SID). → **done** (`apply_on_logon` + activity trigger).  
+3. Mobile inventory audit compare. → **done** (`/inventory/mobile-scans/compare` + `audit_label`).  
+4. Report pack +4. → **done** (`exe_inventory`, `snmp_oid_status`, `mobile_inventory_audit`, `port_map_summary`).
 
 ---
 

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/ar-net/ar-net-panel/server/internal/store"
 	"github.com/ar-net/ar-net-panel/server/internal/webfilter"
 )
 
@@ -449,7 +450,59 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 		internalErr(w, r, err)
 		return
 	}
+	if account != "" && len(req.Sessions) > 0 {
+		h.enqueueLogonDataGuardACLs(r.Context(), a.ID, a.TenantID, account)
+	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// enqueueLogonDataGuardACLs pushes apply_dataguard_acls when ACLs marked apply_on_logon
+// match the Windows account that just reported a session (Wave 8 thin per-SID logon slice).
+func (h *Handler) enqueueLogonDataGuardACLs(ctx context.Context, agentID, tenantID, account string) {
+	if h.CmdSigner == nil || tenantID == "" || account == "" {
+		return
+	}
+	rows, err := h.DB.Query(ctx, `
+		SELECT principal_type, principal, can_read, can_write, can_execute, scope
+		FROM dataguard_acls
+		WHERE tenant_id=$1::uuid AND apply_on_logon
+		  AND (
+		    lower(principal) = lower($2)
+		    OR lower(principal) LIKE '%\\' || lower($2)
+		    OR lower($2) LIKE '%\\' || lower(principal)
+		  )
+		ORDER BY created_at DESC LIMIT 50`, tenantID, account)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	var acls []map[string]any
+	denyWrite := false
+	for rows.Next() {
+		var pType, principal, scope string
+		var canRead, canWrite, canExec bool
+		if rows.Scan(&pType, &principal, &canRead, &canWrite, &canExec, &scope) != nil {
+			continue
+		}
+		acls = append(acls, map[string]any{
+			"principal_type": pType, "principal": principal,
+			"can_read": canRead, "can_write": canWrite, "can_execute": canExec, "scope": scope,
+		})
+		if !canWrite && (scope == "" || scope == "removable" || scope == "all") {
+			denyWrite = true
+		}
+	}
+	if len(acls) == 0 {
+		return
+	}
+	payload := map[string]any{
+		"acls": acls, "deny_write_removable": denyWrite,
+		"trigger": "logon", "account": account,
+	}
+	_ = pgx.BeginFunc(ctx, h.DB, func(tx pgx.Tx) error {
+		_, e := store.EnqueueCommand(ctx, tx, h.CmdSigner, agentID, "apply_dataguard_acls", payload, 2*time.Hour, nil, nil)
+		return e
+	})
 }
 
 func parseTime(s string) (time.Time, error) {

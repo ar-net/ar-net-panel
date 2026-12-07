@@ -266,3 +266,112 @@ func softMatchReport(re *regexp.Regexp, rawPat, value string) bool {
 	}
 	return strings.Contains(strings.ToLower(value), strings.ToLower(strings.TrimSpace(rawPat)))
 }
+
+func exeInventoryRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	rows := [][]string{{"hostname", "product_name", "company", "file_version", "size_bytes", "path", "scanned_at"}}
+	q, err := db.Query(ctx, `
+		SELECT COALESCE(a.hostname,'—'), e.product_name, e.company, e.file_version,
+		       COALESCE(e.size_bytes,0)::text, e.path, e.scanned_at::text
+		FROM inventory_exe_files e
+		JOIN agents a ON a.id=e.agent_id
+		WHERE ($1='' OR e.tenant_id=$1::uuid OR a.tenant_id=$1::uuid)
+		  AND ($2='' OR a.branch_id=$2::uuid)
+		ORDER BY a.hostname, e.product_name, e.path
+		LIMIT 10000`, tenantID, strings.TrimSpace(p.BranchID))
+	if err != nil {
+		return nil, err
+	}
+	defer q.Close()
+	for q.Next() {
+		var host, product, company, ver, size, path, at string
+		if err := q.Scan(&host, &product, &company, &ver, &size, &path, &at); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{host, product, company, ver, size, path, at})
+	}
+	return rows, q.Err()
+}
+
+func snmpOidStatusRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	rows := [][]string{{"site", "device", "ip", "check_name", "oid", "last_ok", "latency_ms", "last_run_at", "message"}}
+	q, err := db.Query(ctx, `
+		SELECT COALESCE(s.name,'—'), COALESCE(NULLIF(d.hostname,''), host(d.ip)), host(d.ip),
+		       COALESCE(NULLIF(c.name,''), c.kind), COALESCE(c.params->>'oid',''),
+		       CASE WHEN c.last_ok IS NULL THEN '' WHEN c.last_ok THEN 'ok' ELSE 'fail' END,
+		       COALESCE(c.last_latency_ms::text,''), COALESCE(c.last_run_at::text,''),
+		       COALESCE(c.last_message,'')
+		FROM network_checks c
+		JOIN network_devices d ON d.id=c.device_id
+		JOIN network_sites s ON s.id=d.site_id
+		WHERE c.kind IN ('snmp_oid','snmp')
+		  AND ($1='' OR s.tenant_id=$1::uuid)
+		  AND ($2='' OR s.branch_id=$2::uuid)
+		ORDER BY s.name, d.hostname, c.name
+		LIMIT 5000`, tenantID, strings.TrimSpace(p.BranchID))
+	if err != nil {
+		return nil, err
+	}
+	defer q.Close()
+	for q.Next() {
+		var site, dev, ip, name, oid, ok, lat, at, msg string
+		if err := q.Scan(&site, &dev, &ip, &name, &oid, &ok, &lat, &at, &msg); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{site, dev, ip, name, oid, ok, lat, at, msg})
+	}
+	return rows, q.Err()
+}
+
+func mobileInventoryAuditRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	from, to := p.Window(30)
+	rows := [][]string{{"created_at", "audit_label", "barcode", "match_status", "asset_tag", "asset_name"}}
+	q, err := db.Query(ctx, `
+		SELECT s.created_at::text, COALESCE(s.audit_label,''), s.barcode, s.match_status,
+		       COALESCE(a.tag,''), COALESCE(a.name,'')
+		FROM mobile_inventory_scans s
+		LEFT JOIN assets a ON a.id=s.matched_asset_id
+		WHERE s.created_at >= $2 AND s.created_at <= $3
+		  AND ($1='' OR s.tenant_id=$1::uuid)
+		ORDER BY s.created_at DESC LIMIT 10000`, tenantID, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer q.Close()
+	for q.Next() {
+		var at, label, barcode, status, tag, name string
+		if err := q.Scan(&at, &label, &barcode, &status, &tag, &name); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{at, label, barcode, status, tag, name})
+	}
+	return rows, q.Err()
+}
+
+func portMapSummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	rows := [][]string{{"device", "ip", "if_index", "if_name", "peer_device", "peer_if", "notes", "updated_at"}}
+	q, err := db.Query(ctx, `
+		SELECT COALESCE(NULLIF(d.hostname,''), host(d.ip)), host(d.ip),
+		       p.if_index::text, COALESCE(p.if_name,''),
+		       COALESCE(NULLIF(pd.hostname,''), host(pd.ip), ''), COALESCE(p.peer_if_name,''),
+		       COALESCE(p.notes,''), p.updated_at::text
+		FROM network_port_maps p
+		JOIN network_devices d ON d.id=p.device_id
+		JOIN network_sites s ON s.id=d.site_id
+		LEFT JOIN network_devices pd ON pd.id=p.peer_device_id
+		WHERE ($1='' OR s.tenant_id=$1::uuid)
+		  AND ($2='' OR s.branch_id=$2::uuid)
+		ORDER BY d.hostname, p.if_index
+		LIMIT 10000`, tenantID, strings.TrimSpace(p.BranchID))
+	if err != nil {
+		return nil, err
+	}
+	defer q.Close()
+	for q.Next() {
+		var dev, ip, idx, ifn, peer, peerIf, notes, at string
+		if err := q.Scan(&dev, &ip, &idx, &ifn, &peer, &peerIf, &notes, &at); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{dev, ip, idx, ifn, peer, peerIf, notes, at})
+	}
+	return rows, q.Err()
+}

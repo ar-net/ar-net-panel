@@ -277,6 +277,7 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/reports/spaces", s.handleReportSpacesList)
 					r.Get("/network/map-tools", s.handleMapToolsList)
 					r.Get("/inventory/mobile-scans", s.handleMobileInventoryScanList)
+					r.Get("/inventory/mobile-scans/compare", s.handleMobileInventoryCompare)
 					r.Get("/helpdesk/tickets", s.handleHDTicketList)
 					r.Get("/helpdesk/tickets/{id}", s.handleHDTicketGet)
 					r.Get("/helpdesk/sla", s.handleHDSLAList)

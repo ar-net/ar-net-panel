@@ -23,11 +23,15 @@ func (s *Server) handleDataGuardPolicies(w http.ResponseWriter, r *http.Request)
 			COALESCE(p.ad_group_id::text,''), COALESCE(g.name,''),
 			COALESCE(p.allow_encrypted_removable,false),
 			COALESCE(p.exclude_printers,false),
+			COALESCE(p.network_map_id::text,''), COALESCE(m.name,''),
+			COALESCE(p.agent_id::text,''), COALESCE(ag.hostname,''),
 			p.created_at
 		FROM usb_policies p
 		JOIN tenants t ON t.id=p.tenant_id
 		LEFT JOIN branches b ON b.id=p.branch_id
 		LEFT JOIN ad_groups g ON g.id=p.ad_group_id
+		LEFT JOIN network_maps m ON m.id=p.network_map_id
+		LEFT JOIN agents ag ON ag.id=p.agent_id
 		WHERE ($1='' OR p.tenant_id=$1::uuid) AND ($2='' OR p.branch_id IS NULL OR p.branch_id=$2::uuid)
 		ORDER BY t.name, COALESCE(b.name,''), p.name`, tid, bid)
 	if err != nil {
@@ -38,10 +42,11 @@ func (s *Server) handleDataGuardPolicies(w http.ResponseWriter, r *http.Request)
 	var list []map[string]any
 	for rows.Next() {
 		var id, tenantID, tenant, branchID, branchName, name, mode, adGroupID, adGroupName string
+		var mapID, mapName, agentID, hostname string
 		var enabled, allowEnc, exclPrint bool
 		var allow []byte
 		var created time.Time
-		if err := rows.Scan(&id, &tenantID, &tenant, &branchID, &branchName, &name, &mode, &enabled, &allow, &adGroupID, &adGroupName, &allowEnc, &exclPrint, &created); err != nil {
+		if err := rows.Scan(&id, &tenantID, &tenant, &branchID, &branchName, &name, &mode, &enabled, &allow, &adGroupID, &adGroupName, &allowEnc, &exclPrint, &mapID, &mapName, &agentID, &hostname, &created); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
@@ -52,6 +57,8 @@ func (s *Server) handleDataGuardPolicies(w http.ResponseWriter, r *http.Request)
 			"name": name, "mode": mode, "enabled": enabled, "allow_list": allowList,
 			"allow_encrypted_removable": allowEnc, "exclude_printers": exclPrint,
 			"ad_group_id": nzEmptyUSB(adGroupID), "ad_group_name": adGroupName,
+			"network_map_id": nzEmptyUSB(mapID), "network_map_name": mapName,
+			"agent_id": nzEmptyUSB(agentID), "agent_hostname": hostname,
 			"created_at": created,
 		})
 	}
@@ -66,6 +73,8 @@ func (s *Server) handleDataGuardPolicyCreate(w http.ResponseWriter, r *http.Requ
 		TenantID                string   `json:"tenant_id"`
 		BranchID                string   `json:"branch_id"`
 		ADGroupID               string   `json:"ad_group_id"`
+		NetworkMapID            string   `json:"network_map_id"`
+		AgentID                 string   `json:"agent_id"`
 		Name                    string   `json:"name"`
 		Mode                    string   `json:"mode"`
 		AllowList               []string `json:"allow_list"`
@@ -113,6 +122,16 @@ func (s *Server) handleDataGuardPolicyCreate(w http.ResponseWriter, r *http.Requ
 		writeErr(w, 400, "ad_group_invalid", "Grupa AD nie należy do tego klienta.")
 		return
 	}
+	mapID := strings.TrimSpace(req.NetworkMapID)
+	if mapID != "" && !reUUID.MatchString(mapID) {
+		writeErr(w, 400, "bad_map", "network_map_id nieprawidłowe.")
+		return
+	}
+	agentID := strings.TrimSpace(req.AgentID)
+	if agentID != "" && !reUUID.MatchString(agentID) {
+		writeErr(w, 400, "bad_agent", "agent_id nieprawidłowe.")
+		return
+	}
 	if req.AllowList == nil {
 		req.AllowList = []string{}
 	}
@@ -120,11 +139,15 @@ func (s *Server) handleDataGuardPolicyCreate(w http.ResponseWriter, r *http.Requ
 	var id string
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		err := tx.QueryRow(r.Context(), `
-			INSERT INTO usb_policies (tenant_id, branch_id, name, mode, allow_list, ad_group_id, allow_encrypted_removable, exclude_printers)
-			VALUES ($1::uuid, NULLIF($2,'')::uuid, $3, $4, $5::jsonb, NULLIF($6,'')::uuid, $7, $8) RETURNING id::text`,
-			req.TenantID, req.BranchID, req.Name, req.Mode, allowJSON, adGroupID, req.AllowEncryptedRemovable, req.ExcludePrinters).Scan(&id)
+			INSERT INTO usb_policies (tenant_id, branch_id, name, mode, allow_list, ad_group_id,
+				allow_encrypted_removable, exclude_printers, network_map_id, agent_id)
+			VALUES ($1::uuid, NULLIF($2,'')::uuid, $3, $4, $5::jsonb, NULLIF($6,'')::uuid, $7, $8,
+				NULLIF($9,'')::uuid, NULLIF($10,'')::uuid) RETURNING id::text`,
+			req.TenantID, req.BranchID, req.Name, req.Mode, allowJSON, adGroupID,
+			req.AllowEncryptedRemovable, req.ExcludePrinters, mapID, agentID).Scan(&id)
 		return audit.Entry{Action: "dataguard.policy_create", ObjectType: "usb_policy", ObjectID: id,
 			Details: map[string]any{"tenant_id": req.TenantID, "mode": req.Mode, "name": req.Name,
+				"network_map_id": mapID, "agent_id": agentID,
 				"allow_encrypted_removable": req.AllowEncryptedRemovable, "exclude_printers": req.ExcludePrinters}}, err
 	})
 	if err != nil {

@@ -5265,6 +5265,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     ["asset_ops", "Operacje zasobów / ticket↔asset", "Powiązania HelpDesk ↔ Assets"],
     ["login_audit", "Audyt logowań (Users)", "4624/4625 — dedykowany kind"],
     ["network_map_uptime", "Uptime mapy sieci", "Urządzenia z network_maps"],
+    ["exe_inventory", "Katalog EXE (hosty)", "Program Files + metadane plików"],
+    ["snmp_oid_status", "SNMP OID / profile", "Checki snmp_oid i sysDescr"],
+    ["mobile_inventory_audit", "Audyt skanów mobile", "Barcode inventory + match"],
+    ["port_map_summary", "Port mapping", "Switch if ↔ peer"],
   ];
 
   function reportRangeDefaults() {
@@ -5682,9 +5686,9 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       try { spaces = await api("GET", "/reports/spaces"); } catch (_) { /* ignore */ }
 
       const categories = [
-        ["inventory", "Inventory / CMDB", ["patch_compliance", "inventory_snapshot", "inventory_changes", "asset_relations", "asset_ops", "license_compliance"]],
+        ["inventory", "Inventory / CMDB", ["patch_compliance", "inventory_snapshot", "inventory_changes", "asset_relations", "asset_ops", "license_compliance", "exe_inventory", "mobile_inventory_audit"]],
         ["users", "Users / Activity", ["login_audit", "security_summary", "work_time", "app_usage", "visited_websites", "print_audit", "email_headers", "productivity_summary", "bandwidth_summary", "block_violations"]],
-        ["network", "Network", ["network_uptime", "network_map_uptime", "alerts_summary"]],
+        ["network", "Network", ["network_uptime", "network_map_uptime", "alerts_summary", "snmp_oid_status", "port_map_summary"]],
         ["dataguard", "DataGuard", ["usb_events", "usb_file_audit"]],
         ["ops", "Ops / HelpDesk", ["agent_outdated", "backup_rpo", "helpdesk_sla"]],
       ];
@@ -5850,9 +5854,16 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           (clients.branches || []).map((b) => [b.id, (b.tenant || "") + " / " + b.name]));
         const adGr = await api("GET", "/ad/groups").catch(() => ({ groups: [] }));
         const usbGroupOpts = [["", "— cały zakres (oddział/klient) —"]].concat((adGr.groups || []).map((g) => [g.id, g.name]));
-        const a = await ask("Polityka USB", [
+        const maps = await api("GET", "/network/maps").catch(() => ({ maps: [] }));
+        const mapOpts = [["", "— bez mapy Atlas —"]].concat((maps.maps || []).map((m) => [m.id, m.name || m.id]));
+        const agents = await api("GET", "/agents?limit=500").catch(() => ({ agents: [] }));
+        const agentOpts = [["", "— bez hosta —"]].concat((agents.agents || []).filter((x) => x.status !== "revoked").map((x) => [x.id, x.hostname + (x.client ? " · " + x.client : "")]));
+        const a = await ask("Polityka USB (Atlas)", [
+          { text: "Hierarchia: host > mapa > oddział > klient. Najbardziej szczegółowa wygrywa w heartbeat." },
           { name: "tenant_id", label: "Klient", options: tenantOpts },
-          { name: "branch_id", label: "Oddział / lokalizacja (mapa)", options: branchOpts },
+          { name: "branch_id", label: "Oddział", options: branchOpts },
+          { name: "network_map_id", label: "Mapa sieci (Atlas)", options: mapOpts },
+          { name: "agent_id", label: "Host (najwyższy priorytet)", options: agentOpts },
           { name: "ad_group_id", label: "Grupa AD (opcjonalnie — push tylko na hosty z sesją)", options: usbGroupOpts },
           { name: "mode", label: "Tryb", options: [["audit", "Tylko audyt"], ["block", "Blokuj zapis removable"]], value: "audit" },
           { name: "allow_encrypted", label: "Zezwól na zaszyfrowane USB (org)", options: [["no", "Nie"], ["yes", "Tak — BitLocker To Go / encrypted"]], value: "no" },
@@ -5865,6 +5876,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           const allow = (a.allow_list || "").split(",").map((x) => x.trim()).filter(Boolean);
           await api("POST", "/dataguard/policies", {
             tenant_id: a.tenant_id, branch_id: a.branch_id || "", ad_group_id: a.ad_group_id || "",
+            network_map_id: a.network_map_id || "", agent_id: a.agent_id || "",
             name: a.name || "USB policy", mode: a.mode || "audit",
             allow_list: allow, allow_encrypted_removable: a.allow_encrypted === "yes",
             exclude_printers: a.exclude_printers === "yes", totp_code: "",
@@ -5880,12 +5892,17 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
            h("a", { class: "btn sm", href: "#/dataguard/device-policy" }, "Klasy urządzeń"),
            h("a", { class: "btn sm", href: "#/raporty" }, "Raport USB"),
            h("a", { class: "btn sm", href: "#/powiadomienia" }, "Reguły alertów")]),
-        pageHead("Polityki i zdarzenia", "Agent ≥ 0.10.0 (file-audit) · USB policy od 0.8.0 · oddział = mapa sieci · temp unblock ≥ 0.12.6"),
+        pageHead("Polityki i zdarzenia", "Atlas: host > mapa > oddział > klient · file-audit ≥ 0.10 · temp unblock ≥ 0.12.6"),
         h("section", { class: "card" }, h("h2", {}, `Polityki USB (${(policies.policies || []).length})`, addPol),
-          h("p", { class: "note" }, "Heartbeat usb_policy (branch nadpisuje tenant). Block bez allow-list → Deny_Write Removable/WPD/CD. Block z allow-list → DeviceInstall AllowDeviceIDs (≥ 0.10.4). Oddział wiąże politykę z lokalizacją mapy (network_sites.branch_id)."),
-          table(["Klient", "Oddział / mapa", "Grupa AD", "Nazwa", "Tryb", "Encrypted USB", "Allow-list", "Status", ""], (policies.policies || []).map((p) => h("tr", {},
+          h("p", { class: "note" }, "Heartbeat wybiera najbardziej szczegółową politykę (host → mapa urządzeń → oddział → tenant). Block bez allow-list → Deny_Write; z allow-list → AllowDeviceIDs (≥ 0.10.4)."),
+          table(["Klient", "Zakres Atlas", "Grupa AD", "Nazwa", "Tryb", "Encrypted USB", "Allow-list", "Status", ""], (policies.policies || []).map((p) => {
+            const scope = p.agent_hostname
+              ? ("host: " + p.agent_hostname)
+              : (p.network_map_name ? ("mapa: " + p.network_map_name)
+                : (p.branch || (p.branch_id ? p.branch_id.slice(0, 8) : "cały klient")));
+            return h("tr", {},
             h("td", {}, p.tenant || "—"),
-            h("td", {}, p.branch || (p.branch_id ? p.branch_id.slice(0, 8) : "cały klient")),
+            h("td", {}, scope),
             h("td", { class: "muted" }, p.ad_group_name || "—"),
             h("td", {}, p.name),
             h("td", {}, p.mode),
@@ -5895,7 +5912,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             h("td", {}, can("admin") ? h("button", { class: "btn sm", onclick: async () => {
               try { await api("DELETE", "/dataguard/policies/" + encodeURIComponent(p.id), { totp_code: "" }); render(); }
               catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-            } }, "Usuń") : null))), "Brak polityk — bez reguły USB alert nie powstaje; włącz politykę audit/block.")),
+            } }, "Usuń") : null));
+          }), "Brak polityk — bez reguły USB alert nie powstaje; włącz politykę audit/block.")),
         h("section", { class: "card" }, h("h2", {}, `Tymczasowe odblokowanie USB (${(tempUnblocks.unblocks || []).length})`,
           can("operator") ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
             const opts = (hosts.agents || []).filter((x) => x.status !== "revoked").map((a) => [a.id, a.hostname + (a.client ? " · " + a.client : "")]);
@@ -9046,24 +9064,51 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       try { mobileScans = await api("GET", "/inventory/mobile-scans"); } catch (_) { /* ignore */ }
       const addBarcode = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
         const a = await ask("Skan kodu kreskowego (mobile inventory)", [
-          { text: "Dopasowanie do assets po tag/serial. API gotowe pod agent-android." },
+          { text: "Dopasowanie do assets po tag/serial. Opcjonalna etykieta audytu do porównania." },
           { name: "barcode", label: "Barcode / tag / serial", placeholder: "INV-001" },
+          { name: "audit_label", label: "Etykieta audytu", placeholder: "Q4-2026" },
         ], "Zapisz");
         if (!a || !(a.barcode || "").trim()) return;
         try {
-          const r = await api("POST", "/inventory/mobile-scans", { barcode: a.barcode });
+          const r = await api("POST", "/inventory/mobile-scans", { barcode: a.barcode, audit_label: a.audit_label || "" });
           info("Skan", h("p", {}, "status=" + (r.match_status || "") + " · asset=" + (r.matched_asset_id || "—")));
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "+ Barcode") : null;
+      const compareBtn = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+        const a = await ask("Porównaj audyty barcode", [
+          { text: "Diff zbiorów barcode: tylko A / tylko B / wspólne. Podaj etykiety albo daty." },
+          { name: "audit_a", label: "Audyt A (etykieta)", placeholder: "Q3-2026" },
+          { name: "audit_b", label: "Audyt B (etykieta)", placeholder: "Q4-2026" },
+          { name: "from_a", label: "Od A (YYYY-MM-DD)", placeholder: "" },
+          { name: "to_a", label: "Do A", placeholder: "" },
+          { name: "from_b", label: "Od B", placeholder: "" },
+          { name: "to_b", label: "Do B", placeholder: "" },
+        ], "Porównaj");
+        if (!a) return;
+        const q = new URLSearchParams();
+        ["audit_a", "audit_b", "from_a", "to_a", "from_b", "to_b"].forEach((k) => {
+          if ((a[k] || "").trim()) q.set(k, a[k].trim());
+        });
+        try {
+          const r = await api("GET", "/inventory/mobile-scans/compare?" + q.toString());
+          const sum = r.summary || {};
+          info("Porównanie audytów",
+            h("p", {}, "A=" + (sum.only_a || 0) + " tylko · B=" + (sum.only_b || 0) + " tylko · wspólne=" + (sum.both || 0)),
+            h("h3", {}, "Tylko A"), h("pre", { class: "mono" }, (r.only_a || []).join("\n") || "—"),
+            h("h3", {}, "Tylko B"), h("pre", { class: "mono" }, (r.only_b || []).join("\n") || "—"),
+            h("h3", {}, "Wspólne"), h("pre", { class: "mono" }, (r.both || []).slice(0, 80).join("\n") || "—"));
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Porównaj audyty") : null;
       shell(h("div", { class: "stack" },
-        moduleBanner("Inventory · Skaner offline", "Skanuj hosty bez sieci. Pobierz skrypt PowerShell, uruchom na hoście, importuj wynik. + mobile barcode.", [], []),
+        moduleBanner("Inventory · Skaner offline", "Skanuj hosty bez sieci. Pobierz skrypt PowerShell, uruchom na hoście, importuj wynik. + mobile barcode / porównanie audytów.", [], []),
         pageHead("Offline Inventory Scanner", `${sessions.length} zaimportowanych`, null),
         h("section", { class: "card" },
-          h("h2", {}, `Mobile barcode (${(mobileScans.scans || []).length})`, addBarcode),
-          table(["Czas", "Barcode", "Status", "Asset"],
+          h("h2", {}, `Mobile barcode (${(mobileScans.scans || []).length})`, h("span", { class: "row-actions" }, addBarcode, compareBtn)),
+          table(["Czas", "Audyt", "Barcode", "Status", "Asset"],
             (mobileScans.scans || []).map((s) => h("tr", {},
               h("td", {}, fmtDate(s.created_at)),
+              h("td", { class: "muted" }, s.audit_label || "—"),
               h("td", { class: "mono" }, s.barcode),
               h("td", {}, s.match_status),
               h("td", {}, s.asset_name || s.asset_tag || s.matched_asset_id || "—"))),
@@ -9452,6 +9497,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           { name: "can_read", label: "Read (tak/nie)", value: "tak" },
           { name: "can_write", label: "Write (tak/nie)", value: "nie" },
           { name: "can_execute", label: "Execute (tak/nie)", value: "nie" },
+          { name: "apply_on_logon", label: "Stosuj przy logowaniu (activity)", options: [["no", "Nie"], ["yes", "Tak — push ACL gdy sesja konta"]], value: "no" },
           totpField,
         ], "Zapisz");
         if (!a) return;
@@ -9462,16 +9508,17 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             ad_group_id: a.ad_group_id || "",
             principal_type: a.principal_type, principal: a.principal,
             can_read: yn(a.can_read), can_write: yn(a.can_write), can_execute: yn(a.can_execute),
+            apply_on_logon: a.apply_on_logon === "yes",
             totp_code: a.totp_code || "",
           });
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "+ ACL") : null;
       shell(h("div", { class: "stack" },
-        moduleBanner("DataGuard · ACL", "Uprawnienia R/W/X per principal lub grupa AD (push `apply_dataguard_acls` na hosty z zalogowanym członkiem grupy; egzekucja machine-wide, bez GPO).", ["ACL", "USB", "AD"], [h("a", { class: "btn sm", href: "#/dataguard" }, "DataGuard")]),
+        moduleBanner("DataGuard · ACL", "R/W/X per principal/grupa AD. Wave 8: apply_on_logon — ponowny push ACL przy raporcie sesji Activity dla tego konta.", ["ACL", "USB", "AD", "logon"], [h("a", { class: "btn sm", href: "#/dataguard" }, "DataGuard")]),
         pageHead("ACL R/W/X", String(acls.length), addBtn),
         h("section", { class: "card" },
-          table(["Principal", "Typ", "Grupa AD", "R", "W", "X", "Klient", ""],
+          table(["Principal", "Typ", "Grupa AD", "R", "W", "X", "Logon", "Klient", ""],
             acls.map((a) => h("tr", {},
               h("td", { class: "mono" }, a.principal),
               h("td", {}, a.principal_type),
@@ -9479,6 +9526,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               h("td", {}, a.can_read ? "✓" : "—"),
               h("td", {}, a.can_write ? "✓" : "—"),
               h("td", {}, a.can_execute ? "✓" : "—"),
+              h("td", {}, a.apply_on_logon ? h("span", { class: "badge ok" }, "tak") : "—"),
               h("td", { class: "muted" }, a.tenant_id || "—"),
               h("td", {}, can("operator") ? h("button", { class: "btn sm danger", onclick: async () => {
                 try { await api("DELETE", "/dataguard/acls/" + a.id); render(); } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }

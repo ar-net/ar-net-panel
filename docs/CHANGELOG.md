@@ -2,6 +2,19 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.14.5 — 2026-12-07 (Wave 8 Atlas / audit / reports)
+
+### DataGuard
+- USB policy Atlas hierarchy: `agent_id` / `network_map_id` on `usb_policies`; heartbeat resolves host > map > branch > tenant.
+- ACL `apply_on_logon`: re-queue `apply_dataguard_acls` when Activity reports a matching Windows session.
+
+### Inventory
+- Mobile barcode `audit_label` + `GET /inventory/mobile-scans/compare` (only A / only B / both).
+
+### Reports
+- New kinds: `exe_inventory`, `snmp_oid_status`, `mobile_inventory_audit`, `port_map_summary`.
+- Migration `00075_wave8_atlas`.
+
 ## 0.14.4 — 2026-12-07 (Wave 7 depth)
 
 ### Network
