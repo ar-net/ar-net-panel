@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-08 · **Panel:** ≥ 0.15.12 · **Agent:** ≥ 0.13.5  
+**Data:** 2026-12-08 · **Panel:** ≥ 0.15.13 · **Agent:** ≥ 0.13.5  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.15.x).
 
@@ -121,7 +121,8 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Two-way file transfer w sesji RD | OK | — | — | Wave 3 |
 | Process manager / registry edit z HD | OK | — | — | Karta hosta + skróty z ticketa **0.15.12** |
 | Instant messenger agent↔operator (tray) | OK | — | — | Wave 3 + **0.15.9** historia GET na hoście |
-| Whistleblower (anonimowa strona + polityka) | OK | — | — | Wave 2; link w hubie HD **0.15.9** |
+| Whistleblower (anonimowa strona + polityka) | OK | — | — | Theme docs-public **0.15.13**; publikacja `#/sygnalista` |
+| Public KB portal theme + seed | OK | — | — | `/baza-wiedzy` theme + 4 artykuły startowe **0.15.13** |
 | Custom ticket fields / approvals / substitutions | OK | — | — | SPA pól + zastępstw + DELETE **0.15.11**; multi-step **0.15.12** |
 | PowerShell library w HD (multi-host + historia) | OK / partial | — | — | Hub `#/skrypty` + skrót z ticketa **0.15.9** |
 | Ticket screenshots (paste image) | OK | — | — | Wave 5 |

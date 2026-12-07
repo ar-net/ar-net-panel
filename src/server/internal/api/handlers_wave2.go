@@ -495,7 +495,9 @@ func (s *Server) handleWhistleblowerPublicPolicy(w http.ResponseWriter, r *http.
 		SELECT id::text, title, body_md, enabled
 		FROM whistleblower_policies
 		WHERE public_slug=$1 AND enabled
-		ORDER BY CASE WHEN tenant_id IS NULL THEN 1 ELSE 0 END
+		  AND length(trim(COALESCE(body_md,''))) > 0
+		ORDER BY CASE WHEN tenant_id IS NULL THEN 1 ELSE 0 END,
+		         length(trim(body_md)) DESC
 		LIMIT 1`, slug).Scan(&id, &title, &body, &enabled)
 	if err != nil {
 		writeJSON(w, 200, map[string]any{

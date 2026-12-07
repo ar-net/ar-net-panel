@@ -8218,7 +8218,9 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         info("Wzorce domyślne", h("p", {},
           "Kategorie +" + (r.categories_inserted || 0) +
           " · SLA +" + (r.sla_inserted || 0) +
-          " · Pola +" + (r.fields_inserted || 0)));
+          " · Pola +" + (r.fields_inserted || 0) +
+          " · KB +" + (r.kb_inserted || 0) + ". Portal: ",
+          h("a", { href: "/baza-wiedzy", target: "_blank" }, "/baza-wiedzy")));
         render();
       } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
     } }, "Wzorce domyślne");
@@ -8761,12 +8763,13 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
 
       shell(h("div", { class: "stack" },
         moduleBanner("HelpDesk · Baza wiedzy (KB)",
-          "Artykuły Markdown — tagi, publikacja, wyszukiwanie. Publiczny portal: /baza-wiedzy.",
+          "Szkic → Opublikuj → widoczne na /baza-wiedzy (theme Ar-Net). Szablony: Wzorce domyślne.",
           ["Markdown", "Tagi", "Draft", "Publish", "Search"],
           [h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Tickety"),
            h("a", { class: "btn sm", href: "/baza-wiedzy", target: "_blank" }, "Portal publiczny")]),
         pageHead("Baza wiedzy (KB)", `Artykuły: ${articles.length}`, h("span", { class: "row-actions" }, searchBox, searchBtn, addBtn)),
         h("section", { class: "card" },
+          h("p", { class: "note" }, "Publikacja: utwórz artykuł (Opublikuj = tak) albo kliknij „Opublikuj” przy szkicu. Globalne artykuły (bez tenanta) są widoczne na /baza-wiedzy dla wszystkich. Wzorce: hub HelpDesk → „Wzorce domyślne” (kopiuje też KB)."),
           table(
             ["Tytuł", "Tagi", "Status", "Zaktualizowany", ""],
             articles.map((a) => h("tr", {},
@@ -9814,9 +9817,12 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             editPolicy,
             h("a", { class: "btn sm", href: "/sygnalista", target: "_blank" }, "Strona publiczna"))),
         h("section", { class: "card" },
+          h("p", { class: "note" }, "Publikacja: „Edytuj politykę” → uzupełnij treść Markdown → enabled = tak. Publiczny URL: /sygnalista (theme jak dokumentacja / WWW). Pusta treść nie zastępuje globalnej polityki."),
           h("h2", {}, policy.title || "Polityka"),
-          h("p", { class: "muted" }, "URL: ", policy.public_url || "/sygnalista", " · enabled=", String(policy.enabled !== false)),
-          h("pre", { class: "mono", style: "white-space:pre-wrap;max-height:240px;overflow:auto" }, policy.body_md || "(brak)")),
+          h("p", { class: "muted" }, "URL: ", policy.public_url || "/sygnalista",
+            " · slug=", policy.public_slug || "default",
+            " · enabled=", String(policy.enabled !== false)),
+          h("pre", { class: "mono", style: "white-space:pre-wrap;max-height:240px;overflow:auto" }, policy.body_md || "(brak — kliknij Edytuj politykę)")),
         h("section", { class: "card" },
           h("h2", {}, "Zgłoszenia"),
           table(["Data", "Temat", "Kategoria", "Status", "Kontakt"],

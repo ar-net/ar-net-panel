@@ -1,5 +1,12 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.13 — Public KB / sygnalista theme + publish seed (2026-12-08)
+
+- `/baza-wiedzy` and `/sygnalista` use docs-public Ar-Net dark theme (nav like dokumentacja/WWW).
+- Seed 4 published global KB articles; refresh default whistleblower policy body.
+- Seed-defaults copies KB; SPA notes how to publish KB + sygnalista policy.
+- Public policy prefers non-empty body; empty portal shows operator instructions.
+
 ## 0.15.12 — Multi-step HD approvals (2026-12-08)
 
 - Approval chain: `step_order`, ordered list, decide blocked until earlier steps close.

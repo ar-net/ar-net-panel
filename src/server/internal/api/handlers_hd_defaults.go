@@ -87,7 +87,7 @@ func (s *Server) handleHDSeedDefaults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var cats, sla, fields int64
+	var cats, sla, fields, kb int64
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		var e error
 		if req.Force {
@@ -127,6 +127,18 @@ func (s *Server) handleHDSeedDefaults(w http.ResponseWriter, r *http.Request) {
 				return audit.Entry{}, e1
 			}
 			fields = tag.RowsAffected()
+			tag, e1 = tx.Exec(r.Context(), `
+				INSERT INTO hd_kb_articles (tenant_id, title, body_md, tags, published)
+				SELECT $1::uuid, g.title, g.body_md, g.tags, g.published
+				FROM hd_kb_articles g
+				WHERE g.tenant_id IS NULL
+				  AND NOT EXISTS (
+				    SELECT 1 FROM hd_kb_articles x
+				    WHERE x.tenant_id=$1::uuid AND lower(x.title)=lower(g.title))`, tid)
+			if e1 != nil {
+				return audit.Entry{}, e1
+			}
+			kb = tag.RowsAffected()
 		} else {
 			cats, e = copyHDGlobals(r.Context(), tx, tid, `
 				INSERT INTO hd_ticket_categories (tenant_id, name, description)
@@ -155,11 +167,20 @@ func (s *Server) handleHDSeedDefaults(w http.ResponseWriter, r *http.Request) {
 			if e != nil {
 				return audit.Entry{}, e
 			}
+			kb, e = copyHDGlobals(r.Context(), tx, tid, `
+				INSERT INTO hd_kb_articles (tenant_id, title, body_md, tags, published)
+				SELECT $1::uuid, g.title, g.body_md, g.tags, g.published
+				FROM hd_kb_articles g
+				WHERE g.tenant_id IS NULL
+				  AND NOT EXISTS (SELECT 1 FROM hd_kb_articles x WHERE x.tenant_id=$1::uuid)`)
+			if e != nil {
+				return audit.Entry{}, e
+			}
 		}
 		return audit.Entry{
 			Action: "helpdesk.seed_defaults", ObjectType: "tenant", ObjectID: tid,
 			Details: map[string]any{
-				"force": req.Force, "categories": cats, "sla": sla, "fields": fields,
+				"force": req.Force, "categories": cats, "sla": sla, "fields": fields, "kb": kb,
 			},
 		}, nil
 	})
@@ -170,5 +191,6 @@ func (s *Server) handleHDSeedDefaults(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"ok": true, "tenant_id": tid, "force": req.Force,
 		"categories_inserted": cats, "sla_inserted": sla, "fields_inserted": fields,
+		"kb_inserted": kb,
 	})
 }

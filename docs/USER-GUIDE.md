@@ -75,12 +75,12 @@ Dla operatorów MSP, adminów i kont `client`. Procedury techniczne: [HOWTO.md](
 | SLA | `#/helpdesk/sla` |
 | Pola własne | `#/helpdesk/pola` |
 | Zastępstwa (+ usuwanie) | `#/helpdesk/zastepstwa` |
-| Wzorce domyślne (kategorie/SLA/pola) | hub HelpDesk → „Wzorce domyślne” (wybierz Atlas) |
-| KB + wyszukiwanie | `#/helpdesk/kb` · portal publiczny `/baza-wiedzy` |
+| Wzorce domyślne (kategorie/SLA/pola/KB) | hub HelpDesk → „Wzorce domyślne” (wybierz Atlas) |
+| KB — publikacja | `#/helpdesk/kb` → Nowy (Opublikuj=tak) lub „Opublikuj” przy szkicu → `/baza-wiedzy` |
 | Poczta IMAP (dodaj / edytuj / usuń) | `#/helpdesk/poczta` |
 | Chat / komunikaty | `#/helpdesk/chat`, `#/helpdesk/komunikaty` |
 | KPI / raporty HD | `#/helpdesk/kpi`, `#/helpdesk/raporty` |
-| Sygnalista | `/sygnalista` (public) |
+| Sygnalista — publikacja polityki | `#/sygnalista` → Edytuj politykę (treść + enabled) → `/sygnalista` |
 
 **Konto `client`:** własne tickety + komentarze + odpowiedź w chat; bez logowania czasu i bez zmian statusu/hosta.
 
@@ -108,7 +108,8 @@ Dla operatorów MSP, adminów i kont `client`. Procedury techniczne: [HOWTO.md](
 
 - Konta `client` widzą tylko swój tenant.  
 - Android: enroll + inventory scan (Play listing poza zakresem produktu).  
-- Publiczne: `/dokumentacja`, `/changelog`, `/sygnalista`, `/baza-wiedzy`.
+- Publiczne (theme Ar-Net jak WWW/dokumentacja): `/dokumentacja`, `/changelog`, `/sygnalista`, `/baza-wiedzy`.  
+- Pusta KB / polityka: najpierw opublikuj w panelu (powyżej); migracja 00094 wstawia globalne artykuły startowe.
 
 ---
 

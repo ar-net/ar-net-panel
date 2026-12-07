@@ -18,7 +18,8 @@ func (s *Server) handleHDPublicKBList(w http.ResponseWriter, r *http.Request) {
 	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	args := []any{tid}
-	where := "published = true AND ($1='' OR tenant_id=$1::uuid OR tenant_id IS NULL)"
+	// Global (NULL tenant) templates always visible; optional tenant_id narrows + keeps globals.
+	where := "published = true AND ($1='' OR tenant_id IS NULL OR tenant_id=$1::uuid)"
 	if q != "" {
 		args = append(args, q)
 		n := len(args)

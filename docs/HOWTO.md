@@ -111,7 +111,8 @@ Wymaga agenta z obsługą Activity (≥ 0.9.x; pełne WWW/UIA wg FEATURE-MATRIX)
 | Skrypt na hostach | Computers → Skrypty · [SCRIPTS.md](SCRIPTS.md) |
 | HelpDesk wzorce | Atlas → HelpDesk → „Wzorce domyślne” (TOTP) |
 | IMAP edycja | `#/helpdesk/poczta` → Edytuj (PATCH) |
-| Publiczna KB | `/baza-wiedzy` (opublikowane artykuły) |
+| Publiczna KB | `/baza-wiedzy` — publikuj w `#/helpdesk/kb` (Opublikuj) |
+| Sygnalista | `/sygnalista` — polityka w `#/sygnalista` → Edytuj |
 | Obserwuj ticket | detail ticketa → Obserwuj / lista obserwujących |
 
 ---
