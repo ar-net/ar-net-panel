@@ -463,6 +463,7 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		CpuPct        *float64          `json:"cpu_pct"`
 		MemPct        *float64          `json:"mem_pct"`
 		DiskPct       *float64          `json:"disk_pct"`
+		NetBps        *int64            `json:"net_bps"` // NIC aggregate bytes/sec from agent ≥ 0.12.1
 	}
 	if !decode(w, r, &req, 64<<10) {
 		return
@@ -514,10 +515,11 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 			live_cpu_pct=COALESCE($8::real, live_cpu_pct),
 			live_mem_pct=COALESCE($9::real, live_mem_pct),
 			live_disk_pct=COALESCE($10::real, live_disk_pct),
-			live_metrics_at=CASE WHEN $8::real IS NOT NULL OR $9::real IS NOT NULL OR $10::real IS NOT NULL THEN now() ELSE live_metrics_at END
+			live_net_bps=COALESCE($11::bigint, live_net_bps),
+			live_metrics_at=CASE WHEN $8::real IS NOT NULL OR $9::real IS NOT NULL OR $10::real IS NOT NULL OR $11::bigint IS NOT NULL THEN now() ELSE live_metrics_at END
 			WHERE id=$1`,
 			a.ID, nullIP(ip), req.AgentVersion, req.UptimeSec, mods, req.Hostname, cleanText(req.OSVersion, 200),
-			clampPct(req.CpuPct), clampPct(req.MemPct), clampPct(req.DiskPct)); err != nil {
+			clampPct(req.CpuPct), clampPct(req.MemPct), clampPct(req.DiskPct), req.NetBps); err != nil {
 			return err
 		}
 		if req.CpuPct != nil || req.MemPct != nil || req.DiskPct != nil {

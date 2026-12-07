@@ -1,8 +1,8 @@
 # Ar-Net Control Panel — macierz funkcji
 
 **Zakres produktu:** Network · Inventory · Users · DataGuard · SmartTime · Alarmowanie · HelpDesk · OTA.
-**Agent docelowy:** ≥ **0.12.0** · Panel ≥ **0.12.0** · Migracje goose: **00016–00041**.  
-**Ostatnia fala:** WWW `visit_duration` + Arc/Yandex; WFP static suffix; Thunderbird headers; Partial→OK (DPI/MITM/`*.*` = Out).
+**Agent docelowy:** ≥ **0.12.1** · Panel ≥ **0.12.1** · Migracje goose: **00016–00045**.  
+**Ostatnia fala (Wave H):** SNMPv3 GET bind + live_net_bps + DataGuard ACL UI enforcement + HelpDesk ticket detail + category staff + file_scan/uninstall_msi API + Mobile SPA.
 
 Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie) · **HD** = HelpDesk (nie wdrażamy)
 
@@ -43,7 +43,7 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Baza wzorców oprogramowania | Out | — |
 | Assets (ewidencja majątku, CSV, załączniki) | OK | `assets` tbl + CRUD API + UI detail + załączniki upload/download/delete (`asset_attachments`) + kod QR SVG (`arnet://asset/{uuid}`) |
 | Offline scanner / kody kreskowe / Android | OK | PowerShell offline scanner (generatePS1, `offline_scan_sessions`) + import JSON + UI; QR code per asset |
-| Skan plików użytkownika (multimedia/zip) | OK | `file_scan_policies` + agent `file_scan` command (FileScan.cs; media/archive/exe) + API get/put policy |
+| Skan plików użytkownika (multimedia/zip) | OK | `file_scan_policies` + agent `file_scan` command (FileScan.cs; media/archive/exe) + API get/put policy + `POST /agents/{id}/file-scan` trigger + `POST /agents/{id}/uninstall-msi` (≥ 0.12.1) + UI przyciski |
 | Remote desktop | OK | HTML5 soft-KVM (nie HelpDesk ticket) |
 
 ## 3. Users + SmartTime
@@ -76,7 +76,7 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 | Lista urządzeń / USB connect | OK | `usb_events` |
 | Audyt operacji na nośnikach | OK | `usb_file_events` (USB + network shares) |
 | Polityki audit/block zapisu | OK | Deny_Write (block bez listy) lub DeviceInstall AllowDeviceIDs (block + allow_list, ≥ 0.10.4) |
-| ACL read/write/execute per user/AD | OK | `dataguard_device_policies` tbl + API get/put + agent `apply_dataguard_acls` command (DeviceClassBlocker.cs; rejestr SYSTEM\DeviceInstall\Restrictions) + UI klasy urządzeń |
+| ACL read/write/execute per user/AD | OK | `dataguard_acls` tbl (SID/user/group/ad_group, R/W/X, scope) + CRUD API + UI section in DataGuard + enqueue `apply_dataguard_acls` to agents on change (≥ 0.12.1) |
 | Polityki per mapa / grupa AD | OK | USB allow_list + Activity branch policy z walidacją branch∈tenant (mapa = oddział); bez grup AD |
 | Alerty podłączenia / pliki | OK | Alert engine + notify |
 | BitLocker / Firewall widok | OK | Inventory security |
@@ -102,7 +102,7 @@ Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 |---|---|---|
 | Agent Windows | OK | .NET 8, mTLS, OTA podpisane |
 | Ochrona agenta przed usunięciem | OK | Auto-start + `sc failure` / failureflag + service SDDL (IU bez stop/delete) + `icacls` RX Users na katalogu instalacji (≥ 0.10.5); admin/SYSTEM nadal może odinstalować |
-| Narzędzia mobilne / app Android | Out | — |
+| Narzędzia mobilne / app Android | Partial | `mobile_devices` tbl + register API + SPA `#/mobile` lista (Panel ≥ 0.12.1); pełny MDM (profile, zdalny wipe) = Out |
 | Backup panelu | OK | `arnetctl backup` |
 | Nakivo | Extra | JSON-RPC `/c/router`; auto-sync 10 min; RPO edycja; restore result/task w UI; `JobManagement.run` przy `recovery_job_id` |
 

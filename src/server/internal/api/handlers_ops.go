@@ -389,6 +389,7 @@ func (s *Server) handleAgentLiveStreamHint(w http.ResponseWriter, r *http.Reques
 		"live_cpu_pct":    d.LiveCpuPct,
 		"live_mem_pct":    d.LiveMemPct,
 		"live_disk_pct":   d.LiveDiskPct,
+		"live_net_bps":    d.LiveNetBps,
 		"live_metrics_at": d.LiveMetricsAt,
 		"note": "Odświeżaj co 15 s z zakładki Podstawowe; nie pobiera historii — lekkie żądanie.",
 	})
@@ -2047,4 +2048,78 @@ func (s *Server) handleRestoreDecision(approve bool) http.HandlerFunc {
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "status": newStatus, "note": note})
 	}
+}
+
+// handleAgentFileScan enqueues a signed file_scan command to the specified agent.
+// The agent scans user profiles / program files per the tenant file-scan policy and
+// returns results on the next inventory upload cycle.
+func (s *Server) handleAgentFileScan(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	var cmdID string
+	err := pgx.BeginFunc(r.Context(), s.Store.DB, func(tx pgx.Tx) error {
+		var err error
+		cmdID, err = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, id, "file_scan",
+			map[string]any{"source": "panel"}, 30*time.Minute, nil, nil)
+		return err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	s.audit(r, "", "inventory.file_scan_enqueue", "agent", id, "ok", map[string]any{"command_id": cmdID})
+	writeJSON(w, 200, map[string]any{"ok": true, "command_id": cmdID, "note": "Zlecono file_scan (agent ≥ 0.12.0)."})
+}
+
+// handleAgentUninstallMSI enqueues a signed uninstall_msi command to the specified agent.
+// The agent removes the named product via Windows Installer.
+func (s *Server) handleAgentUninstallMSI(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono agenta.")
+		return
+	}
+	var req struct {
+		ProductCode string `json:"product_code"` // {GUID} or display name substring
+		DisplayName string `json:"display_name"`
+		TOTPCode    string `json:"totp_code"`
+	}
+	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	code := strings.TrimSpace(req.ProductCode)
+	name := strings.TrimSpace(req.DisplayName)
+	if code == "" && name == "" {
+		writeErr(w, 400, "product_required", "Podaj product_code lub display_name.")
+		return
+	}
+	payload := map[string]any{"source": "panel"}
+	if code != "" {
+		payload["product_code"] = code
+	}
+	if name != "" {
+		payload["display_name"] = name
+	}
+	var cmdID string
+	err := pgx.BeginFunc(r.Context(), s.Store.DB, func(tx pgx.Tx) error {
+		var err error
+		cmdID, err = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, id, "uninstall_msi",
+			payload, 30*time.Minute, nil, nil)
+		return err
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	s.audit(r, "", "inventory.uninstall_msi_enqueue", "agent", id, "ok", map[string]any{"command_id": cmdID, "product": code + name})
+	writeJSON(w, 200, map[string]any{"ok": true, "command_id": cmdID, "note": "Zlecono deinstalację MSI (agent ≥ 0.12.0)."})
 }

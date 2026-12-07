@@ -7,6 +7,8 @@ package api
 // as write-only (never echoed back to the client on GET).
 
 import (
+	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/ar-net/ar-net-panel/server/internal/audit"
+	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
 
 // ─── AD Connectors ───────────────────────────────────────────────────────────
@@ -376,6 +379,7 @@ func (s *Server) handleDataGuardACLCreate(w http.ResponseWriter, r *http.Request
 	}
 	s.audit(r, uid, "dataguard_acl.create", "dataguard_acl", id, "ok",
 		map[string]any{"principal": principal, "scope": scope})
+	go s.enqueueApplyDataGuardACLs(context.Background(), tenantID, branchID)
 	writeJSON(w, 201, map[string]any{"id": id})
 }
 
@@ -396,7 +400,43 @@ func (s *Server) handleDataGuardACLDelete(w http.ResponseWriter, r *http.Request
 		uid = sc.User.ID
 	}
 	s.audit(r, uid, "dataguard_acl.delete", "dataguard_acl", id, "ok", nil)
+	// Re-push ACLs to all agents after deletion so they drop the removed rule.
+	go s.enqueueApplyDataGuardACLsAll(context.Background())
 	writeJSON(w, 200, map[string]any{"deleted": id})
+}
+
+// enqueueApplyDataGuardACLs dispatches apply_dataguard_acls to agents in a tenant/branch.
+// Called after ACL create/delete so agents enforce the latest rule set without waiting.
+func (s *Server) enqueueApplyDataGuardACLs(ctx context.Context, tenantID, branchID string) {
+	rows, err := s.Store.DB.Query(ctx, `
+		SELECT id::text FROM agents
+		WHERE status='active'
+		  AND ($1='' OR tenant_id=$1::uuid)
+		  AND ($2='' OR branch_id=$2::uuid)`, tenantID, branchID)
+	if err != nil {
+		slog.Warn("apply_dataguard_acls: query agents", "err", err)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var agentID string
+		if err := rows.Scan(&agentID); err != nil {
+			continue
+		}
+		if err := pgx.BeginFunc(ctx, s.Store.DB, func(tx pgx.Tx) error {
+			_, err := store.EnqueueCommand(ctx, tx, s.CmdSigner, agentID, "apply_dataguard_acls",
+				map[string]any{"tenant_id": tenantID, "branch_id": branchID, "source": "acl_change"},
+				30*time.Minute, nil, nil)
+			return err
+		}); err != nil {
+			slog.Warn("apply_dataguard_acls: enqueue", "agent", agentID, "err", err)
+		}
+	}
+}
+
+// enqueueApplyDataGuardACLsAll dispatches apply_dataguard_acls to ALL active agents.
+func (s *Server) enqueueApplyDataGuardACLsAll(ctx context.Context) {
+	s.enqueueApplyDataGuardACLs(ctx, "", "")
 }
 
 // Ensure unused imports compile; chi is used for URLParam, pgx for ErrNoRows,

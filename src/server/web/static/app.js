@@ -235,6 +235,7 @@
       ["aktualizacje", "Aktualizacje", "WU bulk · plany · OTA"],
       ["assets", "Zasoby (Assets)", "Rejestr zasobów IT · seryjne · lokalizacja"],
       ["inventory/offline", "Skaner offline", "Inwentaryzacja bez sieci · import JSON"],
+      ["mobile", "Urządzenia mobilne", "MDM — Android/iOS heartbeat"],
     ]},
     { title: "Users", items: [
       ["users", "Users", "Activity: WWW · app · czas · druk · polityka"],
@@ -312,6 +313,7 @@
     licencje: ["Inventory", "Licencje"],
     aktualizacje: ["Inventory", "Aktualizacje"],
     assets: ["Inventory", "Zasoby"],
+    mobile: ["Inventory", "Urządzenia mobilne"],
     users: ["Users / SmartTime", "Users"],
     dataguard: ["DataGuard", "DataGuard"],
     helpdesk: ["HelpDesk", "HelpDesk"],
@@ -471,8 +473,11 @@
       viewAgentPage(parts[1], parts[2] || "podstawowe", r === "computers" ? "computers" : "agenci");
       return;
     }
-    // HelpDesk: #/helpdesk → tickety; #/helpdesk/<sub> → widok modułu.
+    // HelpDesk: #/helpdesk → tickety; #/helpdesk/tickety/{id} → detail; #/helpdesk/<sub> → module view.
     if (r === "helpdesk") {
+      if (parts[1] === "tickety" && parts[2]) {
+        viewHDTicketDetail(parts[2]); return;
+      }
       r = parts[1] ? ("helpdesk/" + parts[1]) : "helpdesk/tickety";
     }
     // Handle siec sub-routes.
@@ -502,6 +507,7 @@
     }
     const views = {
       przeglad: viewOverview, computers: viewComputers, agenci: viewAgents, users: viewHostUsers, siec: viewNetwork,
+      mobile: viewMobileDevices,
       zdarzenia: viewEvents, powiadomienia: viewNotifications, nakivo: viewNakivo, aktualizacje: viewUpdates, licencje: viewLicenses,
       dataguard: viewDataGuard, raporty: viewReports, przywracanie: viewRestore, produkt: viewProduct,
       klienci: viewClientsAdmin, uzytkownicy: viewUsersAdmin, audyt: viewAuditAdmin, bezpieczenstwo: viewSecurityAdmin,
@@ -2845,26 +2851,33 @@ Get-Service ArNetAgent
         try {
           body = await loadStartupItems(id);
           if (can("operator") && d.status !== "revoked") {
-            const scanBtn = h("button", { class: "btn sm", type: "button", onclick: async () => {
-              const a = await ask("Skan plików (multimedia/zip)", [
-                { text: "Komenda file_scan (agent ≥ 0.12). Wynik w Komendy." },
+            const fileScanBtn = h("button", { class: "btn sm", type: "button", onclick: async () => {
+              const a = await ask("Skan plików multimedia/zip", [
+                { text: "Zleca komendę file_scan do agenta ≥ 0.12.0. Wynik pojawi się w tabeli Komendy i inventory." },
                 totpField,
-              ], "Uruchom");
+              ], "Uruchom skan");
               if (!a) return;
               try {
-                await api("POST", "/scripts/run", {
-                  agent_id: id, engine: "powershell", slug: "file_scan_hint",
-                  body: "Write-Output 'use file_scan command via inventory API'",
+                const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/file-scan", { totp_code: a.totp_code || "" });
+                info("Zlecono", h("p", {}, r.note || "file_scan enqueued."));
+              } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Skan plików");
+            const uninstallBtn = h("button", { class: "btn sm", type: "button", onclick: async () => {
+              const a = await ask("Deinstalacja MSI", [
+                { name: "product_code", label: "Kod produktu ({GUID}) lub pusta", placeholder: "{...}" },
+                { name: "display_name", label: "Nazwa wyświetlana (lub pusta)", placeholder: "np. 7-Zip" },
+                totpField,
+              ], "Deinstaluj");
+              if (!a) return;
+              try {
+                const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/uninstall-msi", {
+                  product_code: a.product_code || "", display_name: a.display_name || "",
                   totp_code: a.totp_code || "",
                 });
-              } catch (_) { /* prefer dedicated endpoint if present */ }
-              try {
-                // Prefer signed inventory command if exposed; fallback note.
-                const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/inventory-refresh", { totp_code: a.totp_code || "" });
-                info("Zlecono", h("p", {}, "Odśwież inventory (startup/file_scan po OTA 0.12). ", r.note || ""));
+                info("Zlecono", h("p", {}, r.note || "uninstall_msi enqueued."));
               } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-            } }, "Odśwież inventory");
-            body = h("div", { class: "stack" }, body, h("div", { class: "row-actions" }, scanBtn));
+            } }, "Deinstalacja MSI");
+            body = h("div", { class: "stack" }, body, h("div", { class: "row-actions" }, fileScanBtn, uninstallBtn));
           }
         } catch (e) {
           body = h("p", { class: "err" }, e.message);
@@ -3634,13 +3647,15 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           { name: "kind", label: "Typ", options: [
             ["icmp", "PING (ICMP)"], ["tcp_port", "TCP port"], ["http", "HTTP"],
             ["smb", "SMB (TCP 445)"], ["pop3", "POP3"], ["imap", "IMAP"], ["sql", "SQL (TCP dial)"],
-            ["snmp", "SNMP sysDescr"], ["snmp_oid", "SNMP OID GET"],
+            ["snmp", "SNMP sysDescr (v1/2c)"], ["snmp_oid", "SNMP OID GET (v1/2c)"],
+            ["snmp_v3", "SNMP v3 GET (authPriv/authNoPriv)"],
           ], value: "icmp" },
           { name: "name", label: "Nazwa", placeholder: "np. HTTPS" },
           { name: "port", label: "Port (TCP/HTTP/POP3/IMAP/SQL)", placeholder: "443" },
           { name: "url", label: "URL (HTTP)", placeholder: "https://host/" },
-          { name: "community", label: "SNMP community", placeholder: "public", value: "public" },
-          { name: "oid", label: "OID (snmp_oid)", placeholder: "1.3.6.1.2.1.1.5.0" },
+          { name: "community", label: "SNMP community (v1/2c)", placeholder: "public", value: "public" },
+          { name: "oid", label: "OID (snmp_oid / snmp_v3)", placeholder: "1.3.6.1.2.1.1.5.0" },
+          { name: "snmp_v3_cred_id", label: "SNMP v3 credential (ID z Sieć › SNMP v3)", placeholder: "uuid" },
           { name: "interval", label: "Interwał (s)", placeholder: "60", value: "60" },
           { name: "threshold", label: "Próg latency (ms, puste=brak)", placeholder: "500" },
         ], "Dodaj");
@@ -3655,10 +3670,12 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         if (a.kind === "http" && (a.url || "").trim()) params.url = a.url.trim();
         if (a.kind === "snmp" || a.kind === "snmp_oid") params.community = (a.community || "public").trim() || "public";
         if (a.kind === "snmp_oid" && (a.oid || "").trim()) params.oid = a.oid.trim();
+        if (a.kind === "snmp_v3" && (a.oid || "").trim()) params.oid = a.oid.trim();
         const thr = parseFloat(a.threshold);
         try {
           await api("POST", "/network/devices/" + encodeURIComponent(dev.id) + "/checks", {
             kind: a.kind, name: a.name || "", params,
+            snmp_v3_cred_id: (a.kind === "snmp_v3" && (a.snmp_v3_cred_id || "").trim()) ? a.snmp_v3_cred_id.trim() : undefined,
             interval_sec: Math.max(15, parseInt(a.interval || "60", 10) || 60),
             threshold_ms: Number.isFinite(thr) && thr > 0 ? thr : null,
             totp_code: "",
@@ -4104,8 +4121,69 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             h("td", { class: "mono" }, e.path || "—"), h("td", {}, String(e.bytes || 0)))),
             "Brak operacji plikowych — podłącz USB i użyj agenta ≥ 0.10.0.")),
         h("section", { class: "card" }, h("h2", {}, "BitLocker / Firewall (z inventory)"),
-          table(["Host", "Klient", "BitLocker", "Firewall"], bitlockerRows, "Brak agentów."))));
+          table(["Host", "Klient", "BitLocker", "Firewall"], bitlockerRows, "Brak agentów.")),
+        viewDataGuardACLSection()));
     });
+  }
+
+  // Renders the DataGuard ACL (R/W/X per user/SID) card — called inside viewDataGuard.
+  function viewDataGuardACLSection() {
+    const container = h("section", { class: "card" });
+    (async () => {
+      try {
+        const res = await api("GET", "/dataguard/acls").catch(() => ({ acls: [] }));
+        const acls = res.acls || [];
+        const addBtn = can("admin") ? h("button", { class: "btn primary", onclick: async () => {
+          let clients = { clients: [] };
+          try { clients = await api("GET", "/clients"); } catch (_) { /* ignore */ }
+          const tenantOpts = (clients.clients || []).map((c) => [c.id, c.name]);
+          if (!tenantOpts.length) { info("Brak klientów", h("p", {}, "Dodaj klienta.")); return; }
+          const a = await ask("Nowa reguła ACL DataGuard", [
+            { name: "tenant_id", label: "Klient", options: tenantOpts },
+            { name: "principal_type", label: "Typ konta", options: [["sid","SID Windows"],["user","Użytkownik (login)"],["group","Grupa lokalna"],["ad_group","Grupa AD"]], value: "sid" },
+            { name: "principal", label: "SID / login / nazwa grupy", placeholder: "S-1-5-21-…" },
+            { name: "can_read", label: "Odczyt (tak/nie)", placeholder: "tak", value: "tak" },
+            { name: "can_write", label: "Zapis (tak/nie)", placeholder: "nie", value: "nie" },
+            { name: "can_execute", label: "Uruchamianie (tak/nie)", placeholder: "nie", value: "nie" },
+            { name: "scope", label: "Zakres", options: [["removable","Nośniki wymienne"],["shares","Udziały sieciowe"],["all","Wszystkie"]], value: "removable" },
+          ], "Dodaj ACL");
+          if (!a) return;
+          const tf = (v) => /^(t|y|1|tak|true)/i.test(v || "");
+          try {
+            await api("POST", "/dataguard/acls", {
+              tenant_id: a.tenant_id, principal_type: a.principal_type,
+              principal: a.principal, scope: a.scope,
+              can_read: tf(a.can_read), can_write: tf(a.can_write), can_execute: tf(a.can_execute),
+            });
+            container.replaceChildren(await buildACLContent());
+          } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+        } }, "+ Dodaj ACL") : null;
+        async function buildACLContent() {
+          const r2 = await api("GET", "/dataguard/acls").catch(() => ({ acls: [] }));
+          const rows = (r2.acls || []).map((a) => h("tr", {},
+            h("td", {}, a.tenant || a.tenant_id?.slice(0,8) || "—"),
+            h("td", {}, a.principal_type),
+            h("td", { class: "mono" }, a.principal),
+            h("td", {}, a.can_read ? "✓" : "—"),
+            h("td", {}, a.can_write ? "✓" : "—"),
+            h("td", {}, a.can_execute ? "✓" : "—"),
+            h("td", { class: "mono" }, a.scope),
+            h("td", {}, can("admin") ? h("button", { class: "btn sm", onclick: async () => {
+              if (!confirm("Usunąć regułę ACL dla " + a.principal + "?")) return;
+              try { await api("DELETE", "/dataguard/acls/" + a.id); container.replaceChildren(await buildACLContent()); }
+              catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Usuń") : null)));
+          return h("section", { class: "card" },
+            h("h2", {}, `ACL DataGuard (${rows.length})`, addBtn),
+            h("p", { class: "note" }, "Reguły R/W/X przekazywane do agentów komendą apply_dataguard_acls. Agent ≥ 0.12.1."),
+            table(["Klient","Typ","Principal","R","W","X","Zakres",""], rows, "Brak reguł ACL — agenci stosują domyślną politykę USB."));
+        }
+        container.replaceChildren(await buildACLContent());
+      } catch (e) {
+        container.replaceChildren(h("p", { class: "err" }, "Błąd ładowania ACL."));
+      }
+    })();
+    return container;
   }
 
   // ---------- Licencje ----------
@@ -6179,20 +6257,45 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         try { await api("POST", "/helpdesk/categories", { name: a.name, description: a.description }); render(); }
         catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "+ Nowa kategoria") : null;
+
+      // Staff rows with expand-on-click
+      const catRows = cats.map((c) => {
+        const staffCell = h("td", {});
+        (async () => {
+          try {
+            const sr = await api("GET", "/helpdesk/categories/" + c.id + "/staff").catch(() => ({ staff: [] }));
+            const staffList = (sr.staff || []).map((s) => s.email).join(", ") || "brak";
+            staffCell.textContent = staffList;
+          } catch (_) { staffCell.textContent = "—"; }
+        })();
+        return h("tr", {},
+          h("td", {}, c.name),
+          h("td", { class: "muted" }, c.description || "—"),
+          staffCell,
+          h("td", { class: "muted" }, fmtDate(c.created_at)),
+          h("td", { style: "white-space:nowrap" },
+            can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+              const users = await api("GET", "/users").catch(() => ({ users: [] }));
+              const userOpts = (users.users || []).map((u) => [u.id, u.email]);
+              const a = await ask("Przypisz pracownika do \u201e" + c.name + "\u201c", [
+                { name: "user_id", label: "Użytkownik", options: userOpts },
+              ], "Przypisz");
+              if (!a) return;
+              try { await api("POST", "/helpdesk/categories/" + c.id + "/staff", { user_id: a.user_id }); render(); }
+              catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Przypisz") : null,
+            can("operator") ? h("button", { class: "btn sm danger", onclick: async () => {
+              if (!confirm("Usunąć kategorię " + c.name + "?")) return;
+              try { await api("DELETE", "/helpdesk/categories/" + c.id); render(); }
+              catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Usuń") : null));
+      });
+
       shell(h("div", { class: "stack" },
-        moduleBanner("HelpDesk · Kategorie", "Kategorie zgłoszeń i przypisanie pracowników.", [], []),
+        moduleBanner("HelpDesk · Kategorie", "Kategorie zgłoszeń i przypisanie pracowników. Pracownicy przypisani do kategorii obsługują zgłoszenia z danego zakresu.", [], []),
         pageHead("Kategorie zgłoszeń HD", `${cats.length} kategorii`, addBtn),
         h("section", { class: "card" },
-          table(["Nazwa", "Opis", "Data", "Akcje"],
-            cats.map((c) => h("tr", {},
-              h("td", {}, c.name),
-              h("td", { class: "muted" }, c.description || "—"),
-              h("td", { class: "muted" }, fmtDate(c.created_at)),
-              h("td", {}, can("operator") ? h("button", { class: "btn sm danger", onclick: async () => {
-                if (!confirm("Usunąć kategorię " + c.name + "?")) return;
-                try { await api("DELETE", "/helpdesk/categories/" + c.id); render(); } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-              } }, "Usuń") : null))),
-            "Brak kategorii."))));
+          table(["Nazwa", "Opis", "Pracownicy", "Data", "Akcje"], catRows, "Brak kategorii."))));
     });
   }
 
@@ -6353,6 +6456,101 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         moduleBanner("Network · NetFlow", "Agregaty ruchu (read-only). Pełny collector = osobna fala.", ["NetFlow", "IPFIX"], [h("a", { class: "btn sm", href: "#/siec" }, "Sieć")]),
         pageHead("NetFlow / IPFIX", String(list.length)),
         h("section", { class: "card" }, table(["Dzień", "Src", "Dst", "Bajty", "Pakiety", "Proto"], rows, "Brak agregatów (brak collectora)."))));
+    });
+  }
+
+  // ---------- HelpDesk ticket detail ----------
+  function viewHDTicketDetail(ticketId) {
+    return loadInto(async () => {
+      const t = await api("GET", "/helpdesk/tickets/" + encodeURIComponent(ticketId)).catch(() => null);
+      if (!t) { shell(h("p", { class: "err" }, "Nie znaleziono zgłoszenia.")); return; }
+      const ticket = t.ticket || t;
+      const events = t.events || ticket.events || [];
+      const atts = await api("GET", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/attachments").catch(() => ({ attachments: [] }));
+      const attachments = atts.attachments || [];
+
+      const statusBadge = (s) => h("span", { class: "badge " + (s === "open" ? "hot" : s === "resolved" || s === "closed" ? "ok" : "") }, s);
+
+      // Comment form
+      const commentArea = h("textarea", { rows: "3", style: "width:100%;margin-top:8px", placeholder: "Dodaj komentarz…" });
+      const addComment = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
+        const body = commentArea.value.trim();
+        if (!body) return;
+        try {
+          await api("PATCH", "/helpdesk/tickets/" + encodeURIComponent(ticketId), { comment: body });
+          viewHDTicketDetail(ticketId);
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Dodaj komentarz") : null;
+
+      // Attachment upload
+      const fileInput = h("input", { type: "file", style: "display:none" });
+      const uploadBtn = can("operator") ? h("button", { class: "btn sm", onclick: () => fileInput.click() }, "Dodaj załącznik") : null;
+      if (fileInput && can("operator")) {
+        fileInput.addEventListener("change", async () => {
+          const file = fileInput.files[0];
+          if (!file) return;
+          const fd = new FormData();
+          fd.append("file", file);
+          try {
+            await fetch("/api/v1/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/attachments", {
+              method: "POST", body: fd, credentials: "same-origin",
+              headers: { "X-CSRF-Token": document.cookie.match(/csrf=([^;]+)/)?.[1] || "" },
+            });
+            viewHDTicketDetail(ticketId);
+          } catch (e) { info("Błąd przesyłania", h("p", { class: "err" }, String(e))); }
+        });
+      }
+
+      const evRows = events.map((e) => h("tr", {},
+        h("td", { class: "muted" }, fmtDate(e.created_at)),
+        h("td", {}, e.author_email || e.author_user_id?.slice(0,8) || "system"),
+        h("td", { class: "mono" }, e.kind || "comment"),
+        h("td", { style: "white-space:pre-wrap" }, e.body || "—")));
+
+      const attRows = attachments.map((a) => h("tr", {},
+        h("td", {}, h("a", { href: "/api/v1/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/attachments/" + a.id, target: "_blank" }, a.filename)),
+        h("td", { class: "muted" }, a.content_type || "—"),
+        h("td", { class: "muted" }, a.size_bytes != null ? Math.round(a.size_bytes / 1024) + " KB" : "—"),
+        h("td", { class: "muted" }, fmtDate(a.created_at))));
+
+      shell(h("div", { class: "stack" },
+        h("div", { class: "breadcrumbs" }, h("a", { href: "#/helpdesk/tickety" }, "← Tickety")),
+        h("section", { class: "card" },
+          h("h2", {}, "#" + (ticket.number || "?") + " " + (ticket.subject || "—"), statusBadge(ticket.status)),
+          h("p", {}, "Priorytet: ", h("strong", {}, ticket.priority || "—"),
+            " · Klient: ", ticket.tenant_name || "—",
+            " · SLA: ", ticket.sla_name || "—",
+            " · Zgłaszający: ", ticket.requester_email || "—"),
+          can("operator") ? h("p", {}, h("a", { class: "btn sm", href: "#/helpdesk/tickety/" + ticketId + "/edit" }, "Zmień status/assignee")) : null),
+        h("section", { class: "card" },
+          h("h2", {}, "Komentarze / historia"),
+          table(["Czas", "Autor", "Typ", "Treść"], evRows, "Brak wpisów."),
+          can("operator") ? h("div", {}, commentArea, h("br"), addComment) : null),
+        h("section", { class: "card" },
+          h("h2", {}, "Załączniki", uploadBtn, fileInput),
+          table(["Plik", "Typ", "Rozmiar", "Data"], attRows, "Brak załączników."))));
+    });
+  }
+
+  // ---------- Mobile Devices ----------
+  function viewMobileDevices() {
+    return loadInto(async () => {
+      const res = await api("GET", "/mobile/devices").catch(() => ({ devices: [] }));
+      const devices = res.devices || res.mobile_devices || [];
+      shell(h("div", { class: "stack" },
+        moduleBanner("Mobile Devices", "Rejestr urządzeń mobilnych zgłaszających heartbeat do panelu (agent Android / iOS).", ["MDM", "Android"], []),
+        pageHead("Urządzenia mobilne", String(devices.length)),
+        h("section", { class: "card" },
+          table(
+            ["Urządzenie", "Platforma", "Model", "OS", "Agent", "Ostatni kontakt"],
+            devices.map((d) => h("tr", {},
+              h("td", { class: "mono" }, d.device_id || d.id || "—"),
+              h("td", {}, d.platform || "—"),
+              h("td", {}, d.model || "—"),
+              h("td", { class: "muted" }, d.os_version || "—"),
+              h("td", { class: "muted" }, d.agent_version || "—"),
+              h("td", { class: "muted" }, d.last_seen_at ? ago(d.last_seen_at) : "—"))),
+            "Brak urządzeń mobilnych. Agent mobilny musi wysłać POST /agent/v1/mobile/register."))));
     });
   }
 

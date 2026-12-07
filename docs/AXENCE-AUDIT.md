@@ -1,9 +1,9 @@
 # Axence nVision — Feature Parity Audit: Ar-Net Control Panel
 
-**Audit date:** 2026-12-07 · **Panel target:** 0.12.0 · **Agent target:** 0.12.0  
+**Audit date:** 2026-12-07 · **Panel target:** 0.12.1 · **Agent target:** 0.12.1  
 **Method:** Code review + API smoke test + UI marker scan + migration analysis.
 
-> **Honesty note (post-merge verification):** PR #3 Wave A–G landed schema/handlers/partial UI, but many rows below were over-marked OK. Re-verified: ~11 wave items DONE, ~20 PARTIAL, ~3 MISSING (mobile UI, DataGuard ACL enforcement+UI). Follow-up cloud agent + local wiring in progress (traps/port-map/netflow nav, check kinds, SMS/snmp_trap channels, desktop_notify command enqueue, autostart tab). Treat any “OK” without SPA+agent proof as suspect until the follow-up PR merges.
+> **Wave H update (0.12.1):** SNMPv3 GET bind wired; live_net_bps heartbeat; DataGuard ACL UI + enforcement (apply_dataguard_acls dispatched on save); HelpDesk ticket detail + attachment UI; HD category staff CRUD; file_scan + uninstall_msi dedicated API + SPA buttons; Mobile SPA #/mobile. Items still Partial/Out noted in table below.
 
 Statuses: **OK** = fully implemented · **Partial** = implemented with known gaps · **Missing** = not yet implemented · **Out** = consciously out of scope
 

@@ -1050,6 +1050,80 @@ func (s *Server) handleHDCategoryDelete(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(204)
 }
 
+// ─── HelpDesk Category Staff ──────────────────────────────────────────────────
+
+// handleHDCategoryStaffList returns users assigned to a category.
+func (s *Server) handleHDCategoryStaffList(w http.ResponseWriter, r *http.Request) {
+	catID := chi.URLParam(r, "id")
+	if !reUUID.MatchString(catID) {
+		writeErr(w, 404, "not_found", "Nie znaleziono kategorii.")
+		return
+	}
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT u.id::text, u.email, u.full_name, u.role
+		FROM hd_category_staff cs
+		JOIN users u ON u.id = cs.user_id
+		WHERE cs.category_id=$1::uuid
+		ORDER BY u.email`, catID)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var uid, email, name, role string
+		if err := rows.Scan(&uid, &email, &name, &role); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		list = append(list, map[string]any{"user_id": uid, "email": email, "full_name": name, "role": role})
+	}
+	writeJSON(w, 200, map[string]any{"staff": nz(list)})
+}
+
+// handleHDCategoryStaffAdd assigns a user to a category.
+func (s *Server) handleHDCategoryStaffAdd(w http.ResponseWriter, r *http.Request) {
+	catID := chi.URLParam(r, "id")
+	if !reUUID.MatchString(catID) {
+		writeErr(w, 404, "not_found", "Nie znaleziono kategorii.")
+		return
+	}
+	var req struct{ UserID string `json:"user_id"` }
+	if !decode(w, r, &req) {
+		return
+	}
+	if !reUUID.MatchString(req.UserID) {
+		writeErr(w, 400, "bad_user_id", "user_id musi być UUID.")
+		return
+	}
+	_, err := s.Store.DB.Exec(r.Context(), `
+		INSERT INTO hd_category_staff (category_id, user_id)
+		VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING`, catID, req.UserID)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// handleHDCategoryStaffRemove removes a user from a category.
+func (s *Server) handleHDCategoryStaffRemove(w http.ResponseWriter, r *http.Request) {
+	catID := chi.URLParam(r, "id")
+	userID := chi.URLParam(r, "userID")
+	if !reUUID.MatchString(catID) || !reUUID.MatchString(userID) {
+		writeErr(w, 404, "not_found", "Nie znaleziono.")
+		return
+	}
+	_, err := s.Store.DB.Exec(r.Context(), `
+		DELETE FROM hd_category_staff WHERE category_id=$1::uuid AND user_id=$2::uuid`, catID, userID)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
 // ─── HelpDesk KPI ─────────────────────────────────────────────────────────────
 
 func (s *Server) handleHDKPI(w http.ResponseWriter, r *http.Request) {

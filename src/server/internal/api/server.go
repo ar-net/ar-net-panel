@@ -273,6 +273,9 @@ func (s *Server) PanelHandler() http.Handler {
 						// ---------- HelpDesk categories + attachments (write) ----------
 						r.Post("/helpdesk/categories", s.handleHDCategoryCreate)
 						r.Delete("/helpdesk/categories/{id}", s.handleHDCategoryDelete)
+						r.Get("/helpdesk/categories/{id}/staff", s.handleHDCategoryStaffList)
+						r.Post("/helpdesk/categories/{id}/staff", s.handleHDCategoryStaffAdd)
+						r.Delete("/helpdesk/categories/{id}/staff/{userID}", s.handleHDCategoryStaffRemove)
 						r.Post("/helpdesk/tickets/{id}/attachments", s.handleHDTicketAttachmentUpload)
 						r.Get("/helpdesk/tickets/{id}/attachments", s.handleHDTicketAttachmentList)
 						r.Get("/helpdesk/tickets/{id}/attachments/{attID}", s.handleHDTicketAttachmentDownload)
@@ -320,6 +323,8 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/agents/deploy-msi-bulk", s.handleAgentsDeployMSIBulk)
 						r.Post("/agents/{id}/inventory-refresh", s.handleAgentInventoryRefresh)
 						r.Post("/agents/{id}/deploy-msi", s.handleAgentDeployMSI)
+						r.Post("/agents/{id}/file-scan", s.handleAgentFileScan)
+						r.Post("/agents/{id}/uninstall-msi", s.handleAgentUninstallMSI)
 						r.Post("/agents/{id}/catalog-deploy", s.handleAgentCatalogDeploy)
 						r.Post("/agents/{id}/wu/scan", s.handleAgentWuScan)
 						r.Post("/agents/{id}/wu/install", s.handleAgentWuInstall)

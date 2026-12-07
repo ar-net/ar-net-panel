@@ -114,6 +114,7 @@ func (s *Server) handleDataGuardPolicyCreate(w http.ResponseWriter, r *http.Requ
 		s.txErr(w, r, err)
 		return
 	}
+	go s.enqueueApplyDataGuardACLs(context.Background(), req.TenantID, req.BranchID)
 	writeJSON(w, 201, map[string]any{"ok": true, "id": id})
 }
 
