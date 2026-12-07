@@ -1,6 +1,6 @@
 # Scenariusze „jak zrobić X” — Ar-Net Control Panel
 
-Krótkie procedury operatorskie. Wymagania ogólne: panel ≥ 0.15.11, konto z TOTP, allowlista IP.  
+Krótkie procedury operatorskie. Wymagania ogólne: panel ≥ 0.15.12, konto z TOTP, allowlista IP.  
 Szczegóły: [USER-GUIDE.md](USER-GUIDE.md) · [ADMIN-GUIDE.md](ADMIN-GUIDE.md) · [AGENT-INSTALL.md](AGENT-INSTALL.md).
 
 ---

@@ -1,6 +1,6 @@
 # Dokumentacja Ar-Net Control Panel
 
-**Wersja produktu:** panel ≥ **0.15.11** · agent Windows ≥ **0.13.5**  
+**Wersja produktu:** panel ≥ **0.15.12** · agent Windows ≥ **0.13.5**  
 **Marka:** Ar-Net / ArNet Control Panel ()
 
 Komplet instrukcji operacyjnych — od instalacji serwera, przez wdrożenie agentów, po codzienną administrację MSP i scenariusze „jak zrobić X”.

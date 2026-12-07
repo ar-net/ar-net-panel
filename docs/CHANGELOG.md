@@ -1,5 +1,11 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.12 — Multi-step HD approvals (2026-12-08)
+
+- Approval chain: `step_order`, ordered list, decide blocked until earlier steps close.
+- Ticket host shortcuts: Procesy / Rejestr (plus existing IM/Pulpit/Skrypty).
+- Unit tests for approval step helpers.
+
 ## 0.15.11 — HelpDesk residual + USER-GUIDE (2026-12-08)
 
 - IMAP inbox **PATCH** (host/login/secret/enabled/poll/defaults) + SPA Edytuj.

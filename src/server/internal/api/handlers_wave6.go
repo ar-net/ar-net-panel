@@ -199,14 +199,15 @@ func (s *Server) handleHDTicketApprovalsList(w http.ResponseWriter, r *http.Requ
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT a.id::text, a.status, COALESCE(a.note,''), a.created_at, a.decided_at,
 		       COALESCE(ru.email,''), COALESCE(du.email,''),
-		       COALESCE(a.approver_user_id::text,''), COALESCE(au.email,'')
+		       COALESCE(a.approver_user_id::text,''), COALESCE(au.email,''),
+		       COALESCE(a.step_order, 1)
 		FROM hd_ticket_approvals a
 		JOIN hd_tickets t ON t.id=a.ticket_id
 		LEFT JOIN users ru ON ru.id=a.requested_by
 		LEFT JOIN users du ON du.id=a.decided_by
 		LEFT JOIN users au ON au.id=a.approver_user_id
 		WHERE a.ticket_id=$1::uuid AND ($2='' OR t.tenant_id=$2::uuid)
-		ORDER BY a.created_at DESC`, ticketID, tid)
+		ORDER BY a.step_order ASC, a.created_at ASC`, ticketID, tid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -217,7 +218,8 @@ func (s *Server) handleHDTicketApprovalsList(w http.ResponseWriter, r *http.Requ
 		var id, status, note, reqEmail, decEmail, approverID, approverEmail string
 		var created time.Time
 		var decided *time.Time
-		if err := rows.Scan(&id, &status, &note, &created, &decided, &reqEmail, &decEmail, &approverID, &approverEmail); err != nil {
+		var step int
+		if err := rows.Scan(&id, &status, &note, &created, &decided, &reqEmail, &decEmail, &approverID, &approverEmail, &step); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
@@ -225,6 +227,7 @@ func (s *Server) handleHDTicketApprovalsList(w http.ResponseWriter, r *http.Requ
 			"id": id, "status": status, "note": note, "created_at": created, "decided_at": decided,
 			"requested_by_email": reqEmail, "decided_by_email": decEmail,
 			"approver_user_id": approverID, "approver_email": approverEmail,
+			"step_order": step,
 		})
 	}
 	writeJSON(w, 200, map[string]any{"approvals": nz(list)})
@@ -257,15 +260,20 @@ func (s *Server) handleHDTicketApprovalRequest(w http.ResponseWriter, r *http.Re
 			return audit.Entry{}, store.ErrNotFound
 		}
 		_, _ = tx.Exec(r.Context(), `UPDATE hd_tickets SET requires_approval=true, updated_at=now() WHERE id=$1::uuid`, ticketID)
+		var maxStep int
+		_ = tx.QueryRow(r.Context(), `
+			SELECT COALESCE(MAX(step_order), 0) FROM hd_ticket_approvals WHERE ticket_id=$1::uuid`, ticketID).Scan(&maxStep)
+		step := nextHDApprovalStep(maxStep)
 		e := tx.QueryRow(r.Context(), `
-			INSERT INTO hd_ticket_approvals (ticket_id, status, requested_by, note, approver_user_id)
-			VALUES ($1::uuid, 'pending', $2::uuid, $3, NULLIF($4,'')::uuid) RETURNING id::text`,
-			ticketID, uid, trunc(req.Note, 2000), approver).Scan(&id)
+			INSERT INTO hd_ticket_approvals (ticket_id, status, requested_by, note, approver_user_id, step_order)
+			VALUES ($1::uuid, 'pending', $2::uuid, $3, NULLIF($4,'')::uuid, $5) RETURNING id::text`,
+			ticketID, uid, trunc(req.Note, 2000), approver, step).Scan(&id)
 		_, _ = tx.Exec(r.Context(), `
 			INSERT INTO hd_ticket_events (ticket_id, author_user_id, kind, body)
-			VALUES ($1::uuid, $2::uuid, 'approval_requested', $3)`, ticketID, uid, trunc(req.Note, 2000))
+			VALUES ($1::uuid, $2::uuid, 'approval_requested', $3)`, ticketID, uid,
+			trunc("step "+itoa(step)+": "+req.Note, 2000))
 		return audit.Entry{Action: "helpdesk.approval_request", ObjectType: "hd_ticket_approval", ObjectID: id,
-			Details: map[string]any{"approver_user_id": approver}}, e
+			Details: map[string]any{"approver_user_id": approver, "step_order": step}}, e
 	})
 	if err != nil {
 		s.txErr(w, r, err)
@@ -297,6 +305,44 @@ func (s *Server) handleHDTicketApprovalDecide(w http.ResponseWriter, r *http.Req
 	tid, _ := requestScope(r)
 	uid := current(r).User.ID
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var step int
+		var curStatus string
+		if e := tx.QueryRow(r.Context(), `
+			SELECT COALESCE(a.step_order,1), a.status
+			FROM hd_ticket_approvals a
+			JOIN hd_tickets t ON t.id=a.ticket_id
+			WHERE a.id=$1::uuid AND a.ticket_id=$2::uuid AND ($3='' OR t.tenant_id=$3::uuid)`,
+			approvalID, ticketID, tid).Scan(&step, &curStatus); e != nil {
+			return audit.Entry{}, store.ErrNotFound
+		}
+		if curStatus != "pending" {
+			return audit.Entry{}, userErr{404, "not_found", "Brak oczekującego zatwierdzenia."}
+		}
+		erows, e := tx.Query(r.Context(), `
+			SELECT COALESCE(step_order,1), status FROM hd_ticket_approvals
+			WHERE ticket_id=$1::uuid AND COALESCE(step_order,1) < $2`, ticketID, step)
+		if e != nil {
+			return audit.Entry{}, e
+		}
+		var earlier []struct {
+			Step   int
+			Status string
+		}
+		for erows.Next() {
+			var st int
+			var status string
+			if erows.Scan(&st, &status) != nil {
+				continue
+			}
+			earlier = append(earlier, struct {
+				Step   int
+				Status string
+			}{st, status})
+		}
+		erows.Close()
+		if hdApprovalStepBlocked(step, earlier) {
+			return audit.Entry{}, userErr{409, "step_blocked", "Najpierw zamknij wcześniejsze kroki zatwierdzenia."}
+		}
 		tag, e := tx.Exec(r.Context(), `
 			UPDATE hd_ticket_approvals a SET status=$3, decided_by=$4::uuid, decided_at=now(),
 				note=CASE WHEN $5='' THEN a.note ELSE $5 END
@@ -310,13 +356,17 @@ func (s *Server) handleHDTicketApprovalDecide(w http.ResponseWriter, r *http.Req
 		if tag.RowsAffected() == 0 {
 			return audit.Entry{}, userErr{404, "not_found", "Brak oczekującego zatwierdzenia."}
 		}
-		if dec == "approved" {
+		var pendingLeft int
+		_ = tx.QueryRow(r.Context(), `
+			SELECT COUNT(*) FROM hd_ticket_approvals WHERE ticket_id=$1::uuid AND status='pending'`, ticketID).Scan(&pendingLeft)
+		if pendingLeft == 0 {
 			_, _ = tx.Exec(r.Context(), `UPDATE hd_tickets SET requires_approval=false, updated_at=now() WHERE id=$1::uuid`, ticketID)
 		}
 		_, _ = tx.Exec(r.Context(), `
 			INSERT INTO hd_ticket_events (ticket_id, author_user_id, kind, body)
 			VALUES ($1::uuid, $2::uuid, $3, $4)`, ticketID, uid, "approval_"+dec, trunc(req.Note, 2000))
-		return audit.Entry{Action: "helpdesk.approval_" + dec, ObjectType: "hd_ticket_approval", ObjectID: approvalID}, nil
+		return audit.Entry{Action: "helpdesk.approval_" + dec, ObjectType: "hd_ticket_approval", ObjectID: approvalID,
+			Details: map[string]any{"step_order": step}}, nil
 	})
 	if err != nil {
 		s.txErr(w, r, err)

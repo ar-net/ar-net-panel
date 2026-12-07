@@ -1,6 +1,6 @@
 # Instrukcja użytkownika — Ar-Net Control Panel
 
-**Wersja panelu:** ≥ 0.15.11 · **Agent Windows:** ≥ 0.13.5  
+**Wersja panelu:** ≥ 0.15.12 · **Agent Windows:** ≥ 0.13.5  
 Dla operatorów MSP, adminów i kont `client`. Procedury techniczne: [HOWTO.md](HOWTO.md) · [ADMIN-GUIDE.md](ADMIN-GUIDE.md).
 
 ---
@@ -70,7 +70,7 @@ Dla operatorów MSP, adminów i kont `client`. Procedury techniczne: [HOWTO.md](
 | Powiązanie z hostem + IM / Pulpit / Skrypty | detail ticketa → Host |
 | Logowanie czasu (min) | komentarz + pole „Czas (min)” |
 | Obserwujący (watchers) | detail → Obserwuj |
-| Zatwierdzenia (opcjonalny approver) | detail → Zatwierdzenie |
+| Zatwierdzenia (approver + łańcuch kroków) | detail → Zatwierdzenie (kolejne kroki) |
 | Kategorie / personel | `#/helpdesk/kategorie` |
 | SLA | `#/helpdesk/sla` |
 | Pola własne | `#/helpdesk/pola` |

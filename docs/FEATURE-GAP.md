@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-08 · **Panel:** ≥ 0.15.11 · **Agent:** ≥ 0.13.5  
+**Data:** 2026-12-08 · **Panel:** ≥ 0.15.12 · **Agent:** ≥ 0.13.5  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.15.x).
 
@@ -12,7 +12,7 @@
 
 Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Inventory · Users · SmartTime · DataGuard · HelpDesk · Alarmowanie): większość pozycji z publicznej tabeli „Functionality of modules” jest **OK** albo świadomie **Out** z produktowym odpowiednikiem (PAC/proxy zamiast kernel MITM, LGPO zamiast GPO DC, UIA zamiast DPI, SMIv2 zamiast pełnego MIB, Relay dial-out, `agent-android/`).
 
-### Pokrycie per moduł (2026-12-08, po 0.15.11)
+### Pokrycie per moduł (2026-12-08, po 0.15.12)
 
 | Moduł | Checklist API | Głębokość SPA/ops | Uwagi |
 |---|---|---|---|
@@ -20,7 +20,7 @@ Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Invent
 | Inventory / CMDB | ~95% | mocna | 0.15.8 attrs UI |
 | Users / SmartTime | ~90% | mocna | WWW block = PAC; MITM Out |
 | DataGuard | ~90% | dobra | per-SID ACL agent ≥ 0.13.5 |
-| HelpDesk | ~95% API | **mocna 0.15.11** | IMAP PATCH, watchers, public KB, approver; multi-step chain nadal thin |
+| HelpDesk | ~98% API | **mocna 0.15.12** | IMAP/watchers/KB/approver/multi-step; Out poza zakresem |
 | Alarmowanie / Raporty | ~95% | mocna | ~130 kinds; speech/XML Out |
 | Platforma / Mobile | ~85% | dobra | Play listing Out |
 | Nakivo (extra) | n/a | read-only | restore później |
@@ -113,16 +113,16 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Ticket ↔ host + due badges + time log | OK | — | — | **0.15.9** + `time_spent_total_min` / tenant check hosta **0.15.11** |
 | Ticket → IM / Pulpit / Skrypty | OK | — | — | **0.15.9** skróty gdy host powiązany |
 | Watchers / public KB | OK | — | — | **0.15.11** |
-| Approvals z wskazanym approverem | OK / partial | — | — | `approver_user_id` **0.15.11**; łańcuch multi-step later |
+| Approvals z wskazanym approverem | OK | — | — | `approver_user_id` **0.15.11**; łańcuch `step_order` **0.15.12** |
 | RD consent | OK | — | — | `require_consent` |
 | RD block mouse/keyboard u użytkownika | OK | — | — | Wave 3: `block_input` |
 | Multi-monitor / wybór ekranu / multi-admin session | OK | — | — | Wave 4 |
 | Screen mask podczas supportu | OK | — | — | Wave 4 |
 | Two-way file transfer w sesji RD | OK | — | — | Wave 3 |
-| Process manager / registry edit z HD | OK / partial | — | — | Na karcie hosta (nie z ticketa) |
+| Process manager / registry edit z HD | OK | — | — | Karta hosta + skróty z ticketa **0.15.12** |
 | Instant messenger agent↔operator (tray) | OK | — | — | Wave 3 + **0.15.9** historia GET na hoście |
 | Whistleblower (anonimowa strona + polityka) | OK | — | — | Wave 2; link w hubie HD **0.15.9** |
-| Custom ticket fields / approvals / substitutions | OK / partial | — | — | SPA pól + zastępstw + DELETE **0.15.11**; multi-step chain later |
+| Custom ticket fields / approvals / substitutions | OK | — | — | SPA pól + zastępstw + DELETE **0.15.11**; multi-step **0.15.12** |
 | PowerShell library w HD (multi-host + historia) | OK / partial | — | — | Hub `#/skrypty` + skrót z ticketa **0.15.9** |
 | Ticket screenshots (paste image) | OK | — | — | Wave 5 |
 | Business cards użytkowników (tel/email/przełożony) | OK | — | — | Wave 6 |
@@ -366,7 +366,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Alarmowanie / powiadomienia (sekcja 3.7) | **~97%** baseline MSP; OAuth2/szablony/delay/map-inherit = done (0.15.1) |
 | Świadome Out | Udokumentowane; nie liczyć jako dług |
 
-Po Package 3 + 0.15.11 głębokość MSP ≈ **~96–98%** checklisty; HelpDesk residual (IMAP PATCH, watchers, public KB, approver) domknięty. Świadome Out: MITM / MIB / netTools / Play listing. Nakivo = extra monitoring (read-only). Multi-step approval chain = remaining thin.
+Po Package 3 + 0.15.12 głębokość MSP ≈ **~97–98%** checklisty; HelpDesk residual + multi-step approvals domknięte. Świadome Out: MITM / MIB / netTools / Play listing / speech / built-in SMTP / XML. Nakivo = extra monitoring (read-only).
 
 ---
 

@@ -18,6 +18,32 @@ func clampHDTimeSpentMin(mins int) int {
 	return mins
 }
 
+// nextHDApprovalStep returns step_order for a new approval in a multi-step chain.
+func nextHDApprovalStep(maxExisting int) int {
+	if maxExisting < 1 {
+		return 1
+	}
+	return maxExisting + 1
+}
+
+// hdApprovalStepBlocked reports whether stepOrder is blocked by an earlier
+// incomplete (pending) or rejected step in the same ticket chain.
+func hdApprovalStepBlocked(stepOrder int, earlier []struct {
+	Step   int
+	Status string
+}) bool {
+	for _, e := range earlier {
+		if e.Step >= stepOrder {
+			continue
+		}
+		st := strings.ToLower(strings.TrimSpace(e.Status))
+		if st == "pending" || st == "rejected" {
+			return true
+		}
+	}
+	return false
+}
+
 // agentBelongsToTicketTenant verifies agent_id is visible for the ticket tenant scope.
 func agentBelongsToTicketTenant(ctx context.Context, tx pgx.Tx, agentID, ticketTenantID string) (bool, error) {
 	agentID = strings.TrimSpace(agentID)

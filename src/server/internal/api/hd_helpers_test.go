@@ -25,3 +25,30 @@ func TestItoaHelper(t *testing.T) {
 		t.Fatalf("itoa unexpected")
 	}
 }
+
+func TestNextHDApprovalStep(t *testing.T) {
+	if nextHDApprovalStep(0) != 1 || nextHDApprovalStep(1) != 2 || nextHDApprovalStep(5) != 6 {
+		t.Fatal("nextHDApprovalStep")
+	}
+}
+
+func TestHDApprovalStepBlocked(t *testing.T) {
+	earlier := []struct {
+		Step   int
+		Status string
+	}{{1, "approved"}, {2, "pending"}}
+	if hdApprovalStepBlocked(2, earlier) {
+		t.Fatal("step 2 should not block itself via earlier pending of step 2")
+	}
+	if !hdApprovalStepBlocked(3, earlier) {
+		t.Fatal("step 3 blocked by pending step 2")
+	}
+	earlier[1].Status = "approved"
+	if hdApprovalStepBlocked(3, earlier) {
+		t.Fatal("all earlier approved")
+	}
+	earlier[0].Status = "rejected"
+	if !hdApprovalStepBlocked(3, earlier) {
+		t.Fatal("rejected earlier blocks")
+	}
+}

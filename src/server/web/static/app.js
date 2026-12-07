@@ -8459,6 +8459,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         } }, "IM tray"),
         h("button", { class: "btn sm primary", type: "button", onclick: () => openRemoteDesktop(agentId, t.agent_hostname || agentId, false) }, "Pulpit"),
         h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(agentId) + "/skrypty" }, "Skrypty"),
+        h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(agentId) + "/procesy" }, "Procesy"),
+        h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(agentId) + "/rejestr" }, "Rejestr"),
         h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(agentId) }, "Host"),
       ) : null;
       hdShell("tickety", "Ticket #" + (t.number || ""), t.subject || "",
@@ -8517,8 +8519,9 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                 f.label + (f.required ? " *" : "") + " (" + (f.field_type || "text") + ")",
                 hdFieldInput(f))))
             : h("p", { class: "muted" }, "Brak zdefiniowanych pól — dodaj w HelpDesk → Pola własne.")),
-        h("section", { class: "card" }, h("h2", {}, "Zatwierdzenia"),
-          table(["Status", "Kto prosił", "Dla kogo", "Decyzja", "Notatka", ""], (approvals.approvals || []).map((a) => h("tr", {},
+        h("section", { class: "card" }, h("h2", {}, "Zatwierdzenia (łańcuch kroków)"),
+          table(["Krok", "Status", "Kto prosił", "Dla kogo", "Decyzja", "Notatka", ""], (approvals.approvals || []).map((a) => h("tr", {},
+            h("td", { class: "mono" }, String(a.step_order || 1)),
             h("td", {}, a.status),
             h("td", { class: "muted" }, a.requested_by_email || "—"),
             h("td", { class: "muted" }, a.approver_email || "—"),
@@ -8539,7 +8542,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                   viewHDTicketDetail(ticketId);
                 } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
               } }, "Reject")) : null))),
-            "Brak ścieżek zatwierdzeń.")),
+            "Brak ścieżek zatwierdzeń — każde „Zatwierdzenie” dodaje kolejny krok.")),
         h("section", { class: "card" }, h("h2", {}, "Załączniki"),
           table(["Plik", "Typ", "Rozmiar", ""], (atts.attachments || []).map((a) => h("tr", {},
             h("td", {}, a.filename),
