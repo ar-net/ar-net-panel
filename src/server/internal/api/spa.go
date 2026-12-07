@@ -4,7 +4,13 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
+	"regexp"
 	"strings"
+)
+
+var (
+	reAppCSS = regexp.MustCompile(`href="/app\.css(?:\?[^"]*)?"`)
+	reAppJS  = regexp.MustCompile(`src="/app\.js(?:\?[^"]*)?"`)
 )
 
 // spa serves embedded static assets; unknown paths fall back to index.html.
@@ -47,8 +53,8 @@ func (s *Server) spa() http.Handler {
 				ver = "dev"
 			}
 			html := string(raw)
-			html = strings.ReplaceAll(html, `href="/app.css"`, `href="/app.css?v=`+ver+`"`)
-			html = strings.ReplaceAll(html, `src="/app.js"`, `src="/app.js?v=`+ver+`"`)
+			html = reAppCSS.ReplaceAllString(html, `href="/app.css?v=`+ver+`"`)
+			html = reAppJS.ReplaceAllString(html, `src="/app.js?v=`+ver+`"`)
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-cache")
 			w.WriteHeader(200)

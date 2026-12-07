@@ -6922,9 +6922,9 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       shell(h("div", { class: "stack" },
         alarmBanner,
         alarmowanieModuleTabs("powiadomienia"),
-        pageHead("Powiadomienia", "Kanały SMTP / HTTPS webhook · reguły alertów · test wysyłki"),
-        browserCard,
-        body));
+        pageHead("Powiadomienia", "SMTP serwera · kanały · reguły alertów · test wysyłki"),
+        body,
+        browserCard));
       try { await tabNotify(body); }
       catch (e) { body.replaceChildren(errorCard(e)); }
     });
