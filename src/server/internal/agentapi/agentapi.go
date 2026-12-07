@@ -734,11 +734,12 @@ func loadUSBPolicyForAgent(ctx context.Context, db interface {
 		SELECT COALESCE(branch_id::text,''), COALESCE(hostname,''), COALESCE(host(last_ip),'')
 		FROM agents WHERE id=$1::uuid`, agentID).Scan(&branchID, &hostname, &lastIP)
 	var id, name, mode, scope string
-	var enabled, allowEnc, exclPrint bool
+	var enabled, allowEnc, blockUnenc, exclPrint bool
 	var allow, thumbs []byte
 	err := db.QueryRow(ctx, `
 		SELECT id::text, name, mode, enabled, allow_list,
-		       COALESCE(allow_encrypted_removable,false), COALESCE(exclude_printers,false),
+		       COALESCE(allow_encrypted_removable,false), COALESCE(block_unencrypted,false),
+		       COALESCE(exclude_printers,false),
 		       COALESCE(encrypted_cert_thumbprints,'[]'::jsonb),
 		       CASE
 		         WHEN agent_id = $2::uuid THEN 'host'
@@ -771,7 +772,7 @@ func loadUSBPolicyForAgent(ctx context.Context, db interface {
 		  ELSE 3
 		END
 		LIMIT 1`, tenantID, agentID, hostname, lastIP, branchID).
-		Scan(&id, &name, &mode, &enabled, &allow, &allowEnc, &exclPrint, &thumbs, &scope)
+		Scan(&id, &name, &mode, &enabled, &allow, &allowEnc, &blockUnenc, &exclPrint, &thumbs, &scope)
 	if err != nil {
 		return nil
 	}
@@ -781,7 +782,7 @@ func loadUSBPolicyForAgent(ctx context.Context, db interface {
 	_ = json.Unmarshal(thumbs, &thumbList)
 	return map[string]any{
 		"id": id, "name": name, "mode": mode, "enabled": enabled, "allow_list": allowList,
-		"allow_encrypted_removable": allowEnc, "exclude_printers": exclPrint,
+		"allow_encrypted_removable": allowEnc, "block_unencrypted": blockUnenc, "exclude_printers": exclPrint,
 		"encrypted_cert_thumbprints": thumbList,
 		"scope":                      scope,
 	}

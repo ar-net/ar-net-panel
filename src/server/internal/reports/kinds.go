@@ -16,6 +16,10 @@ var AllowedKinds = []string{
 	"helpdesk_aging", "software_seats", "traps_summary", "dataguard_acl_summary", "smarttime_top_users",
 	"port_traffic", "deploy_msi_status", "usb_temp_history", "deferred_deploys", "agent_online_summary",
 	"syslog_summary", "netflow_summary", "file_scan_summary", "hd_approvals_pending", "script_runs_summary",
+	"compliance_acks", "whistleblower_inbox", "startup_items", "registry_inventory",
+	"screenshot_summary", "hd_broadcasts", "hd_chat_summary", "mobile_mdm_summary",
+	"agent_rollouts", "check_failures", "msi_catalog", "offline_scans",
+	"remote_sessions", "im_messages", "map_devices_by_group",
 }
 
 var allowedKindSet map[string]struct{}
@@ -122,6 +126,36 @@ func KindTitle(kind string) string {
 		return "HelpDesk — pending approvals"
 	case "script_runs_summary":
 		return "Scripts — run batches"
+	case "compliance_acks":
+		return "Compliance — potwierdzenia"
+	case "whistleblower_inbox":
+		return "Whistleblower — skrzynka"
+	case "startup_items":
+		return "Startup items (Run keys)"
+	case "registry_inventory":
+		return "Registry inventory"
+	case "screenshot_summary":
+		return "Screenshots — summary"
+	case "hd_broadcasts":
+		return "HelpDesk — broadcasty"
+	case "hd_chat_summary":
+		return "HelpDesk — chat summary"
+	case "mobile_mdm_summary":
+		return "Mobile MDM — devices"
+	case "agent_rollouts":
+		return "Agent rollouts (OTA)"
+	case "check_failures":
+		return "Network check failures"
+	case "msi_catalog":
+		return "Katalog MSI"
+	case "offline_scans":
+		return "Offline scanner sessions"
+	case "remote_sessions":
+		return "Remote desktop sessions"
+	case "im_messages":
+		return "Tray IM messages"
+	case "map_devices_by_group":
+		return "Mapa — urządzenia wg grupy"
 	default:
 		return kind
 	}

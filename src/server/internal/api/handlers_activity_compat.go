@@ -593,13 +593,15 @@ func (s *Server) handleActivityEmails(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDataGuardFileEvents(w http.ResponseWriter, r *http.Request) {
 	tid, bid := requestScope(r)
 	from, to := activityRange(r)
+	pathPrefix := strings.TrimSpace(r.URL.Query().Get("path_prefix"))
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT e.observed_at, e.device_id, e.path, e.operation, e.bytes, e.account,
 			COALESCE(a.hostname,''), COALESCE(a.id::text,'')
 		FROM usb_file_events e LEFT JOIN agents a ON a.id=e.agent_id
 		WHERE ($1='' OR e.tenant_id=$1::uuid) AND ($2='' OR a.branch_id=$2::uuid)
 		  AND e.observed_at >= $3 AND e.observed_at <= $4
-		ORDER BY e.observed_at DESC LIMIT 500`, tid, bid, from, to)
+		  AND ($5='' OR e.path ILIKE $5 || '%')
+		ORDER BY e.observed_at DESC LIMIT 500`, tid, bid, from, to, pathPrefix)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -622,7 +624,7 @@ func (s *Server) handleDataGuardFileEvents(w http.ResponseWriter, r *http.Reques
 	if list == nil {
 		list = []map[string]any{}
 	}
-	writeJSON(w, 200, map[string]any{"events": list, "from": from, "to": to})
+	writeJSON(w, 200, map[string]any{"events": list, "from": from, "to": to, "path_prefix": pathPrefix})
 }
 
 func (s *Server) handleActivityBranchPolicyPut(w http.ResponseWriter, r *http.Request) {
