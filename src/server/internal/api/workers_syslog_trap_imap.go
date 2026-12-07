@@ -477,13 +477,21 @@ func (s *Server) pollIMAPInbox(ctx context.Context, inboxID, tenantID, host stri
 		if slaID != "" {
 			slaPtr = &slaID
 		}
-		_, err := s.Store.DB.Exec(ctx, `
+		createdAt := time.Now()
+		var ticketID string
+		err := s.Store.DB.QueryRow(ctx, `
 			INSERT INTO hd_tickets (tenant_id, subject, source, requester_email, category_id, sla_policy_id)
-			VALUES ($1::uuid, $2, 'email', $3, $4, $5)`,
-			tenantID, trunc(subject, 255), trunc(fromEmail, 255), catPtr, slaPtr)
+			VALUES ($1::uuid, $2, 'email', $3, $4, $5)
+			RETURNING id::text`,
+			tenantID, trunc(subject, 255), trunc(fromEmail, 255), catPtr, slaPtr).Scan(&ticketID)
 		if err != nil {
 			slog.Warn("imap ticket create", "uid", uid, "err", err)
 			continue
+		}
+		if slaID != "" {
+			if err := applySLADueDates(ctx, s.Store.DB, ticketID, slaID, createdAt); err != nil {
+				slog.Warn("imap sla due dates", "ticket", ticketID, "err", err)
+			}
 		}
 		created++
 	}

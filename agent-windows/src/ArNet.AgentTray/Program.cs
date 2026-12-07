@@ -186,6 +186,13 @@ internal static class Program
                             }
                             else if (!IsMuted()) Balloon(text, "Ar-Net HelpDesk");
                         }
+                        else if (kind is "balloon")
+                        {
+                            var balloonTitle = e.TryGetProperty("title", out var bt)
+                                ? bt.GetString() ?? "Ar-Net Agent"
+                                : "Ar-Net Agent";
+                            if (!IsMuted()) Balloon(text, balloonTitle);
+                        }
                         else if (!IsMuted()) Balloon(text);
                     }
                 }
@@ -196,6 +203,7 @@ internal static class Program
             }
         }
 
+        /// <summary>HelpDesk broadcast ack — windows_account is the interactive session user (not Session 0 service).</summary>
         private static async Task SendAckAsync(string id)
         {
             try
@@ -204,7 +212,7 @@ internal static class Program
                     PipeOptions.Asynchronous);
                 await client.ConnectAsync(1500).ConfigureAwait(true);
                 var payload = Encoding.UTF8.GetBytes(
-                    JsonSerializer.Serialize(new { op = "ack", id }) + "\n");
+                    JsonSerializer.Serialize(new { op = "ack", id, windows_account = Environment.UserName }) + "\n");
                 await client.WriteAsync(payload).ConfigureAwait(true);
             }
             catch { /* ignore */ }

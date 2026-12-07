@@ -162,3 +162,19 @@ func requireRole(role string) func(http.Handler) http.Handler {
 		})
 	}
 }
+
+// requireHelpdeskPortalWriter allows operators (and above) or tenant client users to open/update own tickets.
+func requireHelpdeskPortalWriter(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c := current(r)
+		if c == nil || c.User == nil {
+			writeErr(w, 403, "forbidden", "Brak uprawnień.")
+			return
+		}
+		if auth.HasRole(c.User.Role, auth.RoleOperator) || auth.IsClientRole(c.User.Role) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		writeErr(w, 403, "forbidden", "Brak uprawnień.")
+	})
+}

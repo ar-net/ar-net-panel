@@ -53,17 +53,20 @@ public static class TrayHub
         _loop = null;
     }
 
-    public static void Publish(string kind, string text, string? id = null, bool requireAck = false)
+    public static void Publish(string kind, string text, string? id = null, bool requireAck = false, string? title = null)
     {
         if (string.IsNullOrWhiteSpace(text)) return;
-        Events.Enqueue(new Dictionary<string, object?>
+        var ev = new Dictionary<string, object?>
         {
             ["kind"] = kind,
             ["text"] = text.Trim(),
             ["id"] = id,
             ["require_ack"] = requireAck,
             ["at"] = DateTimeOffset.UtcNow.ToString("o"),
-        });
+        };
+        if (!string.IsNullOrWhiteSpace(title))
+            ev["title"] = title.Trim();
+        Events.Enqueue(ev);
         while (Events.Count > 50 && Events.TryDequeue(out _)) { /* cap */ }
     }
 
@@ -74,7 +77,7 @@ public static class TrayHub
     public static bool ShowBalloon(string title, string body)
     {
         if (!ShowTray) return false;
-        Publish("balloon", body, id: null, requireAck: false);
+        Publish("balloon", body, id: null, requireAck: false, title: string.IsNullOrWhiteSpace(title) ? "Ar-Net Agent" : title);
         return true;
     }
 
@@ -116,8 +119,11 @@ public static class TrayHub
                 if (op == "ack")
                 {
                     var id = doc.RootElement.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
+                    var windowsAccount = doc.RootElement.TryGetProperty("windows_account", out var waEl)
+                        ? waEl.GetString()
+                        : null;
                     if (id.Length > 0)
-                        TrayAckStore.PendingAcks.Enqueue(id);
+                        TrayAckStore.PendingAcks.Enqueue(new TrayAckEntry(id, windowsAccount));
                     var ok = Encoding.UTF8.GetBytes("{\"ok\":true}\n");
                     await pipe.WriteAsync(ok, ct).ConfigureAwait(false);
                 }
@@ -175,7 +181,9 @@ public static class TrayHub
     }
 }
 
+public readonly record struct TrayAckEntry(string BroadcastId, string? WindowsAccount);
+
 public static class TrayAckStore
 {
-    public static readonly ConcurrentQueue<string> PendingAcks = new();
+    public static readonly ConcurrentQueue<TrayAckEntry> PendingAcks = new();
 }

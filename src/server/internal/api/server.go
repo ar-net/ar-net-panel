@@ -246,6 +246,13 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/helpdesk/categories", s.handleHDCategoryList)
 					r.Get("/helpdesk/categories/{id}/staff", s.handleHDCategoryStaffList)
 					r.Get("/helpdesk/kpi", s.handleHDKPI)
+					r.Get("/helpdesk/tickets/{id}/attachments", s.handleHDTicketAttachmentList)
+					r.Get("/helpdesk/tickets/{id}/attachments/{attID}", s.handleHDTicketAttachmentDownload)
+					r.Group(func(r chi.Router) {
+						r.Use(requireHelpdeskPortalWriter)
+						r.Post("/helpdesk/tickets", s.handleHDTicketCreate)
+						r.Patch("/helpdesk/tickets/{id}", s.handleHDTicketPatch)
+					})
 					// ---------- Assets (read) ----------
 					r.Get("/assets", s.handleAssetList)
 					r.Get("/assets/export.csv", s.handleAssetsCSVExport)
@@ -266,8 +273,6 @@ func (s *Server) PanelHandler() http.Handler {
 						// ---------- HelpDesk (write — operator+) ----------
 						r.Post("/scripts", s.handleScriptLibraryCreate)
 						r.Post("/scripts/run", s.handleScriptRun)
-						r.Post("/helpdesk/tickets", s.handleHDTicketCreate)
-						r.Patch("/helpdesk/tickets/{id}", s.handleHDTicketPatch)
 						r.Post("/helpdesk/sla", s.handleHDSLACreate)
 						r.Post("/helpdesk/kb", s.handleHDKBCreate)
 						r.Patch("/helpdesk/kb/{id}", s.handleHDKBPatch)
@@ -293,8 +298,6 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Delete("/helpdesk/categories/{id}", s.handleHDCategoryDelete)
 						r.Put("/helpdesk/categories/{id}/staff", s.handleHDCategoryStaffSet)
 						r.Post("/helpdesk/tickets/{id}/attachments", s.handleHDTicketAttachmentUpload)
-						r.Get("/helpdesk/tickets/{id}/attachments", s.handleHDTicketAttachmentList)
-						r.Get("/helpdesk/tickets/{id}/attachments/{attID}", s.handleHDTicketAttachmentDownload)
 						r.Post("/helpdesk/mail/inboxes", s.handleHDMailInboxCreate)
 						r.Post("/helpdesk/mail/ingest", s.handleHDMailIngest)
 						r.Post("/helpdesk/mail/inboxes/{id}/delete", s.handleHDMailInboxDelete)

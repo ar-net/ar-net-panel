@@ -112,6 +112,8 @@ func (s *Server) handleHDMailIngest(w http.ResponseWriter, r *http.Request) {
 		Subject        string `json:"subject"`
 		Body           string `json:"body"`
 		Priority       string `json:"priority"`
+		SLAPolicyID    string `json:"sla_policy_id"`
+		CategoryID     string `json:"category_id"`
 		TOTPCode       string `json:"totp_code"`
 		SkipTOTP       bool   `json:"-"` // reserved for internal worker
 	}
@@ -137,16 +139,41 @@ func (s *Server) handleHDMailIngest(w http.ResponseWriter, r *http.Request) {
 		prio = "normal"
 	}
 	uid := current(r).User.ID
+	slaID := strings.TrimSpace(req.SLAPolicyID)
+	catID := strings.TrimSpace(req.CategoryID)
+	if req.InboxID != "" && reUUID.MatchString(req.InboxID) {
+		var defCat, defSLA *string
+		_ = s.Store.DB.QueryRow(r.Context(), `
+			SELECT default_category_id::text, default_sla_policy_id::text
+			FROM hd_mail_inboxes WHERE id=$1::uuid`, req.InboxID).Scan(&defCat, &defSLA)
+		if catID == "" && defCat != nil {
+			catID = strings.TrimSpace(*defCat)
+		}
+		if slaID == "" && defSLA != nil {
+			slaID = strings.TrimSpace(*defSLA)
+		}
+	}
 	var id string
+	createdAt := s.now()
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		var tenPtr *string
 		if tid != "" {
 			tenPtr = &tid
 		}
+		var slaPtr, catPtr *string
+		if slaID != "" {
+			slaPtr = &slaID
+		}
+		if catID != "" {
+			catPtr = &catID
+		}
 		e := tx.QueryRow(r.Context(), `
-			INSERT INTO hd_tickets (tenant_id, subject, body, priority, requester_email, source, requester_user_id)
-			VALUES ($1,$2,$3,$4,$5,'email',$6) RETURNING id::text`,
-			tenPtr, subject, body, prio, from, uid).Scan(&id)
+			INSERT INTO hd_tickets (tenant_id, subject, body, priority, requester_email, source, requester_user_id, sla_policy_id, category_id)
+			VALUES ($1,$2,$3,$4,$5,'email',$6,$7,$8) RETURNING id::text`,
+			tenPtr, subject, body, prio, from, uid, slaPtr, catPtr).Scan(&id)
+		if e == nil && slaID != "" {
+			e = applySLADueDates(r.Context(), tx, id, slaID, createdAt)
+		}
 		if e == nil && req.InboxID != "" && reUUID.MatchString(req.InboxID) {
 			_, _ = tx.Exec(r.Context(), `UPDATE hd_mail_inboxes SET last_poll_at=now(), last_error='' WHERE id=$1::uuid`, req.InboxID)
 		}

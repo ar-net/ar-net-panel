@@ -37,6 +37,14 @@ Copy-Item -Force (Join-Path $helperStage 'ArNetRemoteHelper.exe') (Join-Path $em
 Remove-Item -Recurse -Force $helperStage
 Write-Host "Prepared Embedded\ArNetRemoteHelper.exe"
 
+$trayStage = Join-Path $env:TEMP ("arnet-tray-build-" + [guid]::NewGuid().ToString('N'))
+dotnet publish src\ArNet.AgentTray\ArNet.AgentTray.csproj -c Release -r win-x64 --self-contained true `
+  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -o $trayStage
+if ($LASTEXITCODE) { throw 'publish ArNetAgentTray failed.' }
+Copy-Item -Force (Join-Path $trayStage 'ArNetAgentTray.exe') (Join-Path $embedDir 'ArNetAgentTray.exe')
+Remove-Item -Recurse -Force $trayStage
+Write-Host "Prepared Embedded\ArNetAgentTray.exe"
+
 dotnet test tests\ArNet.Agent.Tests\ArNet.Agent.Tests.csproj -c Release
 if ($LASTEXITCODE) { throw 'Tests failed.' }
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
@@ -45,7 +53,12 @@ dotnet publish src\ArNet.Agent\ArNet.Agent.csproj -c Release -r win-x64 --self-c
 if ($LASTEXITCODE) { throw 'publish failed.' }
 
 Copy-Item -Force (Join-Path $embedDir 'ArNetRemoteHelper.exe') (Join-Path $out 'ArNetRemoteHelper.exe')
+Copy-Item -Force (Join-Path $embedDir 'ArNetAgentTray.exe') (Join-Path $out 'ArNetAgentTray.exe')
 Write-Host "Included ArNetRemoteHelper.exe (Session 0 remote desktop + OTA embed)"
+Write-Host "Included ArNetAgentTray.exe (interactive session tray)"
+if (Test-Path 'assets\arnet-agent.ico') {
+  Copy-Item -Force 'assets\arnet-agent.ico' (Join-Path $out 'arnet-agent.ico')
+}
 
 function Sign($file) {
   if (-not $SignThumbprint) { return }
@@ -58,6 +71,7 @@ function Sign($file) {
 }
 Sign "$out\ArNetAgent.exe"
 Sign "$out\ArNetRemoteHelper.exe"
+Sign "$out\ArNetAgentTray.exe"
 
 # PowerShell 5.1 needs UTF-8 BOM for .ps1 scripts in the package.
 $utf8Bom = New-Object System.Text.UTF8Encoding $true

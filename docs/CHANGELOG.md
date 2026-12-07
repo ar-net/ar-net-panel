@@ -2,6 +2,19 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.13.3 — 2026-12-07 (HelpDesk + agent tray)
+
+### HelpDesk
+- SLA due dates (`respond_due_at` / `resolve_due_at`) on create, mail ingest, IMAP.
+- Ticket assignee + category on patch/list; first_response_at on first operator comment.
+- Client portal: create/comment own tickets; attachment GET for readers.
+- SPA: KPI shadowing fix, priority filter, category/SLA on new ticket.
+
+### Agent Windows
+- Broadcast ACK carries interactive `windows_account` (tray → pipe → panel).
+- `desktop_notify` balloon title; `hd_message` respects ShowTray; `wake_on_lan` explicit panel-only.
+- `build.ps1` publishes `ArNetAgentTray.exe`; tray version 0.12.1.
+
 ## 0.13.2 — 2026-12-07 (SPA harden + function verify)
 
 ### Fix / UX

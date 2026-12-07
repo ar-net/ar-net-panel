@@ -6,6 +6,7 @@ package api
 // handlers_ops.go, handlers_clients.go etc.
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/ar-net/ar-net-panel/server/internal/audit"
+	"github.com/ar-net/ar-net-panel/server/internal/auth"
 	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
 
@@ -62,11 +64,15 @@ func (s *Server) handleHDTicketList(w http.ResponseWriter, r *http.Request) {
 		       t.requester_email, t.created_at, t.updated_at,
 		       COALESCE(ten.name,'') AS tenant_name,
 		       COALESCE(au.email,'') AS assignee_email,
+		       COALESCE(t.assignee_user_id::text,''),
+		       COALESCE(t.category_id::text,''),
+		       COALESCE(cat.name,'') AS category_name,
 		       t.respond_due_at, t.resolve_due_at,
 		       COALESCE(sla.name,'') AS sla_name
 		FROM hd_tickets t
 		LEFT JOIN tenants ten ON ten.id = t.tenant_id
 		LEFT JOIN users au    ON au.id  = t.assignee_user_id
+		LEFT JOIN hd_ticket_categories cat ON cat.id = t.category_id
 		LEFT JOIN hd_sla_policies sla ON sla.id = t.sla_policy_id
 		WHERE ` + strings.Join(where, " AND ") + `
 		ORDER BY t.created_at DESC LIMIT 200`
@@ -80,11 +86,12 @@ func (s *Server) handleHDTicketList(w http.ResponseWriter, r *http.Request) {
 
 	var list []map[string]any
 	for rows.Next() {
-		var id, num, subject, status2, prio, source, reqEmail, tenName, assEmail, slaName string
+		var id, num, subject, status2, prio, source, reqEmail, tenName, assEmail, assID, catID, catName, slaName string
 		var createdAt, updatedAt time.Time
 		var respondDue, resolveDue *time.Time
 		if err := rows.Scan(&id, &num, &subject, &status2, &prio, &source, &reqEmail,
-			&createdAt, &updatedAt, &tenName, &assEmail, &respondDue, &resolveDue, &slaName); err != nil {
+			&createdAt, &updatedAt, &tenName, &assEmail, &assID, &catID, &catName,
+			&respondDue, &resolveDue, &slaName); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
@@ -93,6 +100,7 @@ func (s *Server) handleHDTicketList(w http.ResponseWriter, r *http.Request) {
 			"source": source, "requester_email": reqEmail,
 			"created_at": createdAt, "updated_at": updatedAt,
 			"tenant_name": tenName, "assignee_email": assEmail,
+			"assignee_user_id": assID, "category_id": catID, "category_name": catName,
 			"respond_due_at": respondDue, "resolve_due_at": resolveDue,
 			"sla_name": slaName,
 		})
@@ -109,13 +117,17 @@ func (s *Server) handleHDTicketCreate(w http.ResponseWriter, r *http.Request) {
 		Priority       string `json:"priority"`
 		RequesterEmail string `json:"requester_email"`
 		SLAPolicyID    string `json:"sla_policy_id"`
+		CategoryID     string `json:"category_id"`
 	}
 	if !decode(w, r, &req) {
 		return
 	}
 
+	u := current(r).User
 	tid, _ := requestScope(r)
-	if tid == "" {
+	if isClientUser(u) {
+		tid, _ = tenantScope(u)
+	} else if tid == "" {
 		tid = strings.TrimSpace(req.TenantID)
 	}
 
@@ -136,30 +148,46 @@ func (s *Server) handleHDTicketCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	email := strings.ToLower(strings.TrimSpace(req.RequesterEmail))
+	if email == "" && u != nil {
+		email = strings.ToLower(strings.TrimSpace(u.Email))
+	}
 	slaID := strings.TrimSpace(req.SLAPolicyID)
 	if slaID != "" && !reUUID.MatchString(slaID) {
 		writeErr(w, 400, "bad_sla", "Nieprawidłowy identyfikator polityki SLA.")
 		return
 	}
+	catID := strings.TrimSpace(req.CategoryID)
+	if catID != "" && !reUUID.MatchString(catID) {
+		writeErr(w, 400, "bad_category", "Nieprawidłowy identyfikator kategorii.")
+		return
+	}
 
 	var id string
-	uid := current(r).User.ID
+	uid := u.ID
+	createdAt := s.now()
 
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		var slaIDPtr *string
 		if slaID != "" {
 			slaIDPtr = &slaID
 		}
+		var catIDPtr *string
+		if catID != "" {
+			catIDPtr = &catID
+		}
 		var tenIDPtr *string
 		if tid != "" {
 			tenIDPtr = &tid
 		}
 		e := tx.QueryRow(r.Context(), `
-			INSERT INTO hd_tickets (tenant_id, subject, body, priority, requester_email, sla_policy_id, source, requester_user_id)
-			VALUES ($1, $2, $3, $4, $5, $6, 'portal', $7)
+			INSERT INTO hd_tickets (tenant_id, subject, body, priority, requester_email, sla_policy_id, category_id, source, requester_user_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, 'portal', $8)
 			RETURNING id::text`,
-			tenIDPtr, subject, body, prio, email, slaIDPtr, uid,
+			tenIDPtr, subject, body, prio, email, slaIDPtr, catIDPtr, uid,
 		).Scan(&id)
+		if e == nil && slaID != "" {
+			e = applySLADueDates(r.Context(), tx, id, slaID, createdAt)
+		}
 		return audit.Entry{
 			Action: "helpdesk.ticket.create", ObjectType: "hd_ticket", ObjectID: id,
 			Details: map[string]any{"subject": subject, "priority": prio, "tenant_id": tid},
@@ -182,7 +210,7 @@ func (s *Server) handleHDTicketGet(w http.ResponseWriter, r *http.Request) {
 
 	tid, _ := requestScope(r)
 
-	var ticketID, num, subject, body, status, prio, source, reqEmail, tenName, assEmail, slaName string
+	var ticketID, num, subject, body, status, prio, source, reqEmail, tenName, assEmail, assID, catID, catName, slaName string
 	var createdAt, updatedAt time.Time
 	var respondDue, resolveDue *time.Time
 
@@ -190,16 +218,21 @@ func (s *Server) handleHDTicketGet(w http.ResponseWriter, r *http.Request) {
 		SELECT t.id::text, t.number, t.subject, t.body, t.status, t.priority, t.source,
 		       t.requester_email, t.created_at, t.updated_at,
 		       COALESCE(ten.name,''), COALESCE(au.email,''),
+		       COALESCE(t.assignee_user_id::text,''),
+		       COALESCE(t.category_id::text,''),
+		       COALESCE(cat.name,''),
 		       t.respond_due_at, t.resolve_due_at,
 		       COALESCE(sla.name,'')
 		FROM hd_tickets t
 		LEFT JOIN tenants ten ON ten.id = t.tenant_id
 		LEFT JOIN users au    ON au.id  = t.assignee_user_id
+		LEFT JOIN hd_ticket_categories cat ON cat.id = t.category_id
 		LEFT JOIN hd_sla_policies sla ON sla.id = t.sla_policy_id
 		WHERE t.id=$1::uuid AND ($2='' OR t.tenant_id=$2::uuid)`,
 		id, tid,
 	).Scan(&ticketID, &num, &subject, &body, &status, &prio, &source, &reqEmail,
-		&createdAt, &updatedAt, &tenName, &assEmail, &respondDue, &resolveDue, &slaName)
+		&createdAt, &updatedAt, &tenName, &assEmail, &assID, &catID, &catName,
+		&respondDue, &resolveDue, &slaName)
 
 	if err != nil {
 		s.txErr(w, r, err)
@@ -240,13 +273,14 @@ func (s *Server) handleHDTicketGet(w http.ResponseWriter, r *http.Request) {
 		"status": status, "priority": prio, "source": source, "requester_email": reqEmail,
 		"created_at": createdAt, "updated_at": updatedAt,
 		"tenant_name": tenName, "assignee_email": assEmail,
+		"assignee_user_id": assID, "category_id": catID, "category_name": catName,
 		"respond_due_at": respondDue, "resolve_due_at": resolveDue,
 		"sla_name": slaName,
 		"events": nz(events),
 	})
 }
 
-// handleHDTicketPatch updates a ticket's status, priority or assignee.
+// handleHDTicketPatch updates a ticket's status, priority, assignee, category, or adds a comment.
 func (s *Server) handleHDTicketPatch(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if !reUUID.MatchString(id) {
@@ -254,27 +288,38 @@ func (s *Server) handleHDTicketPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Status   *string `json:"status"`
-		Priority *string `json:"priority"`
-		Comment  string  `json:"comment"`
+		Status         *string `json:"status"`
+		Priority       *string `json:"priority"`
+		AssigneeUserID *string `json:"assignee_user_id"`
+		CategoryID     *string `json:"category_id"`
+		Comment        string  `json:"comment"`
 	}
 	if !decode(w, r, &req) {
 		return
 	}
 
 	tid, _ := requestScope(r)
-	uid := current(r).User.ID
+	u := current(r).User
+	uid := u.ID
+	clientUser := isClientUser(u)
 
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
-		// Verify ticket belongs to scope.
-		var exists bool
+		var requesterID string
 		if err := tx.QueryRow(r.Context(),
-			`SELECT EXISTS(SELECT 1 FROM hd_tickets WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid))`,
-			id, tid).Scan(&exists); err != nil {
+			`SELECT COALESCE(requester_user_id::text,'') FROM hd_tickets WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)`,
+			id, tid).Scan(&requesterID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return audit.Entry{}, store_ErrNotFound()
+			}
 			return audit.Entry{}, err
 		}
-		if !exists {
-			return audit.Entry{}, store_ErrNotFound()
+		if clientUser {
+			if requesterID == "" || requesterID != uid {
+				return audit.Entry{}, userErr{403, "forbidden", "Możesz aktualizować tylko własne zgłoszenia."}
+			}
+			if req.Status != nil || req.Priority != nil || req.AssigneeUserID != nil || req.CategoryID != nil {
+				return audit.Entry{}, userErr{403, "forbidden", "Konto klienta może dodać tylko komentarz."}
+			}
 		}
 
 		if req.Status != nil {
@@ -299,18 +344,55 @@ func (s *Server) handleHDTicketPatch(w http.ResponseWriter, r *http.Request) {
 				return audit.Entry{}, err
 			}
 		}
+		if req.AssigneeUserID != nil {
+			raw := strings.TrimSpace(*req.AssigneeUserID)
+			if raw == "" {
+				if _, err := tx.Exec(r.Context(),
+					`UPDATE hd_tickets SET assignee_user_id=NULL, updated_at=now() WHERE id=$1::uuid`, id); err != nil {
+					return audit.Entry{}, err
+				}
+			} else if !reUUID.MatchString(raw) {
+				return audit.Entry{}, userErr{400, "bad_assignee", "Nieprawidłowy identyfikator operatora."}
+			} else if _, err := tx.Exec(r.Context(),
+				`UPDATE hd_tickets SET assignee_user_id=$2::uuid, updated_at=now() WHERE id=$1::uuid`, id, raw); err != nil {
+				return audit.Entry{}, err
+			}
+		}
+		if req.CategoryID != nil {
+			raw := strings.TrimSpace(*req.CategoryID)
+			if raw == "" {
+				if _, err := tx.Exec(r.Context(),
+					`UPDATE hd_tickets SET category_id=NULL, updated_at=now() WHERE id=$1::uuid`, id); err != nil {
+					return audit.Entry{}, err
+				}
+			} else if !reUUID.MatchString(raw) {
+				return audit.Entry{}, userErr{400, "bad_category", "Nieprawidłowy identyfikator kategorii."}
+			} else if _, err := tx.Exec(r.Context(),
+				`UPDATE hd_tickets SET category_id=$2::uuid, updated_at=now() WHERE id=$1::uuid`, id, raw); err != nil {
+				return audit.Entry{}, err
+			}
+		}
 		// Add optional comment/event entry.
 		comment := trunc(strings.TrimSpace(req.Comment), 10000)
+		operatorComment := comment != "" && !clientUser && auth.HasRole(u.Role, auth.RoleOperator)
 		if comment != "" {
 			if _, err := tx.Exec(r.Context(),
 				`INSERT INTO hd_ticket_events (ticket_id, author_user_id, kind, body) VALUES ($1::uuid, $2::uuid, 'comment', $3)`,
 				id, uid, comment); err != nil {
 				return audit.Entry{}, err
 			}
+			if operatorComment {
+				_, _ = tx.Exec(r.Context(), `
+					UPDATE hd_tickets SET first_response_at=now(), updated_at=now()
+					WHERE id=$1::uuid AND first_response_at IS NULL`, id)
+			}
 		}
 		return audit.Entry{
 			Action: "helpdesk.ticket.patch", ObjectType: "hd_ticket", ObjectID: id,
-			Details: map[string]any{"status": req.Status, "priority": req.Priority, "has_comment": comment != ""},
+			Details: map[string]any{
+				"status": req.Status, "priority": req.Priority, "has_comment": comment != "",
+				"assignee_user_id": req.AssigneeUserID, "category_id": req.CategoryID,
+			},
 		}, nil
 	})
 	if err != nil {

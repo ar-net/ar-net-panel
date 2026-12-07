@@ -387,14 +387,31 @@ public sealed class AgentWorker : BackgroundService
                     var bcastId = c.Payload.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
                     var requireAck = c.Payload.TryGetProperty("require_ack", out var ra) &&
                                      (ra.ValueKind == System.Text.Json.JsonValueKind.True);
-                    var shown = false;
-                    if (OperatingSystem.IsWindows() && text.Length > 0)
+                    if (text.Length == 0 || !OperatingSystem.IsWindows())
+                    {
+                        var failMsg = text.Length == 0 ? "empty text" : "tray not available";
+                        await _client.ResultAsync(c.Id, new CommandResult("failed", 1, failMsg, null), ct);
+                        break;
+                    }
+                    string hdMsg;
+                    if (!TrayHub.ShowTray)
+                    {
+                        // Tray hidden by activity policy — accept without publishing to the pipe.
+                        hdMsg = "hd_message accepted (tray hidden by policy)";
+                    }
+                    else
                     {
                         TrayHub.Publish("hd_message", text, bcastId, requireAck);
-                        shown = true;
+                        hdMsg = "hd_message delivered";
                     }
-                    await _client.ResultAsync(c.Id, new CommandResult(shown ? "succeeded" : "failed", shown ? 0 : 1,
-                        shown ? "hd_message delivered" : "tray not available", null), ct);
+                    await _client.ResultAsync(c.Id, new CommandResult("succeeded", 0, hdMsg, null), ct);
+                    break;
+                }
+                case "wake_on_lan":
+                {
+                    await _client.AckAsync(c.Id, ct);
+                    await _client.ResultAsync(c.Id, new CommandResult("failed", 1,
+                        "wake_on_lan is panel-side only (use panel Wake API; agent does not send magic packets)", null), ct);
                     break;
                 }
                 case "apply_dataguard_acls":
@@ -470,14 +487,12 @@ public sealed class AgentWorker : BackgroundService
     private async Task FlushHelpdeskBroadcastAcksAsync(CancellationToken ct)
     {
         if (_client == null || !OperatingSystem.IsWindows()) return;
-        string? winUser = null;
-        try { winUser = Environment.UserName; } catch { /* ignore */ }
-        while (TrayAckStore.PendingAcks.TryDequeue(out var broadcastId))
+        while (TrayAckStore.PendingAcks.TryDequeue(out var entry))
         {
-            if (string.IsNullOrWhiteSpace(broadcastId)) continue;
-            try { await _client.HelpdeskBroadcastAckAsync(broadcastId, winUser, ct).ConfigureAwait(false); }
+            if (string.IsNullOrWhiteSpace(entry.BroadcastId)) continue;
+            try { await _client.HelpdeskBroadcastAckAsync(entry.BroadcastId, entry.WindowsAccount, ct).ConfigureAwait(false); }
             catch (Exception ex) when (ex is not OperationCanceledException)
-            { _log.LogDebug(ex, "Helpdesk broadcast ack failed for {Id}", broadcastId); }
+            { _log.LogDebug(ex, "Helpdesk broadcast ack failed for {Id}", entry.BroadcastId); }
         }
     }
 

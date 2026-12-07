@@ -1,8 +1,8 @@
 # Ar-Net Control Panel — macierz funkcji
 
 **Zakres produktu:** Network · Inventory · Users · DataGuard · SmartTime · Alarmowanie · HelpDesk · OTA · Mobile.
-**Agent docelowy:** ≥ **0.12.1** · Panel ≥ **0.13.2** · Migracje goose: **00016–00057**.  
-**Ostatnia fala:** SPA harden (404, HD filter/KPI, per-agent activity-collect) + `scripts/verify-panel-functions.sh`.
+**Agent docelowy:** ≥ **0.12.1** (tray **0.12.1**) · Panel ≥ **0.13.3** · Migracje goose: **00016–00057**.  
+**Ostatnia fala:** HelpDesk SLA dues/assignee/category + client portal; agent tray ACK `windows_account` + build.ps1 tray.
 
 Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie; marketing Axence ≠ odpowiednik produktowy)
 
@@ -88,13 +88,13 @@ Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = po
 
 | Funkcja | Status | Implementacja |
 |---|---|---|
-| Tickety (create/list/close) | OK | `hd_tickets` + CRUD API + UI; `source`: manual/email |
-| Kategorie + przypisanie | OK | `hd_ticket_categories` + `hd_category_staff` tbl + CRUD API + UI |
-| Załączniki do ticketów | OK | `hd_ticket_attachments` + upload/download API + UI |
-| IMAP auto-poller | OK | Worker `RunIMAPPoller` (TLS IMAP4rev1, `hd_mail_inboxes`) + tworzy ticket z maila; `ARNET_IMAP_POLL_ENABLED` |
-| SLA / KPI widgety | OK | `handleHDKPI` (open, sla_breach, aging, resolved_today, unassigned) + UI dashboard KPI |
-| KB / chat | OK | `hd_kb_articles` CRUD + GET detail + SPA `#/helpdesk/kb/{id}`; chat wątki + wiadomości + SPA `#/helpdesk/chat/{id}` |
-| Komunikaty z potwierdzeniem | OK | `hd_broadcasts` + `hd_message` + `hd_broadcast_deliveries` / `hd_broadcast_acks` (migr. 00047); UI dostarczone/odczytane/cel |
+| Tickety (create/list/close) | OK | CRUD + UI; `source` manual/email; **assignee/category** na patch; portal **client** create/comment; filtry status+priority |
+| Kategorie + przypisanie | OK | `hd_ticket_categories` + staff; ticket `category_id` / `assignee_user_id` w API+SPA |
+| Załączniki do ticketów | OK | upload (operator) + list/download dla ról z odczytem ticketów |
+| IMAP auto-poller | OK | `RunIMAPPoller` + SLA due dates z default policy inboxu |
+| SLA / KPI widgety | OK | due dates z polityki (`applySLADueDates`); KPI breach/aging; raport `helpdesk_sla` |
+| KB / chat | OK | KB CRUD + chat threads/messages (panel); SPA `#/helpdesk/kb|chat` |
+| Komunikaty z potwierdzeniem | OK | `hd_message` → tray; delivery + ACK z **interactive `windows_account`** (tray ≥ 0.12.1) |
 
 **Kiosk + dystrybucja plików** budujemy jako produkt **Inventory** (katalog MSI/EXE, upload, bulk `deploy_msi`), nie jako HelpDesk.
 Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
@@ -103,7 +103,7 @@ Remote access jest w Inventory/Computers (operacyjny), nie jako HelpDesk.
 
 | Funkcja | Status | Implementacja |
 |---|---|---|
-| Agent Windows | OK | .NET 8, mTLS, OTA podpisane |
+| Agent Windows | OK | .NET 8 mTLS OTA; tray `ArNetAgentTray` 0.12.1 (HD ACK, balloon title); `build.ps1` publikuje tray |
 | Ochrona agenta przed usunięciem | OK | Auto-start + `sc failure` / failureflag + service SDDL (IU bez stop/delete) + `icacls` RX Users na katalogu instalacji (≥ 0.10.5); admin/SYSTEM nadal może odinstalować |
 | Mobile MDM (light) | OK | API `mobile_devices` + tokeny + lock/wipe/unlock; UI Platforma → Mobile; **`agent-android/`** (Kotlin, Device Admin); listing Google Play poza hostingiem |
 | Backup panelu | OK | `arnetctl backup` |
