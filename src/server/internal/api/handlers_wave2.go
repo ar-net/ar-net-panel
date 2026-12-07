@@ -261,6 +261,57 @@ func (s *Server) handleAssetDuplicate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, map[string]any{"id": newID})
 }
 
+func (s *Server) handleAssetDuplicateBulk(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs      []string `json:"ids"`
+		TOTPCode string   `json:"totp_code"`
+	}
+	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	if len(req.IDs) == 0 {
+		writeErr(w, 400, "bad_ids", "ids wymagane")
+		return
+	}
+	if len(req.IDs) > 50 {
+		writeErr(w, 400, "too_many", "max 50 zasobów naraz")
+		return
+	}
+	tid, _ := requestScope(r)
+	var created []string
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		for _, id := range req.IDs {
+			id = strings.TrimSpace(id)
+			if !reUUID.MatchString(id) {
+				continue
+			}
+			var newID string
+			e := tx.QueryRow(r.Context(), `
+				INSERT INTO assets (tenant_id, branch_id, agent_id, tag, name, serial, owner, owner_user_id, location, category, notes, meta)
+				SELECT tenant_id, branch_id, NULL, CASE WHEN tag='' THEN '' ELSE tag || '-copy' END,
+				       name || ' (kopia)', '', owner, owner_user_id, location, category, notes, meta
+				FROM assets WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)
+				RETURNING id::text`, id, tid).Scan(&newID)
+			if e != nil {
+				return audit.Entry{}, e
+			}
+			created = append(created, newID)
+		}
+		if len(created) == 0 {
+			return audit.Entry{}, userErr{400, "bad_ids", "Brak poprawnych UUID zasobów."}
+		}
+		return audit.Entry{
+			Action: "assets.duplicate_bulk", ObjectType: "asset", ObjectID: created[0],
+			Details: map[string]any{"source_ids": req.IDs, "created": created, "count": len(created)},
+		}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"ok": true, "ids": created, "count": len(created)})
+}
+
 // ---------- Asset relations ----------
 
 func (s *Server) handleAssetRelationsList(w http.ResponseWriter, r *http.Request) {

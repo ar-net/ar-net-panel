@@ -378,6 +378,25 @@ public sealed class AgentWorker : BackgroundService
                     await _client.ResultAsync(c.Id, new CommandResult(wgOk ? "succeeded" : "failed", wgOk ? 0 : 1, wgMsg, null), ct);
                     break;
                 }
+                case "process_list":
+                {
+                    await _client.AckAsync(c.Id, ct);
+                    var (plOk, plMsg, procs) = Commands.ProcessOps.List(c.Payload);
+                    var plDet = new System.Collections.Generic.Dictionary<string, object?>
+                    {
+                        ["processes"] = procs,
+                        ["count"] = procs.Count,
+                    };
+                    await _client.ResultAsync(c.Id, new CommandResult(plOk ? "succeeded" : "failed", plOk ? 0 : 1, plMsg, plDet), ct);
+                    break;
+                }
+                case "process_kill":
+                {
+                    await _client.AckAsync(c.Id, ct);
+                    var (pkOk, pkMsg) = Commands.ProcessOps.Kill(c.Payload);
+                    await _client.ResultAsync(c.Id, new CommandResult(pkOk ? "succeeded" : "failed", pkOk ? 0 : 1, pkMsg, null), ct);
+                    break;
+                }
                 case "desktop_notify":
                 {
                     // Show a tray balloon notification on behalf of the panel.

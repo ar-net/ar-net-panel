@@ -124,6 +124,81 @@ func (s *Server) handleAlertRuleCreate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, map[string]any{"ok": true, "id": id})
 }
 
+func (s *Server) handleAlertRulePatch(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) {
+		writeErr(w, 404, "not_found", "Nie znaleziono reguły.")
+		return
+	}
+	var req struct {
+		Name       *string        `json:"name"`
+		Actions    []string       `json:"actions"`
+		ChannelID  *string        `json:"channel_id"`
+		Threshold  *int           `json:"threshold"`
+		Enabled    *bool          `json:"enabled"`
+		QuietHours map[string]any `json:"quiet_hours"`
+		ClearQuiet bool           `json:"clear_quiet_hours"`
+		TOTPCode   string         `json:"totp_code"`
+	}
+	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	tid, _ := requestScope(r)
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var exists bool
+		if e := tx.QueryRow(r.Context(), `
+			SELECT true FROM alert_rules WHERE id=$1::uuid AND ($2='' OR tenant_id IS NULL OR tenant_id=$2::uuid)`,
+			id, tid).Scan(&exists); e != nil || !exists {
+			return audit.Entry{}, store.ErrNotFound
+		}
+		if req.Name != nil {
+			name := strings.TrimSpace(*req.Name)
+			if name != "" {
+				if _, e := tx.Exec(r.Context(), `UPDATE alert_rules SET name=$2 WHERE id=$1::uuid`, id, name); e != nil {
+					return audit.Entry{}, e
+				}
+			}
+		}
+		if req.Actions != nil {
+			acts, _ := json.Marshal(req.Actions)
+			if _, e := tx.Exec(r.Context(), `UPDATE alert_rules SET actions=$2::jsonb WHERE id=$1::uuid`, id, acts); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.ChannelID != nil {
+			if _, e := tx.Exec(r.Context(), `UPDATE alert_rules SET channel_id=NULLIF($2,'')::uuid WHERE id=$1::uuid`, id, strings.TrimSpace(*req.ChannelID)); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.Threshold != nil {
+			if _, e := tx.Exec(r.Context(), `UPDATE alert_rules SET threshold=$2 WHERE id=$1::uuid`, id, *req.Threshold); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.Enabled != nil {
+			if _, e := tx.Exec(r.Context(), `UPDATE alert_rules SET enabled=$2 WHERE id=$1::uuid`, id, *req.Enabled); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		if req.ClearQuiet {
+			if _, e := tx.Exec(r.Context(), `UPDATE alert_rules SET quiet_hours='{}'::jsonb WHERE id=$1::uuid`, id); e != nil {
+				return audit.Entry{}, e
+			}
+		} else if req.QuietHours != nil {
+			quiet, _ := json.Marshal(req.QuietHours)
+			if _, e := tx.Exec(r.Context(), `UPDATE alert_rules SET quiet_hours=$2::jsonb WHERE id=$1::uuid`, id, quiet); e != nil {
+				return audit.Entry{}, e
+			}
+		}
+		return audit.Entry{Action: "alert_rule.patch", ObjectType: "alert_rule", ObjectID: id}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "id": id})
+}
+
 func (s *Server) handleAlertRuleDelete(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var req struct {

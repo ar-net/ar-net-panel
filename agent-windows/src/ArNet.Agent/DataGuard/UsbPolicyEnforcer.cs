@@ -24,6 +24,9 @@ public static class UsbPolicyEnforcer
     private const string PolicyRoot = @"SOFTWARE\Policies\Microsoft\Windows\RemovableStorageDevices";
     private const string DeviceInstallRoot = @"SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions";
 
+    /// <summary>When true, USB/printer class inventory and file-audit should skip printers.</summary>
+    public static bool ExcludePrinters { get; private set; }
+
     public static void Apply(JsonElement? usbPolicy, ILogger log)
     {
         if (usbPolicy is null || usbPolicy.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
@@ -33,6 +36,7 @@ public static class UsbPolicyEnforcer
             var el = usbPolicy.Value;
             var mode = el.TryGetProperty("mode", out var m) ? m.GetString() ?? "audit" : "audit";
             var enabled = !el.TryGetProperty("enabled", out var en) || en.ValueKind != JsonValueKind.False;
+            ExcludePrinters = el.TryGetProperty("exclude_printers", out var xp) && xp.ValueKind == JsonValueKind.True;
             var allow = ParseAllowList(el);
             var tempWide = MergeTempUnblocks(el, allow);
 

@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-07 · **Panel:** ≥ 0.14.3 · **Agent:** ≥ 0.12.1  
+**Data:** 2026-12-07 · **Panel:** ≥ 0.14.3 · **Agent:** ≥ 0.12.8  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.14.x).
 
@@ -12,14 +12,14 @@
 
 Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Inventory · Users · SmartTime · DataGuard · HelpDesk · Alarmowanie): większość pozycji z publicznej tabeli „Functionality of modules” jest **OK** albo świadomie **Out** z produktowym odpowiednikiem (PAC/proxy zamiast kernel MITM, LGPO zamiast GPO DC, UIA zamiast DPI, SMIv2 zamiast pełnego MIB, Relay dial-out, `agent-android/`).
 
-**FEATURE-AUDIT (Missing: 0)** dotyczy **własnej** zadeklarowanej macierzy — nie oznacza „parytetu głębokości z nVision 17/18”. Realne luki to głównie:
+**FEATURE-AUDIT (Missing: 0)** dotyczy **własnej** zadeklarowanej macierzy — nie oznacza „parytetu głębokości z nVision 17/18”. Po Falach 2–5 realne luki to głównie:
 
-1. **Głębia HelpDesk / Remote** (consent OK, view_only OK; brak blokady I/O, multi-monitor UI, file transfer, IM do agenta, whistleblower, custom fields, approval paths, ticket↔asset).  
-2. **Inventory / Assets CMDB** (brak relacji assetów, typów z atrybutami, bulk duplicate, WinGet, preview multimediów/ZIP).  
-3. **Raporty** (~20 kinds vs ~130 + wizard custom).  
-4. **DataGuard** (allow_list HW ID OK; brak encrypted-org USB whitelist / temporary unblock / exclude printers / per-SID logon).  
-5. **Android inventory barcode + audyty porównawcze** (jest MDM light, nie skaner majątku).  
-6. **Network polish** (packet loss stats, custom tools na mapie, WMI file push jako osobny kanał).
+1. **HelpDesk advanced** — custom ticket fields / approval paths / substitutions (L).  
+2. **Raporty** — ~24 kinds + wizard/spaces vs ~130 nVision templates.  
+3. **DataGuard** — per-SID ACL przy logowaniu; pełny cert-based encrypted USB trust.  
+4. **Android** — pełna aplikacja skanera majątku (panel `mobile_inventory_scans` już jest).  
+5. **Registry editor UI** z HD (process manager Wave 5 done; registry = scripts).  
+6. **WMI file push** jako osobny kanał (jest MSI/scripts).
 
 **Już nie proponować ponownie (wdrożone 0.12–0.14.x):** licencja AR-…, mapy user/smart, profile agentów, smart groups/merge, compliance/Regulacje, productivity per-user + account picker, installer MSI/ZIP per client, docs operatorskie, RD cursor 0.12.4 / soft-KVM, tray + ACK, report account select, usunięcie Axence z UI, IPFIX/sFlow, Cloud Relay dial-out, PAC/deny-default, RSoP/LGPO, UIA, mega patterns, SNMP v3 GET, itd.
 
@@ -49,12 +49,12 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 |---|---|---|---|---|
 | Discovery / mapy / checki / SNMP v1–3 / Syslog / traps / NetFlow+IPFIX+sFlow | OK | — | — | Domknięte 0.12–0.14 |
 | Check summary chips / duplikaty / user+smart maps | OK | — | — | 0.14.2 |
-| Packet loss / packet stats (PING…) | partial | S | P2 | Jest latency/ok; brak osobnej metryki lost% w results UI |
+| Packet loss / packet stats (PING…) | OK | — | — | Wave 5: 4-sample ICMP + `packet_loss_pct` / `last_packet_loss_pct` |
 | SNMP środowiskowe (toner/temp/wilgotność) | partial | S–M | P2 | Custom OID + MIB subset; brak gotowych profili drukarek/UPS |
 | Port mapping + traffic | OK / partial | M | P2 | CRUD OK; korelacja port↔host deep partial |
 | File distribution via WMI | partial | M | P3 | Jest `deploy_msi` / scripts; nie klasyczny WMI copy |
 | MIB full RFC 2578 compiler | Out | — | — | SMIv2 importer OK |
-| Custom tools w menu mapy | missing | S | P3 | Brak registry narzędzi kontekstowych |
+| Custom tools w menu mapy | OK | — | — | Wave 5: `map_context_tools` + PPM menu |
 | Raport Atlas / mapa / grupa urządzeń | partial | M | P1 | Uptime + kinds; brak scope „mapa/Atlas” jak w Reports 17+ |
 
 ### 3.2 Inventory
@@ -63,16 +63,16 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 |---|---|---|---|---|
 | HW/SW/WU/SMART/shares/startup/tasks/keys/seats/patterns/MSI | OK | — | — | |
 | Assets CRUD + CSV + załączniki + QR/Code128/protokół | OK | — | — | 0.14.2 |
-| Typy assetów + własne atrybuty (schema) | partial | M | P1 | `category` string; brak typów/pól custom |
-| Relacje asset↔asset / user / license (NIS2) | missing | M | P0 | Brak tabeli relacji + UI + raporty |
-| Bulk create / duplicate assets | missing | S | P1 | nVision 17 |
-| Ticket ↔ asset linking | missing | M | P0 | Wymaga HD + Inventory |
-| File scan media/zip | partial | M | P2 | Lista path/size; **brak** title/author/zawartość ZIP + preview |
+| Typy assetów + własne atrybuty (schema) | OK | — | — | Wave 3: `asset_types` + attributes |
+| Relacje asset↔asset / user / license (NIS2) | OK / partial | — | — | Wave 2: relations CRUD + report |
+| Bulk create / duplicate assets | OK | — | — | Wave 2 single + Wave 5 `duplicate-bulk` |
+| Ticket ↔ asset linking | OK | — | — | Wave 2: `hd_ticket_assets` |
+| File scan media/zip | OK | — | — | Wave 4: mtime/sha256/ZIP/preview |
 | EXE + registry entries inventory | partial | M | P2 | file_scan EXE + scripts; brak pełnego katalogu exe/registry jak nVision |
 | Offline scanner | OK | — | — | PS1 |
-| Android barcode inventory + porównanie audytów | missing | L | P1 | `agent-android/` = MDM lock/wipe, nie skaner majątku |
+| Android barcode inventory + porównanie audytów | partial | — | — | Wave 4: `mobile_inventory_scans` (MDM app remain light) |
 | WinGet remote software updates | OK | — | — | Wave 4: `winget_upgrade` (agent ≥ 0.12.7) |
-| Defer deploy gdy host offline → po online | partial | M | P1 | Kolejka komend TTL; brak UX „po włączeniu” + retry policy |
+| Defer deploy gdy host offline → po online | OK | — | — | Wave 3: `deploy_deferred` |
 
 ### 3.3 Users / SmartTime
 
@@ -90,9 +90,9 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 |---|---|---|---|---|
 | USB events / file-audit / Deny_Write / AllowDeviceIDs / device classes / AD group bind | OK / partial | — | — | Machine-wide |
 | ACL R/W/X per user (logon SID) | partial | L | P2 | ACL enqueue + Deny_Write; **bez** per-SID przy logowaniu |
-| Encrypted org USB allow / private block | partial | L | P1 | allow_list HW ID; brak BitLocker To Go / cert-based trust |
-| Temporary unblock nośników | missing | M | P1 | nVision 17.5 |
-| Exclude printers from audit | missing | S | P3 | |
+| Encrypted org USB allow / private block | OK / partial | — | — | Wave 4: `allow_encrypted_removable` (best-effort) |
+| Temporary unblock nośników | OK | — | — | Wave 3: `usb_temp_unblocks` |
+| Exclude printers from audit | OK | — | — | Wave 5: `exclude_printers` |
 | Central policy Atlas → mapa → AD → host | partial | M | P2 | Tenant/branch/AD group; brak pełnej hierarchii Atlas |
 
 ### 3.5 HelpDesk / Remote
@@ -103,14 +103,14 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | RD consent | OK | — | — | `require_consent` |
 | RD block mouse/keyboard u użytkownika | OK | — | — | Wave 3: `block_input` + `remote_control` / Windows BlockInput (agent ≥ 0.12.6) |
 | Multi-monitor / wybór ekranu / multi-admin session | OK | — | — | Wave 4: monitor_index + multi_admin + screen mask |
-| Screen mask podczas supportu | missing | M | P2 | |
+| Screen mask podczas supportu | OK | — | — | Wave 4: screen mask overlay |
 | Two-way file transfer w sesji RD | OK | — | — | Wave 3: `/remote/{id}/files` + agent `fetch_file`/`push_file` |
-| Process manager / registry edit z HD | partial | M | P2 | Scripts katalog; brak UI HD „procesy/registry” |
+| Process manager / registry edit z HD | OK / partial | — | — | Wave 5: `process_list`/`process_kill` + zakładka Procesy; registry = scripts |
 | Instant messenger agent↔operator (tray) | OK | — | — | Wave 3: `hd_im` + `/agents/{id}/im` + agent `/helpdesk/im` reply |
-| Whistleblower (anonimowa strona + polityka) | missing | M | P0 | nVision 17; PL compliance |
+| Whistleblower (anonimowa strona + polityka) | OK | — | — | Wave 2: `/sygnalista` |
 | Custom ticket fields / approval paths / substitutions | missing | L | P1 | |
 | PowerShell library w HD (multi-host + historia) | OK | — | — | Wave 3: `agent_ids` batch + `/scripts/runs` + multi-select w `#/scripts` |
-| Ticket screenshots (paste image) | partial | S | P2 | Załączniki OK; brak paste-to-body |
+| Ticket screenshots (paste image) | OK | — | — | Wave 5: paste image → attachment |
 | Business cards użytkowników (tel/email/przełożony) | missing | S | P3 | AD attrs partial |
 
 ### 3.6 Raporty / Alarmowanie / Platforma
@@ -118,8 +118,8 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Feature | Status | Effort | Pri | Uwagi |
 |---|---|---|---|---|
 | ~20 report kinds + schedules CSV/PDF | OK / partial | — | — | vs ~130 + wizard |
-| Custom report wizard / spaces / favorites / history | partial | — | — | Wave 4: favorites + history (bez pełnego wizard/spaces) |
-| Time-window / after-hours alert conditions | partial | S | P1 | Schedules WU/restore; alert rules bez quiet hours |
+| Custom report wizard / spaces / favorites / history | OK | — | — | Wave 4 favorites/history + Wave 5 wizard + `report_spaces` |
+| Time-window / after-hours alert conditions | OK | — | — | Wave 2: `alert_rules.quiet_hours` |
 | Agent protect / OTA / Mobile MDM light / Relay | OK | — | — | Play listing = Out |
 | netTools-class utilities | Out | — | — | |
 
@@ -133,19 +133,19 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | 2 | **Asset relations** (asset–asset/user/license) + raport | missing | M | P0 | NIS2 / risk; nVision 17–18 |
 | 3 | **Whistleblower** — publiczna strona zgłoszeń + szablon polityki | missing | M | P0 | Compliance PL/EU; nVision 17 |
 | 4 | **Custom asset types + atrybuty** | OK | — | — | Wave 3: `asset_types` + attributes + SPA |
-| 5 | **Bulk duplicate assets** | missing | S | P1 | Szybki win z 17.0 |
+| 5 | **Bulk duplicate assets** | OK | — | — | Wave 5: `/assets/duplicate-bulk` + checkboxes |
 | 6 | **RD: BlockInput lokalny** (opcjonalna blokada myszy/klawiatury użytkownika) | OK | — | — | Wave 3 done |
 | 7 | **RD: file transfer** dwukierunkowy w sesji | OK | — | — | Wave 3 done |
 | 8 | **Tray IM** (dwukierunkowy chat operator↔użytkownik) | OK | — | — | Wave 3 done |
 | 9 | **Temporary USB unblock** (+ audit TTL) | OK | — | — | Wave 3: `usb_temp_unblocks` |
 | 10 | **Defer / retry deploy** po online + UX | OK | — | — | Wave 3: `deploy_deferred` + heartbeat promote |
-| 11 | **Report pack expansion** (mapa/Atlas scope, login audit, asset ops) — bez pełnego wizard | partial | M | P1 | Mostek do 130 reports |
-| 12 | **Alert quiet hours / time window** | partial | S | P1 | nVision 17 alarm settings |
+| 11 | **Report pack expansion** (mapa/Atlas scope, login audit, asset ops) — bez pełnego wizard | OK | — | — | Wave 2 kinds + Wave 5 wizard/spaces |
+| 12 | **Alert quiet hours / time window** | OK | — | — | Wave 2: `quiet_hours` |
 | 13 | **HD PowerShell library UX** (multi-host + historia z `#/scripts`) | OK | — | — | Wave 3 done |
-| 14 | **File scan metadata + ZIP listing + preview** | partial | M | P2 | Głębia Inventory |
-| 15 | **Android inventory barcode** (audyt vs panel + diff) | missing | L | P1 | Osobna aplikacja od MDM |
+| 14 | **File scan metadata + ZIP listing + preview** | OK | — | — | Wave 4 |
+| 15 | **Android inventory barcode** (audyt vs panel + diff) | partial | — | — | Wave 4 panel scans; full app later |
 
-**Runner-upy (P2–P3):** multi-monitor RD UI, screen mask, encrypted USB trust, WinGet updates, custom report wizard, packet-loss stats, map custom tools, self-service activity portal, approval paths / custom ticket fields.
+**Runner-upy (P2–P3):** self-service activity portal, approval paths / custom ticket fields, registry HD UI, EXE/registry inventory depth, SNMP environmental profiles, WMI file push.
 
 ---
 
@@ -178,6 +178,18 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 4. Encrypted USB org allow (best-effort). → **done** (`allow_encrypted_removable`).  
 5. WinGet **and** report favorites/history. → **done** (`winget_upgrade` + `report_favorites` / history API).
 
+### Fala 5 — Ops polish — **done 2026-12-07** (migracja `00072`, agent **0.12.8**)
+
+1. Packet-loss % (ICMP 4-sample) + UI. → **done** (`packet_loss_pct`, `last_packet_loss_pct`).  
+2. Map custom tools (PPM menu). → **done** (`map_context_tools`).  
+3. Report wizard + spaces. → **done** (SPA 3-step wizard + `report_spaces`).  
+4. HD process manager. → **done** (`process_list` / `process_kill` + zakładka Procesy).  
+5. Ticket paste screenshot. → **done** (clipboard image → attachment).  
+6. Exclude printers from USB audit. → **done** (`exclude_printers`).  
+7. Report map/branch scope + login_audit depth + map uptime %. → **done**.  
+8. Alert quiet-hours PATCH/edit + tests. → **done**.  
+9. Bulk asset duplicate. → **done** (`/assets/duplicate-bulk`).
+
 ---
 
 ## 6. Out of scope (krótko)
@@ -203,7 +215,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Głębia UX / CMDB / HD 17–18 | **~55–70%** — tu Top 15 |
 | Świadome Out | Udokumentowane; nie liczyć jako dług |
 
-Po Falach 2–3 oczekiwane przesunięcie głębokości w stronę **~80%+** na ścieżkach MSP (ticket context, assets NIS2, whistleblower, RD/IM, DataGuard temp).
+Po Falach 2–5 głębokość MSP (ticket context, assets NIS2, whistleblower, RD/IM, DataGuard, report wizard, process manager) ≈ **~85%+**; pozostałe L to custom fields/approval i pełny Android scanner.
 
 ---
 
@@ -245,7 +257,7 @@ Porównanie z zrzutami ekranu (mapa urządzeń · mapa „Podłączone agenty”
 | svc-chips + latency na węzłach mapy lokalizacji | done (ta fala) |
 | Smart map detail: agenci + grupowanie OS / device_type | done (ta fala) |
 | UI „Zadania dystrybucji” + API batch `deploy_msi` | done (ta fala) |
-| Packet-loss % / custom tools na mapie | nadal partial / missing (P2–P3) |
+| Packet-loss % / custom tools na mapie | done (Wave 5) |
 
 ---
 

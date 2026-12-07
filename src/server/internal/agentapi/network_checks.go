@@ -44,6 +44,10 @@ func applyNetworkCheckResultsTx(ctx context.Context, tx pgx.Tx, results []map[st
 		if v, ok := m["latency_ms"].(float64); ok {
 			lat = &v
 		}
+		var loss *float64
+		if v, ok := m["packet_loss_pct"].(float64); ok {
+			loss = &v
+		}
 		var thr *float64
 		var failTh int
 		var deviceID, siteID, kind, name, ip string
@@ -74,8 +78,8 @@ func applyNetworkCheckResultsTx(ctx context.Context, tx pgx.Tx, results []map[st
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE network_checks SET last_run_at=now(), last_ok=$2, last_latency_ms=$3,
-				last_message=$4, consecutive_fails=$5 WHERE id=$1::uuid`,
-			checkID, okProbe, lat, cleanText(msg, 500), consec); err != nil {
+				last_message=$4, consecutive_fails=$5, last_packet_loss_pct=$6 WHERE id=$1::uuid`,
+			checkID, okProbe, lat, cleanText(msg, 500), consec, loss); err != nil {
 			return err
 		}
 

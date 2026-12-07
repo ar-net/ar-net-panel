@@ -731,15 +731,16 @@ func loadUSBPolicyForAgent(ctx context.Context, db interface {
 	var branchID string
 	_ = db.QueryRow(ctx, `SELECT COALESCE(branch_id::text,'') FROM agents WHERE id=$1::uuid`, agentID).Scan(&branchID)
 	var id, name, mode string
-	var enabled, allowEnc bool
+	var enabled, allowEnc, exclPrint bool
 	var allow []byte
 	err := db.QueryRow(ctx, `
-		SELECT id::text, name, mode, enabled, allow_list, COALESCE(allow_encrypted_removable,false)
+		SELECT id::text, name, mode, enabled, allow_list, COALESCE(allow_encrypted_removable,false),
+		       COALESCE(exclude_printers,false)
 		FROM usb_policies
 		WHERE tenant_id=$1::uuid AND enabled
 		  AND (branch_id IS NULL OR branch_id=NULLIF($2,'')::uuid)
 		ORDER BY CASE WHEN branch_id IS NOT NULL THEN 0 ELSE 1 END
-		LIMIT 1`, tenantID, branchID).Scan(&id, &name, &mode, &enabled, &allow, &allowEnc)
+		LIMIT 1`, tenantID, branchID).Scan(&id, &name, &mode, &enabled, &allow, &allowEnc, &exclPrint)
 	if err != nil {
 		return nil
 	}
@@ -747,7 +748,7 @@ func loadUSBPolicyForAgent(ctx context.Context, db interface {
 	_ = json.Unmarshal(allow, &allowList)
 	return map[string]any{
 		"id": id, "name": name, "mode": mode, "enabled": enabled, "allow_list": allowList,
-		"allow_encrypted_removable": allowEnc,
+		"allow_encrypted_removable": allowEnc, "exclude_printers": exclPrint,
 	}
 }
 

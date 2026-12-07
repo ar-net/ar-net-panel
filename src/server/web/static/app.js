@@ -3180,7 +3180,7 @@ Get-Service ArNetAgent
       const up = d.uptime_sec ? `${Math.floor(d.uptime_sec / 86400)} d ${Math.floor((d.uptime_sec % 86400) / 3600)} h` : "—";
       const online = d.status === "active" && d.last_heartbeat && (Date.now() - new Date(d.last_heartbeat).getTime() < 3 * 60 * 1000);
       const memMb = inv.memory_mb != null ? Number(inv.memory_mb) : null;
-      const tabs = ["podstawowe", "sprzet", "oprogramowanie", "uslugi", "autostart", "filescan", "logi", "historia", "patches", "users", "admini", "certyfikaty", "skrypty", "komendy"];
+      const tabs = ["podstawowe", "sprzet", "oprogramowanie", "uslugi", "procesy", "autostart", "filescan", "logi", "historia", "patches", "users", "admini", "certyfikaty", "skrypty", "komendy"];
       let tab = tabName || "podstawowe";
       if (!tabs.includes(tab)) tab = "podstawowe";
       const setTab = (t) => { location.hash = "#/" + base + "/" + encodeURIComponent(id) + "/" + t; };
@@ -3377,7 +3377,7 @@ Get-Service ArNetAgent
         onclick: (ev) => { ev.preventDefault(); setTab(t); },
       }, ({
         podstawowe: "Podstawowe", sprzet: "Sprzęt", oprogramowanie: "Oprogramowanie", uslugi: "Usługi / SMART",
-        autostart: "Autostart", filescan: "Pliki", logi: "Logi Error", historia: "Historia zmian",
+        procesy: "Procesy", autostart: "Autostart", filescan: "Pliki", logi: "Logi Error", historia: "Historia zmian",
         patches: "Aktualizacje", users: "Users", admini: "Administratorzy", certyfikaty: "Certyfikaty",
         skrypty: "Skrypty", komendy: "Komendy",
       })[t])));
@@ -3511,6 +3511,51 @@ Get-Service ArNetAgent
                 h("td", {}, disk.smart_power_on_hours != null ? String(disk.smart_power_on_hours) : "—"),
                 h("td", {}, disk.size_gb != null ? disk.size_gb + " GB" : "—"));
             }), "Brak danych SMART.")));
+      } else if (tab === "procesy") {
+        const hostEl = h("div", { class: "stack" }, h("p", { class: "muted" }, "Lista procesów z agenta (≥ 0.12.8)."));
+        const paintProcs = (procs) => {
+          hostEl.replaceChildren(
+            h("p", { class: "note" }, "HelpDesk process manager — tasklist + kill (chronione procesy systemowe są blokowane)."),
+            table(["Nazwa", "PID", "RAM", "Sesja", ""], (procs || []).map((p) => h("tr", {},
+              h("td", {}, p.name || "—"),
+              h("td", { class: "mono" }, String(p.pid || "")),
+              h("td", {}, p.memory_bytes != null ? Math.round(Number(p.memory_bytes) / 1e6) + " MB" : "—"),
+              h("td", { class: "muted" }, p.session_id != null ? String(p.session_id) : "—"),
+              h("td", {}, can("operator") && p.pid ? h("button", { class: "btn sm danger", onclick: async () => {
+                if (!confirm("Zakończyć proces " + (p.name || "") + " (PID " + p.pid + ")?")) return;
+                try {
+                  const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/processes/kill", { pid: p.pid, totp_code: "" });
+                  info("process_kill", h("p", {}, "command_id=" + (r.command_id || "")));
+                  setTimeout(() => setTab("procesy"), 2500);
+                } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Kill") : null))), "Brak procesów — pobierz listę."));
+        };
+        const refreshBtn = can("operator") && d.status !== "revoked" ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+          try {
+            const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/processes", { max: 400, totp_code: "" });
+            info("process_list", h("p", {}, "command_id=" + (r.command_id || "") + " · odśwież za ~5–15 s."));
+            const cmdId = r.command_id;
+            if (!cmdId) return;
+            for (let i = 0; i < 12; i++) {
+              await new Promise((res) => setTimeout(res, 1500));
+              try {
+                const cmds = await api("GET", "/agents/" + encodeURIComponent(id) + "/commands");
+                const hit = (cmds.commands || cmds || []).find?.((c) => c.id === cmdId)
+                  || (Array.isArray(cmds.commands) ? cmds.commands.find((c) => c.id === cmdId) : null);
+                if (hit && (hit.status === "succeeded" || hit.status === "failed") && hit.result) {
+                  let det = hit.result.details || hit.details || {};
+                  if (typeof det === "string") { try { det = JSON.parse(det); } catch (_) { det = {}; } }
+                  const procs = det.processes || (hit.result.processes) || [];
+                  paintProcs(procs);
+                  return;
+                }
+              } catch (_) { /* keep polling */ }
+            }
+            info("Timeout", h("p", {}, "Brak wyniku process_list — sprawdź zakładkę Komendy."));
+          } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+        } }, "Pobierz procesy") : null;
+        paintProcs([]);
+        body = h("section", { class: "card" }, h("h2", {}, "Procesy", refreshBtn), hostEl);
       } else if (tab === "filescan") {
         body = h("section", { class: "card" }, h("p", { class: "muted" }, "Ładowanie wyników skanu plików…"));
         try {
@@ -4431,17 +4476,66 @@ Get-Service ArNetAgent
       };
       const nodeEls = {};
       const mapBox = h("div", { class: "net-map" + (canEditMap ? "" : " readonly") });
+      let mapTools = { tools: [] };
+      try { mapTools = await api("GET", "/network/map-tools"); } catch (_) { /* ignore */ }
+      const runMapTool = async (tool, device) => {
+        const ip = device.ip || "";
+        const host = deviceDisplayName(device) || ip;
+        const fill = (s) => String(s || "")
+          .replaceAll("{ip}", ip)
+          .replaceAll("{hostname}", host)
+          .replaceAll("{id}", device.id || "");
+        if (tool.tool_kind === "url") {
+          const url = fill(tool.url_template);
+          if (url) window.open(url, "_blank", "noopener");
+          return;
+        }
+        if (tool.tool_kind === "builtin") {
+          if (tool.builtin_action === "run_icmp" && can("operator")) {
+            try {
+              await api("POST", "/network/devices/" + encodeURIComponent(device.id) + "/checks", {
+                kind: "icmp", name: "PING (map tool)", params: {}, interval_sec: 60, totp_code: "",
+              });
+              info("Map tool", h("p", {}, "Dodano check ICMP dla " + host));
+            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            return;
+          }
+          if (tool.builtin_action === "rdp_hint") {
+            info("RDP", h("p", {}, "mstsc /v:" + (ip || host)), h("p", { class: "muted" }, "Lub użyj Pulpitu zdalnego Ar-Net na hoście z agentem."));
+            return;
+          }
+        }
+        if (tool.tool_kind === "script" && tool.script_slug) {
+          info("Skrypt", h("p", {}, "Slug: " + tool.script_slug + " · uruchom z biblioteki skryptów na powiązanym agencie."));
+        }
+      };
+      const showMapToolMenu = (ev, device) => {
+        ev.preventDefault();
+        const tools = mapTools.tools || [];
+        if (!tools.length) {
+          info("Narzędzia mapy", h("p", {}, "Brak zdefiniowanych narzędzi kontekstowych."));
+          return;
+        }
+        info("Narzędzia · " + deviceDisplayName(device),
+          h("div", { class: "stack" },
+            h("p", { class: "muted" }, (device.ip || "—") + " · PPM menu Wave 5"),
+            ...tools.map((t) => h("button", {
+              class: "btn sm", type: "button", style: "display:block;width:100%;text-align:left",
+              onclick: () => runMapTool(t, device),
+            }, t.name || t.tool_kind))));
+      };
       if (mapDevs.length) {
         mapBox.appendChild(linksEl);
         mapDevs.forEach((d) => {
           const pos = mapNodes[d.id];
           const gw = isGateway(d);
-          const titleBits = [deviceDisplayName(d), d.ip && d.ip !== deviceDisplayName(d) ? d.ip : "", gw ? "gateway" : "", d.has_agent ? "agent" : "bez agenta", canEditMap ? "przeciągnij" : ""].filter(Boolean);
+          const titleBits = [deviceDisplayName(d), d.ip && d.ip !== deviceDisplayName(d) ? d.ip : "", gw ? "gateway" : "", d.has_agent ? "agent" : "bez agenta", canEditMap ? "przeciągnij" : "", "PPM = narzędzia"].filter(Boolean);
           const node = h("div", {
             class: "net-node" + (d.has_agent ? " has-agent" : "") + (gw ? " gateway" : "") + (canEditMap ? "" : " locked"),
             "data-id": d.id,
             title: titleBits.join(" · "),
             style: `left:${pos.x}%;top:${pos.y}%`,
+            oncontextmenu: (ev) => showMapToolMenu(ev, d),
           },
             h("div", { class: "net-dot " + (d.status === "up" ? "ok" : d.status === "down" ? "hot" : "") + (d.has_agent ? " agent" : "") }),
             ...mapNodeMeta(d));
@@ -4648,6 +4742,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           h("td", {}, c.interval_sec + "s"),
           h("td", {}, c.last_ok == null ? "—" : (c.last_ok ? h("span", { class: "badge ok" }, "OK") : h("span", { class: "badge hot" }, "FAIL"))),
           h("td", {}, c.last_latency_ms != null ? Math.round(c.last_latency_ms) + " ms" : "—"),
+          h("td", {}, c.last_packet_loss_pct != null ? Math.round(Number(c.last_packet_loss_pct)) + "%" : (c.kind === "icmp" ? "—" : "·")),
           h("td", { class: "muted" }, c.last_run_at ? ago(c.last_run_at) : "nigdy"),
           h("td", {}, h("span", { class: "row-actions" },
             can("operator") ? h("button", { class: "btn sm", onclick: async () => {
@@ -4661,10 +4756,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               try {
                 const res = await api("GET", "/network/checks/" + encodeURIComponent(c.id) + "/results");
                 info("Historia: " + (c.name || c.kind),
-                  table(["Czas", "OK", "Latency", "Msg"], (res.results || []).map((r) => h("tr", {},
+                  table(["Czas", "OK", "Latency", "Loss", "Msg"], (res.results || []).map((r) => h("tr", {},
                     h("td", {}, fmtDate(r.observed_at)),
                     h("td", {}, r.ok ? "✓" : "✗"),
                     h("td", {}, r.latency_ms != null ? Math.round(r.latency_ms) + " ms" : "—"),
+                    h("td", {}, r.packet_loss_pct != null ? Math.round(Number(r.packet_loss_pct)) + "%" : "—"),
                     h("td", { class: "mono" }, r.message || ""))), "Brak wyników."));
               } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
             } }, "Historia") : null,
@@ -4718,7 +4814,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       info("Checki — " + (dev.hostname || dev.ip),
         h("p", { class: "muted" }, "Agent ≥ 0.6.0: ICMP/SNMP; TCP/HTTP także z panelu. Trendy ifIn/ifOut: agent ≥ 0.10.16."),
         h("div", { class: "row-actions" }, addBtn, snmpTrendBtn),
-        table(["Nazwa", "Typ", "Parametry", "Interwał", "Ostatni", "Latency", "Kiedy", ""], rows, "Brak checków — dodaj PING/TCP/HTTP/SNMP."),
+        table(["Nazwa", "Typ", "Parametry", "Interwał", "Ostatni", "Latency", "Loss", "Kiedy", ""], rows, "Brak checków — dodaj PING/TCP/HTTP/SNMP."),
         h("h3", {}, "Historia statusu hosta"),
         table(["Czas", "Status", "Źródło"], (hist.history || []).map((x) => h("tr", {},
           h("td", {}, fmtDate(x.observed_at)), h("td", {}, x.status), h("td", {}, x.source))), "Brak zmian statusu."));
@@ -5060,17 +5156,48 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   async function reportFiltersCard() {
     const def = reportRangeDefaults();
     const accountSel = await reportAccountSelect();
+    const branchSel = h("select", { id: "report-branch", class: "sm" }, h("option", { value: "" }, "Wszystkie oddziały"));
+    const mapSel = h("select", { id: "report-map", class: "sm" }, h("option", { value: "" }, "Wszystkie mapy"));
+    try {
+      const clients = await api("GET", "/clients").catch(() => ({ branches: [] }));
+      (clients.branches || []).forEach((b) => {
+        branchSel.appendChild(h("option", { value: b.id }, (b.tenant || "") + " / " + b.name));
+      });
+    } catch (_) { /* ignore */ }
+    try {
+      const maps = await api("GET", "/network/maps").catch(() => ({ maps: [] }));
+      (maps.maps || []).forEach((m) => {
+        mapSel.appendChild(h("option", { value: m.id }, m.name || m.id));
+      });
+    } catch (_) { /* ignore */ }
     return h("section", { class: "card" },
       h("h2", {}, "Zakres i format"),
-      h("p", { class: "note" }, "Daty i konto Windows stosują się do raportów Activity (WWW, app, czas, produktywność). „Wszyscy użytkownicy” = bez filtra konta."),
+      h("p", { class: "note" }, "Daty/konto → Activity. Oddział → login audit / inventory. Mapa → network_map_uptime."),
       h("div", { class: "form-row row-actions", style: "flex-wrap:wrap;gap:.75rem;align-items:end" },
         h("label", {}, "Od", h("input", { type: "date", id: "report-from", value: def.from })),
         h("label", {}, "Do", h("input", { type: "date", id: "report-to", value: def.to })),
         h("label", {}, "Użytkownik Windows", accountSel),
+        h("label", {}, "Oddział", branchSel),
+        h("label", {}, "Mapa sieci", mapSel),
         h("label", {}, "Format",
           h("select", { id: "report-format" },
             h("option", { value: "csv" }, "CSV"),
             h("option", { value: "pdf" }, "PDF")))));
+  }
+
+  function reportScopeParams(opts) {
+    const fromEl = document.getElementById("report-from");
+    const toEl = document.getElementById("report-to");
+    const acctEl = document.getElementById("report-account");
+    const branchEl = document.getElementById("report-branch");
+    const mapEl = document.getElementById("report-map");
+    return {
+      from: (opts && opts.from) || (fromEl && fromEl.value) || "",
+      to: (opts && opts.to) || (toEl && toEl.value) || "",
+      account: (opts && opts.account) || (acctEl && acctEl.value) || activityAccountParam() || "",
+      branch_id: (opts && opts.branch_id) || (branchEl && branchEl.value) || "",
+      network_map_id: (opts && opts.network_map_id) || (mapEl && mapEl.value) || "",
+    };
   }
 
   function selectedReportFormat(override) {
@@ -5284,12 +5411,12 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   async function openReportPreview(kind, label) {
     closeReportPreview();
     const def = reportRangeDefaults();
-    const fromEl = document.getElementById("report-from");
-    const toEl = document.getElementById("report-to");
-    const acctEl = document.getElementById("report-account");
-    const initFrom = (fromEl && fromEl.value) || def.from;
-    const initTo = (toEl && toEl.value) || def.to;
-    const initAcct = (acctEl && acctEl.value) || activityAccountParam() || "";
+    const scope = reportScopeParams({});
+    const initFrom = scope.from || def.from;
+    const initTo = scope.to || def.to;
+    const initAcct = scope.account || "";
+    const initBranch = scope.branch_id || "";
+    const initMap = scope.network_map_id || "";
 
     const previewPane = h("div", { class: "rp-preview-pane" },
       h("div", { class: "rp-waiting" },
@@ -5300,6 +5427,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     const toInput = h("input", { type: "date", id: "rp-to", value: initTo });
     const acctSel = h("select", { id: "rp-account", class: "sm" });
     acctSel.appendChild(h("option", { value: "" }, "Wszyscy użytkownicy"));
+    const branchSel = h("select", { id: "rp-branch", class: "sm" }, h("option", { value: "" }, "Wszystkie oddziały"));
+    const mapSel = h("select", { id: "rp-map", class: "sm" }, h("option", { value: "" }, "Wszystkie mapy"));
     try {
       const r = await api("GET", "/activity/accounts" + activityQS(initFrom, initTo, { account: "" }));
       (r.accounts || []).forEach((a) => {
@@ -5312,6 +5441,20 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       }
     } catch (_) { /* optional */ }
     if (initAcct) acctSel.value = initAcct;
+    try {
+      const clients = await api("GET", "/clients").catch(() => ({ branches: [] }));
+      (clients.branches || []).forEach((b) => {
+        branchSel.appendChild(h("option", { value: b.id, selected: b.id === initBranch ? true : null }, (b.tenant || "") + " / " + b.name));
+      });
+      if (initBranch) branchSel.value = initBranch;
+    } catch (_) { /* ignore */ }
+    try {
+      const maps = await api("GET", "/network/maps").catch(() => ({ maps: [] }));
+      (maps.maps || []).forEach((m) => {
+        mapSel.appendChild(h("option", { value: m.id, selected: m.id === initMap ? true : null }, m.name || m.id));
+      });
+      if (initMap) mapSel.value = initMap;
+    } catch (_) { /* ignore */ }
 
     const fetchBtn = h("button", { class: "btn primary", type: "button" }, "Pobierz dane");
     const csvBtn = h("button", { class: "btn", type: "button", disabled: true }, "Eksport CSV");
@@ -5323,12 +5466,17 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       fetchBtn.disabled = true;
       fetchBtn.textContent = "Ładowanie…";
       previewPane.replaceChildren(h("div", { class: "rp-waiting" }, h("p", {}, "Generowanie podglądu…")));
-      const opts = { from: fromInput.value || "", to: toInput.value || "", account: acctSel.value || "" };
+      const opts = {
+        from: fromInput.value || "", to: toInput.value || "", account: acctSel.value || "",
+        branch_id: branchSel.value || "", network_map_id: mapSel.value || "",
+      };
       try {
         const data = await api("POST", "/reports", {
           kind, format: "json",
           tenant_id: state.contextTenant || undefined,
           from: opts.from, to: opts.to, account: opts.account,
+          branch_id: opts.branch_id || undefined,
+          network_map_id: opts.network_map_id || undefined,
         });
         lastOpts = opts;
         csvBtn.disabled = false;
@@ -5357,6 +5505,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       h("label", {}, "Od", fromInput),
       h("label", {}, "Do", toInput),
       h("label", {}, "Użytkownik Windows", acctSel),
+      h("label", {}, "Oddział", branchSel),
+      h("label", {}, "Mapa sieci", mapSel),
       h("div", { class: "rp-side-actions" }, fetchBtn,
         h("button", { class: "btn ghost", type: "button", onclick: () => {
           fromInput.value = def.from; toInput.value = def.to; acctSel.value = "";
@@ -5385,21 +5535,101 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   function viewReports() {
     return loadInto(async () => {
       const filters = await reportFiltersCard();
-      let favorites = { favorites: [] }, history = { history: [] };
+      let favorites = { favorites: [] }, history = { history: [] }, spaces = { spaces: [] };
       try { favorites = await api("GET", "/reports/favorites"); } catch (_) { /* ignore */ }
       try { history = await api("GET", "/reports/history"); } catch (_) { /* ignore */ }
+      try { spaces = await api("GET", "/reports/spaces"); } catch (_) { /* ignore */ }
+
+      const categories = [
+        ["inventory", "Inventory / CMDB", ["patch_compliance", "inventory_snapshot", "inventory_changes", "asset_relations", "asset_ops", "license_compliance"]],
+        ["users", "Users / Activity", ["login_audit", "security_summary", "work_time", "app_usage", "visited_websites", "print_audit", "email_headers", "productivity_summary", "bandwidth_summary", "block_violations"]],
+        ["network", "Network", ["network_uptime", "network_map_uptime", "alerts_summary"]],
+        ["dataguard", "DataGuard", ["usb_events", "usb_file_audit"]],
+        ["ops", "Ops / HelpDesk", ["agent_outdated", "backup_rpo", "helpdesk_sla"]],
+      ];
+      const kindMeta = Object.fromEntries(REPORT_KINDS.map(([k, l, h]) => [k, { label: l, hint: h }]));
+      let wizStep = 1, wizCat = null, wizKind = null;
+      const wizHost = h("div", { class: "stack" });
+      const renderWizard = () => {
+        if (wizStep === 1) {
+          wizHost.replaceChildren(
+            h("p", { class: "note" }, "Krok 1/3 — wybierz kategorię raportu."),
+            h("div", { class: "row-actions", style: "flex-wrap:wrap;gap:8px" },
+              ...categories.map(([id, label]) => h("button", {
+                class: "btn" + (wizCat === id ? " primary" : ""),
+                type: "button",
+                onclick: () => { wizCat = id; wizStep = 2; renderWizard(); },
+              }, label))));
+          return;
+        }
+        if (wizStep === 2) {
+          const cat = categories.find((c) => c[0] === wizCat) || categories[0];
+          const kinds = (cat[2] || []).filter((k) => kindMeta[k]);
+          wizHost.replaceChildren(
+            h("p", { class: "note" }, "Krok 2/3 — szablon w kategorii „" + cat[1] + "”."),
+            h("div", { class: "row-actions" },
+              h("button", { class: "btn sm", type: "button", onclick: () => { wizStep = 1; renderWizard(); } }, "← Kategorie")),
+            table(["Raport", "Id", ""], kinds.map((kind) => h("tr", {},
+              h("td", {}, h("strong", {}, kindMeta[kind].label), h("div", { class: "muted", style: "font-size:12px" }, kindMeta[kind].hint)),
+              h("td", { class: "mono muted" }, kind),
+              h("td", {}, h("button", { class: "btn sm primary", type: "button", onclick: () => {
+                wizKind = kind; wizStep = 3; renderWizard();
+              } }, "Wybierz")))), "Brak szablonów w kategorii."));
+          return;
+        }
+        const meta = kindMeta[wizKind] || { label: wizKind, hint: "" };
+        wizHost.replaceChildren(
+          h("p", { class: "note" }, "Krok 3/3 — parametry i eksport: " + meta.label),
+          h("div", { class: "row-actions" },
+            h("button", { class: "btn sm", type: "button", onclick: () => { wizStep = 2; renderWizard(); } }, "← Szablony"),
+            can("operator") ? h("button", { class: "btn primary", type: "button", onclick: () => openReportPreview(wizKind, meta.label) }, "Podgląd / parametry") : null,
+            can("operator") ? h("button", { class: "btn sm", type: "button", onclick: () => downloadReport(wizKind, "csv") }, "CSV") : null,
+            can("operator") ? h("button", { class: "btn sm", type: "button", onclick: () => downloadReport(wizKind, "pdf") }, "PDF") : null,
+            can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+              try {
+                await api("POST", "/reports/favorites", { kind: wizKind, label: meta.label });
+                info("Ulubione", h("p", {}, "Dodano " + meta.label));
+                render();
+              } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "★ Ulubione") : null),
+          h("p", { class: "muted" }, meta.hint || ""));
+      };
+      renderWizard();
+
+      const addSpaceBtn = can("admin") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+        const a = await ask("Nowa przestrzeń raportów", [
+          { name: "name", label: "Nazwa", placeholder: "Compliance Q1" },
+          { name: "description", label: "Opis", placeholder: "opcjonalnie" },
+        ], "Utwórz");
+        if (!a || !(a.name || "").trim()) return;
+        try {
+          await api("POST", "/reports/spaces", { name: a.name.trim(), description: a.description || "", totp_code: "" });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "+ Przestrzeń") : null;
+
       shell(h("div", { class: "stack" },
         moduleBanner("Alarmowanie · Raporty",
-          "Szablony raportów — podgląd, CSV/PDF, ulubione i historia generacji (Wave 4).",
-          ["Podgląd", "CSV", "PDF", "Ulubione"],
+          "Wizard raportów (Wave 5), ulubione, przestrzenie i historia generacji.",
+          ["Wizard", "CSV", "PDF", "Ulubione"],
           [h("a", { class: "btn sm", href: "#/alarmowanie" }, "Centrum modułu"),
            h("a", { class: "btn sm", href: "#/ustawienia/raporty" }, "Harmonogramy"),
            h("a", { class: "btn sm", href: "#/powiadomienia" }, "Kanały e-mail"),
            h("a", { class: "btn sm", href: "#/helpdesk/raporty" }, "HelpDesk SLA")]),
         alarmowanieModuleTabs("raporty"),
-        pageHead("Szablony raportów", "Podgląd przed eksportem · zakres dat i użytkownik Windows"),
+        pageHead("Raporty", "Wizard 3-krokowy · przestrzenie · ulubione · historia"),
         filters,
-        h("p", { class: "note" }, "Kliknij Podgląd, ustaw parametry i pobierz dane — potem eksportuj CSV/PDF z tego samego zestawu. Activity wymaga agenta ≥ 0.10.0."),
+        h("section", { class: "card" }, h("h2", {}, "Wizard raportu"), wizHost),
+        h("section", { class: "card" },
+          h("h2", {}, "Przestrzenie", addSpaceBtn),
+          table(["Nazwa", "Opis", ""], (spaces.spaces || []).map((sp) => h("tr", {},
+            h("td", {}, sp.name),
+            h("td", { class: "muted" }, sp.description || "—"),
+            h("td", {}, can("admin") ? h("button", { class: "btn sm danger", onclick: async () => {
+              if (!confirm("Usunąć przestrzeń " + sp.name + "?")) return;
+              try { await api("DELETE", "/reports/spaces/" + encodeURIComponent(sp.id), { totp_code: "" }); render(); }
+              catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Usuń") : null))), "Brak przestrzeni — utwórz grupę szablonów.")),
         h("section", { class: "card" },
           h("h2", {}, "Ulubione"),
           table(["Etykieta", "Typ", ""], (favorites.favorites || []).map((f) => h("tr", {},
@@ -5410,7 +5640,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               can("operator") ? h("button", { class: "btn sm danger", onclick: async () => {
                 try { await api("DELETE", "/reports/favorites/" + encodeURIComponent(f.id)); render(); }
                 catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-              } }, "Usuń") : null))), "Brak ulubionych — dodaj z wiersza szablonu.")),
+              } }, "Usuń") : null))), "Brak ulubionych.")),
         h("section", { class: "card" },
           h("h2", {}, "Historia generacji"),
           table(["Czas", "Raport", "Format", "Status"], (history.history || []).map((j) => h("tr", {},
@@ -5419,7 +5649,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             h("td", {}, j.format),
             h("td", {}, j.status))), "Brak historii.")),
         h("section", { class: "card" },
-          h("h2", {}, "Lista szablonów"),
+          h("h2", {}, "Wszystkie szablony"),
           table(["Raport", "Identyfikator", ""],
             REPORT_KINDS.map(([kind, label, hint]) => h("tr", {},
               h("td", {}, h("strong", {}, label), h("div", { class: "muted", style: "font-size:12px" }, hint)),
@@ -5485,6 +5715,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           { name: "ad_group_id", label: "Grupa AD (opcjonalnie — push tylko na hosty z sesją)", options: usbGroupOpts },
           { name: "mode", label: "Tryb", options: [["audit", "Tylko audyt"], ["block", "Blokuj zapis removable"]], value: "audit" },
           { name: "allow_encrypted", label: "Zezwól na zaszyfrowane USB (org)", options: [["no", "Nie"], ["yes", "Tak — BitLocker To Go / encrypted"]], value: "no" },
+          { name: "exclude_printers", label: "Wyklucz drukarki z audytu USB", options: [["no", "Nie"], ["yes", "Tak"]], value: "no" },
           { name: "name", label: "Nazwa", placeholder: "USB biuro", value: "USB policy" },
           { name: "allow_list", label: "Allow-list Hardware ID (przecinki)", placeholder: "USB\\VID_0781&PID_5567" },
         ], "Zapisz");
@@ -5494,7 +5725,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           await api("POST", "/dataguard/policies", {
             tenant_id: a.tenant_id, branch_id: a.branch_id || "", ad_group_id: a.ad_group_id || "",
             name: a.name || "USB policy", mode: a.mode || "audit",
-            allow_list: allow, allow_encrypted_removable: a.allow_encrypted === "yes", totp_code: "",
+            allow_list: allow, allow_encrypted_removable: a.allow_encrypted === "yes",
+            exclude_printers: a.exclude_printers === "yes", totp_code: "",
           });
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
@@ -6731,17 +6963,60 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         table(["Nazwa", "Zdarzenie", "Klient", "Kanał", "Próg", "Ciche godziny", ""], (rules.rules || []).map((rule) => {
           const qh = rule.quiet_hours || {};
           const fmtMin = (m) => (m == null || m === "") ? "" : (String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0"));
+          const daysLabel = Array.isArray(qh.days) && qh.days.length ? (" · d:" + qh.days.join(",")) : "";
           const qLabel = (qh.start_min != null && qh.end_min != null && (qh.start_min || qh.end_min))
-            ? (fmtMin(qh.start_min) + "–" + fmtMin(qh.end_min)) : "—";
+            ? (fmtMin(qh.start_min) + "–" + fmtMin(qh.end_min) + (qh.tz ? " " + qh.tz : "") + daysLabel) : "—";
+          const editBtn = can("admin") ? h("button", { class: "btn sm", onclick: async () => {
+            const parseHM = (s) => {
+              const m = String(s || "").trim().match(/^(\d{1,2}):(\d{2})$/);
+              if (!m) return null;
+              return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+            };
+            const a = await ask("Edytuj regułę — " + rule.name, [
+              { name: "name", label: "Nazwa", value: rule.name || "" },
+              { name: "channel_id", label: "Kanał", options: chOpts, value: rule.channel_id || "" },
+              { name: "actions", label: "Akcje (przecinki)", value: Array.isArray(rule.actions) ? rule.actions.join(", ") : "create_alert, email" },
+              { name: "threshold", label: "Próg", value: String(rule.threshold || 0) },
+              { name: "enabled", label: "Włączona", options: [["yes", "Tak"], ["no", "Nie"]], value: rule.enabled === false ? "no" : "yes" },
+              { name: "quiet_start", label: "Cicha od (HH:MM)", placeholder: "22:00", value: fmtMin(qh.start_min) },
+              { name: "quiet_end", label: "Cicha do (HH:MM)", placeholder: "06:00", value: fmtMin(qh.end_min) },
+              { name: "quiet_days", label: "Dni ciche", value: Array.isArray(qh.days) ? qh.days.join(",") : "0,1,2,3,4,5,6" },
+              { name: "clear_quiet", label: "Wyczyść ciche godziny", options: [["no", "Nie"], ["yes", "Tak"]], value: "no" },
+              totpField,
+            ], "Zapisz");
+            if (!a) return;
+            const actions = String(a.actions || "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+            const qs = parseHM(a.quiet_start), qe = parseHM(a.quiet_end);
+            let quiet_hours = undefined;
+            if (qs != null && qe != null) {
+              quiet_hours = {
+                start_min: qs, end_min: qe, tz: qh.tz || "Europe/Warsaw",
+                days: String(a.quiet_days || "0,1,2,3,4,5,6").split(",").map((x) => parseInt(x.trim(), 10)).filter((n) => !Number.isNaN(n)),
+              };
+            }
+            try {
+              await api("PATCH", "/alert-rules/" + encodeURIComponent(rule.id), {
+                name: a.name, channel_id: a.channel_id || "",
+                actions: actions.length ? actions : undefined,
+                threshold: parseInt(a.threshold, 10) || 0,
+                enabled: a.enabled !== "no",
+                quiet_hours, clear_quiet_hours: a.clear_quiet === "yes",
+                totp_code: a.totp_code || "",
+              });
+              tabNotify(body);
+            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+          } }, "Edytuj") : null;
           return h("tr", {},
           h("td", {}, rule.name), h("td", { class: "mono" }, rule.event_type),
           h("td", {}, rule.tenant || "—"), h("td", { class: "mono muted" }, rule.channel_id ? rule.channel_id.slice(0, 8) + "…" : "—"),
           h("td", {}, String(rule.threshold || 0)),
           h("td", { class: "muted" }, qLabel),
-          h("td", {}, can("admin") ? h("button", { class: "btn sm", onclick: async () => {
-            try { await api("DELETE", "/alert-rules/" + encodeURIComponent(rule.id), { totp_code: "" }); tabNotify(body); }
-            catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-          } }, "Usuń") : null));
+          h("td", {}, h("div", { class: "row-actions" },
+            editBtn,
+            can("admin") ? h("button", { class: "btn sm", onclick: async () => {
+              try { await api("DELETE", "/alert-rules/" + encodeURIComponent(rule.id), { totp_code: "" }); tabNotify(body); }
+              catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Usuń") : null)));
         }), "Brak reguł — używane są subskrypcje kanałów.")));
   }
 
@@ -6802,18 +7077,16 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       if (state.contextTenant && !(state.me && (state.me.role === "client" || state.me.tenant_id))) {
         headers["X-ArNet-Tenant"] = state.contextTenant;
       }
-      const fromEl = document.getElementById("report-from");
-      const toEl = document.getElementById("report-to");
-      const acctEl = document.getElementById("report-account");
+      const scope = reportScopeParams(opts || {});
       const res = await fetch("/api/v1/reports", {
         method: "POST", credentials: "same-origin",
         headers,
         body: JSON.stringify({
           kind, format: format || "csv",
           tenant_id: state.contextTenant || undefined,
-          from: (opts && opts.from) || (fromEl && fromEl.value) || "",
-          to: (opts && opts.to) || (toEl && toEl.value) || "",
-          account: (opts && opts.account) || (acctEl && acctEl.value) || activityAccountParam() || "",
+          from: scope.from, to: scope.to, account: scope.account,
+          branch_id: scope.branch_id || undefined,
+          network_map_id: scope.network_map_id || undefined,
         }),
       });
       if (!res.ok) {
@@ -7329,7 +7602,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       const catOpts = [["", "— brak —"], ...(catRes.categories || []).map((c) => [c.id, c.name])];
       let atts = { attachments: [] };
       try { atts = await api("GET", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/attachments"); } catch (_) { /* ignore */ }
-      const commentBox = h("textarea", { rows: "3", style: "width:100%", placeholder: "Dodaj komentarz…" });
+      const commentBox = h("textarea", { rows: "3", style: "width:100%", placeholder: "Dodaj komentarz… (Ctrl+V wkleja zrzut ekranu jako załącznik)" });
       const canComment = can("operator") || state.me.role === "client";
       const addComment = canComment ? h("button", { class: "btn sm primary", onclick: async () => {
         const body = (commentBox.value || "").trim();
@@ -7339,7 +7612,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           viewHDTicketDetail(ticketId);
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Dodaj komentarz") : null;
-      const fileInput = h("input", { type: "file", style: "display:none", onchange: async () => {
+      const fileInput = h("input", { type: "file", accept: "image/*,*/*", style: "display:none", onchange: async () => {
         const f = fileInput.files && fileInput.files[0];
         if (!f) return;
         try {
@@ -7348,6 +7621,26 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } });
       const uploadBtn = can("operator") ? h("button", { class: "btn sm", onclick: () => fileInput.click() }, "Dodaj załącznik") : null;
+      if (can("operator") || state.me.role === "client") {
+        commentBox.addEventListener("paste", async (ev) => {
+          const items = ev.clipboardData && ev.clipboardData.items;
+          if (!items) return;
+          for (const it of items) {
+            if (!it.type || !it.type.startsWith("image/")) continue;
+            ev.preventDefault();
+            const blob = it.getAsFile();
+            if (!blob) continue;
+            const fname = "paste-" + new Date().toISOString().replace(/[:.]/g, "-") + ".png";
+            const file = new File([blob], fname, { type: blob.type || "image/png" });
+            try {
+              await apiUpload("/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/attachments", file);
+              info("Załącznik", h("p", {}, "Wklejono zrzut: " + fname));
+              viewHDTicketDetail(ticketId);
+            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            break;
+          }
+        });
+      }
       const statusBtn = can("operator") ? h("button", { class: "btn sm", onclick: async () => {
         const a = await ask("Zmień status", [
           { name: "status", label: "Status", options: [["open", "open"], ["pending", "pending"], ["on_hold", "on_hold"], ["resolved", "resolved"], ["closed", "closed"]], value: t.status },
@@ -8071,19 +8364,42 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                 catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
               } }, "Usuń") : null))),
             "Brak wzorców (uruchom migracje 00040–00054).")),
-        h("section", { class: "card" },
-          table(
-            ["Tag", "Nazwa", "Kategoria", "Seryjny", "Właściciel", "Lokalizacja", "Klient", "Zaktualizowany"],
-            assets.map((a) => h("tr", { style: "cursor:pointer", onclick: () => { location.hash = "#/assets/" + encodeURIComponent(a.id); } },
-              h("td", { class: "mono" }, a.tag || "—"),
-              h("td", {}, a.name),
-              h("td", { class: "muted" }, a.category || "—"),
-              h("td", { class: "mono muted" }, a.serial || "—"),
-              h("td", { class: "muted" }, a.owner || "—"),
-              h("td", { class: "muted" }, a.location || "—"),
-              h("td", { class: "muted" }, a.tenant_name || "—"),
-              h("td", { class: "muted" }, fmtDate(a.updated_at)))),
-            "Brak zasobów. Dodaj pierwszy zasób przyciskiem powyżej."))));
+        (() => {
+          const selected = new Set();
+          const bulkBtn = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+            const ids = [...selected];
+            if (!ids.length) { info("Zaznacz zasoby", h("p", {}, "Zaznacz checkboxy przed duplikacją.")); return; }
+            if (!confirm("Zduplikować zaznaczone (" + ids.length + ")?")) return;
+            try {
+              const r = await api("POST", "/assets/duplicate-bulk", { ids, totp_code: "" });
+              info("Duplikacja", h("p", {}, "Utworzono: " + (r.count || 0)));
+              render();
+            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+          } }, "Duplikuj zaznaczone") : null;
+          return h("section", { class: "card" },
+            h("div", { class: "row-actions" }, h("h2", {}, "Zasoby"), bulkBtn),
+            table(
+              ["", "Tag", "Nazwa", "Kategoria", "Seryjny", "Właściciel", "Lokalizacja", "Klient", "Zaktualizowany"],
+              assets.map((a) => {
+                const cb = can("operator") ? h("input", {
+                  type: "checkbox", onclick: (ev) => {
+                    ev.stopPropagation();
+                    if (ev.target.checked) selected.add(a.id); else selected.delete(a.id);
+                  },
+                }) : h("span", {}, "");
+                return h("tr", { style: "cursor:pointer", onclick: () => { location.hash = "#/assets/" + encodeURIComponent(a.id); } },
+                  h("td", { onclick: (ev) => ev.stopPropagation() }, cb),
+                  h("td", { class: "mono" }, a.tag || "—"),
+                  h("td", {}, a.name),
+                  h("td", { class: "muted" }, a.category || "—"),
+                  h("td", { class: "mono muted" }, a.serial || "—"),
+                  h("td", { class: "muted" }, a.owner || "—"),
+                  h("td", { class: "muted" }, a.location || "—"),
+                  h("td", { class: "muted" }, a.tenant_name || "—"),
+                  h("td", { class: "muted" }, fmtDate(a.updated_at)));
+              }),
+              "Brak zasobów. Dodaj pierwszy zasób przyciskiem powyżej."));
+        })()));
     });
   }
 

@@ -68,7 +68,7 @@ func CollectRows(ctx context.Context, db *pgxpool.Pool, kind, tenantID string, p
 	case "asset_ops":
 		return assetOpsRows(ctx, db, tenantID, params)
 	case "login_audit":
-		return securityRows(ctx, db, tenantID, params)
+		return loginAuditRows(ctx, db, tenantID, params)
 	case "network_map_uptime":
 		return networkMapUptimeRows(ctx, db, tenantID, params)
 	default:
@@ -837,11 +837,63 @@ func assetOpsRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Para
 	return rows, q.Err()
 }
 
+func loginAuditRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
+	from, to := p.Window(7)
+	branch := strings.TrimSpace(p.BranchID)
+	rows := [][]string{{"time", "hostname", "event_id", "account", "domain", "logon_type", "ip", "status", "workstation"}}
+	q, err := db.Query(ctx, `
+		SELECT e.time_created::text, a.hostname, e.event_id::text,
+			COALESCE(e.details->>'TargetUserName', e.details->>'account', ''),
+			COALESCE(e.details->>'TargetDomainName', e.details->>'domain', ''),
+			COALESCE(e.details->>'LogonType', ''),
+			COALESCE(e.details->>'IpAddress', e.details->>'ip', ''),
+			CASE WHEN e.event_id=4625 THEN 'failed' WHEN e.event_id=4624 THEN 'success' ELSE e.event_id::text END,
+			COALESCE(e.details->>'WorkstationName', e.details->>'workstation', '')
+		FROM security_events e JOIN agents a ON a.id=e.agent_id
+		WHERE e.event_id IN (4624,4625) AND e.time_created >= $2 AND e.time_created <= $3
+		  AND ($1='' OR a.tenant_id=$1::uuid)
+		  AND ($4='' OR a.branch_id=$4::uuid)
+		ORDER BY e.time_created DESC LIMIT 5000`, tenantID, from, to, branch)
+	if err != nil {
+		return nil, err
+	}
+	defer q.Close()
+	for q.Next() {
+		var at, host, eid, acct, dom, ltype, ip, st, ws string
+		if err := q.Scan(&at, &host, &eid, &acct, &dom, &ltype, &ip, &st, &ws); err != nil {
+			return nil, err
+		}
+		rows = append(rows, []string{at, host, eid, acct, dom, ltype, ip, st, ws})
+	}
+	return rows, q.Err()
+}
+
 func networkMapUptimeRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
 	mapID := strings.TrimSpace(p.NetworkMapID)
-	rows := [][]string{{"map", "hostname", "ip", "status", "last_seen"}}
+	windowStart, windowEnd := p.Window(7)
+	rows := [][]string{{"map", "hostname", "ip", "status", "uptime_pct", "last_seen"}}
+	hist := map[string][]statusEvt{}
+	hq, err := db.Query(ctx, `
+		SELECT h.device_id::text, h.observed_at, h.status
+		FROM network_device_status_history h
+		JOIN network_map_members mm ON mm.device_id=h.device_id
+		JOIN network_maps m ON m.id=mm.map_id
+		WHERE h.observed_at >= $2 AND h.observed_at <= $3
+		  AND ($1='' OR m.tenant_id=$1::uuid)
+		  AND ($4='' OR m.id=$4::uuid)
+		ORDER BY h.device_id, h.observed_at`, tenantID, windowStart, windowEnd, mapID)
+	if err == nil {
+		defer hq.Close()
+		for hq.Next() {
+			var id, st string
+			var at time.Time
+			if hq.Scan(&id, &at, &st) == nil {
+				hist[id] = append(hist[id], statusEvt{at: at, status: st})
+			}
+		}
+	}
 	q, err := db.Query(ctx, `
-		SELECT m.name, COALESCE(d.hostname,''), host(d.ip), d.status,
+		SELECT d.id::text, m.name, COALESCE(d.hostname,''), host(d.ip), d.status,
 		       COALESCE(d.last_seen_at::text,'')
 		FROM network_maps m
 		JOIN network_map_members mm ON mm.map_id=m.id
@@ -854,12 +906,18 @@ func networkMapUptimeRows(ctx context.Context, db *pgxpool.Pool, tenantID string
 		return nil, err
 	}
 	defer q.Close()
+	now := windowEnd
+	windowSec := now.Sub(windowStart).Seconds()
+	if windowSec < 1 {
+		windowSec = 1
+	}
 	for q.Next() {
-		var mapName, host, ip, st, seen string
-		if err := q.Scan(&mapName, &host, &ip, &st, &seen); err != nil {
+		var id, mapName, host, ip, st, seen string
+		if err := q.Scan(&id, &mapName, &host, &ip, &st, &seen); err != nil {
 			return nil, err
 		}
-		rows = append(rows, []string{mapName, host, ip, st, seen})
+		pct := formatUptimePct(hist[id], windowStart, now, st, windowSec)
+		rows = append(rows, []string{mapName, host, ip, st, pct, seen})
 	}
 	return rows, q.Err()
 }
