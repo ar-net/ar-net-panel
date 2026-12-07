@@ -232,6 +232,7 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/helpdesk/broadcasts", s.handleHDBroadcastList)
 					r.Get("/helpdesk/chat", s.handleHDChatList)
 					r.Get("/helpdesk/categories", s.handleHDCategoryList)
+					r.Get("/helpdesk/categories/{id}/staff", s.handleHDCategoryStaffList)
 					r.Get("/helpdesk/kpi", s.handleHDKPI)
 					// ---------- Assets (read) ----------
 					r.Get("/assets", s.handleAssetList)
@@ -273,6 +274,7 @@ func (s *Server) PanelHandler() http.Handler {
 						// ---------- HelpDesk categories + attachments (write) ----------
 						r.Post("/helpdesk/categories", s.handleHDCategoryCreate)
 						r.Delete("/helpdesk/categories/{id}", s.handleHDCategoryDelete)
+						r.Put("/helpdesk/categories/{id}/staff", s.handleHDCategoryStaffSet)
 						r.Post("/helpdesk/tickets/{id}/attachments", s.handleHDTicketAttachmentUpload)
 						r.Get("/helpdesk/tickets/{id}/attachments", s.handleHDTicketAttachmentList)
 						r.Get("/helpdesk/tickets/{id}/attachments/{attID}", s.handleHDTicketAttachmentDownload)
@@ -329,6 +331,8 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/agents/{id}/reboot", s.handleAgentPower("reboot_host"))
 						r.Post("/agents/{id}/shutdown", s.handleAgentPower("shutdown_host"))
 						r.Post("/agents/{id}/wake", s.handleAgentWakeOnLan)
+						r.Post("/agents/{id}/file-scan", s.handleAgentFileScan)
+						r.Post("/agents/{id}/uninstall-msi", s.handleAgentUninstallMSI)
 						r.Post("/remote/{id}/stop", s.handleRemoteStop)
 						r.Get("/remote/{id}", s.handleRemoteStatus)
 						r.Get("/remote/{id}/frame", s.handleRemoteFrame)
