@@ -308,7 +308,8 @@
       ["helpdesk/kategorie", "Kategorie", "Personel kategorii"],
       ["helpdesk/pola", "Pola własne", "Schemat pól ticketów"],
       ["helpdesk/zastepstwa", "Zastępstwa", "Urlopy · auto-assign"],
-      ["helpdesk/kb", "Baza wiedzy", "Artykuły · tagi"],
+      ["helpdesk/kb", "Baza wiedzy", "Artykuły · kategorie · oceny"],
+      ["helpdesk/sciezki-zatwierdzen", "Ścieżki zatwierdzeń", "Szablony multi-step"],
       ["helpdesk/chat", "Chat", "Wątki z klientami"],
       ["helpdesk/poczta", "Poczta", "Skrzynki IMAP"],
       ["sygnalista", "Sygnalista", "Whistleblower"],
@@ -826,6 +827,7 @@
     if (r === "helpdesk") {
       if (parts[1] === "tickety" && parts[2]) { viewHDTicketDetail(parts[2]); return; }
       if (parts[1] === "kb" && parts[2]) { viewHDKBDetail(parts[2]); return; }
+      if (parts[1] === "sciezki-zatwierdzen") { viewHDApprovalWorkflows(); return; }
       if (parts[1] === "chat" && parts[2]) { viewHDChatThread(parts[2]); return; }
       r = parts[1] ? ("helpdesk/" + parts[1]) : "helpdesk";
     }
@@ -902,6 +904,7 @@
       "dataguard/device-policy": viewDGDevicePolicy,
       "helpdesk/tickety": viewHDTickets, "helpdesk/nowy": viewHDNewTicket,
       "helpdesk/sla": viewHDSLA, "helpdesk/kb": viewHDKB,
+      "helpdesk/sciezki-zatwierdzen": viewHDApprovalWorkflows,
       "helpdesk/chat": viewHDChat, "helpdesk/komunikaty": viewHDBroadcasts,
       "helpdesk/poczta": viewHDMail, "helpdesk/raporty": viewHDReports,
       "helpdesk/kategorie": viewHDCategories,
@@ -8627,6 +8630,24 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           viewHDTicketDetail(ticketId);
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Zatwierdzenie") : null;
+      const applyWorkflowBtn = can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+        const wf = await api("GET", "/helpdesk/approval-workflows").catch(() => ({ workflows: [] }));
+        const opts = (wf.workflows || []).map((w) => [w.id, w.name + " (" + ((w.steps || []).length) + " kroków)"]);
+        if (!opts.length) { info("Ścieżki", h("p", {}, "Brak szablonów — utwórz w #/helpdesk/sciezki-zatwierdzen.")); return; }
+        const a = await ask("Zastosuj ścieżkę zatwierdzeń", [
+          { name: "workflow_id", label: "Ścieżka", options: opts },
+          { text: "Utworzy łańcuch pending kroków (step_order) na tym tickecie." },
+          totpField,
+        ], "Zastosuj");
+        if (!a) return;
+        try {
+          const r = await api("POST", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/approvals/apply-workflow", {
+            workflow_id: a.workflow_id, totp_code: a.totp_code || "",
+          });
+          info("Ścieżka", h("p", {}, "Dodano kroków: " + (r.count || 0)));
+          viewHDTicketDetail(ticketId);
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Ścieżka zatwierdzeń") : null;
       const watchBtn = can("operator") ? h("button", { class: "btn sm", onclick: async () => {
         try {
           await api("POST", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/watchers", {});
@@ -8689,7 +8710,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       hdShell("tickety", "Ticket #" + (t.number || ""), t.subject || "",
         fileInput,
         h("div", { class: "row-actions" },
-          h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "← Lista"), statusBtn, assignCatBtn, hostBtn, uploadBtn, linkAssetBtn, requestApprovalBtn, watchBtn),
+          h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "← Lista"), statusBtn, assignCatBtn, hostBtn, uploadBtn, linkAssetBtn, requestApprovalBtn, applyWorkflowBtn, watchBtn),
         h("section", { class: "card" },
           h("p", {}, hdStatusBadge(t.status), " ", hdPriorityBadge(t.priority), " · ", t.tenant_name || "—", " · ", t.requester_email || "—"),
           h("p", { class: "muted" }, "Kategoria: ", t.category_name || "—", " · Przypisany: ", t.assignee_email || "—"),
@@ -9001,16 +9022,21 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   // KB articles list with inline create/edit/delete.
   function viewHDKB() {
     return loadInto(async () => {
-      const qParam = (new URLSearchParams(location.hash.split("?")[1] || "")).get("q") || "";
-      let searchQ = qParam;
+      const hp = new URLSearchParams(location.hash.split("?")[1] || "");
+      let searchQ = hp.get("q") || "";
+      const catFilter = hp.get("category_id") || "";
+      const cats = await api("GET", "/helpdesk/kb/categories").catch(() => ({ categories: [] }));
+      const catOpts = [["", "— bez kategorii —"], ...(cats.categories || []).map((c) => [c.id, c.name])];
       const qs = new URLSearchParams({ published: "0" });
       if (searchQ) qs.set("q", searchQ);
+      if (catFilter) qs.set("category_id", catFilter);
       const data = await api("GET", "/helpdesk/kb?" + qs.toString()).catch(() => ({ articles: [] }));
       const articles = data.articles || [];
 
       const addBtn = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
         const a = await ask("Nowy artykuł KB", [
           { name: "title", label: "Tytuł", placeholder: "Jak zresetować hasło…" },
+          { name: "category_id", label: "Kategoria", options: catOpts },
           { name: "tags", label: "Tagi (oddzielone przecinkami)", placeholder: "windows, hasło" },
           { name: "body_md", label: "Treść (Markdown)", rows: 8, placeholder: "## Kroki…" },
           { name: "published", label: "Opublikuj od razu? (tak/nie)", value: "nie" },
@@ -9020,34 +9046,56 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         try {
           await api("POST", "/helpdesk/kb", {
             title: a.title, tags, published: a.published === "tak",
-            body_md: a.body_md || "",
+            body_md: a.body_md || "", category_id: a.category_id || "",
           });
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Nowy artykuł") : null;
+      const addCatBtn = can("operator") ? h("button", { class: "btn sm", onclick: async () => {
+        const a = await ask("Nowa kategoria KB", [
+          { name: "name", label: "Nazwa", placeholder: "Sieć i dostęp" },
+          { name: "slug", label: "Slug (opcjonalnie)", placeholder: "siec" },
+        ], "Utwórz");
+        if (!a) return;
+        try {
+          await api("POST", "/helpdesk/kb/categories", { name: a.name, slug: a.slug || "" });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "+ Kategoria") : null;
       const searchBox = h("input", { type: "search", placeholder: "Szukaj w KB…", value: searchQ, style: "min-width:14rem" });
+      const catSel = h("select", {},
+        h("option", { value: "" }, "Wszystkie kategorie"),
+        ...(cats.categories || []).map((c) => h("option", { value: c.id, selected: c.id === catFilter ? true : null },
+          c.name + " (" + (c.article_count || 0) + ")")));
       const searchBtn = h("button", { class: "btn sm", type: "button", onclick: () => {
         const q = (searchBox.value || "").trim();
-        location.hash = q ? "#/helpdesk/kb?q=" + encodeURIComponent(q) : "#/helpdesk/kb";
+        const c = catSel.value || "";
+        const p = new URLSearchParams();
+        if (q) p.set("q", q);
+        if (c) p.set("category_id", c);
+        location.hash = "#/helpdesk/kb" + (p.toString() ? "?" + p.toString() : "");
         render();
-      } }, "Szukaj");
+      } }, "Filtruj");
 
       shell(h("div", { class: "stack" },
         moduleBanner("HelpDesk · Baza wiedzy (KB)",
-          "Szkic → Opublikuj → widoczne na /baza-wiedzy (theme Ar-Net). Szablony: Wzorce domyślne.",
-          ["Markdown", "Tagi", "Draft", "Publish", "Search"],
+          "Kategorie · oceny pomocności · publikacja na /baza-wiedzy.",
+          ["Markdown", "Kategorie", "Ratings", "Publish"],
           [h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Tickety"),
+           h("a", { class: "btn sm", href: "#/helpdesk/sciezki-zatwierdzen" }, "Ścieżki zatwierdzeń"),
            h("a", { class: "btn sm", href: "/baza-wiedzy", target: "_blank" }, "Portal publiczny")]),
-        pageHead("Baza wiedzy (KB)", `Artykuły: ${articles.length}`, h("span", { class: "row-actions" }, searchBox, searchBtn, addBtn)),
+        pageHead("Baza wiedzy (KB)", `Artykuły: ${articles.length}`,
+          h("span", { class: "row-actions" }, catSel, searchBox, searchBtn, addCatBtn, addBtn)),
         h("section", { class: "card" },
-          h("p", { class: "note" }, "Publikacja: utwórz artykuł (Opublikuj = tak) albo kliknij „Opublikuj” przy szkicu. Globalne artykuły (bez tenanta) są widoczne na /baza-wiedzy dla wszystkich. Wzorce: hub HelpDesk → „Wzorce domyślne” (kopiuje też KB)."),
+          h("p", { class: "note" }, "Filtruj po kategorii. Oceny „pomocne?” zbierane na portalu publicznym."),
           table(
-            ["Tytuł", "Tagi", "Status", "Zaktualizowany", ""],
+            ["Tytuł", "Kategoria", "Tagi", "Pomocne", "Status", ""],
             articles.map((a) => h("tr", {},
               h("td", {}, h("a", { href: "#/helpdesk/kb/" + encodeURIComponent(a.id) }, a.title)),
+              h("td", { class: "muted" }, a.category_name || "—"),
               h("td", { class: "muted" }, (a.tags || []).join(", ") || "—"),
+              h("td", { class: "mono muted" }, "+" + (a.helpful_yes || 0) + " / −" + (a.helpful_no || 0)),
               h("td", {}, a.published ? h("span", { class: "badge ok" }, "opublikowany") : h("span", { class: "badge" }, "szkic")),
-              h("td", { class: "muted" }, fmtDate(a.updated_at)),
               h("td", { class: "row-actions" },
                 h("a", { class: "btn sm", href: "#/helpdesk/kb/" + encodeURIComponent(a.id) }, "Otwórz"),
                 can("operator") ? h("button", { class: "btn sm", onclick: async () => {
@@ -9060,16 +9108,19 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                   try { await api("DELETE", "/helpdesk/kb/" + encodeURIComponent(a.id)); render(); }
                   catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
                 } }, "Usuń") : null))),
-            searchQ ? "Brak wyników dla: " + searchQ : "Brak artykułów KB."))));
+            searchQ || catFilter ? "Brak wyników." : "Brak artykułów KB."))));
     });
   }
 
   function viewHDKBDetail(articleId) {
     return loadInto(async () => {
       const a = await api("GET", "/helpdesk/kb/" + encodeURIComponent(articleId));
+      const cats = await api("GET", "/helpdesk/kb/categories").catch(() => ({ categories: [] }));
+      const catOpts = [["", "— bez kategorii —"], ...(cats.categories || []).map((c) => [c.id, c.name])];
       const editBtn = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
         const f = await ask("Edytuj artykuł KB", [
           { name: "title", label: "Tytuł", value: a.title },
+          { name: "category_id", label: "Kategoria", options: catOpts, value: a.category_id || "" },
           { name: "tags", label: "Tagi", value: (a.tags || []).join(", ") },
           { name: "body_md", label: "Treść (Markdown)", rows: 12, value: a.body_md || "" },
           { name: "published", label: "Opublikowany? (tak/nie)", value: a.published ? "tak" : "nie" },
@@ -9079,6 +9130,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         try {
           await api("PATCH", "/helpdesk/kb/" + encodeURIComponent(articleId), {
             title: f.title, body_md: f.body_md, tags, published: f.published === "tak",
+            category_id: f.category_id || "",
           });
           viewHDKBDetail(articleId);
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
@@ -9089,12 +9141,58 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           h("a", { class: "btn sm", href: "#/helpdesk/kb" }, "← Lista KB"),
         ]),
         pageHead(a.title,
-          (a.published ? "Opublikowany" : "Szkic") + " · " + fmtDate(a.updated_at),
+          (a.published ? "Opublikowany" : "Szkic") + " · " + (a.category_name || "bez kat.") +
+          " · +" + (a.helpful_yes || 0) + "/−" + (a.helpful_no || 0) + " · " + fmtDate(a.updated_at),
           editBtn),
         h("section", { class: "card stack" },
           h("p", { class: "muted" }, "Tagi: " + ((a.tags || []).join(", ") || "—")),
           h("div", { class: "card", style: "padding:1rem" },
             h("pre", { class: "mono", style: "white-space:pre-wrap;margin:0" }, a.body_md || "(brak treści)")))));
+    });
+  }
+
+  function viewHDApprovalWorkflows() {
+    return loadInto(async () => {
+      const data = await api("GET", "/helpdesk/approval-workflows").catch(() => ({ workflows: [] }));
+      const workflows = data.workflows || [];
+      const addBtn = can("operator") ? h("button", { class: "btn primary", onclick: async () => {
+        const users = await api("GET", "/users").catch(() => ({ users: [] }));
+        const approverOpts = [["", "— dowolny admin/operator —"], ...(users.users || [])
+          .filter((u) => u.role === "admin" || u.role === "operator")
+          .map((u) => [u.id, (u.email || u.id) + " · " + (u.role || "")])];
+        const a = await ask("Nowa ścieżka zatwierdzeń", [
+          { name: "name", label: "Nazwa", placeholder: "Zakup sprzętu" },
+          { name: "description", label: "Opis", placeholder: "opcjonalnie" },
+          { name: "step1_name", label: "Krok 1 — nazwa", value: "Akceptacja merytoryczna" },
+          { name: "step1_approver", label: "Krok 1 — zatwierdzający", options: approverOpts },
+          { name: "step2_name", label: "Krok 2 — nazwa (puste = jeden krok)", value: "Akceptacja IT" },
+          { name: "step2_approver", label: "Krok 2 — zatwierdzający", options: approverOpts },
+        ], "Utwórz");
+        if (!a) return;
+        const steps = [{ name: a.step1_name || "Krok 1", approver_user_id: a.step1_approver || "", note_template: a.step1_name || "" }];
+        if ((a.step2_name || "").trim()) {
+          steps.push({ name: a.step2_name, approver_user_id: a.step2_approver || "", note_template: a.step2_name });
+        }
+        try {
+          await api("POST", "/helpdesk/approval-workflows", {
+            name: a.name, description: a.description || "", steps,
+          });
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Nowa ścieżka") : null;
+      shell(h("div", { class: "stack" },
+        moduleBanner("HelpDesk · Ścieżki zatwierdzeń",
+          "Szablony multi-step — „Ścieżka zatwierdzeń” na tickecie tworzy łańcuch pending.",
+          ["workflows", "step_order"],
+          [h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Tickety")]),
+        pageHead("Ścieżki zatwierdzeń", String(workflows.length), addBtn),
+        h("section", { class: "card" },
+          table(["Nazwa", "Kroki", "Opis"], workflows.map((w) => h("tr", {},
+            h("td", {}, w.name),
+            h("td", {}, (w.steps || []).map((s) => s.step_order + ". " + (s.name || "") +
+              (s.approver_email ? " → " + s.approver_email : "")).join(" · ") || "—"),
+            h("td", { class: "muted" }, w.description || "—"))),
+            "Brak ścieżek — dodaj szablon lub użyj seedu globalnego."))));
     });
   }
 

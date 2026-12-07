@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-08 · **Panel:** ≥ 0.15.17 · **Agent:** ≥ 0.13.5  
+**Data:** 2026-12-08 · **Panel:** ≥ 0.15.18 · **Agent:** ≥ 0.13.5  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.15.x).
 
@@ -29,7 +29,7 @@ Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Invent
 
 1. **Out** — kernel MITM / MIB RFC compiler / netTools / Play listing (świadomie).  
 2. **Nakivo (extra)** — read-only podgląd ostatnich kopii z API; restore/testy później.  
-3. **Ops polish residual** — named approval workflow templates, KB categories/ratings, CSAT/escalation, CMDB relation graph (P2).
+3. **Ops polish residual** — CSAT/escalation, CMDB relation graph (P2); KB categories/ratings + approval workflow templates **done 0.15.18**.
 
 **Już nie proponować ponownie (wdrożone 0.12–0.14.x):** licencja AR-…, mapy user/smart, profile agentów, smart groups/merge, compliance/Regulacje, productivity per-user + account picker, installer MSI/ZIP per client, docs operatorskie, RD cursor 0.12.4 / soft-KVM, tray + ACK, report account select, usunięcie Axence z UI, IPFIX/sFlow, Cloud Relay dial-out, PAC/deny-default, RSoP/LGPO, UIA, mega patterns, SNMP v3 GET, itd.
 
@@ -385,6 +385,12 @@ Po 0.15.16 głębokość MSP ≈ **~98–99%** checklisty (SLA BH + WinGet fleet
 2. Bulk defer offline + deferred panel. → **done**.  
 3. Retry failed / cancel queued. → **done**.  
 4. WinGet fleet → shared batch in distribution tasks. → **done**.
+
+### Fala 20 — KB + approval templates (0.15.18) — **done 2026-12-08**
+
+1. KB categories + public/SPA filter. → **done**.  
+2. Helpful ratings on public portal. → **done**.  
+3. Approval workflow templates + apply on ticket. → **done**.
 
 ---
 

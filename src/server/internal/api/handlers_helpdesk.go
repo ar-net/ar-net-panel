@@ -663,24 +663,35 @@ func (s *Server) handleHDKBList(w http.ResponseWriter, r *http.Request) {
 	tid, _ := requestScope(r)
 	onlyPublished := r.URL.Query().Get("published") != "0" // default: published only
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	catID := strings.TrimSpace(r.URL.Query().Get("category_id"))
 
 	args := []any{tid}
-	where := "($1='' OR tenant_id=$1::uuid)"
+	where := "($1='' OR a.tenant_id=$1::uuid)"
 	if onlyPublished {
-		where += " AND published = true"
+		where += " AND a.published = true"
+	}
+	if catID != "" && reUUID.MatchString(catID) {
+		args = append(args, catID)
+		where += ` AND a.category_id=$` + itoa(len(args)) + `::uuid`
 	}
 	if q != "" {
 		args = append(args, q)
 		n := len(args)
-		where += ` AND (title ILIKE '%'||$` + itoa(n) + `||'%'
-			OR body_md ILIKE '%'||$` + itoa(n) + `||'%'
-			OR EXISTS (SELECT 1 FROM unnest(COALESCE(tags, ARRAY[]::text[])) t WHERE t ILIKE '%'||$` + itoa(n) + `||'%'))`
+		where += ` AND (a.title ILIKE '%'||$` + itoa(n) + `||'%'
+			OR a.body_md ILIKE '%'||$` + itoa(n) + `||'%'
+			OR EXISTS (SELECT 1 FROM unnest(COALESCE(a.tags, ARRAY[]::text[])) t WHERE t ILIKE '%'||$` + itoa(n) + `||'%'))`
 	}
 
 	rows, err := s.Store.DB.Query(r.Context(), `
-		SELECT id::text, COALESCE(tenant_id::text,''), title, tags, published, created_at, updated_at
-		FROM hd_kb_articles WHERE `+where+`
-		ORDER BY updated_at DESC LIMIT 500`, args...)
+		SELECT a.id::text, COALESCE(a.tenant_id::text,''), a.title, a.tags, a.published,
+		       COALESCE(a.category_id::text,''), COALESCE(c.name,''),
+		       a.created_at, a.updated_at,
+		       COALESCE((SELECT COUNT(*) FROM hd_kb_ratings r WHERE r.article_id=a.id AND r.helpful),0),
+		       COALESCE((SELECT COUNT(*) FROM hd_kb_ratings r WHERE r.article_id=a.id AND NOT r.helpful),0)
+		FROM hd_kb_articles a
+		LEFT JOIN hd_kb_categories c ON c.id=a.category_id
+		WHERE `+where+`
+		ORDER BY a.updated_at DESC LIMIT 500`, args...)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -689,17 +700,20 @@ func (s *Server) handleHDKBList(w http.ResponseWriter, r *http.Request) {
 
 	var list []map[string]any
 	for rows.Next() {
-		var id, tenID, title string
+		var id, tenID, title, cat, catName string
 		var tags []string
 		var published bool
 		var createdAt, updatedAt time.Time
-		if err := rows.Scan(&id, &tenID, &title, &tags, &published, &createdAt, &updatedAt); err != nil {
+		var yes, no int
+		if err := rows.Scan(&id, &tenID, &title, &tags, &published, &cat, &catName, &createdAt, &updatedAt, &yes, &no); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
 		list = append(list, map[string]any{
 			"id": id, "tenant_id": tenID, "title": title, "tags": tags,
-			"published": published, "created_at": createdAt, "updated_at": updatedAt,
+			"published": published, "category_id": cat, "category_name": catName,
+			"helpful_yes": yes, "helpful_no": no,
+			"created_at": createdAt, "updated_at": updatedAt,
 		})
 	}
 	writeJSON(w, 200, map[string]any{"articles": nz(list), "q": q})
@@ -714,33 +728,40 @@ func (s *Server) handleHDKBGet(w http.ResponseWriter, r *http.Request) {
 	}
 	tid, _ := requestScope(r)
 
-	var artID, tenID, title, bodyMD string
+	var artID, tenID, title, bodyMD, cat, catName string
 	var tags []string
 	var published bool
 	var createdAt, updatedAt time.Time
 	err := s.Store.DB.QueryRow(r.Context(), `
-		SELECT id::text, COALESCE(tenant_id::text,''), title, body_md, tags, published, created_at, updated_at
-		FROM hd_kb_articles WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)`,
+		SELECT a.id::text, COALESCE(a.tenant_id::text,''), a.title, a.body_md, a.tags, a.published,
+		       COALESCE(a.category_id::text,''), COALESCE(c.name,''), a.created_at, a.updated_at
+		FROM hd_kb_articles a
+		LEFT JOIN hd_kb_categories c ON c.id=a.category_id
+		WHERE a.id=$1::uuid AND ($2='' OR a.tenant_id=$2::uuid)`,
 		id, tid,
-	).Scan(&artID, &tenID, &title, &bodyMD, &tags, &published, &createdAt, &updatedAt)
+	).Scan(&artID, &tenID, &title, &bodyMD, &tags, &published, &cat, &catName, &createdAt, &updatedAt)
 	if err != nil {
 		s.txErr(w, r, err)
 		return
 	}
+	yes, no := s.kbRatingCounts(r, artID)
 	writeJSON(w, 200, map[string]any{
 		"id": artID, "tenant_id": tenID, "title": title, "body_md": bodyMD,
-		"tags": tags, "published": published, "created_at": createdAt, "updated_at": updatedAt,
+		"tags": tags, "published": published, "category_id": cat, "category_name": catName,
+		"helpful_yes": yes, "helpful_no": no,
+		"created_at": createdAt, "updated_at": updatedAt,
 	})
 }
 
 // handleHDKBCreate creates a new KB article (draft by default).
 func (s *Server) handleHDKBCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TenantID  string   `json:"tenant_id"`
-		Title     string   `json:"title"`
-		BodyMD    string   `json:"body_md"`
-		Tags      []string `json:"tags"`
-		Published bool     `json:"published"`
+		TenantID   string   `json:"tenant_id"`
+		Title      string   `json:"title"`
+		BodyMD     string   `json:"body_md"`
+		Tags       []string `json:"tags"`
+		Published  bool     `json:"published"`
+		CategoryID string   `json:"category_id"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -761,6 +782,11 @@ func (s *Server) handleHDKBCreate(w http.ResponseWriter, r *http.Request) {
 	if tags == nil {
 		tags = []string{}
 	}
+	catID := strings.TrimSpace(req.CategoryID)
+	if catID != "" && !reUUID.MatchString(catID) {
+		writeErr(w, 400, "bad_category", "Nieprawidłowa kategoria KB.")
+		return
+	}
 
 	var id string
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
@@ -769,13 +795,13 @@ func (s *Server) handleHDKBCreate(w http.ResponseWriter, r *http.Request) {
 			tenIDPtr = &tid
 		}
 		e := tx.QueryRow(r.Context(), `
-			INSERT INTO hd_kb_articles (tenant_id, title, body_md, tags, published)
-			VALUES ($1, $2, $3, $4, $5) RETURNING id::text`,
-			tenIDPtr, title, body, tags, req.Published,
+			INSERT INTO hd_kb_articles (tenant_id, title, body_md, tags, published, category_id)
+			VALUES ($1, $2, $3, $4, $5, NULLIF($6,'')::uuid) RETURNING id::text`,
+			tenIDPtr, title, body, tags, req.Published, catID,
 		).Scan(&id)
 		return audit.Entry{
 			Action: "helpdesk.kb.create", ObjectType: "hd_kb_article", ObjectID: id,
-			Details: map[string]any{"title": title, "published": req.Published},
+			Details: map[string]any{"title": title, "published": req.Published, "category_id": catID},
 		}, e
 	})
 	if err != nil {
@@ -793,10 +819,11 @@ func (s *Server) handleHDKBPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Title     *string  `json:"title"`
-		BodyMD    *string  `json:"body_md"`
-		Tags      []string `json:"tags"`
-		Published *bool    `json:"published"`
+		Title      *string  `json:"title"`
+		BodyMD     *string  `json:"body_md"`
+		Tags       []string `json:"tags"`
+		Published  *bool    `json:"published"`
+		CategoryID *string  `json:"category_id"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -835,6 +862,15 @@ func (s *Server) handleHDKBPatch(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Published != nil {
 			if _, err := tx.Exec(r.Context(), `UPDATE hd_kb_articles SET published=$2, updated_at=now() WHERE id=$1::uuid`, id, *req.Published); err != nil {
+				return audit.Entry{}, err
+			}
+		}
+		if req.CategoryID != nil {
+			cat := strings.TrimSpace(*req.CategoryID)
+			if cat != "" && !reUUID.MatchString(cat) {
+				return audit.Entry{}, userErr{400, "bad_category", "Nieprawidłowa kategoria KB."}
+			}
+			if _, err := tx.Exec(r.Context(), `UPDATE hd_kb_articles SET category_id=NULLIF($2,'')::uuid, updated_at=now() WHERE id=$1::uuid`, id, cat); err != nil {
 				return audit.Entry{}, err
 			}
 		}

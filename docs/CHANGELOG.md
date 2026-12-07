@@ -1,5 +1,11 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.18 — KB categories/ratings + approval workflow templates (2026-12-08)
+
+- Knowledge base categories (filter in SPA + `/baza-wiedzy`) and helpful yes/no ratings (public).
+- Named multi-step approval workflow templates; apply chain on a ticket from detail.
+- Seed global KB categories + sample two-step workflow (migration 00097).
+
 ## 0.15.17 — Software distribution depth (2026-12-08)
 
 - Distribution tasks: named batches, host picker, EXE/MSI args presets, defer offline in bulk.
