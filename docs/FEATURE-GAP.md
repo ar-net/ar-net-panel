@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-07 · **Panel:** ≥ 0.14.8 · **Agent:** ≥ 0.13.2  
+**Data:** 2026-12-07 · **Panel:** ≥ 0.14.9 · **Agent:** ≥ 0.13.3  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.14.x).
 
@@ -86,7 +86,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Feature | Status | Effort | Pri | Uwagi |
 |---|---|---|---|---|
 | USB events / file-audit / Deny_Write / AllowDeviceIDs / device classes / AD group bind | OK / partial | — | — | Machine-wide |
-| ACL R/W/X per user (logon SID) | OK / partial | — | — | Wave 8 logon + Wave 10 host bind (`agent_id`) |
+| ACL R/W/X per user (logon SID) | OK / partial | — | — | Wave 8–12: logon + host/map/path + agent path filters |
 | Encrypted org USB allow / private block | OK | — | — | Wave 9 cert thumbs + Wave 11 `block_unencrypted` |
 | Temporary unblock nośników | OK | — | — | Wave 3: `usb_temp_unblocks` |
 | Exclude printers from audit | OK | — | — | Wave 5: `exclude_printers` |
@@ -114,7 +114,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 
 | Feature | Status | Effort | Pri | Uwagi |
 |---|---|---|---|---|
-| ~20 report kinds + schedules CSV/PDF | OK / partial | — | — | Wave 11: ~56 kinds; vs ~130 templates (Out as literal count) |
+| ~20 report kinds + schedules CSV/PDF | OK / partial | — | — | Wave 12: ~66 kinds; vs ~130 templates (Out as literal count) |
 | Custom report wizard / spaces / favorites / history | OK | — | — | Wave 4 favorites/history + Wave 5 wizard + `report_spaces` |
 | Time-window / after-hours alert conditions | OK | — | — | Wave 2: `alert_rules.quiet_hours` |
 | Agent protect / OTA / Mobile MDM light / Relay | OK | — | — | Play listing = Out |
@@ -234,6 +234,13 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 3. Report pack +15 (compliance/HD/inventory/ops/map groups). → **done**.  
 4. Full Android scanner app. → **deferred**.  
 5. ~130 literal nVision report templates / kernel MITM / MIB compiler. → **Out** (see §6).
+
+### Fala 12 — Depth (ACL path push / CMDB-HD-network reports) — **done 2026-12-07** (migracja `00079`, agent **0.13.3**)
+
+1. ACL path_prefix/deny_paths → agent file-audit filters. → **done**.  
+2. Report pack +10 (asset attrs/types, HD fields, WinGet, traps OID, after-hours, patterns, AD members, sites, license keys). → **done**.  
+3. Full Android scanner app. → **deferred**.  
+4. Literal ~130 templates / kernel MITM / MIB compiler. → **Out**.
 
 ---
 

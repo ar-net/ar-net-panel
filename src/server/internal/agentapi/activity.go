@@ -463,7 +463,8 @@ func (h *Handler) enqueueLogonDataGuardACLs(ctx context.Context, agentID, tenant
 		return
 	}
 	rows, err := h.DB.Query(ctx, `
-		SELECT principal_type, principal, can_read, can_write, can_execute, scope
+		SELECT principal_type, principal, can_read, can_write, can_execute, scope,
+		       COALESCE(path_prefix,''), COALESCE(deny_paths,'[]'::jsonb)
 		FROM dataguard_acls
 		WHERE tenant_id=$1::uuid AND apply_on_logon
 		  AND (agent_id IS NULL OR agent_id=$3::uuid)
@@ -479,18 +480,31 @@ func (h *Handler) enqueueLogonDataGuardACLs(ctx context.Context, agentID, tenant
 	defer rows.Close()
 	var acls []map[string]any
 	denyWrite := false
+	var pathPrefixes, denyPaths []string
 	for rows.Next() {
-		var pType, principal, scope string
+		var pType, principal, scope, pathPrefix string
 		var canRead, canWrite, canExec bool
-		if rows.Scan(&pType, &principal, &canRead, &canWrite, &canExec, &scope) != nil {
+		var denyRaw []byte
+		if rows.Scan(&pType, &principal, &canRead, &canWrite, &canExec, &scope, &pathPrefix, &denyRaw) != nil {
 			continue
 		}
+		var denyList []string
+		_ = json.Unmarshal(denyRaw, &denyList)
 		acls = append(acls, map[string]any{
 			"principal_type": pType, "principal": principal,
 			"can_read": canRead, "can_write": canWrite, "can_execute": canExec, "scope": scope,
+			"path_prefix": pathPrefix, "deny_paths": denyList,
 		})
 		if !canWrite && (scope == "" || scope == "removable" || scope == "all") {
 			denyWrite = true
+		}
+		if pp := strings.TrimSpace(pathPrefix); pp != "" {
+			pathPrefixes = append(pathPrefixes, pp)
+		}
+		for _, d := range denyList {
+			if d = strings.TrimSpace(d); d != "" {
+				denyPaths = append(denyPaths, d)
+			}
 		}
 	}
 	if len(acls) == 0 {
@@ -498,6 +512,7 @@ func (h *Handler) enqueueLogonDataGuardACLs(ctx context.Context, agentID, tenant
 	}
 	payload := map[string]any{
 		"acls": acls, "deny_write_removable": denyWrite,
+		"path_prefixes": pathPrefixes, "deny_paths": denyPaths,
 		"trigger": "logon", "account": account,
 	}
 	_ = pgx.BeginFunc(ctx, h.DB, func(tx pgx.Tx) error {

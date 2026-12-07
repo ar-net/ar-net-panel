@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -67,7 +68,8 @@ func (s *Server) enqueueDataGuardApply(r *http.Request, tenantID, branchID, adGr
 			agentPayload[k] = v
 		}
 		aclRows, err := s.Store.DB.Query(r.Context(), `
-			SELECT principal_type, principal, can_read, can_write, can_execute, scope
+			SELECT principal_type, principal, can_read, can_write, can_execute, scope,
+			       COALESCE(path_prefix,''), COALESCE(deny_paths,'[]'::jsonb)
 			FROM dataguard_acls
 			WHERE tenant_id=$1::uuid
 			  AND ($2='' OR branch_id IS NULL OR branch_id=$2::uuid)
@@ -76,18 +78,43 @@ func (s *Server) enqueueDataGuardApply(r *http.Request, tenantID, branchID, adGr
 		if err == nil {
 			var acls []map[string]any
 			denyWrite := false
+			var pathPrefixes []string
+			var denyPaths []string
+			seenPrefix := map[string]struct{}{}
+			seenDeny := map[string]struct{}{}
 			for aclRows.Next() {
-				var pType, principal, scope string
+				var pType, principal, scope, pathPrefix string
 				var canRead, canWrite, canExec bool
-				if aclRows.Scan(&pType, &principal, &canRead, &canWrite, &canExec, &scope) != nil {
+				var denyRaw []byte
+				if aclRows.Scan(&pType, &principal, &canRead, &canWrite, &canExec, &scope, &pathPrefix, &denyRaw) != nil {
 					continue
 				}
+				var denyList []string
+				_ = json.Unmarshal(denyRaw, &denyList)
 				acls = append(acls, map[string]any{
 					"principal_type": pType, "principal": principal,
 					"can_read": canRead, "can_write": canWrite, "can_execute": canExec, "scope": scope,
+					"path_prefix": pathPrefix, "deny_paths": denyList,
 				})
 				if !canWrite && (scope == "" || scope == "removable" || scope == "all" || scope == "*" || scope == "usb" || scope == "wpd") {
 					denyWrite = true
+				}
+				pp := strings.TrimSpace(pathPrefix)
+				if pp != "" {
+					if _, ok := seenPrefix[strings.ToLower(pp)]; !ok {
+						seenPrefix[strings.ToLower(pp)] = struct{}{}
+						pathPrefixes = append(pathPrefixes, pp)
+					}
+				}
+				for _, d := range denyList {
+					d = strings.TrimSpace(d)
+					if d == "" {
+						continue
+					}
+					if _, ok := seenDeny[strings.ToLower(d)]; !ok {
+						seenDeny[strings.ToLower(d)] = struct{}{}
+						denyPaths = append(denyPaths, d)
+					}
 				}
 			}
 			aclRows.Close()
@@ -96,6 +123,8 @@ func (s *Server) enqueueDataGuardApply(r *http.Request, tenantID, branchID, adGr
 			}
 			agentPayload["acls"] = acls
 			agentPayload["deny_write_removable"] = denyWrite
+			agentPayload["path_prefixes"] = pathPrefixes
+			agentPayload["deny_paths"] = denyPaths
 		}
 		_ = pgx.BeginFunc(r.Context(), s.Store.DB, func(tx pgx.Tx) error {
 			var reqBy, apprBy *string

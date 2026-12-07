@@ -6,8 +6,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>ArNetRemoteHelper</AssemblyName>
     <RootNamespace>ArNet.RemoteHelper</RootNamespace>
-    <Version>0.13.2</Version>
-    <InformationalVersion>0.13.2</InformationalVersion>
+    <Version>0.13.3</Version>
+    <InformationalVersion>0.13.3</InformationalVersion>
     <Company> / Ar-Net</Company>
     <Product>Ar-Net Remote Helper</Product>
     <InvariantGlobalization>true</InvariantGlobalization>

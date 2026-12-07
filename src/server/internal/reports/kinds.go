@@ -20,6 +20,9 @@ var AllowedKinds = []string{
 	"screenshot_summary", "hd_broadcasts", "hd_chat_summary", "mobile_mdm_summary",
 	"agent_rollouts", "check_failures", "msi_catalog", "offline_scans",
 	"remote_sessions", "im_messages", "map_devices_by_group",
+	"asset_attributes", "asset_types_catalog", "hd_custom_fields", "winget_commands",
+	"trap_oid_detail", "after_hours_apps", "software_patterns", "ad_group_members",
+	"network_sites_summary", "license_keys",
 }
 
 var allowedKindSet map[string]struct{}
@@ -156,6 +159,26 @@ func KindTitle(kind string) string {
 		return "Tray IM messages"
 	case "map_devices_by_group":
 		return "Mapa — urządzenia wg grupy"
+	case "asset_attributes":
+		return "Assets — atrybuty własne"
+	case "asset_types_catalog":
+		return "Assets — typy i schemat atrybutów"
+	case "hd_custom_fields":
+		return "HelpDesk — pola własne"
+	case "winget_commands":
+		return "WinGet upgrade — komendy"
+	case "trap_oid_detail":
+		return "SNMP traps — OID detail"
+	case "after_hours_apps":
+		return "SmartTime — after hours"
+	case "software_patterns":
+		return "Wzorce oprogramowania"
+	case "ad_group_members":
+		return "AD — członkowie grup"
+	case "network_sites_summary":
+		return "Sieć — summary lokalizacji"
+	case "license_keys":
+		return "Licencje — klucze (masked)"
 	default:
 		return kind
 	}

@@ -5300,6 +5300,16 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     ["remote_sessions", "Remote sessions", "Sesje RD"],
     ["im_messages", "Tray IM", "Wiadomości tray IM"],
     ["map_devices_by_group", "Mapa wg grupy", "Firewall/NAS/Switch/Printer"],
+    ["asset_attributes", "Asset attributes", "Własne atrybuty assets"],
+    ["asset_types_catalog", "Asset types", "Typy + schemat atrybutów"],
+    ["hd_custom_fields", "HD custom fields", "Pola własne ticketów"],
+    ["winget_commands", "WinGet upgrades", "Komendy winget_upgrade"],
+    ["trap_oid_detail", "Trap OID detail", "SNMP traps szczegóły"],
+    ["after_hours_apps", "After hours", "Sesje poza godzinami"],
+    ["software_patterns", "Software patterns", "Wzorce licencyjne"],
+    ["ad_group_members", "AD group members", "Członkowie grup AD"],
+    ["network_sites_summary", "Sites summary", "Lokalizacje sieci"],
+    ["license_keys", "License keys", "Licencje (has_key)"],
   ];
 
   function reportRangeDefaults() {
@@ -5717,11 +5727,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       try { spaces = await api("GET", "/reports/spaces"); } catch (_) { /* ignore */ }
 
       const categories = [
-        ["inventory", "Inventory / CMDB", ["patch_compliance", "inventory_snapshot", "inventory_changes", "asset_relations", "asset_ops", "license_compliance", "software_seats", "exe_inventory", "mobile_inventory_audit", "startup_items", "registry_inventory", "msi_catalog", "offline_scans", "mobile_mdm_summary"]],
-        ["users", "Users / Activity", ["login_audit", "security_summary", "work_time", "app_usage", "visited_websites", "print_audit", "email_headers", "productivity_summary", "bandwidth_summary", "block_violations", "smarttime_top_users", "screenshot_summary", "compliance_acks", "whistleblower_inbox"]],
-        ["network", "Network", ["network_uptime", "network_map_uptime", "alerts_summary", "snmp_oid_status", "port_map_summary", "port_traffic", "traps_summary", "syslog_summary", "netflow_summary", "check_failures", "map_devices_by_group"]],
+        ["inventory", "Inventory / CMDB", ["patch_compliance", "inventory_snapshot", "inventory_changes", "asset_relations", "asset_ops", "license_compliance", "software_seats", "exe_inventory", "mobile_inventory_audit", "startup_items", "registry_inventory", "msi_catalog", "offline_scans", "mobile_mdm_summary", "asset_attributes", "asset_types_catalog", "software_patterns", "license_keys"]],
+        ["users", "Users / Activity", ["login_audit", "security_summary", "work_time", "app_usage", "visited_websites", "print_audit", "email_headers", "productivity_summary", "bandwidth_summary", "block_violations", "smarttime_top_users", "screenshot_summary", "compliance_acks", "whistleblower_inbox", "after_hours_apps", "ad_group_members"]],
+        ["network", "Network", ["network_uptime", "network_map_uptime", "alerts_summary", "snmp_oid_status", "port_map_summary", "port_traffic", "traps_summary", "syslog_summary", "netflow_summary", "check_failures", "map_devices_by_group", "trap_oid_detail", "network_sites_summary"]],
         ["dataguard", "DataGuard", ["usb_events", "usb_file_audit", "dataguard_acl_summary", "usb_temp_history"]],
-        ["ops", "Ops / HelpDesk", ["agent_outdated", "agent_online_summary", "agent_rollouts", "backup_rpo", "helpdesk_sla", "helpdesk_aging", "hd_approvals_pending", "hd_broadcasts", "hd_chat_summary", "deploy_msi_status", "deferred_deploys", "script_runs_summary", "file_scan_summary", "remote_sessions", "im_messages"]],
+        ["ops", "Ops / HelpDesk", ["agent_outdated", "agent_online_summary", "agent_rollouts", "backup_rpo", "helpdesk_sla", "helpdesk_aging", "hd_approvals_pending", "hd_broadcasts", "hd_chat_summary", "hd_custom_fields", "deploy_msi_status", "deferred_deploys", "script_runs_summary", "file_scan_summary", "remote_sessions", "im_messages", "winget_commands"]],
       ];
       const kindMeta = Object.fromEntries(REPORT_KINDS.map(([k, l, h]) => [k, { label: l, hint: h }]));
       let wizStep = 1, wizCat = null, wizKind = null;
