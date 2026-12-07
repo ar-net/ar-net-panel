@@ -2,6 +2,22 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.14.6 — 2026-12-07 (Wave 9 depth)
+
+### DataGuard / Agent 0.13.1
+- Encrypted USB org trust: `usb_policies.encrypted_cert_thumbprints` (BitLocker cert allowlist).
+- Agent clears Deny_Write for encrypted USB only when allowlist is empty **or** a matching volume cert thumbprint is present.
+
+### Network
+- `GET|POST /network/port-maps/correlate` — device↔agent hostname/IP suggestions; apply writes `meta.linked_agent_*` and fills peers from notes.
+
+### Inventory
+- Mobile audit sessions: `mobile_inventory_audits` + `GET|POST /inventory/mobile-audits`.
+
+### Reports
+- New kinds: `helpdesk_aging`, `software_seats`, `traps_summary`, `dataguard_acl_summary`, `smarttime_top_users`.
+- Migration `00076_wave9_depth`.
+
 ## 0.14.5 — 2026-12-07 (Wave 8 Atlas / audit / reports)
 
 ### DataGuard

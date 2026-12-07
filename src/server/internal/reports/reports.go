@@ -79,6 +79,16 @@ func CollectRows(ctx context.Context, db *pgxpool.Pool, kind, tenantID string, p
 		return mobileInventoryAuditRows(ctx, db, tenantID, params)
 	case "port_map_summary":
 		return portMapSummaryRows(ctx, db, tenantID, params)
+	case "helpdesk_aging":
+		return helpdeskAgingRows(ctx, db, tenantID, params)
+	case "software_seats":
+		return softwareSeatsRows(ctx, db, tenantID, params)
+	case "traps_summary":
+		return trapsSummaryRows(ctx, db, tenantID, params)
+	case "dataguard_acl_summary":
+		return dataguardACLSummaryRows(ctx, db, tenantID, params)
+	case "smarttime_top_users":
+		return smarttimeTopUsersRows(ctx, db, tenantID, params, accounts)
 	default:
 		return nil, fmt.Errorf("unknown report kind %q", kind)
 	}
