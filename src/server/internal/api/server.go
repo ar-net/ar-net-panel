@@ -343,6 +343,7 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/network/sites/{id}/probe", s.handleNetworkProbeRun)
 						r.Post("/agents/deploy-msi-bulk", s.handleAgentsDeployMSIBulk)
 						r.Post("/agents/{id}/inventory-refresh", s.handleAgentInventoryRefresh)
+						r.Post("/agents/{id}/activity-collect", s.handleAgentActivityCollect)
 						r.Post("/agents/{id}/deploy-msi", s.handleAgentDeployMSI)
 						r.Post("/agents/{id}/catalog-deploy", s.handleAgentCatalogDeploy)
 						r.Post("/agents/{id}/wu/scan", s.handleAgentWuScan)

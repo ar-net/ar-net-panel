@@ -2,6 +2,17 @@
 
 Najnowsze wpisy na górze. Aktualizuj ten plik przy każdym wdrożeniu funkcji (panel lub agent).
 
+## 0.13.2 — 2026-12-07 (SPA harden + function verify)
+
+### Fix / UX
+- Agent Komendy: per-agent `POST /agents/{id}/activity-collect` (was undefined `runActivityCollect`).
+- Unknown hash → `viewNotFound` (no silent Przegląd).
+- HelpDesk: ticket status filter works; KPI/kategorie in tabs; reports use KPI + SLA/alerts CSV.
+- `scripts/verify-panel-functions.sh` + `route-smoke.mjs` — NAV↔views coverage (51 routes).
+
+### Note
+- Kept vanilla SPA (no React rewrite): full console already wired; rewrite would re-port 50+ views without closing parity gaps faster.
+
 ## 0.13.1 — 2026-12-07 (Reports / SPA Axence / per-tenant)
 
 ### Feature

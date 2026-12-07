@@ -1,6 +1,7 @@
 package reports
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -12,6 +13,19 @@ func TestValidKind(t *testing.T) {
 	if ValidKind("not_a_report") {
 		t.Fatal("expected unknown kind invalid")
 	}
+}
+
+// TestAllowedKindsCatalog ensures AllowedKinds stays aligned with ValidKind (report_jobs_kind_check).
+func TestAllowedKindsCatalog(t *testing.T) {
+	if len(AllowedKinds) < 1 {
+		t.Fatal("AllowedKinds must not be empty")
+	}
+	for _, k := range AllowedKinds {
+		if !ValidKind(k) {
+			t.Fatalf("AllowedKinds contains invalid kind %q", k)
+		}
+	}
+	t.Logf("ValidKind report kinds (%d): %s", len(AllowedKinds), strings.Join(AllowedKinds, ", "))
 }
 
 func TestParamsWindowDefaults(t *testing.T) {

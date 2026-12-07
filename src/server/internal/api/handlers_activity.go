@@ -819,6 +819,11 @@ func (s *Server) handleActivityPolicyPut(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
+// handleAgentActivityCollect queues collect_activity for one agent (Computers → Komendy).
+func (s *Server) handleAgentActivityCollect(w http.ResponseWriter, r *http.Request) {
+	s.enqueueAgentTypedCmd(w, r, "collect_activity", map[string]any{})
+}
+
 // handleActivityCollect queues signed collect_activity for active agents (scope: tenant/branch).
 func (s *Server) handleActivityCollect(w http.ResponseWriter, r *http.Request) {
 	var req struct {

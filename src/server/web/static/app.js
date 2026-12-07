@@ -584,6 +584,18 @@
     }
   }
 
+  function viewNotFound(route) {
+    const path = route || "przeglad";
+    loadInto(async () => {
+      shell(h("div", { class: "stack" },
+        pageHead("Nieznana trasa", "#/" + path),
+        h("section", { class: "card" },
+          h("p", {}, "Brak widoku dla ", h("code", { class: "mono" }, "#/" + path), "."),
+          h("p", { class: "muted" }, "Sprawdź adres w pasku nawigacji lub wróć na dashboard."),
+          h("a", { class: "btn primary", href: "#/przeglad" }, "Przejdź do przeglądu"))));
+    });
+  }
+
   function render() {
     if (!state.me) return;
     state.route = (location.hash || "#/przeglad").replace(/^#\/?/, "").split("?")[0] || "przeglad";
@@ -670,7 +682,16 @@
       "dataguard/acls": viewDataGuardACLs,
     };
     const routeFull = state.route.split("?")[0];
-    (views[routeFull] || views[r] || (String(r).startsWith("helpdesk") ? viewHDTickets : viewOverview))();
+    const handler = views[routeFull] || views[r];
+    if (handler) {
+      handler();
+      return;
+    }
+    if (String(r).startsWith("helpdesk")) {
+      viewHDTickets();
+      return;
+    }
+    viewNotFound(routeFull);
   }
   window.addEventListener("hashchange", render);
 
@@ -1116,6 +1137,25 @@
       info("Zbieranie Activity", h("p", {}, `W kolejce: ${r.queued || 0} agentów — po ~1–2 min odśwież Strony WWW.`));
     } catch (e) {
       info("Błąd", h("p", { class: "err" }, e.message));
+    }
+  }
+  // Prefer per-agent collect_activity; fall back to tenant-wide /activity/collect when API is unavailable.
+  async function queueAgentActivityCollect(agentId, hostname) {
+    const label = hostname || "agenta";
+    try {
+      const r = await api("POST", "/agents/" + encodeURIComponent(agentId) + "/activity-collect", { totp_code: "" });
+      info("Zbieranie Activity", h("p", {}, "Komenda ", h("code", {}, r.command_id || "?"), " w kolejce dla ", label, "."));
+    } catch (e) {
+      if (e.status !== 404 && e.status !== 405) {
+        info("Błąd", h("p", { class: "err" }, e.message));
+        return;
+      }
+      try {
+        const r = await api("POST", "/activity/collect", { tenant_id: state.contextTenant || "", totp_code: "" });
+        info("Zbieranie Activity (cały tenant)", h("p", {}, `Endpoint per-agent niedostępny — w kolejce: ${r.queued || 0} agentów (nie tylko ${label}).`));
+      } catch (e2) {
+        info("Błąd", h("p", { class: "err" }, e2.message));
+      }
     }
   }
 
@@ -3325,7 +3365,7 @@ Get-Service ArNetAgent
               "Brak uruchomień skryptów.")));
       } else if (tab === "komendy") {
         const collectBtn = can("operator") && d.status !== "revoked"
-          ? h("button", { class: "btn sm primary", type: "button", onclick: () => runActivityCollect() }, "Zbierz Activity")
+          ? h("button", { class: "btn sm primary", type: "button", onclick: () => queueAgentActivityCollect(d.id, d.hostname) }, "Zbierz Activity")
           : null;
         body = h("section", { class: "card" }, h("h2", {}, "Ostatnie komendy", collectBtn),
           table(["Typ", "Status", "Wynik", "Utworzono", "Zakończono"], (d.commands || []).map((c) => h("tr", {},
@@ -6151,7 +6191,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     const tabs = isClient()
       ? [["tickety", "Tickety"], ["nowy", "Nowe"], ["kb", "Baza wiedzy"], ["chat", "Chat"], ["raporty", "Raporty"]]
       : [["tickety", "Tickety"], ["nowy", "Nowe"], ["sla", "SLA"], ["kb", "KB"], ["chat", "Chat"],
-         ["komunikaty", "Komunikaty"], ["poczta", "Poczta"], ["raporty", "Raporty"]];
+         ["komunikaty", "Komunikaty"], ["poczta", "Poczta"], ["raporty", "Raporty"], ["kpi", "KPI"], ["kategorie", "Kategorie"]];
     return subTabs("helpdesk", tabs, active);
   }
 
@@ -6252,34 +6292,54 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
 
   function viewHDTickets() {
     return loadInto(async () => {
-      const q = r => api("GET", "/helpdesk/tickets" + (r ? "?" + r : "")).catch(() => ({ tickets: [] }));
-      const data = await q("");
-      const tickets = data.tickets || [];
-
-      const statusFilter = h("select", { onchange: () => {} },
+      const fetchTickets = (status) => {
+        const qs = status ? "status=" + encodeURIComponent(status) : "";
+        return api("GET", "/helpdesk/tickets" + (qs ? "?" + qs : "")).catch(() => ({ tickets: [] }));
+      };
+      const statusFilter = h("select", {},
         [["", "Wszystkie statusy"], ["open", "Otwarte"], ["pending", "Oczekujące"],
          ["on_hold", "Wstrzymane"], ["resolved", "Rozwiązane"], ["closed", "Zamknięte"]]
           .map(([v, l]) => h("option", { value: v }, l)));
+      const tableHost = h("div", { class: "scroll" });
+      const countNote = h("p", { class: "muted" });
+
+      const renderTable = (tickets) => {
+        countNote.textContent = "Łącznie: " + tickets.length;
+        tableHost.replaceChildren(table(
+          ["#", "Temat", "Klient", "Status", "Priorytet", "Zgłaszający", "Utworzone", "Przypisany", "SLA"],
+          tickets.map((t) => h("tr", {},
+            h("td", { class: "mono" }, String(t.number || "")),
+            h("td", {}, h("a", { href: "#/helpdesk/tickety/" + encodeURIComponent(t.id) }, t.subject)),
+            h("td", {}, t.tenant_name || "—"),
+            h("td", {}, hdStatusBadge(t.status)),
+            h("td", {}, hdPriorityBadge(t.priority)),
+            h("td", { class: "muted" }, t.requester_email || "—"),
+            h("td", { class: "muted" }, fmtDate(t.created_at)),
+            h("td", { class: "muted" }, t.assignee_email || "—"),
+            h("td", { class: "muted" }, t.sla_name || "—"))),
+          "Brak zgłoszeń.", true));
+      };
+
+      statusFilter.onchange = async () => {
+        statusFilter.disabled = true;
+        try {
+          const data = await fetchTickets(statusFilter.value);
+          renderTable(data.tickets || []);
+        } finally {
+          statusFilter.disabled = false;
+        }
+      };
+
+      const initial = await fetchTickets("");
+      renderTable(initial.tickets || []);
 
       const addBtn = can("operator") ? h("button", { class: "btn primary", onclick: () => { location.hash = "#/helpdesk/nowy"; } }, "+ Nowe zgłoszenie") : null;
 
-      hdShell("tickety", "Zgłoszenia (Tickety)", `Łącznie: ${tickets.length}`,
+      hdShell("tickety", "Zgłoszenia (Tickety)", countNote.textContent.replace("Łącznie: ", ""),
         addBtn ? h("div", { class: "row-actions" }, addBtn) : null,
         h("section", { class: "card" },
-          h("div", { class: "row-actions" }, h("label", {}, "Status:", statusFilter)),
-          table(
-            ["#", "Temat", "Klient", "Status", "Priorytet", "Zgłaszający", "Utworzone", "Przypisany", "SLA"],
-            tickets.map((t) => h("tr", {},
-              h("td", { class: "mono" }, String(t.number || "")),
-              h("td", {}, h("a", { href: "#/helpdesk/tickety/" + encodeURIComponent(t.id) }, t.subject)),
-              h("td", {}, t.tenant_name || "—"),
-              h("td", {}, hdStatusBadge(t.status)),
-              h("td", {}, hdPriorityBadge(t.priority)),
-              h("td", { class: "muted" }, t.requester_email || "—"),
-              h("td", { class: "muted" }, fmtDate(t.created_at)),
-              h("td", { class: "muted" }, t.assignee_email || "—"),
-              h("td", { class: "muted" }, t.sla_name || "—"))),
-            "Brak zgłoszeń.", true)));
+          h("div", { class: "row-actions" }, h("label", {}, "Status:", statusFilter), countNote),
+          tableHost));
     });
   }
 
@@ -6671,10 +6731,13 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     });
   }
 
-  // HelpDesk reports — basic KPI placeholder using ticket list.
+  // HelpDesk reports — ticket breakdown plus GET /helpdesk/kpi and scheduled report CSV kinds.
   function viewHDReports() {
     return loadInto(async () => {
-      const data = await api("GET", "/helpdesk/tickets").catch(() => ({ tickets: [] }));
+      const [data, kpi] = await Promise.all([
+        api("GET", "/helpdesk/tickets").catch(() => ({ tickets: [] })),
+        api("GET", "/helpdesk/kpi").catch(() => ({})),
+      ]);
       const tickets = data.tickets || [];
       const byStatus = {};
       const byPriority = {};
@@ -6682,25 +6745,24 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         byStatus[t.status] = (byStatus[t.status] || 0) + 1;
         byPriority[t.priority] = (byPriority[t.priority] || 0) + 1;
       }
-      const statusNames = { open: "Otwarte", pending: "Oczekujące", on_hold: "Wstrzymane", resolved: "Rozwiązane", closed: "Zamknięte" };
-      const prioNames = { low: "Niski", normal: "Normalny", high: "Wysoki", critical: "Krytyczny" };
+      const exportBtns = can("operator")
+        ? h("div", { class: "row-actions" },
+            h("button", { class: "btn sm primary", onclick: () => downloadReport("helpdesk_sla", "csv") }, "SLA (CSV)"),
+            h("button", { class: "btn sm", onclick: () => downloadReport("alerts_summary", "csv") }, "Alerty (CSV)"))
+        : null;
 
-      shell(h("div", { class: "stack" },
-        moduleBanner("HelpDesk · Raporty",
-          "Statystyki zgłoszeń — statusy, priorytety, SLA compliance.",
-          ["KPI", "Status", "Priorytet", "SLA CSV"],
-          [h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Wszystkie tickety"),
-           can("operator") ? h("button", { class: "btn sm primary", onclick: () => downloadReport("helpdesk_sla", "csv") }, "Pobierz SLA (CSV)") : null]),
-        h("ol", { class: "wizard-steps", "aria-label": "Kroki raportu" },
-          h("li", { class: "done" }, "Zbierz tickety"),
-          h("li", { class: "active" }, "Agreguj KPI"),
-          h("li", {}, "Eksport SLA")),
-        pageHead("Raporty HelpDesk", `Na podstawie ${tickets.length} zgłoszeń`),
+      hdShell("raporty", "Raporty HelpDesk", `Na podstawie ${tickets.length} zgłoszeń`,
+        h("div", { class: "row-actions", style: "flex-wrap:wrap;gap:8px" },
+          h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Tickety"),
+          h("a", { class: "btn sm", href: "#/helpdesk/kpi" }, "KPI"),
+          exportBtns),
         h("div", { class: "kpis" },
           kpi("Wszystkich ticketów", String(tickets.length), "łącznie w bazie"),
-          kpi("Otwartych", String(byStatus.open || 0), "status: open"),
-          kpi("Krytycznych", String(byPriority.critical || 0), "priorytet: critical"),
-          kpi("Rozwiązanych", String((byStatus.resolved || 0) + (byStatus.closed || 0)), "resolved + closed")),
+          kpi("Otwartych (KPI)", String(kpi.open_count != null ? kpi.open_count : (byStatus.open || 0)), "GET /helpdesk/kpi"),
+          kpi("Naruszenia SLA", String(kpi.sla_breached || 0), "sla_breached"),
+          kpi("Śr. wiek (h)", (kpi.avg_aging_hours || 0).toFixed(1), "avg_aging_hours"),
+          kpi("Rozwiązane dziś", String(kpi.resolved_today || 0), "resolved_today"),
+          kpi("Krytycznych", String(byPriority.critical || 0), "z listy ticketów")),
         h("section", { class: "card" },
           h("h2", {}, "Podział wg statusu"),
           table(["Status", "Liczba"], Object.entries(byStatus).map(([k, v]) => h("tr", {},
@@ -6708,7 +6770,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         h("section", { class: "card" },
           h("h2", {}, "Podział wg priorytetu"),
           table(["Priorytet", "Liczba"], Object.entries(byPriority).map(([k, v]) => h("tr", {},
-            h("td", {}, hdPriorityBadge(k)), h("td", {}, String(v)))), "Brak danych."))));
+            h("td", {}, hdPriorityBadge(k)), h("td", {}, String(v)))), "Brak danych.")));
     });
   }
 
@@ -7574,16 +7636,17 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       const kpiCard = (title, value, cls) => h("div", { class: "kpi-card" },
         h("div", { class: "kpi-value " + (cls || "") }, String(value)),
         h("div", { class: "kpi-label" }, title));
-      shell(h("div", { class: "stack" },
-        moduleBanner("HelpDesk · KPI", "Kluczowe wskaźniki efektywności działu wsparcia.", [], []),
-        pageHead("HelpDesk KPI", "", null),
+      hdShell("kpi", "HelpDesk KPI", "GET /helpdesk/kpi",
+        h("div", { class: "row-actions" },
+          h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "Tickety"),
+          h("a", { class: "btn sm", href: "#/helpdesk/raporty" }, "Raporty")),
         h("section", { class: "card" },
           h("div", { class: "kpi-grid" },
             kpiCard("Otwarte zgłoszenia", kpi.open_count || 0, ""),
             kpiCard("Naruszenia SLA", kpi.sla_breached || 0, (kpi.sla_breached || 0) > 0 ? "err" : "ok"),
             kpiCard("Śr. wiek zgłoszenia (h)", (kpi.avg_aging_hours || 0).toFixed(1), ""),
             kpiCard("Rozwiązane dziś", kpi.resolved_today || 0, "ok"),
-            kpiCard("Nieprzypisane", kpi.unassigned_count || 0, (kpi.unassigned_count || 0) > 0 ? "warn" : "")))));
+            kpiCard("Nieprzypisane", kpi.unassigned_count || 0, (kpi.unassigned_count || 0) > 0 ? "warn" : ""))));
     });
   }
 

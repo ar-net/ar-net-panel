@@ -1,8 +1,8 @@
 # Ar-Net Control Panel — macierz funkcji
 
 **Zakres produktu:** Network · Inventory · Users · DataGuard · SmartTime · Alarmowanie · HelpDesk · OTA · Mobile.
-**Agent docelowy:** ≥ **0.12.1** · Panel ≥ **0.13.1** · Migracje goose: **00016–00057**.  
-**Ostatnia fala:** Reports parity + SPA landings Axence-like + per-tenant gates (broadcast/MSI/skrypty).
+**Agent docelowy:** ≥ **0.12.1** · Panel ≥ **0.13.2** · Migracje goose: **00016–00057**.  
+**Ostatnia fala:** SPA harden (404, HD filter/KPI, per-agent activity-collect) + `scripts/verify-panel-functions.sh`.
 
 Statusy: **OK** = wdrożone · **Partial** = uproszczone / light · **Out** = poza zakresem (świadomie; marketing Axence ≠ odpowiednik produktowy)
 
