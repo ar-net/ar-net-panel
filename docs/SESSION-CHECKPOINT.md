@@ -35,9 +35,13 @@ See [FEATURE-GAP.md](FEATURE-GAP.md) (panel ≥ 0.15.25). Network / Inventory / 
 
 ## Sensible next residuals (not started)
 
-1. Smart map of **online agents** (group by OS) — FEATURE-GAP §8.2 P0  
-2. Further Users WWW-block depth (PAC path only; MITM stays Out)  
-3. Product polish only — no open P0 on detect-services path
+From live nVision 18 walk ([NVISION-LIVE-AUDIT.md](NVISION-LIVE-AUDIT.md)):
+
+1. Smart map **Connected agents** (+ OS groups) — FEATURE-GAP §8.2 P0  
+2. Atlas **ok/warn/down badges** on sites/maps  
+3. Smart map **Missing agent** · BitLocker / app-version smart maps (P1)  
+4. Site workspace pack: Agents · Hardware · History · Security (P1)  
+5. WWW-block depth stays PAC-only (MITM Out)
 
 ## Do not commit
 

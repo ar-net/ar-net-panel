@@ -1,7 +1,7 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-08 · **Panel:** ≥ 0.15.25 · **Agent:** ≥ 0.13.5  
-**Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs) + re-audit zakładek SPA (2026-12-08).  
+**Data:** 2026-12-08 · **Panel:** ≥ 0.15.26 · **Agent:** ≥ 0.13.5  
+**Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision + re-audit SPA + **live console walk nVision 18.0.1698** → [NVISION-LIVE-AUDIT.md](NVISION-LIVE-AUDIT.md).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.15.x).
 
 > W UI produktu **nie** używać brandu referencyjnego. Ten plik jest dokumentem analitycznym — wolno nazwać nVision jako punkt odniesienia.
@@ -32,6 +32,12 @@ Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Invent
 3. **Ops polish residual** — brak substantive P2 względem checklisty publicznej (CSAT/escalation **done 0.15.22**).
 
 **Już nie proponować ponownie (wdrożone 0.12–0.14.x):** licencja AR-…, mapy user/smart, profile agentów, smart groups/merge, compliance/Regulacje, productivity per-user + account picker, installer MSI/ZIP per client, docs operatorskie, RD cursor 0.12.4 / soft-KVM, tray + ACK, report account select, usunięcie Axence z UI, IPFIX/sFlow, Cloud Relay dial-out, PAC/deny-default, RSoP/LGPO, UIA, mega patterns, SNMP v3 GET, itd.
+
+**Live console residuals (2026-12-08)** — szczegóły w [NVISION-LIVE-AUDIT.md](NVISION-LIVE-AUDIT.md):
+
+1. P0 smart mapa **Connected agents** (+ group by OS) · **Missing agent**.  
+2. P0 **badge’e statusu** (ok/warn/down) na drzewie lokalizacji/map.  
+3. P1 workspace tabs Agenty/Sprzęt/Historia/Bezpieczeństwo na wyborze mapy · smart mapy BitLocker/app-version · liczniki urządzeń.
 
 ---
 
