@@ -4180,15 +4180,15 @@ Get-Service ArNetAgent
       if (!tabs.includes(tab)) tab = "podstawowe";
       const setTab = (t) => { location.hash = "#/" + base + "/" + encodeURIComponent(id) + "/" + t; };
       const pollAgentCmd = async (cmdId, tries) => {
-        tries = tries || 16;
+        tries = tries || 40;
         for (let i = 0; i < tries; i++) {
-          await new Promise((res) => setTimeout(res, 1500));
+          if (i > 0) await new Promise((res) => setTimeout(res, 400));
           try {
             const cmds = await api("GET", "/agents/" + encodeURIComponent(id) + "/commands");
             const list = cmds.commands || cmds || [];
             const hit = Array.isArray(list) ? list.find((c) => c.id === cmdId) : null;
             if (hit && (hit.status === "succeeded" || hit.status === "failed")) {
-              let det = (hit.result && (hit.result.details || hit.result)) || hit.details || {};
+              let det = hit.details || (hit.result && (hit.result.details || hit.result)) || {};
               if (typeof det === "string") { try { det = JSON.parse(det); } catch (_) { det = {}; } }
               return { cmd: hit, details: det };
             }
@@ -4848,15 +4848,18 @@ Get-Service ArNetAgent
             onclick: () => loadDir(parent || ""),
           }, "↑ W górę") : null;
           const rootBtn = h("button", { class: "btn sm", type: "button", onclick: () => loadDir("") }, "Dyski");
+          const uploadBtn = (can("operator") && d.status !== "revoked" && cur)
+            ? h("button", { class: "btn sm", type: "button", onclick: () => uploadLocal() }, "Wyślij z PC…")
+            : null;
           explorerBox.replaceChildren(
             h("div", { class: "row-actions" },
               h("strong", { class: "mono" }, cur || "(dyski)"),
-              upBtn, rootBtn,
+              upBtn, rootBtn, uploadBtn,
               can("operator") && d.status !== "revoked" ? h("button", {
                 class: "btn sm primary", type: "button",
                 onclick: () => loadDir(browsePath),
               }, "Odśwież") : null),
-            h("p", { class: "note" }, "Przeglądaj katalogi i pobieraj pliki (max 64 MiB) bez sesji pulpitu."),
+            h("p", { class: "note" }, "Kopiowanie: Pobierz = host→Twój PC · Wyślij z PC = lokalny→host (max 64 MiB). Agent ≥ 0.13.7 dla uploadu."),
             table(["Nazwa", "Rozmiar", "mtime", ""], entries.map((e) => h("tr", {},
               h("td", {}, e.is_dir
                 ? h("a", { href: "#", onclick: (ev) => { ev.preventDefault(); loadDir(e.path); } }, "📁 " + (e.name || e.path))
@@ -4867,16 +4870,25 @@ Get-Service ArNetAgent
                 class: "btn sm primary", type: "button",
                 onclick: async () => {
                   try {
+                    info("Pobieranie z hosta", h("p", {}, e.path + " → Twój PC…"));
                     const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/files/get", {
-                      path: e.path, totp_code: "",
+                      path: e.path, totp_code: "", wait_sec: 45,
                     });
-                    info("Pobieranie z hosta", h("p", {}, "transfer=" + (r.transfer_id || "") + " · czekam na agenta…"));
-                    const hit = await pollAgentCmd(r.command_id, 40);
+                    await paintTransfers();
+                    if (r.status === "succeeded" && r.transfer_id) {
+                      await downloadXfer(r.transfer_id, e.name || r.filename);
+                      return;
+                    }
+                    if (r.status === "failed") {
+                      info("Błąd", h("p", { class: "err" }, r.message || "file_get failed"));
+                      return;
+                    }
+                    const hit = r.command_id ? await pollAgentCmd(r.command_id, 60) : null;
                     await paintTransfers();
                     if (hit && hit.cmd && hit.cmd.status === "succeeded" && r.transfer_id) {
                       await downloadXfer(r.transfer_id, e.name || r.filename);
                     } else if (hit && hit.cmd && hit.cmd.status === "failed") {
-                      info("Błąd", h("p", { class: "err" }, (hit.cmd.result && hit.cmd.result.message) || "file_get failed"));
+                      info("Błąd", h("p", { class: "err" }, (hit.cmd.result && hit.cmd.result.log_tail) || "file_get failed"));
                     } else {
                       info("W toku", h("p", {}, "Transfer jeszcze niedostępny — odśwież listę poniżej."));
                     }
@@ -4890,22 +4902,72 @@ Get-Service ArNetAgent
             explorerBox.replaceChildren(h("p", { class: "muted" }, "Brak uprawnień / agent offline."));
             return;
           }
-          explorerBox.replaceChildren(h("p", { class: "muted" }, "Listowanie…"));
+          explorerBox.replaceChildren(h("p", { class: "muted" }, "Listowanie (czekam na agenta)…"));
           try {
             const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/files/list", {
-              path: path || "", totp_code: "",
+              path: path || "", totp_code: "", wait_sec: 25,
             });
-            const hit = await pollAgentCmd(r.command_id, 20);
+            if (r.status === "succeeded" && (r.details || (r.result && r.result.details))) {
+              paintExplorer(r.details || r.result.details || {});
+              return;
+            }
+            if (r.status === "failed") {
+              explorerBox.replaceChildren(h("p", { class: "err" }, r.message || (r.result && r.result.log_tail) || "file_list failed"));
+              return;
+            }
+            // Fallback poll if server returned before agent finished.
+            const hit = r.command_id ? await pollAgentCmd(r.command_id, 50) : null;
             if (!hit) {
-              explorerBox.replaceChildren(h("p", { class: "warn" }, "Timeout file_list — sprawdź Komendy / wersję agenta ≥ 0.13.6."));
+              explorerBox.replaceChildren(h("p", { class: "warn" }, "Timeout file_list — agent musi być online (≥ 0.13.6). Odśwież za chwilę."));
               return;
             }
             if (hit.cmd.status === "failed") {
-              explorerBox.replaceChildren(h("p", { class: "err" }, (hit.cmd.result && hit.cmd.result.message) || "file_list failed"));
+              explorerBox.replaceChildren(h("p", { class: "err" }, (hit.cmd.result && hit.cmd.result.log_tail) || hit.cmd.log_tail || "file_list failed"));
               return;
             }
             paintExplorer(hit.details || {});
           } catch (e) { explorerBox.replaceChildren(h("p", { class: "err" }, e.message)); }
+        };
+        const uploadLocal = async () => {
+          if (!(can("operator") && d.status !== "revoked")) return;
+          if (!browsePath) {
+            info("Upload", h("p", {}, "Wejdź najpierw w katalog na hoście (nie w widok dysków)."));
+            return;
+          }
+          const input = h("input", { type: "file", style: "display:none" });
+          document.body.appendChild(input);
+          input.onchange = async () => {
+            const file = input.files && input.files[0];
+            input.remove();
+            if (!file) return;
+            try {
+              info("Upload", h("p", {}, "Wysyłam " + file.name + " → " + browsePath + " …"));
+              const fd = new FormData();
+              fd.append("file", file, file.name);
+              fd.append("dest_dir", browsePath);
+              fd.append("totp_code", "");
+              const headers = { "Accept": "application/json" };
+              if (state.csrf) headers["X-CSRF-Token"] = state.csrf;
+              if (state.contextTenant && !(state.me && (state.me.role === "client" || state.me.tenant_id))) {
+                headers["X-ArNet-Tenant"] = state.contextTenant;
+              }
+              const res = await fetch("/api/v1/agents/" + encodeURIComponent(id) + "/files/put", {
+                method: "POST", credentials: "same-origin", headers, body: fd,
+              });
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok) throw new Error(((data || {}).error || {}).message || ("HTTP " + res.status));
+              await paintTransfers();
+              if (data.status === "succeeded") {
+                info("Upload OK", h("p", {}, data.host_path || file.name));
+                await loadDir(browsePath);
+              } else if (data.status === "failed") {
+                info("Upload błąd", h("p", { class: "err" }, data.message || "file_put failed"));
+              } else {
+                info("W toku", h("p", {}, "Komenda u agenta — odśwież listę za chwilę (agent ≥ 0.13.7)."));
+              }
+            } catch (e) { info("Upload", h("p", { class: "err" }, e.message)); }
+          };
+          input.click();
         };
         const scanBtn = can("operator") && d.status !== "revoked" ? h("button", { class: "btn sm", type: "button", onclick: async () => {
           const a = await ask("Skan plików — " + d.hostname, [

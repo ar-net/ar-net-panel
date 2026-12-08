@@ -130,4 +130,42 @@ internal static class FileBrowser
             return (false, "file_get: " + ex.Message);
         }
     }
+
+    public static async Task<(bool ok, string msg)> PutAsync(AgentApiClient client, JsonElement payload, ILogger log, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows())
+            return (false, "file_put is Windows-only");
+
+        var hostPath = payload.TryGetProperty("host_path", out var hp) ? (hp.GetString() ?? "").Trim() : "";
+        var transferId = payload.TryGetProperty("transfer_id", out var t) ? (t.GetString() ?? "").Trim() : "";
+        var downloadPath = payload.TryGetProperty("download_path", out var dp) ? (dp.GetString() ?? "").Trim() : "";
+        if (string.IsNullOrWhiteSpace(hostPath) || string.IsNullOrWhiteSpace(transferId) || string.IsNullOrWhiteSpace(downloadPath))
+            return (false, "host_path/transfer_id/download_path required");
+        if (hostPath.Contains("..", StringComparison.Ordinal))
+            return (false, "invalid host_path");
+
+        try
+        {
+            var full = Path.GetFullPath(hostPath);
+            var dir = Path.GetDirectoryName(full);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+
+            var tmp = full + ".arnet-partial";
+            await client.DownloadToFileAsync(downloadPath.TrimStart('/'), tmp, ct).ConfigureAwait(false);
+            var len = new FileInfo(tmp).Length;
+            if (len > MaxBytes)
+            {
+                File.Delete(tmp);
+                return (false, "file exceeds 64 MiB limit");
+            }
+            File.Move(tmp, full, overwrite: true);
+            log.LogInformation("file_put wrote {Path} ({Bytes} B)", full, len);
+            return (true, "wrote " + Path.GetFileName(full));
+        }
+        catch (Exception ex)
+        {
+            return (false, "file_put: " + ex.Message);
+        }
+    }
 }

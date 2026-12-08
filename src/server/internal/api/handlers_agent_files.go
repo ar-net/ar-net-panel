@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,8 +24,45 @@ func (s *Server) agentHostFilesDir(agentID string) string {
 	return filepath.Join(s.deployDistDir(), "host-files", agentID)
 }
 
+// waitAgentCommand polls until the command finishes or timeout elapses.
+func (s *Server) waitAgentCommand(ctx context.Context, cmdID string, wait time.Duration) (status string, result map[string]any, err error) {
+	deadline := time.Now().Add(wait)
+	for {
+		var st string
+		var raw []byte
+		err = s.Store.DB.QueryRow(ctx, `
+			SELECT status, COALESCE(result, '{}'::jsonb) FROM commands WHERE id=$1::uuid`, cmdID).
+			Scan(&st, &raw)
+		if err != nil {
+			return "", nil, err
+		}
+		var res map[string]any
+		_ = json.Unmarshal(raw, &res)
+		if st == "succeeded" || st == "failed" || st == "cancelled" || st == "expired" {
+			return st, res, nil
+		}
+		if time.Now().After(deadline) {
+			return st, res, nil
+		}
+		select {
+		case <-ctx.Done():
+			return st, res, ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+}
+
+func (s *Server) cancelStaleInteractiveCommands(ctx context.Context, agentID string) {
+	_, _ = s.Store.DB.Exec(ctx, `
+		UPDATE commands SET status='cancelled', finished_at=now(),
+		  result=COALESCE(result,'{}'::jsonb) || jsonb_build_object('log_tail','cancelled: stale interactive')
+		WHERE agent_id=$1::uuid
+		  AND status IN ('queued','delivered','running')
+		  AND type IN ('file_list','file_get','file_put','process_list','process_kill','collect_winget')
+		  AND created_at < now() - interval '10 minutes'`, agentID)
+}
+
 // handleAgentCommandsList returns recent signed commands for an agent (incl. full result.details).
-// Used by SPA pollAgentCmd for Pliki explorer, processes, etc.
 func (s *Server) handleAgentCommandsList(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if !reUUID.MatchString(id) || !s.agentInScope(w, r, id) {
@@ -75,11 +113,12 @@ func (s *Server) handleAgentCommandsList(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, 200, map[string]any{"commands": nz(list)})
 }
 
-// handleAgentFileList queues file_list (drives when path empty).
+// handleAgentFileList queues file_list and waits briefly so SPA gets entries in one round-trip.
 func (s *Server) handleAgentFileList(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Path     string `json:"path"`
 		TOTPCode string `json:"totp_code"`
+		WaitSec  int    `json:"wait_sec"`
 	}
 	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
 		return
@@ -93,12 +132,13 @@ func (s *Server) handleAgentFileList(w http.ResponseWriter, r *http.Request) {
 	if !reUUID.MatchString(id) || !s.agentInScope(w, r, id) {
 		return
 	}
+	s.cancelStaleInteractiveCommands(r.Context(), id)
 	uid := current(r).User.ID
 	var cmdID string
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		cid, e := store.EnqueueCommand(r.Context(), tx, s.CmdSigner, id, "file_list", map[string]any{
 			"path": path,
-		}, 2*time.Hour, &uid, &uid)
+		}, 30*time.Minute, &uid, &uid)
 		cmdID = cid
 		return audit.Entry{Action: "agent.file_list", ObjectType: "agent", ObjectID: id,
 			Details: map[string]any{"command_id": cid, "path": path}}, e
@@ -107,14 +147,40 @@ func (s *Server) handleAgentFileList(w http.ResponseWriter, r *http.Request) {
 		s.txErr(w, r, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "command_id": cmdID, "type": "file_list"})
+	wait := time.Duration(req.WaitSec) * time.Second
+	if wait <= 0 {
+		wait = 25 * time.Second
+	}
+	if wait > 45*time.Second {
+		wait = 45 * time.Second
+	}
+	st, res, werr := s.waitAgentCommand(r.Context(), cmdID, wait)
+	if werr != nil && r.Context().Err() != nil {
+		writeJSON(w, 200, map[string]any{"ok": true, "command_id": cmdID, "type": "file_list", "status": "queued", "pending": true})
+		return
+	}
+	out := map[string]any{"ok": st == "succeeded", "command_id": cmdID, "type": "file_list", "status": st}
+	if res != nil {
+		out["result"] = res
+		if det, ok := res["details"]; ok {
+			out["details"] = det
+		}
+		if msg, ok := res["log_tail"].(string); ok {
+			out["message"] = msg
+		}
+	}
+	if st != "succeeded" && st != "failed" {
+		out["pending"] = true
+	}
+	writeJSON(w, 200, out)
 }
 
-// handleAgentFileGet queues file_get — agent uploads bytes to panel storage.
+// handleAgentFileGet queues file_get and waits for agent upload.
 func (s *Server) handleAgentFileGet(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Path     string `json:"path"`
 		TOTPCode string `json:"totp_code"`
+		WaitSec  int    `json:"wait_sec"`
 	}
 	if !decode(w, r, &req) || !s.reauth(w, r, req.TOTPCode) {
 		return
@@ -133,6 +199,7 @@ func (s *Server) handleAgentFileGet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad_filename", "Nieprawidłowa nazwa pliku.")
 		return
 	}
+	s.cancelStaleInteractiveCommands(r.Context(), id)
 	uid := current(r).User.ID
 	var xferID, cmdID string
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
@@ -144,11 +211,11 @@ func (s *Server) handleAgentFileGet(w http.ResponseWriter, r *http.Request) {
 			return audit.Entry{}, e
 		}
 		cmdID, e = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, id, "file_get", map[string]any{
-			"transfer_id":  xferID,
-			"host_path":    path,
-			"filename":     name,
-			"upload_path":  "/agent/v1/host-files/" + xferID + "/upload",
-		}, 2*time.Hour, &uid, &uid)
+			"transfer_id": xferID,
+			"host_path":   path,
+			"filename":    name,
+			"upload_path": "/agent/v1/host-files/" + xferID + "/upload",
+		}, 30*time.Minute, &uid, &uid)
 		return audit.Entry{Action: "agent.file_get", ObjectType: "agent_file_transfer", ObjectID: xferID,
 			Details: map[string]any{"command_id": cmdID, "path": path}}, e
 	})
@@ -156,9 +223,142 @@ func (s *Server) handleAgentFileGet(w http.ResponseWriter, r *http.Request) {
 		s.txErr(w, r, err)
 		return
 	}
-	writeJSON(w, 201, map[string]any{
-		"ok": true, "transfer_id": xferID, "command_id": cmdID, "filename": name,
+	wait := time.Duration(req.WaitSec) * time.Second
+	if wait <= 0 {
+		wait = 45 * time.Second
+	}
+	if wait > 90*time.Second {
+		wait = 90 * time.Second
+	}
+	st, res, _ := s.waitAgentCommand(r.Context(), cmdID, wait)
+	out := map[string]any{
+		"ok": st == "succeeded", "transfer_id": xferID, "command_id": cmdID, "filename": name, "status": st,
+	}
+	if res != nil {
+		out["result"] = res
+		if msg, ok := res["log_tail"].(string); ok {
+			out["message"] = msg
+		}
+	}
+	if st != "succeeded" && st != "failed" {
+		out["pending"] = true
+	}
+	writeJSON(w, 201, out)
+}
+
+// handleAgentFilePut uploads a local operator file and pushes it to the host (file_put).
+func (s *Server) handleAgentFilePut(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) || !s.agentInScope(w, r, id) {
+		return
+	}
+	if err := r.ParseMultipartForm(maxAgentHostFileBytes); err != nil {
+		writeErr(w, 400, "bad_multipart", "Nie udało się odczytać pliku (max 64 MiB).")
+		return
+	}
+	if !s.reauth(w, r, r.FormValue("totp_code")) {
+		return
+	}
+	destDir := strings.TrimSpace(r.FormValue("dest_dir"))
+	if destDir == "" || strings.Contains(destDir, "..") {
+		writeErr(w, 400, "bad_path", "Podaj katalog docelowy na hoście (bez '..').")
+		return
+	}
+	file, hdr, err := r.FormFile("file")
+	if err != nil {
+		writeErr(w, 400, "file_required", "Pole 'file' jest wymagane.")
+		return
+	}
+	defer file.Close()
+	name := filepath.Base(strings.TrimSpace(hdr.Filename))
+	if name == "" || name == "." || name == ".." {
+		writeErr(w, 400, "bad_filename", "Nieprawidłowa nazwa pliku.")
+		return
+	}
+	hostPath := strings.TrimRight(destDir, `/\`) + `\` + name
+	s.cancelStaleInteractiveCommands(r.Context(), id)
+	uid := current(r).User.ID
+	dir := s.agentHostFilesDir(id)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	var xferID, cmdID string
+	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		e := tx.QueryRow(r.Context(), `
+			INSERT INTO agent_file_transfers (agent_id, direction, filename, host_path, status, created_by)
+			VALUES ($1::uuid,'upload',$2,$3,'pending',$4::uuid) RETURNING id::text`,
+			id, name, hostPath, uid).Scan(&xferID)
+		return audit.Entry{Action: "agent.file_put", ObjectType: "agent_file_transfer", ObjectID: xferID,
+			Details: map[string]any{"path": hostPath}}, e
 	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	storage := filepath.Join(dir, xferID+"_"+name)
+	outFile, err := os.OpenFile(storage, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	n, copyErr := io.Copy(outFile, io.LimitReader(file, maxAgentHostFileBytes+1))
+	_ = outFile.Close()
+	if copyErr != nil || n > maxAgentHostFileBytes {
+		_ = os.Remove(storage)
+		_, _ = s.Store.DB.Exec(r.Context(), `
+			UPDATE agent_file_transfers SET status='failed', error='too large or IO', finished_at=now()
+			WHERE id=$1::uuid`, xferID)
+		writeErr(w, 400, "too_large", "Plik przekracza limit 64 MiB.")
+		return
+	}
+	_, _ = s.Store.DB.Exec(r.Context(), `
+		UPDATE agent_file_transfers SET size_bytes=$2, storage_path=$3, status='pending'
+		WHERE id=$1::uuid`, xferID, n, storage)
+
+	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		var e error
+		cmdID, e = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, id, "file_put", map[string]any{
+			"transfer_id":   xferID,
+			"host_path":     hostPath,
+			"filename":      name,
+			"download_path": "/agent/v1/host-files/" + xferID + "/download",
+			"size":          n,
+		}, 30*time.Minute, &uid, &uid)
+		return audit.Entry{Action: "agent.file_put_cmd", ObjectType: "agent_file_transfer", ObjectID: xferID,
+			Details: map[string]any{"command_id": cmdID, "path": hostPath}}, e
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	st, res, _ := s.waitAgentCommand(r.Context(), cmdID, 45*time.Second)
+	if st == "succeeded" {
+		_, _ = s.Store.DB.Exec(r.Context(), `
+			UPDATE agent_file_transfers SET status='done', finished_at=now() WHERE id=$1::uuid`, xferID)
+	} else if st == "failed" {
+		msg := ""
+		if res != nil {
+			if lt, ok := res["log_tail"].(string); ok {
+				msg = lt
+			}
+		}
+		_, _ = s.Store.DB.Exec(r.Context(), `
+			UPDATE agent_file_transfers SET status='failed', error=$2, finished_at=now() WHERE id=$1::uuid`, xferID, msg)
+	}
+	out := map[string]any{
+		"ok": st == "succeeded", "transfer_id": xferID, "command_id": cmdID,
+		"filename": name, "host_path": hostPath, "status": st, "size_bytes": n,
+	}
+	if res != nil {
+		if msg, ok := res["log_tail"].(string); ok {
+			out["message"] = msg
+		}
+	}
+	if st != "succeeded" && st != "failed" {
+		out["pending"] = true
+	}
+	writeJSON(w, 201, out)
 }
 
 // handleAgentFileTransfersList returns recent host file pulls for an agent.

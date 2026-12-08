@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -63,4 +64,43 @@ func (h *Handler) handleHostFileUpload(w http.ResponseWriter, r *http.Request) {
 		SET size_bytes=$2, storage_path=$3, status='done', finished_at=now()
 		WHERE id=$1::uuid`, xferID, n, storage)
 	writeJSON(w, 200, map[string]any{"ok": true, "size_bytes": n})
+}
+
+// handleHostFileDownload lets the agent pull a file_put payload (operator → host).
+func (h *Handler) handleHostFileDownload(w http.ResponseWriter, r *http.Request) {
+	a := current(r)
+	xferID := chi.URLParam(r, "id")
+	if !reUUID.MatchString(xferID) {
+		writeErr(w, 404, "not_found", "transfer not found")
+		return
+	}
+	var agentID, filename, storage, status, direction string
+	err := h.DB.QueryRow(r.Context(), `
+		SELECT agent_id::text, filename, storage_path, status, direction
+		FROM agent_file_transfers WHERE id=$1::uuid`, xferID).
+		Scan(&agentID, &filename, &storage, &status, &direction)
+	if err != nil || agentID != a.ID || direction != "upload" {
+		writeErr(w, 404, "not_found", "transfer not found")
+		return
+	}
+	if status != "pending" && status != "transferring" {
+		writeErr(w, 409, "bad_state", "transfer closed")
+		return
+	}
+	if storage == "" {
+		writeErr(w, 404, "missing_file", "payload missing")
+		return
+	}
+	f, err := os.Open(storage)
+	if err != nil {
+		writeErr(w, 404, "missing_file", "payload missing")
+		return
+	}
+	defer f.Close()
+	_, _ = h.DB.Exec(r.Context(), `
+		UPDATE agent_file_transfers SET status='transferring' WHERE id=$1::uuid AND status='pending'`, xferID)
+	w.Header().Set("Content-Type", "application/octet-stream")
+	safe := strings.ReplaceAll(filepath.Base(filename), `"`, "")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+safe+`"`)
+	_, _ = io.Copy(w, f)
 }

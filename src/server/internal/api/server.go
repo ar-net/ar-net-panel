@@ -528,6 +528,7 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/agents/{id}/processes/kill", s.handleAgentProcessKill)
 						r.Post("/agents/{id}/files/list", s.handleAgentFileList)
 						r.Post("/agents/{id}/files/get", s.handleAgentFileGet)
+						r.Post("/agents/{id}/files/put", s.handleAgentFilePut)
 						r.Post("/agents/{id}/services/control", s.handleAgentServiceControl)
 						r.Post("/agents/{id}/registry/read", s.handleAgentRegistryRead)
 						r.Post("/agents/{id}/registry/write", s.handleAgentRegistryWrite)

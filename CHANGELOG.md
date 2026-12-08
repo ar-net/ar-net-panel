@@ -1,5 +1,11 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.46 — Fast Pliki wait + local↔host copy (2026-12-08)
+
+- `files/list` and `files/get` wait server-side for agent result (no SPA 30s timeout).
+- **Wyślij z PC…** → `POST /agents/{id}/files/put` (local→host) · agent **0.13.7** `file_put`.
+- Faster command poll fallback; cancel stale interactive commands; mig `00100_agent_file_put`.
+
 ## 0.15.45 — Fix Pliki explorer poll (GET /agents/{id}/commands) (2026-12-08)
 
 - Add `GET /agents/{id}/commands` with full `result.details` so host **Pliki** explorer (and process poll) can read `file_list` / `file_get` outcomes instead of timing out.
