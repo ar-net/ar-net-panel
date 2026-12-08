@@ -17,7 +17,8 @@
            Language="1033" Codepage="1252">
     <SummaryInformation Description="Ar-Net Control Panel - agent Windows (mTLS outbound :9443)" />
     <MajorUpgrade DowngradeErrorMessage="Zainstalowana jest nowsza wersja agenta Ar-Net." Schedule="afterInstallInitialize" />
-    <MediaTemplate EmbedCab="yes" />
+    <!-- CompressionLevel=mszip: required for Wine/Linux WiX (LZX unsupported → bind failures). -->
+    <MediaTemplate EmbedCab="yes" CompressionLevel="mszip" />
 
     <!--
       Fixed-width placeholders (96 / 26 chars) — panel agentpkg.PatchMSI replaces them in-place.

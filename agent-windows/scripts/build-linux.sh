@@ -115,51 +115,98 @@ echo "ZIP: $zip_path ($(stat -c%s "$zip_path") bytes)"
 if [[ "$SKIP_MSI" != "1" ]]; then
   # WiX 5 CLI is Windows-only; on Linux build via Wine Docker image (jkroepke/wixtoolset).
   # Cabinet compression must be mszip (Wine does not support LZX).
+  # CRITICAL: Wine msi.dll cannot create MSI databases on bind-mounted paths (Z:\src\… → error 1627).
+  # Build to /tmp inside the container (as the image user — do NOT use --user 0, Wine home breaks),
+  # then copy the MSI onto the bind mount (dist/ must be world-writable for the image user).
   WIX_IMAGE="${ARNET_WIX_IMAGE:-jkroepke/wixtoolset}"
   root_abs="$(realpath .)"
   publish_in="/src/dist/ArNetAgent-${ver}-win-x64/"
   msi_dest="dist/ArNetAgent-${ver}-x64.msi"
-  echo "==> MSI via ${WIX_IMAGE} PublishDir=${publish_in}"
+  msi_tmp="/tmp/ArNetAgent-${ver}-x64.msi"
+  echo "==> MSI via ${WIX_IMAGE} PublishDir=${publish_in} (output via ${msi_tmp})"
 
-  define_args=(
-    -d "ProductVersion=${ver}"
-    -d "PublishDir=${publish_in}"
-    -d "DefaultServerUrl=${PANEL_URL}"
-    -d "DefaultServerPin=${PANEL_PIN}"
+  # Build argv inside the container; write MSI under /tmp then copy to /src/dist.
+  # Values are passed as env to avoid quoting pitfalls with bash -lc.
+  wix_env=(
+    -e "ARNET_WIX_VER=${ver}"
+    -e "ARNET_WIX_PUBLISH=${publish_in}"
+    -e "ARNET_WIX_URL=${PANEL_URL}"
+    -e "ARNET_WIX_PIN=${PANEL_PIN}"
+    -e "ARNET_WIX_OUT=${msi_tmp}"
+    -e "ARNET_WIX_DEST=/src/${msi_dest}"
+    -e "ARNET_WIX_PUBKEY=$([ -f "${out}/update-publisher.pem" ] && echo 1 || echo 0)"
   )
-  if [[ -f "${out}/update-publisher.pem" ]]; then
-    define_args+=(-d "IncludePublisherKey=1")
-  fi
-
-  wix_cmd=(
-    wix build installer/Package.wxs installer/AgentConfigDlg.wxs
-    -arch x64
-    -ext WixToolset.Util.wixext
-    -ext WixToolset.UI.wixext
-    -dcl mszip
-    -o "/src/${msi_dest}"
-    "${define_args[@]}"
-  )
+  wix_inner='set -euo pipefail
+args=(
+  build installer/Package.wxs installer/AgentConfigDlg.wxs
+  -arch x64
+  -ext WixToolset.Util.wixext
+  -ext WixToolset.UI.wixext
+  -dcl mszip
+  -o "$ARNET_WIX_OUT"
+  -d "ProductVersion=$ARNET_WIX_VER"
+  -d "PublishDir=$ARNET_WIX_PUBLISH"
+  -d "DefaultServerUrl=$ARNET_WIX_URL"
+  -d "DefaultServerPin=$ARNET_WIX_PIN"
+)
+if [[ "${ARNET_WIX_PUBKEY}" == "1" ]]; then
+  args+=(-d IncludePublisherKey=1)
+fi
+wix "${args[@]}"
+ls -lah "$ARNET_WIX_OUT"
+mkdir -p "$(dirname "$ARNET_WIX_DEST")"
+cp -f "$ARNET_WIX_OUT" "$ARNET_WIX_DEST"
+ls -lah "$ARNET_WIX_DEST"
+'
 
   run_wix_docker() {
     local docker_bin="$1"
-    shift
-    "$docker_bin" run --rm -v "${root_abs}:/src" -w /src "$WIX_IMAGE" "$@"
+    "$docker_bin" run --rm \
+      -e WINEDEBUG=-all \
+      "${wix_env[@]}" \
+      -v "${root_abs}:/src" -w /src \
+      "$WIX_IMAGE" \
+      bash -lc "$wix_inner"
   }
+
+  mkdir -p dist
+  # Image user (non-root) must be able to cp into bind-mounted dist/.
+  chmod 0777 dist 2>/dev/null || true
+  rm -f "$msi_dest"
 
   if [[ -n "${ARNET_DOCKER:-}" ]]; then
     # Caller-provided wrapper, e.g. ARNET_DOCKER='sudo docker'
     # shellcheck disable=SC2086
-    $ARNET_DOCKER run --rm -v "${root_abs}:/src" -w /src "$WIX_IMAGE" "${wix_cmd[@]}"
+    $ARNET_DOCKER run --rm \
+      -e WINEDEBUG=-all \
+      "${wix_env[@]}" \
+      -v "${root_abs}:/src" -w /src \
+      "$WIX_IMAGE" \
+      bash -lc "$wix_inner"
   elif docker info >/dev/null 2>&1; then
-    run_wix_docker docker "${wix_cmd[@]}"
+    run_wix_docker docker
   elif command -v sg >/dev/null 2>&1 && sg docker -c 'docker info' >/dev/null 2>&1; then
-    sg docker -c "docker run --rm -v $(printf '%q' "${root_abs}"):/src -w /src $(printf '%q' "$WIX_IMAGE") $(printf '%q ' "${wix_cmd[@]}")"
+    # Rebuild env flags for sg (nested quoting); keep same semantics.
+    sg docker -c "docker run --rm -e WINEDEBUG=-all \
+      -e ARNET_WIX_VER=$(printf '%q' "$ver") \
+      -e ARNET_WIX_PUBLISH=$(printf '%q' "$publish_in") \
+      -e ARNET_WIX_URL=$(printf '%q' "$PANEL_URL") \
+      -e ARNET_WIX_PIN=$(printf '%q' "$PANEL_PIN") \
+      -e ARNET_WIX_OUT=$(printf '%q' "$msi_tmp") \
+      -e ARNET_WIX_DEST=$(printf '%q' "/src/${msi_dest}") \
+      -e ARNET_WIX_PUBKEY=$(printf '%q' "$([ -f "${out}/update-publisher.pem" ] && echo 1 || echo 0)") \
+      -v $(printf '%q' "${root_abs}"):/src -w /src $(printf '%q' "$WIX_IMAGE") \
+      bash -lc $(printf '%q' "$wix_inner")"
   else
-    sudo docker run --rm -v "${root_abs}:/src" -w /src "$WIX_IMAGE" "${wix_cmd[@]}"
+    sudo docker run --rm \
+      -e WINEDEBUG=-all \
+      "${wix_env[@]}" \
+      -v "${root_abs}:/src" -w /src \
+      "$WIX_IMAGE" \
+      bash -lc "$wix_inner"
   fi
 
-  [[ -f "$msi_dest" ]] || { echo "MSI not found after WiX Docker build" >&2; exit 1; }
+  [[ -f "$msi_dest" ]] || { echo "MSI not found after WiX Docker build: $msi_dest" >&2; exit 1; }
   echo "MSI: $msi_dest ($(stat -c%s "$msi_dest") bytes)"
 fi
 

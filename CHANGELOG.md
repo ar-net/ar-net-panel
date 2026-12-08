@@ -1,5 +1,15 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.56 — WWW filter lists: allow before block (2026-12-08)
+
+- Per-client WWW filter list API/UI sorts **allow** rules above **block** (then static before dynamic).
+- Agent expansion already preferred allow; display order now matches enforcement.
+
+## 0.15.53 — Per-client agent installers on Agenci (2026-12-08)
+
+- `#/agenci` lists **all** tenants with labeled MSI/ZIP downloads and install instructions (Atlas only highlights the row).
+- Product-license table exposes direct MSI/ZIP links per client.
+
 ## Agent 0.13.12 — Correct SPKI pin for panel.ar-net.info (2026-12-08)
 
 - Package pin is the live **SPKI** SHA-256 of `:9443` (not the X.509 cert fingerprint).

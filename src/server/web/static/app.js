@@ -2899,7 +2899,21 @@
         const n = x.pattern_count != null ? String(x.pattern_count) : "0";
         return st + " · " + n + " adr. · " + at;
       };
-      const visibleLists = (lists.lists || []).filter((x) => !tid || x.tenant_id === tid);
+      const visibleLists = (lists.lists || [])
+        .filter((x) => !tid || x.tenant_id === tid)
+        .slice()
+        .sort((a, b) => {
+          const ta = String(a.tenant_id || "");
+          const tb = String(b.tenant_id || "");
+          if (ta !== tb) return ta < tb ? -1 : 1;
+          const aa = a.action === "allow" ? 0 : 1;
+          const ab = b.action === "allow" ? 0 : 1;
+          if (aa !== ab) return aa - ab;
+          const sa = a.list_type === "static" ? 0 : 1;
+          const sb = b.list_type === "static" ? 0 : 1;
+          if (sa !== sb) return sa - sb;
+          return String(a.name || "").localeCompare(String(b.name || ""), "pl");
+        });
       const listFields = (preset) => {
         const p = preset || {};
         return [
@@ -3928,19 +3942,28 @@
               }, "Instalator " + (clientBannerName || "klienta") + " · ZIP"),
             ]
           : [
-              h("a", { class: "btn sm", href: "#/agenci", title: "Wybierz klienta w Atlas, aby pobrać spersonalizowany instalator", onclick: (ev) => { ev.preventDefault(); ensureClientsCache(); info("Instalator klienta", h("p", {}, "Wybierz klienta w przełączniku Atlas (pasek u góry), potem pobierz MSI/ZIP z karty poniżej.")); } }, "Instalator (wybierz klienta)"),
+              h("a", {
+                class: "btn sm",
+                href: "#/agenci",
+                title: "Tabela instalatorów wszystkich klientów jest poniżej",
+                onclick: (ev) => {
+                  ev.preventDefault();
+                  const el = document.querySelector("#agenci-installers, .install-steps");
+                  if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+                },
+              }, "Instalatory (wszyscy klienci)"),
             ]
       ) : [];
       const parts = [moduleBanner("Platforma · Agenci",
           `${counts.all} hostów · ${counts.on} online · ${counts.out} do aktualizacji` + (r.latest_package ? ` · paczka ${r.latest_package}` : "") +
-          (clientBannerName ? ` · instalator: ${clientBannerName}` : "") +
+          (clientBannerName ? ` · Atlas: ${clientBannerName}` : " · instalatory: wszyscy klienci") +
           ". Widok agentów: enroll, status, OTA, revoke.",
           ["Licencja klienta", "Heartbeat", "OTA", "Revoke"],
           [h("a", { class: "btn sm", href: "#/computers" }, "Computers"),
            h("a", { class: "btn sm", href: "#/o-programie" }, "O programie"),
            h("a", { class: "btn sm", href: "#/aktualizacje/ota" }, "OTA / Aktualizacje"),
            ...(can("admin") ? [updateOutdated, ...bannerDl] : [])]),
-        pageHead("Lista agentów", "Filtruj status, instaluj spersonalizowanym MSI/ZIP klienta, aktualizuj wymagających")];
+        pageHead("Lista agentów", "Instalatory MSI/ZIP per klient poniżej · filtr statusu · OTA")];
       if (dlCard) parts.push(dlCard);
       parts.push(h("section", { class: "card" }, h("div", { class: "filters" }, q, st), box));
       if (can("admin")) {
@@ -3971,49 +3994,130 @@
     const sizeOf = (p) => p ? (p.size / 1e6).toFixed(1) + " MB" : "—";
     const host = location.hostname.includes(":") ? "[" + location.hostname + "]" : location.hostname;
     const srv = `https://${host}:9443`;
-    const msiName = (latestMsi && latestMsi.name) || "ArNetAgent-0.5.0-x64.msi";
-    const zipName = (latestZip && latestZip.name) || "ArNetAgent-0.5.0-win-x64.zip";
+    const msiName = (latestMsi && latestMsi.name) || "ArNetAgent-latest-x64.msi";
+    const zipName = (latestZip && latestZip.name) || "ArNetAgent-latest-win-x64.zip";
     const zipDir = zipName.replace(/\.zip$/i, "");
     const pinArg = pin ? ` SERVER_PIN=${pin}` : "";
     const pinPs = pin ? ` -ServerPin ${pin}` : "";
 
-    let bundle = null;
+    let licenses = [];
+    try {
+      const r = await api("GET", "/product-licenses");
+      licenses = r.items || [];
+    } catch (_) {
+      licenses = (state._clientsCache || []).map((c) => ({
+        tenant_id: c.id, tenant_name: c.name, tenant_slug: c.slug,
+        key_revealable: false, agents_used: 0, agent_seats: 0,
+      }));
+    }
+    if (!licenses.length && (state._clientsCache || []).length) {
+      licenses = state._clientsCache.map((c) => ({
+        tenant_id: c.id, tenant_name: c.name, tenant_slug: c.slug,
+        key_revealable: false, agents_used: 0, agent_seats: 0,
+      }));
+    }
+
+    let focusBundle = null;
     if (tid) {
-      try { bundle = await api("GET", "/clients/" + encodeURIComponent(tid) + "/agent-installer"); } catch (_) { bundle = null; }
+      try { focusBundle = await api("GET", "/clients/" + encodeURIComponent(tid) + "/agent-installer"); } catch (_) { focusBundle = null; }
     }
-    const msiHref = tid
-      ? ((bundle && bundle.download_msi) || ("/api/v1/clients/" + encodeURIComponent(tid) + "/agent-installer.msi"))
-      : "";
-    const zipHref = tid
-      ? ((bundle && bundle.download_zip) || ("/api/v1/clients/" + encodeURIComponent(tid) + "/agent-installer.zip"))
-      : "";
-    const labelClient = clientName || (bundle && bundle.license && bundle.license.tenant_name) || "klienta";
+    const labelClient = clientName || (focusBundle && focusBundle.license && focusBundle.license.tenant_name) || "";
 
-    if (!latestZip && !latestMsi && !tid) {
+    if (!latestZip && !latestMsi && !licenses.length) {
       return h("section", { class: "card" },
-        h("h2", {}, "Pobieranie agenta Windows"),
-        h("div", { class: "empty" }, "Brak paczki na serwerze (/opt/arnet/downloads). Wgraj ZIP (build.sh) i/lub MSI (build.ps1 -Msi)."));
+        h("h2", {}, "Instalatory agentów"),
+        h("div", { class: "empty" }, "Brak paczki na serwerze (/opt/arnet/downloads). Wgraj ZIP (build-linux.sh) i/lub MSI."));
     }
 
-    const clientButtons = tid
+    const openClientInstallHelp = async (l) => {
+      try {
+        const b = await api("GET", "/clients/" + encodeURIComponent(l.tenant_id) + "/agent-installer");
+        const msiHref = b.download_msi || ("/api/v1/clients/" + encodeURIComponent(l.tenant_id) + "/agent-installer.msi");
+        const zipHref = b.download_zip || ("/api/v1/clients/" + encodeURIComponent(l.tenant_id) + "/agent-installer.zip");
+        const name = l.tenant_name || b.tenant_slug || "klient";
+        info("Instalacja agenta · " + name,
+          h("p", {}, "Spersonalizowany instalator dla ", h("b", {}, name),
+            " (slug ", h("code", { class: "mono" }, b.tenant_slug || l.tenant_slug || "—"),
+            "). Zawiera ", h("code", {}, "server_url"), " + ", h("code", {}, "LICENSE_KEY"), "."),
+          h("p", { class: "muted" }, b.note || ""),
+          !b.personalized
+            ? h("p", { class: "err" }, "Brak zapisanej kopii klucza — w Licencjach → Edytuj wybierz „Wygeneruj nowy klucz”, potem pobierz ponownie.")
+            : h("p", { class: "muted" }, "Pobrany plik jest gotowy do instalacji bez ręcznego wpisywania klucza."),
+          h("h3", {}, "1. Pobierz instalator"),
+          h("p", { class: "row-actions" },
+            h("a", { class: "btn sm primary", href: msiHref, download: true }, "MSI · " + name),
+            " ",
+            h("a", { class: "btn sm", href: zipHref, download: true }, "ZIP · " + name)),
+          h("h3", {}, "2. MSI (zalecane, jako Administrator)"),
+          h("div", { class: "secret mono" }, b.msi_command ||
+`msiexec /i "ArNetAgent-…-${b.tenant_slug || "klient"}-x64.msi" /qn`),
+          h("h3", {}, "3. ZIP / PowerShell"),
+          h("p", { class: "muted" }, "Rozpakuj ZIP i uruchom Install-Client.cmd (czyta install-config.json)."),
+          h("div", { class: "secret mono" }, b.powershell ||
+`powershell -ExecutionPolicy Bypass -File .\\Install-Client.cmd`),
+          h("h3", {}, "4. Weryfikacja"),
+          h("div", { class: "secret mono" },
+`Get-Service ArNetAgent
+& 'C:\\Program Files\\ArNet\\Agent\\ArNetAgent.exe' --version
+# Panel → Agenci (heartbeat ~60 s)`));
+      } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+    };
+
+    const clientRows = licenses.map((l) => {
+      const name = l.tenant_name || l.organization || "—";
+      const slug = l.tenant_slug || "—";
+      const ready = !!l.key_revealable;
+      const msiHref = "/api/v1/clients/" + encodeURIComponent(l.tenant_id) + "/agent-installer.msi";
+      const zipHref = "/api/v1/clients/" + encodeURIComponent(l.tenant_id) + "/agent-installer.zip";
+      const active = tid && l.tenant_id === tid;
+      return h("tr", { class: active ? "row-active" : "" },
+        h("td", {}, h("b", {}, name), active ? h("span", { class: "badge ok", style: "margin-left:.5rem" }, "Atlas") : null),
+        h("td", { class: "mono" }, slug),
+        h("td", {}, String(l.agents_used || 0) + " / " + (l.agent_seats ? String(l.agent_seats) : "∞")),
+        h("td", {}, ready
+          ? h("span", { class: "badge ok" }, "gotowy")
+          : h("span", { class: "badge warn" }, "brak klucza")),
+        h("td", {}, h("span", { class: "row-actions" },
+          ready && latestMsi
+            ? h("a", { class: "btn sm primary", href: msiHref, download: true, title: "Spersonalizowany MSI · " + name }, "MSI")
+            : h("button", { class: "btn sm", type: "button", disabled: true, title: ready ? "Brak bazowego MSI na serwerze" : "Najpierw rotate klucza w Licencjach" }, "MSI"),
+          ready
+            ? h("a", { class: "btn sm", href: zipHref, download: true, title: "Spersonalizowany ZIP · " + name }, "ZIP")
+            : h("button", { class: "btn sm", type: "button", disabled: true }, "ZIP"),
+          h("button", { class: "btn sm", type: "button", onclick: () => openClientInstallHelp(l) }, "Instrukcja"))));
+    });
+
+    const allClientsTable = licenses.length
+      ? h("div", { class: "stack" },
+          h("h3", {}, "Instalatory per klient"),
+          h("p", { class: "muted" }, "W widoku głównym widać wszystkich klientów. Każdy MSI/ZIP ma wbudowany ",
+            h("code", {}, "server_url"), " i ", h("code", {}, "LICENSE_KEY"), " tenanta — bez ręcznego dopisywania parametrów."),
+          table(["Klient", "Slug", "Agenty", "Paczka", "Pobierz"], clientRows))
+      : h("p", { class: "note" }, "Brak klientów / licencji produktu.");
+
+    const focusButtons = tid
       ? h("div", { class: "row-actions" },
-          h("a", { class: "btn primary", href: msiHref, download: true, title: "/api/v1/clients/{id}/agent-installer.msi" },
-            "Instalator " + labelClient + " · MSI"),
-          h("a", { class: "btn", href: zipHref, download: true, title: "/api/v1/clients/{id}/agent-installer.zip" },
-            "Instalator " + labelClient + " · ZIP"),
+          h("a", {
+            class: "btn primary",
+            href: (focusBundle && focusBundle.download_msi) || ("/api/v1/clients/" + encodeURIComponent(tid) + "/agent-installer.msi"),
+            download: true,
+          }, "Instalator " + (labelClient || "klienta") + " · MSI"),
+          h("a", {
+            class: "btn",
+            href: (focusBundle && focusBundle.download_zip) || ("/api/v1/clients/" + encodeURIComponent(tid) + "/agent-installer.zip"),
+            download: true,
+          }, "Instalator " + (labelClient || "klienta") + " · ZIP"),
           pkg.ca_available ? h("a", { class: "btn", href: "/api/v1/agent-packages/caddy-local-root.crt" }, "Pobierz tylko CA") : null)
-      : h("div", { class: "row-actions" },
-          h("p", { class: "note" }, "Wybierz klienta w przełączniku Atlas, aby pobrać spersonalizowany MSI/ZIP (z LICENSE_KEY i server_url)."),
-          pkg.ca_available ? h("a", { class: "btn", href: "/api/v1/agent-packages/caddy-local-root.crt" }, "Pobierz tylko CA") : null);
+      : null;
 
     const baseButtons = (latestMsi || latestZip)
       ? h("details", { class: "mt" },
           h("summary", {}, "Pakiet bazowy (bez klucza) — tylko admin / OTA"),
           h("p", { class: "muted" }, "Surowy MSI/ZIP z ", h("code", {}, "/api/v1/agent-packages"),
-            " — bez LICENSE_KEY klienta. Do OTA, rebuildów i ręcznej instalacji z tokenem enroll."),
+            " — bez LICENSE_KEY klienta. Do OTA i ręcznej instalacji z tokenem enroll."),
           latestMsi
             ? h("p", {}, "MSI ", h("b", { class: "mono" }, latestMsi.name), " · ", sizeOf(latestMsi))
-            : h("p", { class: "muted" }, "MSI niedostępne — zbuduj: ", h("code", {}, ".\\scripts\\build.ps1 -Msi"), "."),
+            : h("p", { class: "muted" }, "MSI niedostępne na serwerze — budowa: ", h("code", {}, "build-linux.sh"), "."),
           latestZip
             ? h("p", {}, "ZIP ", h("b", { class: "mono" }, latestZip.name), " · ", sizeOf(latestZip))
             : null,
@@ -4023,27 +4127,23 @@
       : null;
 
     const steps = [
-      h("h3", {}, "Instalacja — krok po kroku"),
+      h("h3", {}, "Instrukcja instalacji (wszyscy klienci)"),
       h("ol", { class: "install-steps" },
-        h("li", {}, "Wybierz klienta w Atlas (pasek u góry) — instalator będzie spersonalizowany pod ten tenant."),
-        h("li", {}, "Pobierz ", h("b", {}, "Instalator klienta · MSI"), " (zalecane) lub ZIP przyciskami powyżej."),
-        h("li", {}, "Na komputerze Windows uruchom jako Administrator — w spersonalizowanej paczce są już ", h("code", {}, "server_url"), " i ", h("code", {}, "LICENSE_KEY"), "."),
-        h("li", {}, "Opcjonalnie: legacy enroll token poniżej (arnet-enr-…) zamiast LICENSE_KEY."),
-        h("li", {}, "Sprawdź panel → Agenci (heartbeat ~60 s). Katalog: ", h("code", {}, "C:\\Program Files\\ArNet\\Agent"), ".")),
+        h("li", {}, "W tabeli powyżej wybierz wiersz klienta (np. UG, GOPS, ZEAS) i pobierz ", h("b", {}, "MSI"), " (zalecane) lub ", h("b", {}, "ZIP"), "."),
+        h("li", {}, "Na komputerze Windows uruchom instalator ", h("b", {}, "jako Administrator"),
+          ". Spersonalizowana paczka ma już ", h("code", {}, "server_url"), " (panel :9443) i ", h("code", {}, "LICENSE_KEY"), "."),
+        h("li", {}, "MSI cichy: ", h("code", { class: "mono" }, "msiexec /i ArNetAgent-<wersja>-<slug>-x64.msi /qn")),
+        h("li", {}, "ZIP: rozpakuj → ", h("code", { class: "mono" }, "Install-Client.cmd"),
+          " (albo ", h("code", { class: "mono" }, "Install-ArNetAgent.ps1"), " — czyta ", h("code", {}, "install-config.json"), ")."),
+        h("li", {}, "Po ~60 s host pojawia się w panelu → Agenci. Katalog: ", h("code", {}, "C:\\Program Files\\ArNet\\Agent"), "."),
+        h("li", {}, "Wymagania: TCP 9443 do panelu, IP hosta w allowliście agentów, wolny seat w licencji klienta.")),
     ];
-    if (tid && bundle) {
+    if (tid && focusBundle) {
       steps.push(
-        h("h3", {}, "A) Instalator klienta — MSI (zalecane)"),
-        h("p", { class: "muted" }, bundle.personalized
-          ? "Paczka ma wbudowany klucz i URL — gotowa do instalacji bez ręcznego wpisywania LICENSE_KEY."
-          : "Najpierw wygeneruj klucz (Licencje → Edytuj → rotate), potem pobierz ponownie."),
-        h("div", { class: "secret mono" }, bundle.msi_command ||
-`# Pobierz spersonalizowany MSI z panelu, potem:
-msiexec /i "ArNetAgent-${labelClient}-x64.msi"`),
-        h("h3", {}, "B) Instalator klienta — ZIP / PowerShell"),
-        h("div", { class: "secret mono" }, bundle.powershell ||
-`# Rozpakuj ZIP klienta i uruchom Install-Client.cmd / Install-ArNetAgent.ps1`));
-    } else if (latestMsi || latestZip) {
+        h("h3", {}, "Komendy dla kontekstu Atlas — " + (labelClient || "klient")),
+        h("div", { class: "secret mono" }, focusBundle.msi_command || ""),
+        h("div", { class: "secret mono" }, focusBundle.powershell || ""));
+    } else if (!licenses.length && (latestMsi || latestZip)) {
       steps.push(
         h("h3", {}, "Pakiet bazowy — przykłady (wymaga LICENSE_KEY / tokena)"),
         latestMsi ? h("div", { class: "secret mono" },
@@ -4061,20 +4161,16 @@ powershell -ExecutionPolicy Bypass -File .\\Install-ArNetAgent.ps1 \`
 Get-Service ArNetAgent
 # Logi: Podglad zdarzen → Dzienniki aplikacji Windows → zrodlo ArNetAgent`),
       pin ? h("p", { class: "muted mono" }, "ServerPin: " + pin) : null,
-      h("p", { class: "note" }, "Wymagania: wyjście TCP 9443 do panelu, host w allowliście agentów. Preferuj instalator klienta (per tenant), nie pakiet bazowy."));
+      h("p", { class: "note" }, "Preferuj instalator z tabeli klientów, nie pakiet bazowy."));
 
-    return h("section", { class: "card" },
-      h("h2", {}, tid ? ("Instalator klienta — " + labelClient) : "Pobieranie agenta Windows"),
+    return h("section", { class: "card", id: "agenci-installers" },
+      h("h2", {}, "Instalatory agentów Windows"),
       h("div", { class: "stack" },
-        tid
-          ? h("p", {}, "Spersonalizowany instalator dla ", h("b", {}, labelClient),
-              ": zawiera ", h("code", {}, "server_url"), " + ", h("code", {}, "LICENSE_KEY"),
-              " (+ CA/pin). Endpointy: ",
-              h("code", { class: "mono" }, "/api/v1/clients/{id}/agent-installer.msi"),
-              " · ",
-              h("code", { class: "mono" }, "/api/v1/clients/{id}/agent-installer.zip"), ".")
-          : h("p", { class: "note" }, "Aby pobrać instalator z kluczem klienta, ustaw kontekst Atlas. Poniżej pakiet bazowy tylko dla admina."),
-        clientButtons,
+        h("p", {}, "Spersonalizowane instalatory dla każdego klienta (etykieta = nazwa tenanta). ",
+          "W widoku głównym lista obejmuje ", h("b", {}, "wszystkich"), " klientów; kontekst Atlas tylko podświetla wiersz",
+          labelClient ? (" (" + labelClient + ")") : "", "."),
+        focusButtons,
+        allClientsTable,
         baseButtons,
         ...steps));
   }
@@ -5441,14 +5537,30 @@ Get-Service ArNetAgent
         const r = await api("GET", "/product-licenses");
         const items = r.items || [];
         wrap.replaceChildren(
-          h("p", { class: "note" }, "Jeden klucz produktu (AR-…) na klienta — pula agentów. Instalator z LICENSE_KEY przypina host do tenanta."),
-          table(["Klient", "Klucz", "Agenty", "Moduły", "Status", ""], items.map((l) => h("tr", {},
+          h("p", { class: "note" }, "Jeden klucz produktu (AR-…) na klienta — pula agentów. Instalator z LICENSE_KEY przypina host do tenanta. Pobierz MSI/ZIP z etykietą klienta lub otwórz instrukcję."),
+          table(["Klient", "Klucz", "Agenty", "Moduły", "Status", "Instalator"], items.map((l) => h("tr", {},
             h("td", {}, l.tenant_name || l.organization || "—"),
             h("td", { class: "mono" }, l.license_key_masked || "—"),
             h("td", {}, String(l.agents_used || 0) + " / " + (l.agent_seats ? String(l.agent_seats) : "∞")),
             h("td", {}, (l.modules || []).join(", ") || "—"),
             h("td", {}, h("span", { class: "badge " + (l.status === "active" ? "ok" : "warn") }, l.status || "—")),
             h("td", {}, h("span", { class: "row-actions" },
+              l.key_revealable
+                ? h("a", {
+                    class: "btn sm primary",
+                    href: "/api/v1/clients/" + encodeURIComponent(l.tenant_id) + "/agent-installer.msi",
+                    download: true,
+                    title: "MSI · " + (l.tenant_name || ""),
+                  }, "MSI")
+                : null,
+              l.key_revealable
+                ? h("a", {
+                    class: "btn sm",
+                    href: "/api/v1/clients/" + encodeURIComponent(l.tenant_id) + "/agent-installer.zip",
+                    download: true,
+                    title: "ZIP · " + (l.tenant_name || ""),
+                  }, "ZIP")
+                : null,
               h("button", { class: "btn sm", type: "button", onclick: async () => {
                 try {
                   if (!l.key_revealable) {

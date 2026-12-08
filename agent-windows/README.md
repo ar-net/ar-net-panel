@@ -51,12 +51,21 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn `
 MSI zapisuje konfigurację w `HKLM\SOFTWARE\ArNet\Agent` (ACL: SYSTEM + Administratorzy).
 Odinstalowanie: `msiexec /x ArNetAgent-0.5.0-x64.msi /qn` (albo Apps & Features). Odwołaj agenta także w panelu.
 
-Budowa MSI **tylko na Windows** (.NET SDK 8 + WiX via NuGet):
+Budowa MSI:
 
 ```powershell
+# Windows (.NET SDK 8 + WiX NuGet)
 .\scripts\build.ps1                # exe + zip + MSI (gdy WiX OK)
 .\scripts\build.ps1 -Msi -SignThumbprint <SHA1>
 .\scripts\build.ps1 -SkipMsi       # tylko katalog + zip
+```
+
+```bash
+# Linux (Docker image jkroepke/wixtoolset under Wine)
+# MSI is written to /tmp inside the container first — Wine cannot create MSI DBs on bind mounts (error 1627).
+ARNET_PANEL_URL=https://panel.example:9443 ARNET_SERVER_PIN=… \
+  ARNET_DOWNLOADS_DIR=/opt/arnet/downloads ./scripts/build-linux.sh
+# SKIP_MSI=1 ./scripts/build-linux.sh   # ZIP only
 ```
 
 ### ZIP + Install-ArNetAgent.ps1
@@ -90,7 +99,8 @@ i sprawdza brak nasłuchu na portach. Token usuwany z `agent.json` po udanej rej
 
 | Gdzie | Polecenie | Wynik |
 |---|---|---|
-| Linux/macOS (.NET SDK 8) | `./scripts/build.sh` | testy + `dist/ArNetAgent-<wersja>-win-x64/` + `.zip` (bez MSI) |
+| Linux (.NET SDK 8 + Docker WiX) | `./scripts/build-linux.sh` | testy + ZIP + MSI (`mszip`; MSI via `/tmp` then copy) |
+| Linux/macOS (.NET SDK 8) | `./scripts/build.sh` | testy + katalog + ZIP (bez MSI) |
 | Windows (.NET SDK 8) | `.\scripts\build.ps1 [-SignThumbprint …] [-Msi\|-SkipMsi]` | katalog + ZIP + MSI (WiX) + opcjonalnie Authenticode |
 | ręcznie | `dotnet publish src/ArNet.Agent -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o out` | exe |
 

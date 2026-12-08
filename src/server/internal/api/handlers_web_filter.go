@@ -29,7 +29,11 @@ func (s *Server) handleWebFilterLists(w http.ResponseWriter, r *http.Request) {
 		FROM activity_web_filter_lists
 		WHERE ($1='' OR tenant_id=$1::uuid)
 		  AND ($2='' OR branch_id IS NULL OR branch_id=$2::uuid)
-		ORDER BY list_type, name
+		ORDER BY tenant_id,
+			CASE WHEN action='allow' THEN 0 ELSE 1 END,
+			CASE WHEN lower(list_type)='static' THEN 0 ELSE 1 END,
+			CASE WHEN branch_id IS NOT NULL THEN 0 ELSE 1 END,
+			name
 		LIMIT 200`, tid, bid)
 	if err != nil {
 		s.internalErr(w, r, err)
