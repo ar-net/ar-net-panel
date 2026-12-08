@@ -153,8 +153,8 @@ func TestRBAC(t *testing.T) {
 	if !ValidRole("readonly") || ValidRole("x") || !RequiresMFA(RoleReadonly) {
 		t.Fatal("ValidRole")
 	}
-	if !ValidRole(RoleClient) || !HasRole(RoleClient, RoleReadonly) || HasRole(RoleClient, RoleOperator) || !IsClientRole(RoleClient) {
-		t.Fatal("client role")
+	if !ValidRole(RoleClient) || !HasRole(RoleClient, RoleReadonly) || !HasRole(RoleClient, RoleOperator) || HasRole(RoleClient, RoleAdmin) || !IsClientRole(RoleClient) {
+		t.Fatal("client role should be org-admin (operator-equivalent, not MSP admin)")
 	}
 }
 

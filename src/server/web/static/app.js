@@ -335,45 +335,52 @@
       ["produkt", "O produkcie", "Zakres produktu"],
     ]},
   ];
-  // Admin klienta (rola client): pełna praca w swoim tenancie — bez Administracji MSP / przywracania 2×admin.
+  // Admin klienta (rola client): operator w swoim tenancie — bez Administracji MSP (klienci/loginy/IP/audyt globalny).
   const NAV_GROUPS_CLIENT = [
     { title: "AdminCenter", items: [["przeglad", "Przegląd", "Status Twojego klienta"]] },
     { title: "Network", items: [
-      ["network", "Network", "Przegląd modułu"],
-      ["siec", "Sieć", "Lokalizacje i urządzenia Twojej sieci"],
+      ["network", "Network", "Przegląd · NetFlow · syslog · traps"],
+      ["siec", "Sieć", "Lokalizacje · mapa · discovery · checki"],
+      ["siec/mapy", "Mapy", "Smart / user maps"],
     ] },
     { title: "Inventory", items: [
       ["inventory", "Inventory", "Przegląd modułu"],
-      ["computers", "Computers", "Hosty · HW/SW · remote"],
+      ["computers", "Computers", "Hosty · HW/SW · remote · skrypty"],
       ["licencje", "Licencje", "Compliance"],
       ["inventory/dystrybucja", "Dystrybucja MSI", "Paczki · instalacja"],
-      ["aktualizacje", "Aktualizacje", "KB / OTA"],
+      ["aktualizacje", "Aktualizacje", "WU bulk · plany · OTA"],
       ["assets", "Zasoby", "Ewidencja majątku"],
       ["assets/graf", "Graf relacji CMDB", "Zależności zasobów"],
+      ["inventory/offline", "Skaner offline", "Import JSON"],
       ["moje-zasoby", "Moje zasoby", "Przypisane do konta"],
     ]},
     { title: "Users / SmartTime", items: [
-      ["users", "Users", "Activity pracowników · polityki"],
-      ["moja-aktywnosc", "Moja aktywność", "Self-service · Twoje konta Windows"],
+      ["users", "Users", "Activity · polityki · AD"],
+      ["moja-aktywnosc", "Moja aktywność", "Self-service · konta Windows"],
     ]},
-    { title: "DataGuard", items: [["dataguard", "DataGuard", "USB / BitLocker"]] },
+    { title: "DataGuard", items: [["dataguard", "DataGuard", "USB / BitLocker / ACL"]] },
     { title: "HelpDesk", items: [
-      ["helpdesk", "HelpDesk", "Twoje zgłoszenia · KB · chat"],
+      ["helpdesk", "HelpDesk", "Tickety · SLA · KB · broadcast"],
       ["helpdesk/tickety", "Tickety", "Lista zgłoszeń"],
     ], tree: [
+      ["helpdesk/kpi", "KPI", "SLA · starzenie"],
       ["helpdesk/komunikaty", "Komunikaty", "Broadcast"],
       ["helpdesk/raporty", "Raporty", "Statystyki HD"],
+      ["helpdesk/sla", "SLA", "Polityki"],
+      ["helpdesk/kb", "Baza wiedzy", "Artykuły"],
     ]},
     { title: "Alarmowanie", items: [
       ["alarmowanie", "Alarmowanie", "Centrum modułu"],
       ["zdarzenia", "Zdarzenia", "Logowania i alerty"],
+      ["powiadomienia", "Powiadomienia", "Reguły · kanały"],
       ["raporty", "Raporty", "Eksport CSV/PDF"],
     ]},
-    { title: "Backup", items: [["nakivo", "Nakivo", "Ostatnie kopie"]] },
+    { title: "Backup", items: [["nakivo", "Nakivo", "Joby · restore"]] },
     { title: "Platforma", items: [
-      ["agenci", "Agenci", "Status agentów"],
-      ["mobile", "Mobile", "MDM light · rejestracja · lock/wipe"],
-      ["ustawienia", "Ustawienia", "Konto admina klienta"],
+      ["agenci", "Agenci", "Status · OTA · instalatory"],
+      ["skrypty", "Skrypty", "Biblioteka · run"],
+      ["mobile", "Mobile", "MDM light · lock/wipe"],
+      ["ustawienia", "Ustawienia", "Konto · opcje org"],
       ["produkt", "O produkcie", "Zakres produktu"],
     ]},
   ];
@@ -1437,7 +1444,8 @@
   function saveWidgetCfg(cfg) {
     try { localStorage.setItem("arnet_dash_widgets", JSON.stringify(cfg || {})); } catch (_) { /* ignore */ }
   }
-  const can = (role) => ({ client: 1, readonly: 1, operator: 2, admin: 3 }[state.me.role] || 0) >= ({ client: 1, readonly: 1, operator: 2, admin: 3 }[role] || 9);
+  // client = org admin (operator-equivalent inside tenant); MSP admin stays exclusive.
+  const can = (role) => ({ readonly: 1, client: 2, operator: 2, admin: 3 }[state.me.role] || 0) >= ({ readonly: 1, client: 2, operator: 2, admin: 3 }[role] || 9);
   const EVENT_NAMES = { 4624: "Udane logowanie", 4625: "Nieudane logowanie", 4634: "Wylogowanie", 4648: "Logowanie jawnymi poświadczeniami", 4672: "Uprawnienia specjalne",
     4720: "Utworzono konto", 4722: "Włączono konto", 4724: "Reset hasła", 4728: "Dodano do grupy globalnej", 4732: "Dodano do grupy lokalnej (admin)", 4740: "Blokada konta", 1102: "Wyczyszczono dziennik" };
   const LOGON_TYPES = { 2: "interaktywne", 3: "sieciowe", 4: "wsadowe", 5: "usługa", 7: "odblokowanie", 10: "RDP", 11: "z pamięci podręcznej" };
@@ -3596,7 +3604,7 @@
           ? "Rejestracja: LICENSE_KEY klienta (AR-…) wiąże host z tenantem i zjada seat z puli. Legacy ENROLL_TOKEN nadal działa. Agent: mTLS :9443."
           : "Rejestracja agentów jest wyłączona — serwer nie ma skonfigurowanego CA agentów (ARNET_AGENT_CA_*)."));
       } else {
-        parts.push(h("p", { class: "note" }, "Podgląd agentów Twojej organizacji. Licencję i instalatory zarządza administrator MSP."));
+        parts.push(h("p", { class: "note" }, "Agenci Twojej organizacji — skan WU, OTA i skrypty dostępne jak dla operatora. Globalną licencję MSP / CA ustawia administrator platformy."));
       }
       shell(h("div", { class: "stack" }, parts));
     });
@@ -6133,9 +6141,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   }
 
   function alarmowanieModuleTabs(active) {
-    const tabs = isClient()
-      ? [["alarmowanie", "Przegląd"], ["zdarzenia", "Zdarzenia"], ["raporty", "Raporty"]]
-      : [["alarmowanie", "Przegląd"], ["zdarzenia", "Zdarzenia"], ["powiadomienia", "Powiadomienia"], ["raporty", "Raporty"]];
+    const tabs = [["alarmowanie", "Przegląd"], ["zdarzenia", "Zdarzenia"], ["powiadomienia", "Powiadomienia"], ["raporty", "Raporty"]];
     return h("div", { class: "tabs" }, tabs.map(([id, l]) =>
       h("a", { href: "#/" + id, class: active === id ? "active" : "" }, l)));
   }
@@ -6151,18 +6157,13 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       const openN = alItems.filter((a) => a.status === "open").length;
       const ackN = alItems.filter((a) => a.status === "ack").length;
       const rulesN = (rulesRes.rules || []).length;
-      const tiles = isClient()
-        ? [
-            featureTile("#/zdarzenia", "Zdarzenia", "Security Event Log, alerty, filtry hostów"),
-            featureTile("#/raporty", "Raporty", "CSV/PDF — alerty, KB, sieć, USB, Activity"),
-          ]
-        : [
-            featureTile("#/zdarzenia", "Zdarzenia", "Security + System/Application Error, alerty, potwierdzanie"),
-            featureTile("#/powiadomienia", "Powiadomienia", "SMTP, webhook, reguły event→kanał, test wysyłki"),
-            featureTile("#/raporty", "Raporty", "Szablony CSV/PDF ad-hoc i harmonogramy cykliczne"),
-            featureTile("#/ustawienia/raporty", "Harmonogramy", "Cron + e-mail dla raportów"),
-            featureTile("#/users/podsumowanie", "Users / Activity", "Korelacja z produktywnością i naruszeniami"),
-          ];
+      const tiles = [
+        featureTile("#/zdarzenia", "Zdarzenia", "Security + System/Application Error, alerty, potwierdzanie"),
+        featureTile("#/powiadomienia", "Powiadomienia", "SMTP, webhook, reguły event→kanał, test wysyłki"),
+        featureTile("#/raporty", "Raporty", "Szablony CSV/PDF ad-hoc i harmonogramy cykliczne"),
+        featureTile("#/ustawienia/raporty", "Harmonogramy", "Cron + e-mail dla raportów"),
+        featureTile("#/users/podsumowanie", "Users / Activity", "Korelacja z produktywnością i naruszeniami"),
+      ];
       shell(h("div", { class: "stack" },
         moduleBanner("Alarmowanie",
           "Alarmowanie: zdarzenia bezpieczeństwa i systemowe, workflow alertów, kanały powiadomień oraz raporty operacyjne.",
@@ -6174,7 +6175,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         h("div", { class: "kpis" },
           kpiLink("#/zdarzenia", "Alerty otwarte", String(openN), ackN ? ackN + " potwierdzone" : "workflow alertów", openN > 0 ? "hot" : "ok"),
           kpiLink("#/zdarzenia", "Zdarzenia 24 h", String(ev.total || 0), "Security Event Log", ""),
-          isClient() ? null : kpiLink("#/powiadomienia", "Powiadomienia", String(rulesN) + " reguł", "SMTP / webhook", ""),
+          kpiLink("#/powiadomienia", "Powiadomienia", String(rulesN) + " reguł", "SMTP / webhook", ""),
           kpiLink("#/raporty", "Raporty", "CSV/PDF", "szablony raportów", "")),
         moduleLanding("Alarmowanie — przejścia",
           "Zdarzenia i alerty to codzienna praca operatora; powiadomienia i raporty to konfiguracja oraz eksport.",
@@ -7743,25 +7744,21 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   // ---------- Aktualizacje ----------
   function viewUpdates() {
     const tab = state.route.split("/")[1] || "kb";
-    const updTabs = isClient()
-      ? [["kb", "Brakujące KB"], ["plany", "Plany (podgląd)"]]
-      : [["kb", "Brakujące KB"], ["plany", "Plany aktualizacji"], ["harmonogramy", "Harmonogramy"], ["ota", "Agenci (OTA)"]];
+    const updTabs = [["kb", "Brakujące KB"], ["plany", "Plany aktualizacji"], ["harmonogramy", "Harmonogramy"], ["ota", "Agenci (OTA)"]];
     const tabs = subTabs("aktualizacje", updTabs, tab);
     return loadInto(async () => {
       let body;
       if (tab === "plany") body = await updPlans();
-      else if (tab === "harmonogramy" && !isClient()) body = await updSchedules();
-      else if (tab === "ota" && !isClient()) body = await updOTA();
+      else if (tab === "harmonogramy") body = await updSchedules();
+      else if (tab === "ota") body = await updOTA();
       else body = await updKB();
       shell(h("div", { class: "stack" },
         moduleBanner("Inventory · Aktualizacje",
-          isClient()
-            ? "Podgląd brakujących KB i planów Twojej organizacji."
-            : "Windows Update jak patch management w Inventory: skan/instalacja per host i bulk, plany w oknie serwisowym, OTA agentów. Podpisane komendy · Europe/Warsaw.",
+          "Windows Update: skan/instalacja per host i bulk, plany w oknie serwisowym, OTA agentów. Zakres = Twoja organizacja (admin klienta) lub Atlas (MSP). Podpisane komendy · Europe/Warsaw.",
           ["WU scan", "Bulk install", "Plany", "Harmonogramy", "OTA"],
           [h("a", { class: "btn sm", href: "#/computers" }, "Computers"),
            h("a", { class: "btn sm", href: "#/agenci" }, "Agenci")]),
-        pageHead("Windows Update / OTA", isClient() ? "Podgląd KB i planów" : "Okno serwisowe · maks. 12 h · podpisane komendy"),
+        pageHead("Windows Update / OTA", "Okno serwisowe · maks. 12 h · podpisane komendy"),
         tabs, body));
     });
   }
@@ -9211,27 +9208,19 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   }
 
   function viewHelpdeskLanding() {
-    const tiles = isClient()
-      ? [
-          featureTile("#/helpdesk/tickety", "Tickety", "Twoje zgłoszenia i statusy"),
-          featureTile("#/helpdesk/nowy", "Nowe zgłoszenie", "Otwórz ticket"),
-          featureTile("#/helpdesk/kb", "Baza wiedzy", "Artykuły pomocy"),
-          featureTile("#/helpdesk/chat", "Chat", "Wątki z operatorem"),
-          featureTile("#/helpdesk/raporty", "Raporty", "Statystyki zgłoszeń"),
-        ]
-      : [
-          featureTile("#/helpdesk/tickety", "Tickety", "Lista · SLA · host · załączniki"),
-          featureTile("#/helpdesk/kpi", "KPI HD", "SLA breach, starzenie ticketów"),
-          featureTile("#/helpdesk/pola", "Pola własne", "Schemat pól na ticketach"),
-          featureTile("#/helpdesk/zastepstwa", "Zastępstwa", "Urlopy · auto-assign"),
-          featureTile("#/helpdesk/komunikaty", "Komunikaty", "Broadcast do agentów z ACK"),
-          featureTile("#/helpdesk/raporty", "Raporty HD", "Statusy i priorytety"),
-          featureTile("#/helpdesk/sla", "Polityki SLA", "Czasy odpowiedzi"),
-          featureTile("#/helpdesk/kb", "Baza wiedzy", "Artykuły · tagi"),
-          featureTile("#/helpdesk/chat", "Chat", "Wątki z użytkownikami"),
-          featureTile("#/sygnalista", "Sygnalista", "Anonimowe zgłoszenia"),
-          featureTile("#/helpdesk/nowy", "Nowe zgłoszenie", "Formularz zgłoszenia"),
-        ];
+    const tiles = [
+      featureTile("#/helpdesk/tickety", "Tickety", "Lista · SLA · host · załączniki"),
+      featureTile("#/helpdesk/kpi", "KPI HD", "SLA breach, starzenie ticketów"),
+      featureTile("#/helpdesk/pola", "Pola własne", "Schemat pól na ticketach"),
+      featureTile("#/helpdesk/zastepstwa", "Zastępstwa", "Urlopy · auto-assign"),
+      featureTile("#/helpdesk/komunikaty", "Komunikaty", "Broadcast do agentów z ACK"),
+      featureTile("#/helpdesk/raporty", "Raporty HD", "Statusy i priorytety"),
+      featureTile("#/helpdesk/sla", "Polityki SLA", "Czasy odpowiedzi"),
+      featureTile("#/helpdesk/kb", "Baza wiedzy", "Artykuły · tagi"),
+      featureTile("#/helpdesk/chat", "Chat", "Wątki z użytkownikami"),
+      featureTile("#/sygnalista", "Sygnalista", "Anonimowe zgłoszenia"),
+      featureTile("#/helpdesk/nowy", "Nowe zgłoszenie", "Formularz zgłoszenia"),
+    ];
     shell(h("div", { class: "stack" },
       moduleBanner("HelpDesk",
         "Centrum zgłoszeń — tickety, KPI, komunikaty i raporty. Dane izolowane per klient SaaS.",
@@ -9349,11 +9338,9 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   // ---------- HelpDesk views ----------
 
   function hdModuleTabs(active) {
-    const tabs = isClient()
-      ? [["tickety", "Tickety"], ["nowy", "Nowe"], ["kb", "Baza wiedzy"], ["chat", "Chat"], ["raporty", "Raporty"]]
-      : [["tickety", "Tickety"], ["nowy", "Nowe"], ["sla", "SLA"], ["pola", "Pola"], ["zastepstwa", "Zastępstwa"],
-         ["kb", "KB"], ["chat", "Chat"], ["komunikaty", "Komunikaty"], ["poczta", "Poczta"],
-         ["raporty", "Raporty"], ["kpi", "KPI"], ["kategorie", "Kategorie"]];
+    const tabs = [["tickety", "Tickety"], ["nowy", "Nowe"], ["sla", "SLA"], ["pola", "Pola"], ["zastepstwa", "Zastępstwa"],
+      ["kb", "KB"], ["chat", "Chat"], ["komunikaty", "Komunikaty"], ["poczta", "Poczta"],
+      ["raporty", "Raporty"], ["kpi", "KPI"], ["kategorie", "Kategorie"]];
     return subTabs("helpdesk", tabs, active);
   }
 

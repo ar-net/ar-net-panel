@@ -1,5 +1,10 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.35 — Client org admin = operator powers (2026-12-08)
+
+- Role `client` ranks as operator for API/SPA (`can("operator")`, `requireRole(operator)`), still tenant-scoped — not MSP admin.
+- Updates hub: scan/install all, plans, schedules, OTA unlocked for admin klienta; HelpDesk/Alarmowanie nav parity inside org.
+
 ## 0.15.34 — Fix Sieć crash (`tree is not defined`) (2026-12-08)
 
 - Network site view used undefined `tree` after rename to `netTree` — broke `#/siec` for all roles including client admins.

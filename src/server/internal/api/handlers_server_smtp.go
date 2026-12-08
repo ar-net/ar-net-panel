@@ -545,7 +545,7 @@ func (s *Server) sendAccountCredentialsEmail(ctx context.Context, r *http.Reques
 	rolePL := "użytkownika"
 	switch strings.ToLower(strings.TrimSpace(role)) {
 	case "client":
-		rolePL = "klienta (portal)"
+		rolePL = "administratora klienta"
 	case "admin":
 		rolePL = "administratora"
 	case "operator":

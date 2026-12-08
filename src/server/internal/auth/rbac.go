@@ -5,10 +5,14 @@ const (
 	RoleAdmin    = "admin"
 	RoleOperator = "operator"
 	RoleReadonly = "readonly"
-	RoleClient   = "client" // tenant-scoped read-only portal
+	// RoleClient is a tenant-scoped organization admin (operator-equivalent write
+	// powers inside their tenant/branch; not MSP global admin).
+	RoleClient = "client"
 )
 
-var roleRank = map[string]int{RoleClient: 1, RoleReadonly: 1, RoleOperator: 2, RoleAdmin: 3}
+// Client ranks with operator so requireRole(operator) and SPA can("operator") work
+// for org admins; MSP-only surfaces still require RoleAdmin.
+var roleRank = map[string]int{RoleReadonly: 1, RoleClient: 2, RoleOperator: 2, RoleAdmin: 3}
 
 // HasRole reports whether `have` satisfies minimum role `need`. Unknown roles are denied.
 func HasRole(have, need string) bool {
