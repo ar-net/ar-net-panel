@@ -782,9 +782,11 @@ func loadActivityPolicyForAgent(ctx context.Context, db interface {
 			if ui, ok := opts["agent_ui"].(map[string]any); ok {
 				out["agent_ui"] = ui
 			} else {
-				// Defaults: tray + monitoring notice on.
+				// Defaults: tray always visible + monitoring notice on.
 				out["agent_ui"] = map[string]any{
+					"tray_mode":               "always",
 					"show_tray":               true,
+					"minimize_to_tray":        true,
 					"show_monitoring_notice":  true,
 					"notice_text_pl":          "Ta stacja jest monitorowana przez Ar-Net Control Panel. Aktywność, WWW, aplikacje, USB i zdalny dostęp mogą być rejestrowane.",
 					"allow_mute_notice":       false,

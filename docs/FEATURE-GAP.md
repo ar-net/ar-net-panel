@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-08 · **Panel:** ≥ 0.15.20 · **Agent:** ≥ 0.13.5  
+**Data:** 2026-12-08 · **Panel:** ≥ 0.15.21 · **Agent:** ≥ 0.13.5  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs) + re-audit zakładek SPA (2026-12-08).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.15.x).
 
@@ -402,6 +402,14 @@ Po 0.15.20 głębokość MSP ≈ **~99%+** checklisty publicznej (Out wyłączon
 1. `GET /assets/relation-graph` (root/depth/limit, nodes+edges). → **done**.  
 2. SPA `#/assets/graf` — force layout SVG, filtry typów, korzeń z detalu zasobu. → **done**.  
 3. Nav Inventory + landing tile; dedupe Sygnalista w zawsze-rozwiniętym menu. → **done**.
+
+### Fala 23 — Main ribbon + Options depth (0.15.21) — **done 2026-12-08**
+
+1. Ribbon Główne action groups (HelpDesk · Admin · Raporty · Inventory · DataGuard · Wydruki · Compliance) + Narzędzia + Informacje. → **done**.  
+2. Global search Ctrl+G. → **done**.  
+3. Opcje: Skaner plików (`#/ustawienia/skaner` → file-scan-policy). → **done**.  
+4. Opcje: tray modes always/alarms/minimized + minimize-to-tray. → **done**.  
+5. Połączenie z serwerem / Konfiguracja usług (thick-client) → **Out** (SPA). Uwierzytelnianie → MFA/IP allowlist.
 
 ### Re-audit zakładek SPA (2026-12-08)
 

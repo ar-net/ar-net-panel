@@ -246,7 +246,7 @@
   // ---------- shell (module groups) ----------
   // Six product modules (+ Alarmowanie / Backup / Platforma SaaS).
   // HelpDesk = one nav entry; sub-tabs inside the module (like Users).
-  // Primary items stay visible; `more` collapses under „Więcej…” until opened or route-active.
+  // Left nav is always fully expanded (items + tree + more).
   const NAV_GROUPS_OPS = [
     { title: "AdminCenter", items: [
       ["przeglad", "Przegląd", "Dashboard · widgety · KPI"],
@@ -513,54 +513,197 @@
     return h("nav", { class: "nav module-nav", "aria-label": "Moduły" }, ...nodes);
   }
 
-  const MENUBAR_MODULES = [
-    ["przeglad", "Przegląd"],
-    ["network", "Network"],
-    ["inventory", "Inventory"],
-    ["users", "Users"],
-    ["dataguard", "DataGuard"],
-    ["helpdesk", "HelpDesk"],
-    ["alarmowanie", "Alarmowanie"],
-    ["nakivo", "Backup"],
-    ["o-programie", "Licencja"],
-  ];
-
   function menubarMatch(routeFull, id) {
     if (id === "nakivo" && (routeFull === "nakivo" || routeFull.startsWith("nakivo/"))) return true;
     if (id === "o-programie" && (routeFull === "o-programie" || routeFull === "produkt")) return true;
+    if (id === "ustawienia" && (routeFull === "ustawienia" || routeFull.startsWith("ustawienia/"))) return true;
+    if (id === "users/wydruki" && (routeFull === "users/wydruki" || routeFull.startsWith("users/"))) {
+      return routeFull === "users/wydruki";
+    }
     return !!navMatch(routeFull, id);
   }
 
+  function ribbonLink(id, label, routeFull) {
+    return h("a", {
+      href: "#/" + id,
+      class: menubarMatch(routeFull, id) ? "active" : "",
+      role: "menuitem",
+      title: label,
+      onclick: () => { document.body.classList.remove("nav-open"); },
+    }, label);
+  }
+
+  function ribbonGroup(title, links) {
+    return h("div", { class: "ribbon-group", role: "group", "aria-label": title },
+      h("div", { class: "menubar", role: "menubar" }, ...links),
+      h("span", { class: "ribbon-group-title" }, title));
+  }
+
   function buildMenubar(routeFull) {
-    const main = MENUBAR_MODULES.map(([id, label]) => h("a", {
-      href: "#/" + id,
-      class: menubarMatch(routeFull, id) ? "active" : "",
-      role: "menuitem",
-      onclick: () => { document.body.classList.remove("nav-open"); },
-    }, label));
-    const tools = [
-      ["agenci", "Agenci"],
-      ["skrypty", "Skrypty"],
-      ["helpdesk/komunikaty", "Komunikaty"],
-      ["inventory/dystrybucja", "Dystrybucja"],
-      ["siec/duplikaty", "Duplikaty"],
-      ["platforma/profile-agentow", "Profile"],
-      ["regulacje", "Regulacje"],
-      ["raporty", "Raporty"],
-      ["ustawienia", "Opcje"],
-    ].map(([id, label]) => h("a", {
-      href: "#/" + id,
-      class: menubarMatch(routeFull, id) ? "active" : "",
-      role: "menuitem",
-      onclick: () => { document.body.classList.remove("nav-open"); },
-    }, label));
+    const tab = sessionStorage.getItem("arnet_ribbon_tab") || "glowne";
+    const setTab = (t) => { sessionStorage.setItem("arnet_ribbon_tab", t); render(); };
+    const tabs = h("div", { class: "ribbon-tabs", role: "tablist" },
+      [["glowne", "Główne"], ["narzedzia", "Narzędzia"], ["info", "Informacje"]].map(([id, label]) =>
+        h("button", {
+          type: "button", role: "tab", class: "ribbon-tab" + (tab === id ? " active" : ""),
+          "aria-selected": tab === id ? "true" : "false",
+          onclick: () => setTab(id),
+        }, label)));
+    const searchBtn = h("button", {
+      type: "button", class: "ribbon-search btn sm",
+      title: "Wyszukaj globalnie (Ctrl+G)",
+      onclick: () => openGlobalSearch(),
+    }, "Szukaj ⌃G");
+
+    let body;
+    if (tab === "info") {
+      body = h("div", { class: "ribbon-row" },
+        ribbonGroup("Produkt", [
+          ribbonLink("o-programie", "Licencja / seats", routeFull),
+          ribbonLink("produkt", "O produkcie", routeFull),
+        ]));
+    } else if (tab === "narzedzia") {
+      body = h("div", { class: "ribbon-row tools" },
+        ribbonGroup("Narzędzia", [
+          ribbonLink("agenci", "Agenci", routeFull),
+          ribbonLink("siec/duplikaty", "Duplikaty", routeFull),
+          ribbonLink("platforma/profile-agentow", "Profile agentów", routeFull),
+          ribbonLink("inventory/winget", "WinGet fleet", routeFull),
+          ribbonLink("inventory/offline", "Skaner offline", routeFull),
+          ribbonLink("mobile", "Mobile", routeFull),
+          ribbonLink("nakivo", "Backup", routeFull),
+        ]));
+    } else {
+      // Main toolbar parity (HelpDesk · Admin · Reports · Inventory · DataGuard · Options).
+      body = h("div", { class: "ribbon-row ribbon-main-actions" },
+        ribbonGroup("HelpDesk", [
+          ribbonLink("helpdesk", "Otwórz HelpDesk", routeFull),
+          ribbonLink("inventory/winget", "Zarządzanie oprogramowaniem", routeFull),
+          ribbonLink("inventory/dystrybucja", "Zadania dystrybucji", routeFull),
+          ribbonLink("helpdesk/komunikaty", "Komunikaty", routeFull),
+        ]),
+        ribbonGroup("Admin", [
+          ribbonLink("przeglad", "AdminCenter", routeFull),
+          ribbonLink("skrypty", "Biblioteka skryptów", routeFull),
+        ]),
+        ribbonGroup("Raporty i alarmy", [
+          ribbonLink("raporty", "Raporty", routeFull),
+          ribbonLink("zdarzenia", "Dziennik zdarzeń", routeFull),
+          ribbonLink("alarmowanie", "Alarmy", routeFull),
+        ]),
+        ribbonGroup("Inwentaryzacja", [
+          ribbonLink("assets", "Generuj protokół / Assets", routeFull),
+          ribbonLink("inventory/dystrybucja", "Menedżer pakietów MSI", routeFull),
+          ribbonLink("assets", "Drukuj kody kreskowe", routeFull),
+          ribbonLink("ustawienia/zasoby", "Ustawienia zasobów", routeFull),
+          ribbonLink("users/produktywnosc", "Kategorie aplikacji", routeFull),
+          ribbonLink("assets", "Zarządzaj wzorcami", routeFull),
+          ribbonLink("licencje", "Konfiguruj typ licencji", routeFull),
+        ]),
+        ribbonGroup("DataGuard", [
+          ribbonLink("dataguard", "Audyt DataGuard", routeFull),
+        ]),
+        ribbonGroup("Wydruki", [
+          ribbonLink("users/wydruki", "Audyt wydruków", routeFull),
+        ]),
+        ribbonGroup("Compliance", [
+          ribbonLink("regulacje", "Regulacje prawne", routeFull),
+          ribbonLink("ustawienia", "Opcje", routeFull),
+        ]));
+    }
     return h("div", { class: "ribbon", "aria-label": "Konsola" },
-      h("div", { class: "ribbon-row" },
-        h("span", { class: "ribbon-label" }, "Główne"),
-        h("div", { class: "menubar", role: "menubar" }, ...main)),
-      h("div", { class: "ribbon-row tools" },
-        h("span", { class: "ribbon-label" }, "Narzędzia"),
-        h("div", { class: "menubar", role: "menubar" }, ...tools)));
+      h("div", { class: "ribbon-chrome" }, tabs, searchBtn),
+      body);
+  }
+
+  const GLOBAL_SEARCH_ENTRIES = [
+    ["przeglad", "AdminCenter / Przegląd", "dashboard"],
+    ["helpdesk", "HelpDesk", "tickety"],
+    ["helpdesk/tickety", "Tickety", "helpdesk"],
+    ["helpdesk/komunikaty", "Komunikaty", "broadcast"],
+    ["helpdesk/kb", "Baza wiedzy", "kb"],
+    ["skrypty", "Biblioteka skryptów", "powershell"],
+    ["inventory/dystrybucja", "Zadania dystrybucji / MSI", "deploy"],
+    ["inventory/winget", "Zarządzanie oprogramowaniem / WinGet", "winget"],
+    ["licencje", "Licencje / typ licencji", "seats"],
+    ["assets", "Zasoby / protokół / kody / wzorce", "cmdb"],
+    ["assets/graf", "Graf relacji CMDB", "relations"],
+    ["computers", "Computers", "hosty"],
+    ["agenci", "Agenci", "ota"],
+    ["users", "Users / Activity", "smarttime"],
+    ["users/wydruki", "Audyt wydruków", "print"],
+    ["users/produktywnosc", "Kategorie aplikacji / produktywność", "apps"],
+    ["dataguard", "DataGuard audyt", "usb"],
+    ["raporty", "Raporty", "csv"],
+    ["zdarzenia", "Dziennik zdarzeń", "security"],
+    ["alarmowanie", "Alarmy", "alert"],
+    ["powiadomienia", "Powiadomienia / SMTP", "actions"],
+    ["regulacje", "Regulacje prawne", "rodo"],
+    ["ustawienia", "Opcje", "options"],
+    ["ustawienia/ogolne", "Opcje · Ogólne", "options"],
+    ["ustawienia/skaner", "Opcje · Skaner plików", "filescan"],
+    ["ustawienia/agent", "Opcje · Agent / tray", "tray"],
+    ["siec", "Sieć / mapa", "network"],
+    ["o-programie", "Licencja panelu", "license"],
+    ["sygnalista", "Sygnalista", "whistleblower"],
+  ];
+
+  function openGlobalSearch() {
+    const existing = document.getElementById("global-search-modal");
+    if (existing) { existing.remove(); }
+    const q = inp({ type: "search", placeholder: "Wyszukaj globalnie (moduły, opcje, narzędzia)…", autocomplete: "off" });
+    const list = h("div", { class: "global-search-list", role: "listbox" });
+    let items = GLOBAL_SEARCH_ENTRIES.slice();
+    let idx = 0;
+    const paint = () => {
+      const needle = String(q.value || "").trim().toLowerCase();
+      items = GLOBAL_SEARCH_ENTRIES.filter(([id, label, tags]) => {
+        if (!needle) return true;
+        return (id + " " + label + " " + (tags || "")).toLowerCase().includes(needle);
+      }).slice(0, 14);
+      if (idx >= items.length) idx = Math.max(0, items.length - 1);
+      const rows = items.length
+        ? items.map(([id, label], i) => h("button", {
+          type: "button", role: "option", class: "global-search-item" + (i === idx ? " active" : ""),
+          onclick: () => go(id),
+        }, h("span", {}, label), h("code", { class: "mono" }, "#/" + id)))
+        : [h("p", { class: "muted" }, "Brak wyników.")];
+      list.replaceChildren(...rows);
+    };
+    const go = (id) => {
+      overlay.remove();
+      location.hash = "#/" + id;
+    };
+    const close = () => overlay.remove();
+    const onKey = (ev) => {
+      if (ev.key === "Escape") { ev.preventDefault(); close(); }
+      else if (ev.key === "ArrowDown") { ev.preventDefault(); idx = Math.min(idx + 1, items.length - 1); paint(); }
+      else if (ev.key === "ArrowUp") { ev.preventDefault(); idx = Math.max(idx - 1, 0); paint(); }
+      else if (ev.key === "Enter") {
+        ev.preventDefault();
+        if (items[idx]) go(items[idx][0]);
+      }
+    };
+    q.addEventListener("input", () => { idx = 0; paint(); });
+    q.addEventListener("keydown", onKey);
+    const overlay = h("div", { id: "global-search-modal", class: "global-search-overlay", onclick: (ev) => { if (ev.target === overlay) close(); } },
+      h("div", { class: "global-search-card", role: "dialog", "aria-label": "Wyszukiwanie globalne" },
+        h("div", { class: "global-search-head" }, q, h("button", { type: "button", class: "btn sm", onclick: close }, "Esc")),
+        list));
+    document.body.append(overlay);
+    paint();
+    setTimeout(() => q.focus(), 0);
+  }
+
+  if (!window.__arnetGlobalSearchBound) {
+    window.__arnetGlobalSearchBound = true;
+    window.addEventListener("keydown", (ev) => {
+      if ((ev.ctrlKey || ev.metaKey) && String(ev.key || "").toLowerCase() === "g") {
+        if (!state.me) return;
+        ev.preventDefault();
+        openGlobalSearch();
+      }
+    });
   }
 
   function svcChip(key, status) {
@@ -7177,6 +7320,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     ["komunikaty", "Komunikaty blokady"],
     ["agent", "Agent / tray"],
     ["aktywnosc", "Aktywność użytkowników"],
+    ["skaner", "Skaner plików"],
     ["zasoby", "Zasoby"],
     ["raporty", "Raporty"],
     ["konto", "Moje konto"],
@@ -7283,7 +7427,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       return;
     }
     const tab = raw || (isClient() ? "konto" : (can("admin") ? "ogolne" : "konto"));
-    const adminOptTabs = new Set(["ogolne", "monitorowanie", "akcje", "konserwacja", "komunikaty", "agent", "aktywnosc", "zasoby", "system"]);
+    const adminOptTabs = new Set(["ogolne", "monitorowanie", "akcje", "konserwacja", "komunikaty", "agent", "aktywnosc", "skaner", "zasoby", "system"]);
     const tabs = h("div", { class: "tabs" },
       ...TABS.filter(([id]) => {
         if (id === "konto") return true;
@@ -7302,12 +7446,12 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     shell(h("div", { class: "stack" },
       pageHead("Ustawienia", isClient()
         ? "Konto portalu klienta."
-        : "Ustawienia panelu: ogólne, monitoring, akcje, konserwacja, komunikaty, agent/tray, aktywność, zasoby. HelpDesk: osobny moduł w menu."),
+        : "Opcje panelu: ogólne, monitoring, akcje, konserwacja, komunikaty, agent/tray, aktywność, skaner plików, zasoby. HelpDesk: osobny moduł."),
       tabs, body));
     const fns = {
       ogolne: tabOptionsGeneral, monitorowanie: tabOptionsMonitoring, akcje: tabOptionsActions,
       konserwacja: tabOptionsMaintenance, komunikaty: tabOptionsBlockMessages, agent: tabOptionsAgentTray,
-      aktywnosc: tabOptionsUserActivity, zasoby: tabOptionsInventory,
+      aktywnosc: tabOptionsUserActivity, skaner: tabOptionsFileScanner, zasoby: tabOptionsInventory,
       raporty: tabReports, konto: tabAccount, system: tabSystem,
     };
     (fns[tab] || tabAccount)(body).catch((e) => body.replaceChildren(errorCard(e)));
@@ -7337,20 +7481,26 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     const g = o.general || {};
     const treeDev = h("input", { type: "checkbox", checked: g.tree_device_status !== false ? true : null });
     const treeAl = h("input", { type: "checkbox", checked: g.tree_alerts !== false ? true : null });
+    const idleOn = h("input", { type: "checkbox", checked: g.logout_idle_enabled !== false ? true : null });
     const idle = inp({ type: "number", min: "5", max: "240", value: String(g.logout_idle_min || 15) });
     const sys = await api("GET", "/system/info").catch(() => ({}));
     body.replaceChildren(
       h("section", { class: "card" }, h("h2", {}, "Ogólne"),
-        h("p", { class: "note" }, "Ikony w drzewie map / wylogowanie przy bezczynności. Twardy limit sesji panelu: ",
+        h("p", { class: "note" }, "Dodatkowe informacje w drzewie Atlas / wylogowanie przy bezczynności. Twardy limit sesji panelu: ",
           h("b", {}, String(sys.session_idle_min || 15) + " min"), " (konfiguracja serwera)."),
+        h("h3", {}, "Dodatkowe informacje w drzewie Atlas"),
         h("div", { class: "form-row" },
-          h("label", { class: "chip" }, treeDev, " Status urządzeń w drzewie"),
-          h("label", { class: "chip" }, treeAl, " Alerty w drzewie"),
-          field("opt-idle", "Wyloguj po bezczynności (min, preferencja UI)", idle)),
+          h("label", { class: "chip" }, treeDev, " Pokaż stany urządzeń"),
+          h("label", { class: "chip" }, treeAl, " Pokaż alarmy")),
+        h("h3", {}, "Wylogowanie"),
+        h("div", { class: "form-row" },
+          h("label", { class: "chip" }, idleOn, " Wyloguj po bezczynności"),
+          field("opt-idle", "Minuty bezczynności (preferencja UI)", idle)),
         can("admin") ? h("button", { class: "btn primary", onclick: () => savePanelOptions({
           general: {
             tree_device_status: treeDev.checked,
             tree_alerts: treeAl.checked,
+            logout_idle_enabled: idleOn.checked,
             logout_idle_min: Number(idle.value) || 15,
           },
         }, body, tabOptionsGeneral) }, "Zapisz") : null));
@@ -7501,7 +7651,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   async function tabOptionsAgentTray(body) {
     const o = await loadPanelOptions();
     const u = o.agent_ui || {};
-    const showTray = h("input", { type: "checkbox", checked: u.show_tray !== false ? true : null });
+    const mode = u.tray_mode || (u.show_tray === false ? "hidden" : "always");
+    const trayAlways = h("input", { type: "radio", name: "tray_mode", value: "always", checked: mode === "always" ? true : null });
+    const trayAlarms = h("input", { type: "radio", name: "tray_mode", value: "alarms", checked: mode === "alarms" ? true : null });
+    const trayMin = h("input", { type: "radio", name: "tray_mode", value: "minimized", checked: mode === "minimized" ? true : null });
+    const minToTray = h("input", { type: "checkbox", checked: u.minimize_to_tray !== false ? true : null });
     const showNotice = h("input", { type: "checkbox", checked: u.show_monitoring_notice !== false ? true : null });
     const allowMute = h("input", { type: "checkbox", checked: u.allow_mute_notice ? true : null });
     const showRemote = h("input", { type: "checkbox", checked: u.show_remote_balloon !== false ? true : null });
@@ -7510,24 +7664,89 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       u.notice_text_pl || "Ta stacja jest monitorowana przez Ar-Net Control Panel. Aktywność, WWW, aplikacje, USB i zdalny dostęp mogą być rejestrowane.");
     body.replaceChildren(
       h("section", { class: "card" }, h("h2", {}, "Agent / tray"),
-        h("p", { class: "note" }, "Ikona w zasobniku systemu (ArNetAgentTray, agent ≥ 0.11.0), balloon przy logowaniu i toasty blokad / pulpitu zdalnego."),
+        h("p", { class: "note" }, "Ikona w zasobniku (ArNetAgentTray ≥ 0.11.0). Tryby jak w Opcjach konsoli — agent odczytuje agent_ui.tray_mode."),
+        h("h3", {}, "Ikona programu w zasobniku"),
+        h("div", { class: "stack" },
+          h("label", { class: "chip" }, trayAlways, " Pokaż zawsze"),
+          h("label", { class: "chip" }, trayAlarms, " Pokaż tylko gdy są nierozwiązane alarmy"),
+          h("label", { class: "chip" }, trayMin, " Pokaż tylko gdy program jest zminimalizowany")),
+        h("h3", {}, "Minimalizacja"),
+        h("label", { class: "chip" }, minToTray, " Zminimalizowanie przenosi ikonę do zasobnika"),
+        h("h3", {}, "Powiadomienia tray"),
         h("div", { class: "form-row" },
-          h("label", { class: "chip" }, showTray, " Pokaż ikonę tray"),
           h("label", { class: "chip" }, showNotice, " Ostrzeżenie o monitorowaniu"),
           h("label", { class: "chip" }, allowMute, " Zezwól na wyciszenie tipów"),
           h("label", { class: "chip" }, showRemote, " Balloon przy remote"),
           h("label", { class: "chip" }, showBlock, " Toasty blokad app/USB")),
         h("h3", {}, "Tekst ostrzeżenia (PL)"), notice,
-        can("admin") ? h("button", { class: "btn primary", onclick: () => savePanelOptions({
-          agent_ui: {
-            show_tray: showTray.checked,
-            show_monitoring_notice: showNotice.checked,
-            allow_mute_notice: allowMute.checked,
-            show_remote_balloon: showRemote.checked,
-            show_block_toasts: showBlock.checked,
-            notice_text_pl: notice.value,
-          },
-        }, body, tabOptionsAgentTray) }, "Zapisz") : null));
+        can("admin") ? h("button", { class: "btn primary", onclick: () => {
+          const tray_mode = trayAlarms.checked ? "alarms" : (trayMin.checked ? "minimized" : "always");
+          savePanelOptions({
+            agent_ui: {
+              tray_mode,
+              show_tray: tray_mode !== "hidden",
+              minimize_to_tray: minToTray.checked,
+              show_monitoring_notice: showNotice.checked,
+              allow_mute_notice: allowMute.checked,
+              show_remote_balloon: showRemote.checked,
+              show_block_toasts: showBlock.checked,
+              notice_text_pl: notice.value,
+            },
+          }, body, tabOptionsAgentTray);
+        } }, "Zapisz") : null));
+  }
+
+  async function tabOptionsFileScanner(body) {
+    if (needsContextTenant()) {
+      body.replaceChildren(
+        h("section", { class: "card" },
+          h("h2", {}, "Skaner plików"),
+          h("p", { class: "note" }, "Polityka skanu plików jest per klient SaaS — wybierz kontekst Atlas."),
+          h("a", { class: "btn sm", href: "#/przeglad" }, "Wybierz klienta")));
+      return;
+    }
+    const pol = await api("GET", "/inventory/file-scan-policy").catch(() => ({}));
+    const enabled = h("input", { type: "checkbox", checked: pol.enabled ? true : null });
+    const profiles = h("input", { type: "checkbox", checked: pol.scan_user_profiles !== false ? true : null });
+    const prog = h("input", { type: "checkbox", checked: pol.scan_program_files ? true : null });
+    const paths = h("textarea", { rows: "4", class: "mono", style: "width:100%" },
+      Array.isArray(pol.extra_paths) ? pol.extra_paths.join("\n") : "");
+    const exts = h("textarea", { rows: "3", class: "mono", style: "width:100%" },
+      Array.isArray(pol.include_extensions) ? pol.include_extensions.join(",") : "mp3,mp4,avi,mkv,zip,rar,7z,tar,gz");
+    const maxMB = inp({ type: "number", min: "1", max: "1000", value: String(pol.max_file_size_mb || 100) });
+    const maxRes = inp({ type: "number", min: "10", max: "10000", value: String(pol.max_results || 2000) });
+    body.replaceChildren(
+      h("section", { class: "card" }, h("h2", {}, "Skaner plików"),
+        h("p", { class: "note" }, "Polityka tenantowa dla komendy ", h("code", {}, "file_scan"),
+          " (agent ≥ 0.12.7). Uruchomienie skanu: Computers → host → Pliki."),
+        h("div", { class: "form-row" },
+          h("label", { class: "chip" }, enabled, " Włącz politykę skanu"),
+          h("label", { class: "chip" }, profiles, " Skanuj profile użytkowników"),
+          h("label", { class: "chip" }, prog, " Skanuj Program Files")),
+        field("fs-paths", "Dodatkowe ścieżki (po linii)", paths),
+        field("fs-ext", "Rozszerzenia (przecinki, bez kropki)", exts),
+        h("div", { class: "form-row" },
+          field("fs-mb", "Maks. rozmiar pliku (MB)", maxMB),
+          field("fs-max", "Maks. wyników", maxRes)),
+        can("admin") ? h("button", { class: "btn primary", onclick: async () => {
+          const a = await ask("Zapisz politykę skanera plików", [totpField], "Zapisz");
+          if (!a) return;
+          try {
+            await api("PUT", "/inventory/file-scan-policy", {
+              enabled: !!enabled.checked,
+              scan_user_profiles: !!profiles.checked,
+              scan_program_files: !!prog.checked,
+              extra_paths: String(paths.value || "").split("\n").map((x) => x.trim()).filter(Boolean),
+              include_extensions: String(exts.value || "").split(/[,\s]+/).map((x) => x.replace(/^\./, "").trim()).filter(Boolean),
+              max_file_size_mb: Number(maxMB.value) || 100,
+              max_results: Number(maxRes.value) || 2000,
+              totp_code: a.totp_code || "",
+            });
+            info("Zapisano", h("p", {}, "Polityka skanera plików zaktualizowana."));
+            tabOptionsFileScanner(body);
+          } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+        } }, "Zapisz") : null,
+        h("p", {}, h("a", { class: "btn sm", href: "#/computers" }, "Computers → uruchom skan"))));
   }
 
   async function tabOptionsBlockMessages(body) {

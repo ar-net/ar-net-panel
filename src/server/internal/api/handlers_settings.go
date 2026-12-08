@@ -440,15 +440,16 @@ func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 func defaultPanelOptions() map[string]any {
 	return map[string]any{
 		"general": map[string]any{
-			"tree_device_status": true,
-			"tree_alerts":        true,
-			"logout_idle_min":    15, // display / soft preference; hard limit still from server session config
+			"tree_device_status":   true,
+			"tree_alerts":          true,
+			"logout_idle_enabled":  true,
+			"logout_idle_min":      15, // soft UI preference; hard limit still from server session config
 		},
 		"monitoring": map[string]any{
-			"tcp_services":           []any{"22", "80", "443", "445", "3389", "161", "9100"},
-			"detect_all_interfaces":  true,
-			"dns_resolve_minutes":    15,
-			"max_agent_inbound":      50,
+			"tcp_services":          []any{"22", "80", "443", "445", "3389", "161", "9100"},
+			"detect_all_interfaces": true,
+			"dns_resolve_minutes":   15,
+			"max_agent_inbound":     50,
 		},
 		"maintenance": map[string]any{
 			"retain_activity_days":    90,
@@ -458,8 +459,8 @@ func defaultPanelOptions() map[string]any {
 			"auto_backup_note":        "Użyj arnetctl backup / systemd timer arnet-backup.",
 		},
 		"block_messages": map[string]any{
-			"website_html":  "", // empty → agent default; tenant activity_policies.block_page_html overrides when set
-			"app_message":   "Uruchomienie tej aplikacji zostało zablokowane przez administratora.",
+			"website_html":      "", // empty → agent default; tenant activity_policies.block_page_html overrides when set
+			"app_message":       "Uruchomienie tej aplikacji zostało zablokowane przez administratora.",
 			"dataguard_message": "Operacja na nośniku zewnętrznym została zablokowana przez administratora (DataGuard).",
 			"file_ext_message":  "Pobranie pliku o tym rozszerzeniu zostało zablokowane przez administratora.",
 		},
@@ -468,6 +469,16 @@ func defaultPanelOptions() map[string]any {
 			"proxy_ports":    "8080,3128,8888",
 			"app_groups":     []any{},
 			"domain_groups":  []any{},
+		},
+		"agent_ui": map[string]any{
+			"tray_mode":              "always", // always | alarms | minimized
+			"show_tray":              true,
+			"minimize_to_tray":       true,
+			"show_monitoring_notice": true,
+			"allow_mute_notice":      false,
+			"show_remote_balloon":    true,
+			"show_block_toasts":      true,
+			"notice_text_pl":         "Ta stacja jest monitorowana przez Ar-Net Control Panel. Aktywność, WWW, aplikacje, USB i zdalny dostęp mogą być rejestrowane.",
 		},
 		"inventory": map[string]any{
 			"exclude_paths": []any{
@@ -534,8 +545,8 @@ func (s *Server) handlePanelOptionsGet(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"options": opts,
-		"option_tabs": []string{"ogólne", "monitorowanie", "akcje", "konserwacja", "komunikaty blokady", "aktywność użytkowników", "zasoby"},
-		"note":        "Ustawienia panelu Ar-Net (Główne → Opcje): bez HelpDesk / aplikacji mobilnej.",
+		"option_tabs": []string{"ogólne", "monitorowanie", "akcje", "konserwacja", "komunikaty blokady", "agent/tray", "aktywność użytkowników", "skaner plików", "zasoby"},
+		"note":        "Ustawienia panelu Ar-Net (Główne → Opcje). HelpDesk i Auth/IP — osobne moduły. File-scan policy: /inventory/file-scan-policy.",
 	})
 }
 

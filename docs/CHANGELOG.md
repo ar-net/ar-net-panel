@@ -1,5 +1,10 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.21 — Main ribbon parity + Options depth (2026-12-08)
+
+- Ribbon Główne/Narzędzia/Informacje with action groups matching console Main toolbar; global search (Ctrl+G).
+- Options: Skaner plików tab (`/inventory/file-scan-policy`); Agent/tray modes (always / alarms / minimized) + minimize-to-tray.
+
 ## 0.15.20 — CMDB relation graph (2026-12-08)
 
 - Visual CMDB relation graph (`GET /assets/relation-graph`, SPA `#/assets/graf`) with neighborhood root/depth and type filters.
