@@ -80,9 +80,11 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    tmpfs: ["/tmp:size=16m,mode=1777"]
+    # Client installer personalization streams to UploadDir (not /tmp). Keep /tmp small.
+    tmpfs: ["/tmp:size=64m,mode=1777"]
     pids_limit: 256
-    mem_limit: 768m
+    # Personalized MSI still needs a short peak ~2× package size in RAM while patching.
+    mem_limit: 2048m
     logging: *logging
 
   # Osobny proces integracji: Nakivo, Windows Update, discovery/checki, alerty, raporty, restore.
@@ -109,7 +111,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    tmpfs: ["/tmp:size=16m,mode=1777"]
+    tmpfs: ["/tmp:size=64m,mode=1777"]
     pids_limit: 128
     mem_limit: 256m
     logging: *logging

@@ -3729,10 +3729,33 @@
                 h("span", { class: "badge warn" }, String(a.missing_kb)))
               : "0"),
             h("td", {}, statusBadge(a.status, a.online)),
-            h("td", {}, a.status !== "revoked" && can("operator") ? h("span", { class: "row-actions", onclick: (ev) => ev.stopPropagation() },
-              h("button", { class: "btn sm primary", type: "button", onclick: () => openRemoteDesktop(a.id, a.hostname, false) }, "Pulpit"),
-              h("button", { class: "btn sm", type: "button", onclick: () => openRemoteDesktop(a.id, a.hostname, true) }, "Podgląd"),
-              h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(a.id) }, "Szczegóły")) : null))),
+            h("td", {}, (() => {
+              if (a.status !== "revoked" && can("operator")) {
+                return h("span", { class: "row-actions", onclick: (ev) => ev.stopPropagation() },
+                  h("button", { class: "btn sm primary", type: "button", onclick: () => openRemoteDesktop(a.id, a.hostname, false) }, "Pulpit"),
+                  h("button", { class: "btn sm", type: "button", onclick: () => openRemoteDesktop(a.id, a.hostname, true) }, "Podgląd"),
+                  h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(a.id) }, "Szczegóły"));
+              }
+              if (a.status === "revoked" && can("admin")) {
+                return h("span", { class: "row-actions", onclick: (ev) => ev.stopPropagation() },
+                  h("button", { class: "btn sm danger", type: "button", title: "Usuń odwołany wpis", onclick: async () => {
+                    const conf = await ask("Usuń odwołanego agenta", [
+                      { text: `Usunięcie kasuje wpis ${a.hostname} z listy.` },
+                      { name: "confirm", label: `Aby potwierdzić, wpisz dokładnie: ${a.hostname}`, placeholder: a.hostname },
+                    ], "Usuń");
+                    if (!conf) return;
+                    if ((conf.confirm || "").trim().toLowerCase() !== String(a.hostname || "").trim().toLowerCase()) {
+                      info("Anulowano", h("p", { class: "err" }, "Nazwa hosta nie zgadza się — usuwanie przerwane."));
+                      return;
+                    }
+                    try {
+                      await api("DELETE", "/agents/" + encodeURIComponent(a.id), { totp_code: "" });
+                      render();
+                    } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+                  } }, "Usuń"));
+              }
+              return null;
+            })()))),
           list.length ? null : "Brak komputerów spełniających kryteria."));
       };
       q.oninput = draw; st.onchange = draw; draw();
@@ -3847,11 +3870,11 @@
                 } }, "Odwołaj"));
               }
             }
-            // Revoked + never enrolled → removable; enrolled revoked stay on inventory lists.
-            if (a.status === "revoked" && !a.enrolled_at && can("admin")) {
-              actions.push(h("button", { class: "btn sm danger", title: "Usuń wpis (nigdy nie zarejestrowany)", onclick: async () => {
-                const conf = await ask("Usuń wpis agenta", [
-                  { text: `${a.hostname} nie był sparowany z komputerem (brak rejestracji). Usunięcie kasuje wpis z listy.` },
+            // Revoked agents (including previously enrolled) can be purged from the list.
+            if (a.status === "revoked" && can("admin")) {
+              actions.push(h("button", { class: "btn sm danger", title: "Usuń odwołany wpis z panelu", onclick: async () => {
+                const conf = await ask("Usuń odwołanego agenta", [
+                  { text: `Usunięcie kasuje wpis ${a.hostname} (${a.client}) z listy. Aktywny agent o tej nazwie (jeśli jest) pozostaje bez zmian.` },
                   { name: "confirm", label: `Aby potwierdzić, wpisz dokładnie: ${a.hostname}`, placeholder: a.hostname },
                 ], "Usuń");
                 if (!conf) return;
@@ -4309,9 +4332,9 @@ Get-Service ArNetAgent
                 location.hash = listHref;
               } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
             } }, "Odwołaj") : null) : null,
-          d.status === "revoked" && !d.enrolled_at && can("admin") ? h("button", { class: "btn danger", type: "button", onclick: async () => {
-            const conf = await ask("Usuń wpis agenta", [
-              { text: `${d.hostname} nie był sparowany z komputerem. Usunięcie kasuje wpis z listy.` },
+          d.status === "revoked" && can("admin") ? h("button", { class: "btn danger", type: "button", onclick: async () => {
+            const conf = await ask("Usuń odwołanego agenta", [
+              { text: `Usunięcie kasuje wpis ${d.hostname} z listy. Aktywny agent o tej nazwie (jeśli jest) pozostaje bez zmian.` },
               { name: "confirm", label: `Aby potwierdzić, wpisz dokładnie: ${d.hostname}`, placeholder: d.hostname },
             ], "Usuń");
             if (!conf) return;
@@ -4323,7 +4346,7 @@ Get-Service ArNetAgent
               await api("DELETE", "/agents/" + encodeURIComponent(d.id), { totp_code: "" });
               location.hash = listHref;
             } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-          } }, "Usuń wpis") : null));
+          } }, "Usuń") : null));
 
       const fmtPct = (v) => (v == null || v === "") ? "—" : (Number(v).toFixed(0) + "%");
       const fmtBps = (v) => {

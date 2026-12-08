@@ -1,9 +1,13 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -135,6 +139,21 @@ func (s *Server) handleClientInstallerDownloadMSI(w http.ResponseWriter, r *http
 	s.serveClientInstaller(w, r, agentpkg.KindMsi)
 }
 
+func (s *Server) clientPackageCacheDir(tenantID string) string {
+	root := "/var/lib/arnet/uploads"
+	if s.Cfg != nil && strings.TrimSpace(s.Cfg.UploadDir) != "" {
+		root = s.Cfg.UploadDir
+	}
+	return filepath.Join(root, "client-packages", tenantID)
+}
+
+func clientPackageCacheKey(in agentpkg.PersonalizeInput, kind, version string) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{
+		kind, version, in.ServerURL, in.LicenseKey, in.ServerPin, in.TenantSlug,
+	}, "\x1e")))
+	return hex.EncodeToString(sum[:8])
+}
+
 func (s *Server) serveClientInstaller(w http.ResponseWriter, r *http.Request, kind string) {
 	tenantID := chi.URLParam(r, "id")
 	if !reUUID.MatchString(tenantID) {
@@ -152,11 +171,12 @@ func (s *Server) serveClientInstaller(w http.ResponseWriter, r *http.Request, ki
 	}
 
 	var (
-		payload  []byte
 		filename string
 		ctype    string
 		fallback bool
 		version  string
+		basePath string
+		baseName string
 	)
 
 	switch kind {
@@ -167,11 +187,7 @@ func (s *Server) serveClientInstaller(w http.ResponseWriter, r *http.Request, ki
 			return
 		}
 		version = base.Version
-		payload, err = agentpkg.PersonalizeZIP(base.Path, in)
-		if err != nil {
-			s.internalErr(w, r, err)
-			return
-		}
+		basePath = base.Path
 		filename = agentpkg.ClientPackageName(agentpkg.KindZip, version, dto.TenantSlug)
 		ctype = "application/zip"
 	case agentpkg.KindMsi:
@@ -181,24 +197,56 @@ func (s *Server) serveClientInstaller(w http.ResponseWriter, r *http.Request, ki
 			return
 		}
 		version = base.Version
-		payload, err = agentpkg.PatchMSI(base.Path, in)
-		if err != nil {
-			// Legacy MSI without LICENSE_KEY placeholder → ZIP with msiexec.cmd
-			payload, err = agentpkg.MSIFallbackZIP(base.Path, in, base.Name)
-			if err != nil {
-				s.internalErr(w, r, err)
-				return
-			}
-			fallback = true
-			filename = strings.TrimSuffix(agentpkg.ClientPackageName(agentpkg.KindMsi, version, dto.TenantSlug), ".msi") + "-msi.zip"
-			ctype = "application/zip"
-		} else {
-			filename = agentpkg.ClientPackageName(agentpkg.KindMsi, version, dto.TenantSlug)
-			ctype = "application/x-msi"
-		}
+		basePath = base.Path
+		baseName = base.Name
+		filename = agentpkg.ClientPackageName(agentpkg.KindMsi, version, dto.TenantSlug)
+		ctype = "application/x-msi"
 	default:
 		writeErr(w, 400, "bad_kind", "Nieobsługiwany format.")
 		return
+	}
+
+	cacheDir := s.clientPackageCacheDir(tenantID)
+	if err := os.MkdirAll(cacheDir, 0o750); err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	cacheKey := clientPackageCacheKey(in, kind, version)
+	cachePath := filepath.Join(cacheDir, cacheKey+"-"+filename)
+
+	st, err := os.Stat(cachePath)
+	needBuild := err != nil || !st.Mode().IsRegular() || st.Size() == 0
+	if !needBuild {
+		if bst, berr := os.Stat(basePath); berr == nil && bst.ModTime().After(st.ModTime()) {
+			needBuild = true
+		}
+	}
+
+	if needBuild {
+		switch kind {
+		case agentpkg.KindZip:
+			if err := agentpkg.PersonalizeZIPFile(basePath, cachePath, in); err != nil {
+				s.internalErr(w, r, err)
+				return
+			}
+		case agentpkg.KindMsi:
+			if err := agentpkg.PatchMSIFile(basePath, cachePath, in); err != nil {
+				// Legacy MSI without LICENSE_KEY placeholder → ZIP with msiexec.cmd
+				fallback = true
+				filename = strings.TrimSuffix(agentpkg.ClientPackageName(agentpkg.KindMsi, version, dto.TenantSlug), ".msi") + "-msi.zip"
+				ctype = "application/zip"
+				cachePath = filepath.Join(cacheDir, cacheKey+"-"+filename)
+				if err2 := agentpkg.MSIFallbackZIPFile(basePath, cachePath, in, baseName); err2 != nil {
+					s.internalErr(w, r, err2)
+					return
+				}
+			}
+		}
+		st, err = os.Stat(cachePath)
+		if err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
 	}
 
 	_ = s.Audit.Record(r.Context(), audit.Entry{
@@ -208,7 +256,8 @@ func (s *Server) serveClientInstaller(w http.ResponseWriter, r *http.Request, ki
 			"kind": kind, "version": version, "filename": filename,
 			"fallback_zip": fallback, "slug": dto.TenantSlug,
 			"license_suffix": auth.LicenseKeySuffix(in.LicenseKey),
-			"size":           len(payload),
+			"size":           st.Size(),
+			"cached":        !needBuild,
 		},
 	})
 
@@ -222,6 +271,6 @@ func (s *Server) serveClientInstaller(w http.ResponseWriter, r *http.Request, ki
 		w.Header().Set("X-ArNet-Package-Fallback", "msi-cmd-zip")
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
-	_, _ = w.Write(payload)
+	// ServeFile uses Content-Length + Range from the on-disk cache — no RAM copy of the archive.
+	http.ServeFile(w, r, cachePath)
 }

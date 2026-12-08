@@ -150,25 +150,14 @@ var knownServerURLFallbacks = []string{
 	"https://panel.firma.pl:8443",
 }
 
-// PatchMSI embeds SERVER_URL and LICENSE_KEY into a base MSI by replacing fixed-width
-// placeholders (or a known build-time DefaultServerUrl of equal-or-greater length).
-func PatchMSI(basePath string, in PersonalizeInput) ([]byte, error) {
-	in = in.normalized()
-	if err := in.validate(); err != nil {
-		return nil, err
-	}
-	raw, err := os.ReadFile(basePath)
-	if err != nil {
-		return nil, err
-	}
-	buf := append([]byte(nil), raw...)
-
+// patchMSIBuffer embeds SERVER_URL and LICENSE_KEY into an MSI byte slice in place.
+func patchMSIBuffer(buf []byte, in PersonalizeInput) error {
 	keyN, err := countAndReplace(buf, LicenseKeyPlaceholder, in.LicenseKey)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if keyN == 0 {
-		return nil, fmt.Errorf("msi missing LICENSE_KEY placeholder %s — rebuild agent MSI with current Package.wxs", LicenseKeyPlaceholder)
+		return fmt.Errorf("msi missing LICENSE_KEY placeholder %s — rebuild agent MSI with current Package.wxs", LicenseKeyPlaceholder)
 	}
 
 	urlPatched := false
@@ -181,7 +170,7 @@ func PatchMSI(basePath string, in PersonalizeInput) ([]byte, error) {
 		}
 		n, err := countAndReplace(buf, cand, in.ServerURL)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if n > 0 {
 			urlPatched = true
@@ -190,21 +179,61 @@ func PatchMSI(basePath string, in PersonalizeInput) ([]byte, error) {
 	}
 	if !urlPatched {
 		if !bytes.Contains(buf, []byte(in.ServerURL)) && !bytes.Contains(buf, utf16LE(in.ServerURL)) {
-			return nil, fmt.Errorf("msi missing SERVER_URL placeholder — rebuild agent MSI or pass a shorter URL")
+			return fmt.Errorf("msi missing SERVER_URL placeholder — rebuild agent MSI or pass a shorter URL")
 		}
 	}
-	return buf, nil
+	return nil
 }
 
-// PersonalizeZIP copies a base agent ZIP and injects install-config.json + Install-Client.cmd.
-func PersonalizeZIP(basePath string, in PersonalizeInput) ([]byte, error) {
+// PatchMSI embeds SERVER_URL and LICENSE_KEY into a base MSI by replacing fixed-width
+// placeholders (or a known build-time DefaultServerUrl of equal-or-greater length).
+func PatchMSI(basePath string, in PersonalizeInput) ([]byte, error) {
 	in = in.normalized()
 	if err := in.validate(); err != nil {
 		return nil, err
 	}
-	zr, err := zip.OpenReader(basePath)
+	raw, err := os.ReadFile(basePath)
 	if err != nil {
 		return nil, err
+	}
+	buf := append([]byte(nil), raw...)
+	if err := patchMSIBuffer(buf, in); err != nil {
+		return nil, err
+	}
+	return buf, nil
+}
+
+// PatchMSIFile copies base MSI to destPath and patches placeholders on disk.
+func PatchMSIFile(basePath, destPath string, in PersonalizeInput) error {
+	in = in.normalized()
+	if err := in.validate(); err != nil {
+		return err
+	}
+	partial := destPath + ".partial"
+	_ = os.Remove(partial)
+	raw, err := os.ReadFile(basePath)
+	if err != nil {
+		return err
+	}
+	if err := patchMSIBuffer(raw, in); err != nil {
+		return err
+	}
+	if err := os.WriteFile(partial, raw, 0o640); err != nil {
+		return err
+	}
+	return os.Rename(partial, destPath)
+}
+
+// PersonalizeZIPTo copies a base agent ZIP into w and injects install-config.json + Install-Client.cmd.
+// Streams entry-by-entry — never buffers the whole archive in memory (critical for ~150MB packages).
+func PersonalizeZIPTo(w io.Writer, basePath string, in PersonalizeInput) error {
+	in = in.normalized()
+	if err := in.validate(); err != nil {
+		return err
+	}
+	zr, err := zip.OpenReader(basePath)
+	if err != nil {
+		return err
 	}
 	defer zr.Close()
 
@@ -217,7 +246,7 @@ func PersonalizeZIP(basePath string, in PersonalizeInput) ([]byte, error) {
 	}
 	cfgJSON, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	cfgJSON = append(cfgJSON, '\n')
 
@@ -227,8 +256,7 @@ func PersonalizeZIP(basePath string, in PersonalizeInput) ([]byte, error) {
 		"powershell -NoProfile -ExecutionPolicy Bypass -File \"%~dp0Install-ArNetAgent.ps1\"\r\n" +
 		"exit /b %ERRORLEVEL%\r\n")
 
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
+	zw := zip.NewWriter(w)
 	skip := map[string]bool{
 		"install-config.json": true,
 		"Install-Client.cmd":  true,
@@ -241,18 +269,44 @@ func PersonalizeZIP(basePath string, in PersonalizeInput) ([]byte, error) {
 		}
 		if err := copyZipEntry(zw, f); err != nil {
 			_ = zw.Close()
-			return nil, err
+			return err
 		}
 	}
 	if err := writeZipFile(zw, "install-config.json", cfgJSON); err != nil {
 		_ = zw.Close()
-		return nil, err
+		return err
 	}
 	if err := writeZipFile(zw, "Install-Client.cmd", cmd); err != nil {
 		_ = zw.Close()
-		return nil, err
+		return err
 	}
-	if err := zw.Close(); err != nil {
+	return zw.Close()
+}
+
+// PersonalizeZIPFile writes a personalized ZIP to destPath (atomic via .partial rename).
+func PersonalizeZIPFile(basePath, destPath string, in PersonalizeInput) error {
+	partial := destPath + ".partial"
+	_ = os.Remove(partial)
+	f, err := os.OpenFile(partial, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o640)
+	if err != nil {
+		return err
+	}
+	err = PersonalizeZIPTo(f, basePath, in)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(partial)
+		return err
+	}
+	return os.Rename(partial, destPath)
+}
+
+// PersonalizeZIP copies a base agent ZIP and injects install-config.json + Install-Client.cmd.
+// Prefer PersonalizeZIPFile / PersonalizeZIPTo for large packages to avoid OOM.
+func PersonalizeZIP(basePath string, in PersonalizeInput) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := PersonalizeZIPTo(&buf, basePath, in); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
@@ -281,16 +335,11 @@ func writeZipFile(zw *zip.Writer, name string, data []byte) error {
 	return err
 }
 
-// MSIFallbackZIP wraps a base MSI with Install-MSI.cmd that passes public properties
-// when the MSI binary cannot be patched (legacy package without placeholders).
-func MSIFallbackZIP(baseMSIPath string, in PersonalizeInput, msiName string) ([]byte, error) {
+// MSIFallbackZIPTo wraps a base MSI into w as a ZIP with Install-MSI.cmd (legacy MSI).
+func MSIFallbackZIPTo(w io.Writer, baseMSIPath string, in PersonalizeInput, msiName string) error {
 	in = in.normalized()
 	if err := in.validate(); err != nil {
-		return nil, err
-	}
-	raw, err := os.ReadFile(baseMSIPath)
-	if err != nil {
-		return nil, err
+		return err
 	}
 	if msiName == "" {
 		msiName = filepath.Base(baseMSIPath)
@@ -305,29 +354,67 @@ func MSIFallbackZIP(baseMSIPath string, in PersonalizeInput, msiName string) ([]
 		"msiexec /i \"%%~dp0%s\" /qn SERVER_URL=%s LICENSE_KEY=%s%s\r\n"+
 		"exit /b %%ERRORLEVEL%%\r\n", msiName, in.ServerURL, in.LicenseKey, pinArg)
 
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	if err := writeZipFile(zw, msiName, raw); err != nil {
-		_ = zw.Close()
-		return nil, err
-	}
-	if err := writeZipFile(zw, "Install-MSI.cmd", []byte(cmd)); err != nil {
-		_ = zw.Close()
-		return nil, err
-	}
 	cfg, err := json.MarshalIndent(InstallConfig{
 		ServerURL: in.ServerURL, LicenseKey: in.LicenseKey, ServerPin: in.ServerPin,
 		TenantSlug: in.TenantSlug, TenantName: in.TenantName,
 	}, "", "  ")
 	if err != nil {
+		return err
+	}
+
+	zw := zip.NewWriter(w)
+	src, err := os.Open(baseMSIPath)
+	if err != nil {
 		_ = zw.Close()
-		return nil, err
+		return err
+	}
+	entry, err := zw.Create(msiName)
+	if err != nil {
+		_ = src.Close()
+		_ = zw.Close()
+		return err
+	}
+	_, copyErr := io.Copy(entry, src)
+	_ = src.Close()
+	if copyErr != nil {
+		_ = zw.Close()
+		return copyErr
+	}
+	if err := writeZipFile(zw, "Install-MSI.cmd", []byte(cmd)); err != nil {
+		_ = zw.Close()
+		return err
 	}
 	if err := writeZipFile(zw, "install-config.json", append(cfg, '\n')); err != nil {
 		_ = zw.Close()
-		return nil, err
+		return err
 	}
-	if err := zw.Close(); err != nil {
+	return zw.Close()
+}
+
+// MSIFallbackZIPFile writes the legacy MSI fallback ZIP to destPath.
+func MSIFallbackZIPFile(baseMSIPath, destPath string, in PersonalizeInput, msiName string) error {
+	partial := destPath + ".partial"
+	_ = os.Remove(partial)
+	f, err := os.OpenFile(partial, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o640)
+	if err != nil {
+		return err
+	}
+	err = MSIFallbackZIPTo(f, baseMSIPath, in, msiName)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(partial)
+		return err
+	}
+	return os.Rename(partial, destPath)
+}
+
+// MSIFallbackZIP wraps a base MSI with Install-MSI.cmd that passes public properties
+// when the MSI binary cannot be patched (legacy package without placeholders).
+func MSIFallbackZIP(baseMSIPath string, in PersonalizeInput, msiName string) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := MSIFallbackZIPTo(&buf, baseMSIPath, in, msiName); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil

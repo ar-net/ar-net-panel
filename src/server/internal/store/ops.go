@@ -236,12 +236,12 @@ func RevokeAgentTx(ctx context.Context, tx pgx.Tx, id string, reason string) (st
 	return host, nil
 }
 
-// ErrAgentNotDeletable is returned when a revoked agent was enrolled (paired) or is not revoked.
+// ErrAgentNotDeletable is returned when the agent is not in revoked status.
 var ErrAgentNotDeletable = errors.New("agent not deletable")
 
-// DeleteUnpairedRevokedAgentTx permanently removes a revoked agent that never enrolled
-// (not paired with a real computer). Paired/enrolled revoked agents must stay for inventory.
-func DeleteUnpairedRevokedAgentTx(ctx context.Context, tx pgx.Tx, id string) (hostname string, enrolled bool, err error) {
+// DeleteRevokedAgentTx permanently removes a revoked agent (enrolled or not) and
+// clears FKs that lack ON DELETE CASCADE. Active/offline agents must be revoked first.
+func DeleteRevokedAgentTx(ctx context.Context, tx pgx.Tx, id string) (hostname string, enrolled bool, err error) {
 	var host string
 	var enrolledAt *time.Time
 	var status string
@@ -253,7 +253,7 @@ func DeleteUnpairedRevokedAgentTx(ctx context.Context, tx pgx.Tx, id string) (ho
 	if err != nil {
 		return "", false, err
 	}
-	if status != "revoked" || enrolledAt != nil {
+	if status != "revoked" {
 		return host, enrolledAt != nil, ErrAgentNotDeletable
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM security_events WHERE agent_id=$1::uuid`, id); err != nil {
@@ -268,14 +268,19 @@ func DeleteUnpairedRevokedAgentTx(ctx context.Context, tx pgx.Tx, id string) (ho
 	if _, err := tx.Exec(ctx, `UPDATE enrollment_tokens SET used_by_agent_id=NULL WHERE used_by_agent_id=$1::uuid`, id); err != nil {
 		return "", false, err
 	}
-	tag, err := tx.Exec(ctx, `DELETE FROM agents WHERE id=$1::uuid AND status='revoked' AND enrolled_at IS NULL`, id)
+	tag, err := tx.Exec(ctx, `DELETE FROM agents WHERE id=$1::uuid AND status='revoked'`, id)
 	if err != nil {
 		return "", false, err
 	}
 	if tag.RowsAffected() == 0 {
 		return "", false, ErrNotFound
 	}
-	return host, false, nil
+	return host, enrolledAt != nil, nil
+}
+
+// DeleteUnpairedRevokedAgentTx is kept as an alias for older call sites.
+func DeleteUnpairedRevokedAgentTx(ctx context.Context, tx pgx.Tx, id string) (hostname string, enrolled bool, err error) {
+	return DeleteRevokedAgentTx(ctx, tx, id)
 }
 
 // AgentDetail is the agent view with the latest inventory and certificate history.

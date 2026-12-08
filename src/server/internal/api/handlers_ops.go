@@ -470,7 +470,7 @@ func (s *Server) handleAgentRevoke(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
-// handleAgentDelete removes a revoked agent that was never enrolled (not paired with a computer).
+// handleAgentDelete permanently removes a revoked agent from the panel (enrolled or not).
 func (s *Server) handleAgentDelete(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var req struct {
@@ -487,15 +487,14 @@ func (s *Server) handleAgentDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
-		host, enrolled, err := store.DeleteUnpairedRevokedAgentTx(r.Context(), tx, id)
+		host, enrolled, err := store.DeleteRevokedAgentTx(r.Context(), tx, id)
 		if errors.Is(err, store.ErrAgentNotDeletable) {
-			if enrolled {
-				err = userErr{409, "paired", "Agent był sparowany z komputerem — odwołany wpis zostaje na liście."}
-			} else {
-				err = userErr{409, "not_revoked", "Usunąć można tylko agenta odwołanego, który nie był zarejestrowany."}
-			}
+			err = userErr{409, "not_revoked", "Usunąć można tylko agenta ze statusem odwołany."}
 		}
-		return audit.Entry{Action: "agent.delete", ObjectType: "agent", ObjectID: id, Details: map[string]any{"hostname": host}}, err
+		return audit.Entry{
+			Action: "agent.delete", ObjectType: "agent", ObjectID: id,
+			Details: map[string]any{"hostname": host, "was_enrolled": enrolled},
+		}, err
 	})
 	if err != nil {
 		s.txErr(w, r, err)
