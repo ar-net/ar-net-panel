@@ -731,6 +731,18 @@
     return h("span", { class: "svc-chip-row" },
       ["ping", "dns", "http", "snmp", "rdp", "ssh", "smb", "print"].map((k) => svcChip(k, s[k])));
   }
+  /** nVision-style atlas health pills: blue=up, orange=warn, red=down */
+  function atlasStatusBadges(counts) {
+    const up = Number(counts && (counts.up != null ? counts.up : counts.up_count)) || 0;
+    const warn = Number(counts && (counts.warn != null ? counts.warn : counts.warn_count)) || 0;
+    const down = Number(counts && (counts.down != null ? counts.down : counts.down_count)) || 0;
+    const total = Number(counts && (counts.devices != null ? counts.devices : counts.device_count)) || (up + warn + down);
+    if (!total && !up && !warn && !down) return h("span", { class: "atlas-badges muted" }, "0");
+    return h("span", { class: "atlas-badges", title: "up " + up + " · warn " + warn + " · down " + down },
+      up ? h("span", { class: "atlas-badge up" }, String(up)) : null,
+      warn ? h("span", { class: "atlas-badge warn" }, String(warn)) : null,
+      down ? h("span", { class: "atlas-badge down" }, String(down)) : null);
+  }
   async function detectDeviceServices(deviceId, opts) {
     const a = await ask("Wykryj serwisy — skan portów", [
       { text: "Skanuje porty z Opcje → Monitorowanie → tcp_services (SSH/HTTP/SMB/RDP/SNMP/print…). Tworzy checki i odświeża chipy na mapie." },
@@ -5147,9 +5159,11 @@ Get-Service ArNetAgent
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Dodaj urządzenie") : null;
       const siteRows = siteList.map((s) => h("tr", { class: s.id === selected ? "active-row" : "" },
-        h("td", {}, h("a", { href: "#/siec/" + s.id }, s.name)), h("td", {}, s.branch || "—"), h("td", { class: "mono" }, (s.cidrs || []).join(", ") || "—"),
-        h("td", {}, String(s.up_count != null ? s.up_count : s.device_count) + (s.device_count != null ? " / " + s.device_count : "")),
-        h("td", {}, String(s.open_alerts)),
+        h("td", {}, h("a", { href: "#/siec/" + s.id }, s.name),
+          h("div", { class: "atlas-badges-wrap" }, atlasStatusBadges(s))),
+        h("td", {}, s.branch || "—"), h("td", { class: "mono" }, (s.cidrs || []).join(", ") || "—"),
+        h("td", {}, String(s.up_count != null ? s.up_count : 0) + " / " + String(s.device_count != null ? s.device_count : 0)),
+        h("td", {}, String(s.open_alerts || 0)),
         h("td", {}, s.probe_agent_id
           ? h("span", { class: "mono", title: s.probe_agent_id }, probeLabel(s.probe_agent_id))
           : h("span", { class: "badge ok" }, "Panel")),
@@ -5522,8 +5536,19 @@ Get-Service ArNetAgent
            h("a", { class: "btn sm", href: "#/network" }, "Centrum modułu"),
            h("a", { class: "btn sm", href: "#/raporty" }, "Raport sieci")].filter(Boolean)),
         h("section", { class: "card" }, h("h2", {}, "Lokalizacje"),
-          h("p", { class: "note" }, "Odkrywanie ciągłe: panel/agent skanuje cały CIDR (nie tylko znane IP), domyślnie co 5 min. Ręczna „Sonda” uruchamia skan od razu."),
-          table(["Nazwa", "Oddział", "CIDR", "Up / wszystkie", "Alerty", "Sonda", "Ostatni skan", "Status", ""], siteRows, "Brak lokalizacji — dodaj pierwszą.")),
+          h("p", { class: "note" }, "Odkrywanie ciągłe: panel/agent skanuje cały CIDR (nie tylko znane IP), domyślnie co 5 min. Badge’e: niebieski=up · pomarańczowy=unknown · czerwony=down."),
+          table(["Nazwa", "Oddział", "CIDR", "Up / wszystkie", "Alerty", "Sonda", "Ostatni skan", "Status", ""], siteRows, "Brak lokalizacji — dodaj pierwszą."),
+          (tree.sites || []).length ? h("div", { class: "atlas-tree mt" },
+            h("h3", {}, "Atlas"),
+            (tree.sites || []).map((s) => h("a", {
+              class: "atlas-tree-row" + (s.id === selected ? " active" : ""),
+              href: "#/siec/" + encodeURIComponent(s.id),
+            },
+              h("span", { class: "atlas-tree-name" }, s.name),
+              atlasStatusBadges(s)))) : null),
+        h("p", { class: "row-actions" },
+          h("a", { class: "btn sm", href: "#/siec/mapy" }, "Mapy / smart"),
+          h("a", { class: "btn sm", href: "#/siec/mapy" }, "Podłączone agenty · Brak agenta")),
         h("section", { class: "card mt" }, h("h2", {}, "Mapa", h("span", { class: "net-map-toolbar" },
           gridLayoutBtn, alignHBtn, alignVBtn, centerMapBtn, compactMapBtn, saveMap)), mapBox,
           h("p", { class: "note" }, canEditMap
@@ -12363,10 +12388,13 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     return loadInto(async () => {
       if (mapId) {
         const detail = await api("GET", "/network/maps/" + encodeURIComponent(mapId) + "?include=check_summary");
+        const isAgents = !!detail.include_agents || detail.source === "agents" || detail.source === "connected_agents";
+        const isMissing = !!detail.missing_agent || detail.source === "missing_agent" || detail.source === "no_agent";
         shell(h("div", { class: "stack" },
           moduleBanner(detail.name || "Mapa",
             (detail.kind === "smart" ? "Smart map" : "Mapa użytkownika") +
-              (detail.include_agents ? " · podłączone agenty" : "") +
+              (isAgents ? " · podłączone agenty" : "") +
+              (isMissing ? " · brak agenta" : "") +
               " · grupowanie: " + (detail.group_by || "—"),
             [detail.kind || "map", detail.visibility || "private", String(detail.members || 0) + " węzłów"],
             [h("a", { class: "btn sm", href: "#/siec/mapy" }, "← Mapy"),
@@ -12375,9 +12403,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           h("section", { class: "card" },
             h("h2", {}, "Mapa inteligentna"),
             h("p", { class: "note" },
-              detail.include_agents
-                ? "Węzły agentów pogrupowane według systemu operacyjnego (np. Windows 10 / Windows 11). Nazwa = hostname, pod spodem IP."
-                : "Urządzenia pogrupowane według typu (Firewall / NAS / Switch / Printer / …). Latency i chipy usług z checków."),
+              isMissing
+                ? "Urządzenia sieciowe bez powiązanego agenta (pogrupowane według typu). Klik → właściwości urządzenia."
+                : (isAgents
+                  ? "Węzły agentów pogrupowane według systemu operacyjnego (Windows 10 / 11 / Server…). Nazwa = hostname, pod spodem IP · latency z powiązanego checka."
+                  : "Urządzenia pogrupowane według typu (Firewall / NAS / Switch / Printer / …). Latency i chipy usług z checków.")),
             renderSmartMapCanvas(detail))));
         return;
       }
@@ -12393,6 +12423,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           { name: "preset", label: "Preset smart", options: [
             ["", "—"],
             ["agents", "Podłączone agenty (grupuj OS)"],
+            ["missing_agent", "Brak agenta (grupuj typ)"],
             ["devices", "Urządzenia (grupuj typ)"],
           ] },
           { name: "visibility", label: "Widoczność", options: [["private", "Prywatna"], ["public", "Publiczna"]] },
@@ -12401,16 +12432,23 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         ], "Utwórz");
         if (!a) return;
         const filter = {};
-        if (a.preset === "agents" || (a.kind === "smart" && /agent/i.test(a.name || ""))) {
-          filter.source = "agents";
+        let defaultName = "Mapa";
+        if (a.preset === "agents" || (a.kind === "smart" && /podłącz|agent/i.test(a.name || "") && !/brak/i.test(a.name || ""))) {
+          filter.source = "connected_agents";
           filter.group_by = "os";
           filter.include_agents = true;
+          defaultName = "Podłączone agenty";
+        } else if (a.preset === "missing_agent" || (a.kind === "smart" && /brak\s*agenta/i.test(a.name || ""))) {
+          filter.source = "missing_agent";
+          filter.group_by = "device_type";
+          defaultName = "Brak agenta";
         } else if (a.preset === "devices" || a.kind === "smart") {
           filter.group_by = "device_type";
+          defaultName = "Urządzenia wg typu";
         }
         try {
           const created = await api("POST", "/network/maps", {
-            name: a.name || (a.preset === "agents" ? "Podłączone agenty" : "Mapa"),
+            name: a.name || defaultName,
             kind: a.kind || "user", visibility: a.visibility || "private",
             description: a.description || "", filter,
             totp_code: a.totp_code || "",
@@ -12422,7 +12460,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       } }, "Nowa mapa") : null;
       const agentsMapBtn = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
         const a = await ask("Mapa: Podłączone agenty", [
-          { text: "Utworzy smart mapę agentów z grupowaniem Windows 10 / 11 (i inne OS)." },
+          { text: "Smart mapa agentów online z grupowaniem Windows 10 / 11 / Server (i inne OS)." },
           { name: "name", label: "Nazwa", value: "Podłączone agenty" },
           totpField,
         ], "Utwórz");
@@ -12430,8 +12468,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         try {
           const created = await api("POST", "/network/maps", {
             name: a.name || "Podłączone agenty", kind: "smart", visibility: "private",
-            description: "Agenty online/offline pogrupowane według OS",
-            filter: { source: "agents", group_by: "os", include_agents: true },
+            description: "Agenty online pogrupowane według OS",
+            filter: { source: "connected_agents", group_by: "os", include_agents: true },
             totp_code: a.totp_code || "",
             tenant_id: state.contextTenant || undefined,
           });
@@ -12439,6 +12477,25 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           else render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Podłączone agenty") : null;
+      const missingAgentBtn = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+        const a = await ask("Mapa: Brak agenta", [
+          { text: "Urządzenia sieciowe bez powiązanego agenta (bez routerów/gateway). Grupowanie według typu urządzenia." },
+          { name: "name", label: "Nazwa", value: "Brak agenta" },
+          totpField,
+        ], "Utwórz");
+        if (!a) return;
+        try {
+          const created = await api("POST", "/network/maps", {
+            name: a.name || "Brak agenta", kind: "smart", visibility: "private",
+            description: "Hosty bez agenta — lukę coverage",
+            filter: { source: "missing_agent", group_by: "device_type" },
+            totp_code: a.totp_code || "",
+            tenant_id: state.contextTenant || undefined,
+          });
+          if (created && created.id) location.hash = "#/siec/mapy/" + created.id;
+          else render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Brak agenta") : null;
       const rows = (maps.maps || []).map((m) => h("tr", {},
         h("td", {}, h("a", { href: "#/siec/mapy/" + m.id }, m.name)),
         h("td", {}, m.kind),
@@ -12470,10 +12527,19 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
           } }, "Usuń") : null))));
       shell(h("div", { class: "stack" },
-        moduleBanner("Mapy sieci", "User / smart maps · prywatne / publiczne · agenty po OS", ["User", "Smart", "Agenty"],
-          [create, agentsMapBtn, h("a", { class: "btn sm", href: "#/siec" }, "Sieć")].filter(Boolean)),
+        moduleBanner("Mapy sieci", "User / smart maps · prywatne / publiczne · agenty po OS · brak agenta", ["User", "Smart", "Agenty"],
+          [create, agentsMapBtn, missingAgentBtn, h("a", { class: "btn sm", href: "#/siec" }, "Sieć")].filter(Boolean)),
         h("p", { class: "note" }, "Drzewo: prywatne " + ((tree.maps_private || []).length) + " · publiczne " + ((tree.maps_public || []).length) +
-          " · Smart „Podłączone agenty” grupuje hosty z agentem według Windows 10/11."),
+          " · Smart „Podłączone agenty” = online wg OS · „Brak agenta” = urządzenia bez agenta."),
+        (tree.sites || []).length ? h("section", { class: "card dense" },
+          h("h3", {}, "Atlas lokalizacji"),
+          h("div", { class: "atlas-tree" },
+            (tree.sites || []).map((s) => h("a", {
+              class: "atlas-tree-row",
+              href: "#/siec/" + encodeURIComponent(s.id),
+            },
+              h("span", { class: "atlas-tree-name" }, s.name),
+              atlasStatusBadges(s))))) : null,
         h("section", { class: "card dense" },
           table(["Nazwa", "Typ", "Widoczność", "Członków", "Opis", ""], rows, "Brak map — utwórz pierwszą."))));
     });

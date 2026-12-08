@@ -1,7 +1,7 @@
 # Session checkpoint — Ar-Net Control Panel
 
 **Date:** 2026-12-08  
-**Panel VERSION:** `0.15.26` (production deployed)  
+**Panel VERSION:** `0.15.27` (production deployed)  
 **Remote:** `https://github.com/ArqTras/agent-panel`
 
 ## Where we stopped
@@ -37,10 +37,10 @@ See [FEATURE-GAP.md](FEATURE-GAP.md) (panel ≥ 0.15.25). Network / Inventory / 
 
 From live nVision 18 walk ([NVISION-LIVE-AUDIT.md](NVISION-LIVE-AUDIT.md)):
 
-1. Smart map **Connected agents** (+ OS groups) — FEATURE-GAP §8.2 P0  
-2. Atlas **ok/warn/down badges** on sites/maps  
-3. Smart map **Missing agent** · BitLocker / app-version smart maps (P1)  
-4. Site workspace pack: Agents · Hardware · History · Security (P1)  
+1. ~~Connected agents / Missing agent / atlas badges~~ → **0.15.27**  
+2. Site workspace pack: Agents · Hardware · History · Security (P1)  
+3. BitLocker / app-version smart maps (P1)  
+4. Device counters wizard (P1)  
 5. WWW-block depth stays PAC-only (MITM Out)
 
 ## Do not commit

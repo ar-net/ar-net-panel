@@ -42,6 +42,8 @@ func (s *Server) handleNetworkSites(w http.ResponseWriter, r *http.Request) {
 			COALESCE(s.tenant_id::text,''), COALESCE(s.branch_id::text,''), COALESCE(b.name,''),
 			(SELECT count(*) FROM network_devices d WHERE d.site_id=s.id),
 			(SELECT count(*) FROM network_devices d WHERE d.site_id=s.id AND d.status='up'),
+			(SELECT count(*) FROM network_devices d WHERE d.site_id=s.id AND d.status='down'),
+			(SELECT count(*) FROM network_devices d WHERE d.site_id=s.id AND d.status NOT IN ('up','down')),
 			(SELECT count(*) FROM network_alerts a WHERE a.site_id=s.id AND a.status='open'),
 			s.last_probe_at, COALESCE(s.probe_interval_min, 5)
 		FROM network_sites s LEFT JOIN branches b ON b.id=s.branch_id
@@ -59,16 +61,17 @@ func (s *Server) handleNetworkSites(w http.ResponseWriter, r *http.Request) {
 		var probe *string
 		var enabled bool
 		var created time.Time
-		var devices, upDevices, alerts, intervalMin int
+		var devices, upDevices, downDevices, warnDevices, alerts, intervalMin int
 		var lastProbe *time.Time
-		if err := rows.Scan(&id, &name, &cidrs, &probe, &enabled, &created, &tenantID, &branchID, &branchName, &devices, &upDevices, &alerts, &lastProbe, &intervalMin); err != nil {
+		if err := rows.Scan(&id, &name, &cidrs, &probe, &enabled, &created, &tenantID, &branchID, &branchName, &devices, &upDevices, &downDevices, &warnDevices, &alerts, &lastProbe, &intervalMin); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
 		list = append(list, map[string]any{
 			"id": id, "name": name, "cidrs": cidrs, "probe_agent_id": probe, "enabled": enabled,
 			"tenant_id": tenantID, "branch_id": branchID, "branch": branchName,
-			"created_at": created, "device_count": devices, "up_count": upDevices, "open_alerts": alerts,
+			"created_at": created, "device_count": devices, "up_count": upDevices,
+			"down_count": downDevices, "warn_count": warnDevices, "open_alerts": alerts,
 			"last_probe_at": lastProbe, "probe_interval_min": intervalMin,
 		})
 	}

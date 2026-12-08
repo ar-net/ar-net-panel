@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-08 · **Panel:** ≥ 0.15.26 · **Agent:** ≥ 0.13.5  
+**Data:** 2026-12-08 · **Panel:** ≥ 0.15.27 · **Agent:** ≥ 0.13.5  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision + re-audit SPA + **live console walk nVision 18.0.1698** → [NVISION-LIVE-AUDIT.md](NVISION-LIVE-AUDIT.md).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.15.x).
 
@@ -35,8 +35,8 @@ Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Invent
 
 **Live console residuals (2026-12-08)** — szczegóły w [NVISION-LIVE-AUDIT.md](NVISION-LIVE-AUDIT.md):
 
-1. P0 smart mapa **Connected agents** (+ group by OS) · **Missing agent**.  
-2. P0 **badge’e statusu** (ok/warn/down) na drzewie lokalizacji/map.  
+1. P0 smart mapa **Connected agents** (+ OS) · **Missing agent** → **done 0.15.27**.  
+2. P0 **badge’e statusu** (up/warn/down) na atlasie lokalizacji → **done 0.15.27**.  
 3. P1 workspace tabs Agenty/Sprzęt/Historia/Bezpieczeństwo na wyborze mapy · smart mapy BitLocker/app-version · liczniki urządzeń.
 
 ---
@@ -480,9 +480,11 @@ Porównanie z zrzutami ekranu (mapa urządzeń · mapa „Podłączone agenty”
 
 | Element nVision | Ar-Net przed luką | Gap | Pri |
 |---|---|---|---|
-| Osobna smart mapa agentów online | Discovery „agenci vs hosty” + `#/agenci`; mapy user/smart tylko `device_id` | Węzły agentów na smart map + filtr `source=agents` | P0 |
-| Grupowanie po OS (Win10 / Win11) | `agents.os_version` w API, brak UI mapy | `group_by=os` na mapie agentów | P0 |
-| Hostname + IP + latency na chipie | Lista agentów: hostname/OS/IP; bez latency na mapie | Spójny chip jak na mapie sieci | P1 |
+| Osobna smart mapa agentów online | Smart map `source=connected_agents` + UI **0.15.27** | — | — |
+| Grupowanie po OS (Win10 / Win11) | `group_by=os` na mapie agentów **0.15.27** | — | — |
+| Smart mapa „Brak agenta” | `source=missing_agent` **0.15.27** | — | — |
+| Badge’e up/warn/down na atlasie | Sites/tree counts + SPA pills **0.15.27** | — | — |
+| Hostname + IP + latency na chipie | Smart map agent nodes + latency z powiązanego checka | — | — |
 
 ### 8.3 Zadania dystrybucji (MSI/EXE)
 

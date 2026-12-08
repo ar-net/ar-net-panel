@@ -310,63 +310,129 @@ func (s *Server) handleNetworkMapGet(w http.ResponseWriter, r *http.Request) {
 		filt = map[string]any{}
 	}
 	source, _ := filt["source"].(string)
+	source = strings.ToLower(strings.TrimSpace(source))
+	missingAgent := kind == "smart" && (source == "missing_agent" || source == "no_agent")
 	includeAgents := kind == "smart" && (source == "agents" || source == "connected_agents")
 	if v, ok := filt["include_agents"].(bool); ok && v {
 		includeAgents = true
 	}
+	if missingAgent {
+		includeAgents = false
+	}
 	groupBy, _ := filt["group_by"].(string)
 	if groupBy == "" {
-		if includeAgents {
+		switch {
+		case includeAgents:
 			groupBy = "os"
-		} else {
+		case missingAgent:
+			groupBy = "device_type"
+		default:
 			groupBy = "device_type"
 		}
 	}
 
-	// Device members
-	drows, err := s.Store.DB.Query(r.Context(), `
-		SELECT d.id::text, d.site_id::text, host(d.ip), COALESCE(d.mac::text,''), d.hostname, d.vendor,
-		       d.device_type, d.status, d.last_seen_at, d.snmp_sysdescr
-		FROM network_map_members mm
-		JOIN network_devices d ON d.id = mm.device_id
-		WHERE mm.map_id=$1::uuid
-		ORDER BY d.ip
-		LIMIT 2000`, id)
-	if err != nil {
-		s.internalErr(w, r, err)
-		return
-	}
-	defer drows.Close()
 	var devices []map[string]any
-	for drows.Next() {
-		var did, site, ip, mac, host, vendor, dtype, status, snmp string
-		var last *time.Time
-		if err := drows.Scan(&did, &site, &ip, &mac, &host, &vendor, &dtype, &status, &last, &snmp); err != nil {
+	if missingAgent {
+		// Tenant-scoped devices without a linked agent (nVision "Brak agenta").
+		drows, err := s.Store.DB.Query(r.Context(), `
+			SELECT d.id::text, d.site_id::text, host(d.ip), COALESCE(d.mac::text,''), d.hostname, d.vendor,
+			       d.device_type, d.status, d.last_seen_at, d.snmp_sysdescr, COALESCE(ns.name,'')
+			FROM network_devices d
+			JOIN network_sites ns ON ns.id = d.site_id
+			WHERE ($1='' OR ns.tenant_id=$1::uuid)
+			  AND ($2='' OR ns.branch_id=$2::uuid OR ns.branch_id IS NULL)
+			ORDER BY d.ip
+			LIMIT 4000`, owner, branch)
+		if err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
-		devices = append(devices, map[string]any{
-			"id": did, "site_id": site, "ip": ip, "mac": mac, "hostname": host, "vendor": vendor,
-			"device_type": dtype, "status": status, "last_seen_at": last, "snmp_sysdescr": snmp,
-			"node_kind": "device",
-		})
+		defer drows.Close()
+		for drows.Next() {
+			var did, site, ip, mac, host, vendor, dtype, status, snmp, siteName string
+			var last *time.Time
+			if err := drows.Scan(&did, &site, &ip, &mac, &host, &vendor, &dtype, &status, &last, &snmp, &siteName); err != nil {
+				s.internalErr(w, r, err)
+				return
+			}
+			devices = append(devices, map[string]any{
+				"id": did, "site_id": site, "site": siteName, "ip": ip, "mac": mac, "hostname": host, "vendor": vendor,
+				"device_type": dtype, "status": status, "last_seen_at": last, "snmp_sysdescr": snmp,
+				"node_kind": "device",
+			})
+		}
+	} else {
+		// Device members of this map
+		drows, err := s.Store.DB.Query(r.Context(), `
+			SELECT d.id::text, d.site_id::text, host(d.ip), COALESCE(d.mac::text,''), d.hostname, d.vendor,
+			       d.device_type, d.status, d.last_seen_at, d.snmp_sysdescr
+			FROM network_map_members mm
+			JOIN network_devices d ON d.id = mm.device_id
+			WHERE mm.map_id=$1::uuid
+			ORDER BY d.ip
+			LIMIT 2000`, id)
+		if err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		defer drows.Close()
+		for drows.Next() {
+			var did, site, ip, mac, host, vendor, dtype, status, snmp string
+			var last *time.Time
+			if err := drows.Scan(&did, &site, &ip, &mac, &host, &vendor, &dtype, &status, &last, &snmp); err != nil {
+				s.internalErr(w, r, err)
+				return
+			}
+			devices = append(devices, map[string]any{
+				"id": did, "site_id": site, "ip": ip, "mac": mac, "hostname": host, "vendor": vendor,
+				"device_type": dtype, "status": status, "last_seen_at": last, "snmp_sysdescr": snmp,
+				"node_kind": "device",
+			})
+		}
 	}
 	if devices == nil {
 		devices = []map[string]any{}
 	}
 	s.enrichDeviceDisplay(r, devices)
 	s.attachCheckSummaries(r, devices)
+	if missingAgent {
+		filtered := devices[:0]
+		for _, d := range devices {
+			if has, _ := d["has_agent"].(bool); has {
+				continue
+			}
+			// Skip pure gateways that never host an agent.
+			dtype, _ := d["device_type"].(string)
+			host, _ := d["hostname"].(string)
+			if dtype == "router" || strings.EqualFold(host, "gateway") {
+				continue
+			}
+			if groupBy == "site" {
+				siteName, _ := d["site"].(string)
+				if siteName == "" {
+					siteName = "Bez lokalizacji"
+				}
+				d["group"] = siteName
+			}
+			filtered = append(filtered, d)
+		}
+		devices = filtered
+	}
 
 	var agents []map[string]any
-	if includeAgents || kind == "smart" {
+	if includeAgents {
 		list, aerr := s.Store.ListAgents(r.Context(), owner, branch)
 		if aerr == nil {
 			for _, a := range list {
 				if a.Status == "revoked" {
 					continue
 				}
-				// Connected agents map: prefer online; still include recent offline for context.
-				if source == "agents" || source == "connected_agents" {
+				// Connected agents: online only. source=agents: online + active offline.
+				if source == "connected_agents" {
+					if !a.Online {
+						continue
+					}
+				} else if source == "agents" {
 					if !a.Online && a.Status != "active" {
 						continue
 					}
@@ -393,6 +459,9 @@ func (s *Server) handleNetworkMapGet(w http.ResponseWriter, r *http.Request) {
 	groups := map[string][]map[string]any{}
 	groupOrder := []string{}
 	addToGroup := func(g string, node map[string]any) {
+		if g == "" {
+			g = "Inne"
+		}
 		if _, ok := groups[g]; !ok {
 			groupOrder = append(groupOrder, g)
 			groups[g] = []map[string]any{}
@@ -403,6 +472,11 @@ func (s *Server) handleNetworkMapGet(w http.ResponseWriter, r *http.Request) {
 		for _, a := range agents {
 			g, _ := a["group"].(string)
 			addToGroup(g, a)
+		}
+	} else if missingAgent {
+		for _, d := range devices {
+			g, _ := d["group"].(string)
+			addToGroup(g, d)
 		}
 	} else {
 		for _, d := range devices {
@@ -436,6 +510,7 @@ func (s *Server) handleNetworkMapGet(w http.ResponseWriter, r *http.Request) {
 		"created_at": created, "updated_at": updated,
 		"devices": devices, "agents": agents, "groups": groupList,
 		"group_by": groupBy, "include_agents": includeAgents,
+		"missing_agent": missingAgent, "source": source,
 		"members": len(devices) + len(agents),
 	})
 }

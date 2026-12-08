@@ -131,7 +131,9 @@ func (s *Server) handleNetworkTree(w http.ResponseWriter, r *http.Request) {
 		SELECT s.id::text, s.name, COALESCE(s.branch_id::text,''),
 		       COALESCE((SELECT COUNT(*) FROM network_devices d WHERE d.site_id=s.id),0)::int,
 		       COALESCE((SELECT COUNT(*) FROM network_devices d WHERE d.site_id=s.id AND d.status='up'),0)::int,
-		       COALESCE((SELECT COUNT(*) FROM network_devices d WHERE d.site_id=s.id AND d.status='down'),0)::int
+		       COALESCE((SELECT COUNT(*) FROM network_devices d WHERE d.site_id=s.id AND d.status='down'),0)::int,
+		       COALESCE((SELECT COUNT(*) FROM network_devices d WHERE d.site_id=s.id AND d.status NOT IN ('up','down')),0)::int,
+		       COALESCE((SELECT COUNT(*) FROM network_alerts a WHERE a.site_id=s.id AND a.status='open'),0)::int
 		FROM network_sites s
 		WHERE ($1='' OR s.tenant_id=$1::uuid) AND ($2='' OR s.branch_id=$2::uuid)
 		ORDER BY s.name`, tid, bid)
@@ -143,14 +145,15 @@ func (s *Server) handleNetworkTree(w http.ResponseWriter, r *http.Request) {
 	var siteNodes []map[string]any
 	for sites.Next() {
 		var id, name, branch string
-		var total, up, down int
-		if err := sites.Scan(&id, &name, &branch, &total, &up, &down); err != nil {
+		var total, up, down, warn, alerts int
+		if err := sites.Scan(&id, &name, &branch, &total, &up, &down, &warn, &alerts); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
 		siteNodes = append(siteNodes, map[string]any{
 			"id": id, "name": name, "branch_id": branch,
-			"devices": total, "up": up, "down": down, "kind": "site",
+			"devices": total, "up": up, "down": down, "warn": warn, "open_alerts": alerts,
+			"kind": "site",
 		})
 	}
 	maps, err := s.Store.DB.Query(r.Context(), `

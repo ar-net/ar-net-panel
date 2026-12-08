@@ -746,6 +746,25 @@ body.console-mode .side .brand img { width: 24px; height: 24px; }
 .net-node .svc-chip-row { max-width: 110px; justify-content: center; transform: scale(.92); transform-origin: top center; }
 .net-node .svc-chip.na { display: none; }
 
+/* Atlas health badges (nVision-style up/warn/down counters) */
+.atlas-badges { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; vertical-align: middle; }
+.atlas-badges-wrap { margin-top: 4px; }
+.atlas-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 18px; height: 16px; padding: 0 5px; border-radius: 3px;
+  font: 700 10px/1 var(--font-head); color: #fff;
+}
+.atlas-badge.up { background: #2f6fed; }
+.atlas-badge.warn { background: #d18b1a; }
+.atlas-badge.down { background: #c62828; }
+.atlas-tree { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }
+.atlas-tree-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 6px 8px; border-radius: 4px; color: var(--text); text-decoration: none;
+}
+.atlas-tree-row:hover { background: rgba(59, 199, 255, .08); }
+.atlas-tree-name { font-weight: 600; font-size: 13px; }
+
 /* Smart map groups (connected agents / device types) */
 .smart-map { display: flex; flex-direction: column; gap: 14px; }
 .smart-map-group {

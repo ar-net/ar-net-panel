@@ -1,5 +1,11 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.27 — Atlas badges + smart maps agents/missing (2026-12-08)
+
+- Atlas health badges (up / warn / down) on sites list and maps hub tree.
+- Smart map presets: Connected agents (online, group by OS) and Missing agent (devices without agent).
+- Sites/tree API expose `down_count` / `warn_count` for badge counts.
+
 ## 0.15.26 — Readable top ribbon menu (2026-12-08)
 
 - Larger ribbon tab/link type, higher contrast labels, wrapped action groups.
