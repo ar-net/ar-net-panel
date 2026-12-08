@@ -283,6 +283,7 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/dataguard/usb-temp-unblocks", s.handleUSBTempUnblockList)
 					r.Get("/deploy/deferred", s.handleDeployDeferredList)
 					r.Get("/agents/{id}/im", s.handleAgentIMList)
+					r.Get("/agents/{id}/commands", s.handleAgentCommandsList)
 					r.Get("/agents/{id}/file-scan-results", s.handleAgentFileScanResults)
 					r.Get("/agents/{id}/files/transfers", s.handleAgentFileTransfersList)
 					r.Get("/agents/{id}/files/transfers/{xfer}", s.handleAgentFileTransferDownload)

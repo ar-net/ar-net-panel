@@ -1,5 +1,9 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.45 — Fix Pliki explorer poll (GET /agents/{id}/commands) (2026-12-08)
+
+- Add `GET /agents/{id}/commands` with full `result.details` so host **Pliki** explorer (and process poll) can read `file_list` / `file_get` outcomes instead of timing out.
+
 ## 0.15.44 — Agent 0.13.6 OTA (file explorer + AV inventory) (2026-12-08)
 
 - Publish **ArNetAgent 0.13.6** as panel latest (`ArNetAgent-latest-win-x64.zip` + `agent_releases`).

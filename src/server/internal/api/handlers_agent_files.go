@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,6 +21,58 @@ const maxAgentHostFileBytes = 64 << 20
 
 func (s *Server) agentHostFilesDir(agentID string) string {
 	return filepath.Join(s.deployDistDir(), "host-files", agentID)
+}
+
+// handleAgentCommandsList returns recent signed commands for an agent (incl. full result.details).
+// Used by SPA pollAgentCmd for Pliki explorer, processes, etc.
+func (s *Server) handleAgentCommandsList(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !reUUID.MatchString(id) || !s.agentInScope(w, r, id) {
+		return
+	}
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT id::text, type, status, created_at, delivered_at, finished_at, COALESCE(result, '{}'::jsonb)
+		FROM commands WHERE agent_id=$1::uuid
+		ORDER BY created_at DESC LIMIT 40`, id)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+	var list []map[string]any
+	for rows.Next() {
+		var cid, typ, st string
+		var created time.Time
+		var delivered, finished *time.Time
+		var raw []byte
+		if err := rows.Scan(&cid, &typ, &st, &created, &delivered, &finished, &raw); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		var result any
+		if len(raw) > 0 && string(raw) != "null" {
+			_ = json.Unmarshal(raw, &result)
+		}
+		m := map[string]any{
+			"id": cid, "type": typ, "status": st, "created_at": created, "result": result,
+		}
+		if delivered != nil {
+			m["delivered_at"] = delivered
+		}
+		if finished != nil {
+			m["finished_at"] = finished
+		}
+		if resMap, ok := result.(map[string]any); ok {
+			if lt, ok := resMap["log_tail"].(string); ok && lt != "" {
+				m["log_tail"] = lt
+			}
+			if det, ok := resMap["details"]; ok {
+				m["details"] = det
+			}
+		}
+		list = append(list, m)
+	}
+	writeJSON(w, 200, map[string]any{"commands": nz(list)})
 }
 
 // handleAgentFileList queues file_list (drives when path empty).
