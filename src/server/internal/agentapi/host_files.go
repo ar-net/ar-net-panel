@@ -1,0 +1,66 @@
+package agentapi
+
+import (
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+
+	"github.com/go-chi/chi/v5"
+)
+
+func (h *Handler) hostFilesRoot() string {
+	base := h.distDir()
+	if base == "" {
+		base = "/opt/arnet/downloads"
+	}
+	return filepath.Join(base, "host-files")
+}
+
+// handleHostFileUpload receives a file_get payload from the agent (no RD session).
+func (h *Handler) handleHostFileUpload(w http.ResponseWriter, r *http.Request) {
+	a := current(r)
+	xferID := chi.URLParam(r, "id")
+	if !reUUID.MatchString(xferID) {
+		writeErr(w, 404, "not_found", "transfer not found")
+		return
+	}
+	var agentID, filename, status string
+	err := h.DB.QueryRow(r.Context(), `
+		SELECT agent_id::text, filename, status
+		FROM agent_file_transfers WHERE id=$1::uuid`, xferID).Scan(&agentID, &filename, &status)
+	if err != nil || agentID != a.ID {
+		writeErr(w, 404, "not_found", "transfer not found")
+		return
+	}
+	if status != "pending" && status != "transferring" {
+		writeErr(w, 409, "bad_state", "transfer closed")
+		return
+	}
+	dir := filepath.Join(h.hostFilesRoot(), agentID)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		internalErr(w, r, err)
+		return
+	}
+	storage := filepath.Join(dir, xferID+"_"+filepath.Base(filename))
+	out, err := os.OpenFile(storage, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	if err != nil {
+		internalErr(w, r, err)
+		return
+	}
+	n, copyErr := io.Copy(out, io.LimitReader(r.Body, (64<<20)+1))
+	_ = out.Close()
+	if copyErr != nil || n > 64<<20 {
+		_ = os.Remove(storage)
+		_, _ = h.DB.Exec(r.Context(), `
+			UPDATE agent_file_transfers SET status='failed', error='too large or IO', finished_at=now()
+			WHERE id=$1::uuid`, xferID)
+		writeErr(w, 400, "too_large", "file too large")
+		return
+	}
+	_, _ = h.DB.Exec(r.Context(), `
+		UPDATE agent_file_transfers
+		SET size_bytes=$2, storage_path=$3, status='done', finished_at=now()
+		WHERE id=$1::uuid`, xferID, n, storage)
+	writeJSON(w, 200, map[string]any{"ok": true, "size_bytes": n})
+}

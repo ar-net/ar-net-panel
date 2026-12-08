@@ -37,7 +37,7 @@ Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Invent
 
 1. P0 smart mapa **Connected agents** (+ OS) · **Missing agent** → **done 0.15.27**.  
 2. P0 **badge’e statusu** (up/warn/down) na atlasie lokalizacji → **done 0.15.27**.  
-3. ~~P1 workspace tabs (0.15.31)~~ · ~~BitLocker/app-version (0.15.30)~~ · ~~liczniki (0.15.36)~~ · ~~atlas Users/Assets + szuflada + MIB ★ (0.15.40)~~ · ~~rozpoznawanie app/WWW + suggest inventory (0.15.41)~~.
+3. ~~… atlas/MIB (0.15.40) · rozpoznawanie (0.15.41) · host Pliki/Logowania/Bezpieczeństwo/usługi (0.15.42)~~.
 
 ---
 

@@ -14,8 +14,37 @@ public static class SecurityCollector
         {
             ["bitlocker"] = BitLocker(),
             ["firewall"] = Firewall(),
+            ["antivirus"] = Antivirus(),
             ["usb_devices"] = UsbDevices(),
         };
+    }
+
+    private static List<Dictionary<string, object?>> Antivirus()
+    {
+        var list = new List<Dictionary<string, object?>>();
+        try
+        {
+            foreach (var row in Wmi("ROOT\\SecurityCenter2", "AntivirusProduct",
+                         "displayName", "productState", "pathToSignedProductExe"))
+            {
+                var stateRaw = Str(row, "productState");
+                var state = 0;
+                _ = int.TryParse(stateRaw, out state);
+                // productState bit 12 (0x1000) ≈ enabled; bit 16 (0x10000) ≈ up to date (common heuristic).
+                var enabled = (state & 0x1000) != 0;
+                var upToDate = (state & 0x10000) == 0;
+                list.Add(new()
+                {
+                    ["name"] = Trunc(Str(row, "displayName"), 200),
+                    ["enabled"] = enabled,
+                    ["up_to_date"] = upToDate,
+                    ["product_state"] = stateRaw,
+                    ["path"] = Trunc(Str(row, "pathToSignedProductExe"), 260),
+                });
+            }
+        }
+        catch { /* SecurityCenter2 may be unavailable on Server SKUs */ }
+        return list;
     }
 
     private static List<Dictionary<string, object?>> BitLocker()

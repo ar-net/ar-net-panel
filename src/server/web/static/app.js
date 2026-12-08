@@ -4175,10 +4175,27 @@ Get-Service ArNetAgent
       const up = d.uptime_sec ? `${Math.floor(d.uptime_sec / 86400)} d ${Math.floor((d.uptime_sec % 86400) / 3600)} h` : "—";
       const online = d.status === "active" && d.last_heartbeat && (Date.now() - new Date(d.last_heartbeat).getTime() < 3 * 60 * 1000);
       const memMb = inv.memory_mb != null ? Number(inv.memory_mb) : null;
-      const tabs = ["podstawowe", "sprzet", "oprogramowanie", "uslugi", "procesy", "rejestr", "exereg", "winget", "autostart", "filescan", "logi", "historia", "patches", "users", "admini", "certyfikaty", "skrypty", "komendy"];
+      const tabs = ["podstawowe", "logowania", "sprzet", "oprogramowanie", "uslugi", "procesy", "rejestr", "exereg", "winget", "autostart", "filescan", "bezpieczenstwo", "logi", "historia", "patches", "users", "admini", "certyfikaty", "skrypty", "komendy"];
       let tab = tabName || "podstawowe";
       if (!tabs.includes(tab)) tab = "podstawowe";
       const setTab = (t) => { location.hash = "#/" + base + "/" + encodeURIComponent(id) + "/" + t; };
+      const pollAgentCmd = async (cmdId, tries) => {
+        tries = tries || 16;
+        for (let i = 0; i < tries; i++) {
+          await new Promise((res) => setTimeout(res, 1500));
+          try {
+            const cmds = await api("GET", "/agents/" + encodeURIComponent(id) + "/commands");
+            const list = cmds.commands || cmds || [];
+            const hit = Array.isArray(list) ? list.find((c) => c.id === cmdId) : null;
+            if (hit && (hit.status === "succeeded" || hit.status === "failed")) {
+              let det = (hit.result && (hit.result.details || hit.result)) || hit.details || {};
+              if (typeof det === "string") { try { det = JSON.parse(det); } catch (_) { det = {}; } }
+              return { cmd: hit, details: det };
+            }
+          } catch (_) { /* keep polling */ }
+        }
+        return null;
+      };
 
       const header = h("div", { class: "device-header" },
         h("div", {},
@@ -4372,14 +4389,55 @@ Get-Service ArNetAgent
         class: tab === t ? "active" : "",
         onclick: (ev) => { ev.preventDefault(); setTab(t); },
       }, ({
-        podstawowe: "Podstawowe", sprzet: "Sprzęt", oprogramowanie: "Oprogramowanie", uslugi: "Usługi / SMART",
-        procesy: "Procesy", rejestr: "Rejestr", exereg: "EXE / Run", winget: "WinGet", autostart: "Autostart", filescan: "Pliki", logi: "Logi Error", historia: "Historia zmian",
+        podstawowe: "Podstawowe", logowania: "Logowania", sprzet: "Sprzęt", oprogramowanie: "Oprogramowanie", uslugi: "Usługi / SMART",
+        procesy: "Procesy", rejestr: "Rejestr", exereg: "EXE / Run", winget: "WinGet", autostart: "Autostart", filescan: "Pliki",
+        bezpieczenstwo: "Bezpieczeństwo", logi: "Logi Error", historia: "Historia zmian",
         patches: "Aktualizacje", users: "Users", admini: "Administratorzy", certyfikaty: "Certyfikaty",
         skrypty: "Skrypty", komendy: "Komendy",
       })[t])));
 
       let body;
-      if (tab === "sprzet") {
+      if (tab === "logowania") {
+        const logged = Array.isArray(inv.logged_on) ? inv.logged_on : [];
+        const refreshInv = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: () => withTotp("Odśwież inwentaryzację", d.hostname, async () => {
+          const res = await api("POST", "/agents/" + encodeURIComponent(id) + "/inventory-refresh", {});
+          info("Inwentaryzacja", h("p", {}, res.note || "OK"));
+        }).then((ok) => ok && setTimeout(render, 2000)) }, "Odśwież sesje") : null;
+        const histBox = h("section", { class: "card" }, h("p", { class: "muted" }, "Ładowanie historii logowań…"));
+        body = h("div", { class: "stack" },
+          h("section", { class: "card" },
+            h("h2", {}, "Użytkownicy zalogowani", refreshInv),
+            h("p", { class: "note" }, "Snapshot z inventory (logged_on) — obecność na tym urządzeniu."),
+            table(["Nazwa", "Konto", "Stan"], logged.map((s) => {
+              const acct = s.account || ((s.domain || "") + "\\" + (s.name || "")) || "—";
+              return h("tr", {},
+                h("td", {}, s.name || acct),
+                h("td", { class: "mono" }, h("a", { href: userPropsHref(acct) }, acct)),
+                h("td", {}, s.state || s.session_state || "—"));
+            }), "Brak aktywnych sesji — odśwież inventory.")),
+          histBox);
+        (async () => {
+          try {
+            const hostQ = encodeURIComponent(d.hostname || "");
+            const ev = await api("GET", "/security-events?hours=720&host=" + hostQ).catch(() => ({ items: [] }));
+            histBox.replaceChildren(
+              h("h2", {}, "Historia aktywności / logowań"),
+              h("p", { class: "note" }, "Event Log Security (4624 sukces · 4625 nieudane) · ostatnie 30 dni · " + (d.hostname || "")),
+              table(["Czas", "Event", "Konto", "Źródło", "Wynik"], (ev.items || []).slice(0, 100).map((e) => h("tr", {},
+                h("td", {}, fmtDate(e.time_created || e.created_at)),
+                h("td", { class: "mono" }, String(e.event_id || "—")),
+                h("td", { class: "mono" }, e.target_user || e.account || (e.message && String(e.message).slice(0, 40)) || "—"),
+                h("td", { class: "mono" }, e.source_ip || e.ip || e.hostname || "—"),
+                h("td", {}, e.event_id === 4625 ? h("span", { class: "badge hot" }, "fail") : h("span", { class: "badge ok" }, "ok")))),
+                "Brak zdarzeń Security dla tego hosta — agent zbiera collect_events."),
+              h("p", { class: "row-actions" },
+                h("a", { class: "btn sm", href: "#/zdarzenia?host=" + hostQ }, "Pełne zdarzenia"),
+                h("a", { class: "btn sm", href: "#/users/czas?agent_id=" + encodeURIComponent(id) }, "Activity")));
+          } catch (e) {
+            histBox.replaceChildren(h("p", { class: "err" }, e.message || String(e)));
+          }
+        })();
+      } else if (tab === "sprzet") {
         const hw = inv.hardware || {};
         const cpu = hw.cpu || {};
         const mb = hw.motherboard || {};
@@ -4474,20 +4532,43 @@ Get-Service ArNetAgent
           info("Inwentaryzacja zlecona", h("p", {}, res.note || "OK"));
         }).then((ok) => ok && setTimeout(render, 2000)) }, "Odśwież") : null;
         const tbody = h("tbody");
+        const svcCtrl = async (name, action) => {
+          if (!name) return;
+          try {
+            const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/services/control", {
+              service: name, action, totp_code: "",
+            });
+            info("Usługa", h("p", {}, action + " · " + name + " · cmd=" + (r.command_id || "")));
+          } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+        };
         const paint = () => {
           const f = (q.value || "").trim().toLowerCase();
           const rows = svcs.filter((s) => !f || String(s.name || "").toLowerCase().includes(f) || String(s.display || "").toLowerCase().includes(f));
+          const actionCell = (s) => {
+            if (!(can("operator") && d.status !== "revoked" && s.name)) return null;
+            return h("span", { class: "row-actions" },
+              h("button", { class: "btn sm", type: "button", title: "Start", onclick: () => svcCtrl(s.name, "start") }, "Start"),
+              h("button", { class: "btn sm", type: "button", title: "Stop", onclick: () => svcCtrl(s.name, "stop") }, "Stop"),
+              h("button", { class: "btn sm", type: "button", title: "Restart", onclick: () => svcCtrl(s.name, "restart") }, "Restart"));
+          };
           tbody.replaceChildren(...rows.slice(0, 300).map((s) => h("tr", {},
-            h("td", { class: "mono" }, s.name || "—"), h("td", {}, s.display || "—"),
-            h("td", {}, s.status || "—"), h("td", {}, s.start || "—"))));
-          if (!rows.length) tbody.replaceChildren(h("tr", {}, h("td", { colspan: 4, class: "muted" }, svcs.length ? "Brak wyników." : "Brak danych (agent ≥ 0.7.0) — Odśwież.")));
+            h("td", { class: "mono" }, s.name || "—"),
+            h("td", {}, s.display || "—"),
+            h("td", {}, s.status || "—"),
+            h("td", {}, s.start || "—"),
+            h("td", {}, actionCell(s)))));
+          if (!rows.length) {
+            tbody.replaceChildren(h("tr", {}, h("td", { colspan: 5, class: "muted" },
+              svcs.length ? "Brak wyników." : "Brak danych (agent ≥ 0.7.0) — Odśwież.")));
+          }
         };
         q.oninput = paint; paint();
         body = h("div", { class: "stack" },
           h("section", { class: "card" }, h("h2", {}, `Usługi Windows (${svcs.length})`, h("span", { class: "row-actions" }, q, refreshSvc)),
+            h("p", { class: "note" }, "Start / Stop / Restart = service_control (agent). ArNetAgent jest chroniony."),
             svcs.length > 300 ? h("p", { class: "note" }, `Pokazano max 300 z ${svcs.length}.`) : null,
             h("div", { class: "scroll" }, h("table", {},
-              h("thead", {}, h("tr", {}, h("th", {}, "Nazwa"), h("th", {}, "Wyświetlana"), h("th", {}, "Status"), h("th", {}, "Start"))),
+              h("thead", {}, h("tr", {}, h("th", {}, "Nazwa"), h("th", {}, "Wyświetlana"), h("th", {}, "Status"), h("th", {}, "Start"), h("th", {}, ""))),
               tbody))),
           h("section", { class: "card" }, h("h2", {}, "Top procesy (Working Set)"),
             table(["Nazwa", "PID", "RAM"], procs.map((p) => h("tr", {},
@@ -4710,62 +4791,213 @@ Get-Service ArNetAgent
           body = h("section", { class: "card" }, h("p", { class: "err" }, e.message || String(e)));
         }
       } else if (tab === "filescan") {
-        body = h("section", { class: "card" }, h("p", { class: "muted" }, "Ładowanie wyników skanu plików…"));
-        try {
-          const scanBtn = can("operator") && d.status !== "revoked" ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
-            const a = await ask("Skan plików — " + d.hostname, [
-              { text: "Multimedia / archiwa / dokumenty. Agent ≥ 0.12.7 zwraca mtime, sha256, listing ZIP i preview tekstu." },
-              totpField,
-            ], "Uruchom");
-            if (!a) return;
-            try {
-              const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/file-scan", { totp_code: a.totp_code || "" });
-              info("Skan", h("p", {}, "command_id=" + (r.command_id || "")));
-              setTimeout(() => setTab("filescan"), 8000);
-            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-          } }, "Uruchom skan") : null;
-          const wingetBtn = can("operator") && d.status !== "revoked" ? h("button", { class: "btn sm", type: "button", onclick: async () => {
-            const a = await ask("WinGet upgrade — " + d.hostname, [
-              { name: "package_id", label: "Package ID", placeholder: "Microsoft.VisualStudioCode" },
-              totpField,
-            ], "Upgrade");
-            if (!a || !(a.package_id || "").trim()) return;
-            try {
-              const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/winget-upgrade", {
-                package_id: a.package_id, totp_code: a.totp_code || "",
-              });
-              info("WinGet", h("p", {}, "command_id=" + (r.command_id || "")));
-            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-          } }, "WinGet…") : null;
-          const fs = await api("GET", "/agents/" + encodeURIComponent(id) + "/file-scan-results").catch(() => ({ results: [] }));
-          const results = fs.results || [];
-          body = h("div", { class: "stack" },
-            h("section", { class: "card" },
-              h("h2", {}, "Skan plików (" + results.length + ")", h("span", { class: "row-actions" }, scanBtn, wingetBtn)),
-              h("p", { class: "note" }, "Kliknij wiersz archiwum, aby zobaczyć listing ZIP / podgląd tekstu."),
-              table(["Ścieżka", "Typ", "Rozmiar", "MIME", "mtime", "SHA256"],
-                results.map((row) => h("tr", { style: "cursor:pointer", onclick: () => {
-                  const zip = Array.isArray(row.zip_entries) ? row.zip_entries : [];
-                  info(row.path || "Plik",
-                    h("p", { class: "mono muted" }, (row.mime || "") + " · " + (row.size_bytes || 0) + " B"),
-                    zip.length ? h("div", {},
-                      h("h3", {}, "ZIP (" + zip.length + ")"),
-                      table(["Nazwa", "Size", "Compressed"], zip.map((z) => h("tr", {},
-                        h("td", { class: "mono" }, z.name || "—"),
-                        h("td", {}, String(z.size_bytes || 0)),
-                        h("td", {}, String(z.compressed_bytes || 0)))), "—")) : null,
-                    row.preview_text ? h("pre", { class: "mono", style: "max-height:240px;overflow:auto;white-space:pre-wrap" }, row.preview_text) : null);
-                } },
+        const explorerBox = h("div", { class: "stack" }, h("p", { class: "muted" }, "Explorer plików (agent ≥ 0.13.6)…"));
+        const scanBox = h("div", { class: "stack" });
+        const xferBox = h("div", { class: "stack" });
+        let browsePath = "";
+        const fmtSize = (n) => {
+          n = Number(n) || 0;
+          if (n >= 1e9) return (n / 1e9).toFixed(1) + " GB";
+          if (n >= 1e6) return (n / 1e6).toFixed(1) + " MB";
+          if (n >= 1e3) return (n / 1e3).toFixed(0) + " KB";
+          return String(n) + " B";
+        };
+        const downloadXfer = async (xferId, filename) => {
+          try {
+            const headers = { "X-CSRF-Token": state.csrf };
+            if (state.contextTenant && !(state.me && (state.me.role === "client" || state.me.tenant_id))) {
+              headers["X-ArNet-Tenant"] = state.contextTenant;
+            }
+            const res = await fetch("/api/v1/agents/" + encodeURIComponent(id) + "/files/transfers/" + encodeURIComponent(xferId), {
+              credentials: "same-origin", headers,
+            });
+            if (!res.ok) throw new Error("HTTP " + res.status);
+            const blob = await res.blob();
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = filename || "file.bin";
+            a.click();
+            URL.revokeObjectURL(a.href);
+          } catch (e) { info("Pobieranie", h("p", { class: "err" }, e.message)); }
+        };
+        const paintTransfers = async () => {
+          try {
+            const tr = await api("GET", "/agents/" + encodeURIComponent(id) + "/files/transfers").catch(() => ({ transfers: [] }));
+            const list = tr.transfers || [];
+            xferBox.replaceChildren(
+              h("h3", {}, "Pobrane z hosta (" + list.length + ")"),
+              table(["Plik", "Ścieżka", "Rozmiar", "Status", ""], list.map((t) => h("tr", {},
+                h("td", {}, t.filename || "—"),
+                h("td", { class: "mono small" }, (t.host_path || "").slice(-60) || "—"),
+                h("td", {}, fmtSize(t.size_bytes)),
+                h("td", {}, t.status || "—"),
+                h("td", {}, t.status === "done" ? h("button", {
+                  class: "btn sm primary", type: "button",
+                  onclick: () => downloadXfer(t.id, t.filename),
+                }, "Pobierz") : (t.error ? h("span", { class: "err small" }, t.error) : null)))),
+                "Brak transferów."));
+          } catch (e) { xferBox.replaceChildren(h("p", { class: "err" }, e.message)); }
+        };
+        const paintExplorer = (det) => {
+          const entries = (det && det.entries) || [];
+          const cur = (det && det.path) || browsePath || "";
+          const parent = (det && det.parent) || "";
+          browsePath = cur;
+          const upBtn = parent || cur ? h("button", {
+            class: "btn sm", type: "button",
+            onclick: () => loadDir(parent || ""),
+          }, "↑ W górę") : null;
+          const rootBtn = h("button", { class: "btn sm", type: "button", onclick: () => loadDir("") }, "Dyski");
+          explorerBox.replaceChildren(
+            h("div", { class: "row-actions" },
+              h("strong", { class: "mono" }, cur || "(dyski)"),
+              upBtn, rootBtn,
+              can("operator") && d.status !== "revoked" ? h("button", {
+                class: "btn sm primary", type: "button",
+                onclick: () => loadDir(browsePath),
+              }, "Odśwież") : null),
+            h("p", { class: "note" }, "Przeglądaj katalogi i pobieraj pliki (max 64 MiB) bez sesji pulpitu."),
+            table(["Nazwa", "Rozmiar", "mtime", ""], entries.map((e) => h("tr", {},
+              h("td", {}, e.is_dir
+                ? h("a", { href: "#", onclick: (ev) => { ev.preventDefault(); loadDir(e.path); } }, "📁 " + (e.name || e.path))
+                : ("📄 " + (e.name || "—"))),
+              h("td", {}, e.is_dir ? (e.free != null ? "wolne " + fmtSize(e.free) : "—") : fmtSize(e.size)),
+              h("td", { class: "muted small" }, e.mtime ? fmtDate(e.mtime) : "—"),
+              h("td", {}, (!e.is_dir && can("operator") && d.status !== "revoked") ? h("button", {
+                class: "btn sm primary", type: "button",
+                onclick: async () => {
+                  try {
+                    const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/files/get", {
+                      path: e.path, totp_code: "",
+                    });
+                    info("Pobieranie z hosta", h("p", {}, "transfer=" + (r.transfer_id || "") + " · czekam na agenta…"));
+                    const hit = await pollAgentCmd(r.command_id, 40);
+                    await paintTransfers();
+                    if (hit && hit.cmd && hit.cmd.status === "succeeded" && r.transfer_id) {
+                      await downloadXfer(r.transfer_id, e.name || r.filename);
+                    } else if (hit && hit.cmd && hit.cmd.status === "failed") {
+                      info("Błąd", h("p", { class: "err" }, (hit.cmd.result && hit.cmd.result.message) || "file_get failed"));
+                    } else {
+                      info("W toku", h("p", {}, "Transfer jeszcze niedostępny — odśwież listę poniżej."));
+                    }
+                  } catch (err) { info("Błąd", h("p", { class: "err" }, err.message)); }
+                },
+              }, "Pobierz") : null))),
+              "Brak wpisów — Odśwież / wybierz dysk (wymaga agenta ≥ 0.13.6)."));
+        };
+        const loadDir = async (path) => {
+          if (!(can("operator") && d.status !== "revoked")) {
+            explorerBox.replaceChildren(h("p", { class: "muted" }, "Brak uprawnień / agent offline."));
+            return;
+          }
+          explorerBox.replaceChildren(h("p", { class: "muted" }, "Listowanie…"));
+          try {
+            const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/files/list", {
+              path: path || "", totp_code: "",
+            });
+            const hit = await pollAgentCmd(r.command_id, 20);
+            if (!hit) {
+              explorerBox.replaceChildren(h("p", { class: "warn" }, "Timeout file_list — sprawdź Komendy / wersję agenta ≥ 0.13.6."));
+              return;
+            }
+            if (hit.cmd.status === "failed") {
+              explorerBox.replaceChildren(h("p", { class: "err" }, (hit.cmd.result && hit.cmd.result.message) || "file_list failed"));
+              return;
+            }
+            paintExplorer(hit.details || {});
+          } catch (e) { explorerBox.replaceChildren(h("p", { class: "err" }, e.message)); }
+        };
+        const scanBtn = can("operator") && d.status !== "revoked" ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+          const a = await ask("Skan plików — " + d.hostname, [
+            { text: "Multimedia / archiwa / dokumenty. Agent ≥ 0.12.7." },
+            totpField,
+          ], "Uruchom");
+          if (!a) return;
+          try {
+            const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/file-scan", { totp_code: a.totp_code || "" });
+            info("Skan", h("p", {}, "command_id=" + (r.command_id || "")));
+            setTimeout(() => setTab("filescan"), 8000);
+          } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+        } }, "Skan multimedia") : null;
+        (async () => {
+          try {
+            const fs = await api("GET", "/agents/" + encodeURIComponent(id) + "/file-scan-results").catch(() => ({ results: [] }));
+            const results = fs.results || [];
+            scanBox.replaceChildren(
+              h("h3", {}, "Skan multimedia / ZIP (" + results.length + ")", scanBtn),
+              table(["Ścieżka", "Typ", "Rozmiar", "mtime"],
+                results.slice(0, 80).map((row) => h("tr", {},
                   h("td", { class: "mono small" }, (row.path || "").slice(-80)),
                   h("td", {}, row.kind || "file"),
                   h("td", {}, String(row.size_bytes || 0)),
-                  h("td", { class: "muted" }, row.mime || "—"),
-                  h("td", {}, row.mtime ? fmtDate(row.mtime) : "—"),
-                  h("td", { class: "mono muted small" }, (row.sha256 || "").slice(0, 12) || "—"))),
-                "Brak wyników — uruchom skan.")));
-        } catch (e) {
-          body = h("section", { class: "card" }, h("p", { class: "err" }, e.message || String(e)));
-        }
+                  h("td", {}, row.mtime ? fmtDate(row.mtime) : "—"))),
+                "Brak wyników skanu."));
+          } catch (e) { scanBox.replaceChildren(h("p", { class: "err" }, e.message)); }
+          await paintTransfers();
+          await loadDir("");
+        })();
+        body = h("div", { class: "stack" },
+          h("section", { class: "card" }, h("h2", {}, "Pliki · explorer"), explorerBox),
+          h("section", { class: "card" }, xferBox),
+          h("section", { class: "card" }, scanBox));
+      } else if (tab === "bezpieczenstwo") {
+        const sec = inv.security || {};
+        const fw = sec.firewall || {};
+        const vols = Array.isArray(sec.bitlocker) ? sec.bitlocker : [];
+        const av = Array.isArray(sec.antivirus) ? sec.antivirus : [];
+        const usb = Array.isArray(sec.usb_devices) ? sec.usb_devices : [];
+        const soft = Array.isArray(inv.software) ? inv.software : [];
+        const avSoft = soft.filter((a) => /eset|defender|symantec|norton|kaspersky|avast|avg|bitdefender|mcafee|crowdstrike|sophos/i.test(String(a.name || "") + " " + String(a.publisher || "")));
+        const refreshSec = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: () => withTotp("Odśwież inwentaryzację", d.hostname, async () => {
+          const res = await api("POST", "/agents/" + encodeURIComponent(id) + "/inventory-refresh", {});
+          info("Inwentaryzacja", h("p", {}, res.note || "OK · AV wymaga agenta ≥ 0.13.6"));
+        }).then((ok) => ok && setTimeout(render, 2500)) }, "Odśwież") : null;
+        const fwProfile = (v) => v === true || v === "true" ? h("span", { class: "badge ok" }, "wł.")
+          : v === false || v === "false" ? h("span", { class: "badge hot" }, "wył.")
+            : h("span", { class: "muted" }, String(v ?? "—"));
+        body = h("div", { class: "stack" },
+          h("section", { class: "card" },
+            h("h2", {}, "BitLocker", refreshSec),
+            table(["Dysk", "Status", "Konwersja", "Rozmiar"], vols.map((v) => h("tr", {},
+              h("td", { class: "mono" }, v.drive || "—"),
+              h("td", {}, v.protected === true ? h("span", { class: "badge ok" }, "zaszyfrowany")
+                : v.protected === false ? h("span", { class: "badge hot" }, "niezaszyfrowany")
+                  : String(v.protection ?? "—")),
+              h("td", {}, String(v.conversion ?? "—")),
+              h("td", {}, v.size_gb != null ? v.size_gb + " GB" : "—"))),
+              "Brak danych BitLocker (agent ≥ 0.8.0).")),
+          h("section", { class: "card" },
+            h("h2", {}, "Oprogramowanie antywirusowe"),
+            av.length
+              ? table(["Nazwa", "Aktywny", "Aktualny", "Ścieżka"], av.map((a) => h("tr", {},
+                h("td", {}, a.name || "—"),
+                h("td", {}, a.enabled ? h("span", { class: "badge ok" }, "tak") : h("span", { class: "badge warn" }, "nie")),
+                h("td", {}, a.up_to_date ? h("span", { class: "badge ok" }, "tak") : h("span", { class: "badge warn" }, "nie")),
+                h("td", { class: "mono small" }, (a.path || "").slice(-70) || "—"))))
+              : h("p", { class: "note" }, "Brak SecurityCenter2 (agent ≥ 0.13.6). Wykryte w software: ",
+                avSoft.length
+                  ? table(["Nazwa", "Wersja", "Wydawca"], avSoft.map((a) => h("tr", {},
+                    h("td", {}, a.name || "—"),
+                    h("td", { class: "mono" }, a.version || "—"),
+                    h("td", {}, a.publisher || "—"))))
+                  : "brak wpisów AV w inventory.")),
+          h("section", { class: "card" },
+            h("h2", {}, "Zapora Windows"),
+            h("p", {}, "Ogółem: ", fw.enabled === true ? h("span", { class: "badge ok" }, "włączona")
+              : fw.enabled === false ? h("span", { class: "badge hot" }, "wyłączona")
+                : h("span", { class: "muted" }, String(fw.enabled ?? "—"))),
+            h("div", { class: "cols" },
+              h("div", {}, h("h3", {}, "Sieci z domeną"), fwProfile(fw.domain)),
+              h("div", {}, h("h3", {}, "Sieci prywatne"), fwProfile(fw.private)),
+              h("div", {}, h("h3", {}, "Sieci publiczne"), fwProfile(fw.public))),
+            h("p", { class: "note" }, "Profile = EnableFirewall z rejestru (agent ≥ 0.8.0).")),
+          h("section", { class: "card" },
+            h("h2", {}, "Nośniki USB / removable"),
+            table(["Urządzenie", "Klasa", "GB"], usb.map((u) => h("tr", {},
+              h("td", {}, u.device_name || u.device_id || "—"),
+              h("td", {}, u.device_class || "—"),
+              h("td", {}, u.size_gb != null ? String(u.size_gb) : "—"))),
+              "Brak podłączonych nośników.")));
       } else if (tab === "autostart") {
         body = h("section", { class: "card" }, h("p", { class: "muted" }, "Ładowanie autostartu…"));
         try {

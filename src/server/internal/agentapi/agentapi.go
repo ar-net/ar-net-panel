@@ -123,6 +123,7 @@ func (h *Handler) Mount(r chi.Router) {
 			r.Post("/helpdesk/im", h.handleTrayIMReply)
 			r.Get("/remote/files/{id}/download", h.handleRemoteFileDownload)
 			r.Post("/remote/files/{id}/upload", h.handleRemoteFileUpload)
+			r.Post("/host-files/{id}/upload", h.handleHostFileUpload)
 			r.Get("/update-check", h.handleUpdateCheck)
 			r.Get("/package", h.handlePackageMeta)
 			r.Get("/package/download", h.handlePackageDownload)

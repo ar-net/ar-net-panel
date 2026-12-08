@@ -371,6 +371,20 @@ public sealed class AgentWorker : BackgroundService
                     await _client.ResultAsync(c.Id, new CommandResult(fsOk ? "succeeded" : "failed", fsOk ? 0 : 1, fsMsg, fsDet), ct);
                     break;
                 }
+                case "file_list":
+                {
+                    await _client.AckAsync(c.Id, ct);
+                    var (flOk, flMsg, flDet) = Commands.FileBrowser.List(c.Payload);
+                    await _client.ResultAsync(c.Id, new CommandResult(flOk ? "succeeded" : "failed", flOk ? 0 : 1, flMsg, flDet), ct);
+                    break;
+                }
+                case "file_get":
+                {
+                    await _client.AckAsync(c.Id, ct);
+                    var (fgOk, fgMsg) = await Commands.FileBrowser.GetAsync(_client, c.Payload, _log, ct).ConfigureAwait(false);
+                    await _client.ResultAsync(c.Id, new CommandResult(fgOk ? "succeeded" : "failed", fgOk ? 0 : 1, fgMsg, null), ct);
+                    break;
+                }
                 case "winget_upgrade":
                 {
                     await _client.AckAsync(c.Id, ct);
