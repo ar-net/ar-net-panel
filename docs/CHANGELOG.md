@@ -1,5 +1,10 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.38 — Map workspace tabs + atlas Oddziały (2026-12-08)
+
+- Smart/user maps: Mapa · Lista · Agenty · Sprzęt · Historia · Bezpieczeństwo (`#/siec/mapy/{id}/…`) via `GET /network/maps/{id}/workspace`.
+- Atlas tree groups sites under Oddziały (branch folders).
+
 ## 0.15.37 — Fix site „Wykryj serwisy” 502 timeout (2026-12-08)
 
 - Site detect-services was sequential and could run >90s → Caddy EOF/502.

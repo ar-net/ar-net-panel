@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 )
 
 // handleNetworkSiteWorkspace returns aggregate packs for a site selection
@@ -33,7 +35,6 @@ func (s *Server) handleNetworkSiteWorkspace(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Devices on this site.
 	drows, err := s.Store.DB.Query(r.Context(), `
 		SELECT d.id::text, host(d.ip), COALESCE(d.hostname,''), d.device_type, d.status,
 		       d.last_seen_at, COALESCE(d.meta->>'linked_agent_id','')
@@ -46,6 +47,7 @@ func (s *Server) handleNetworkSiteWorkspace(w http.ResponseWriter, r *http.Reque
 	defer drows.Close()
 	var devices []map[string]any
 	linkedAgents := map[string]struct{}{}
+	deviceIDs := []string{}
 	for drows.Next() {
 		var id, ip, host, dtype, status, linked string
 		var last *time.Time
@@ -57,6 +59,7 @@ func (s *Server) handleNetworkSiteWorkspace(w http.ResponseWriter, r *http.Reque
 			"id": id, "ip": ip, "hostname": host, "device_type": dtype, "status": status,
 			"last_seen_at": last, "agent_id": linked,
 		})
+		deviceIDs = append(deviceIDs, id)
 		if reUUID.MatchString(linked) {
 			linkedAgents[linked] = struct{}{}
 		}
@@ -71,8 +74,8 @@ func (s *Server) handleNetworkSiteWorkspace(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	cidrNets := parseSiteCIDRs(cidrs)
-	var siteAgents []map[string]any
 	agentIDs := []string{}
+	var siteAgents []map[string]any
 	for _, a := range agents {
 		if a.Status == "revoked" {
 			continue
@@ -82,22 +85,328 @@ func (s *Server) handleNetworkSiteWorkspace(w http.ResponseWriter, r *http.Reque
 		if !linked && !inCIDR {
 			continue
 		}
-		node := map[string]any{
+		siteAgents = append(siteAgents, map[string]any{
 			"id": a.ID, "hostname": a.Hostname, "ip": a.LastIP, "os": a.OS,
 			"agent_version": a.AgentVersion, "status": a.Status, "online": a.Online,
 			"client": a.Client, "branch": a.Branch,
 			"match": map[string]any{"linked_device": linked, "in_cidr": inCIDR},
-		}
-		siteAgents = append(siteAgents, node)
+		})
 		agentIDs = append(agentIDs, a.ID)
 	}
-	if siteAgents == nil {
-		siteAgents = []map[string]any{}
+	pack, err := s.buildWorkspacePack(r.Context(), deviceIDs, agentIDs, siteAgents, siteID)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"site": map[string]any{
+			"id": siteID, "name": name, "cidrs": cidrs,
+			"tenant_id": tenantID, "branch_id": branchID,
+		},
+		"devices":  devices,
+		"agents":   pack.Agents,
+		"hardware": pack.Hardware,
+		"history":  pack.History,
+		"security": pack.Security,
+		"counts": map[string]any{
+			"devices": len(devices), "agents": len(pack.Agents),
+			"history": len(pack.History), "alerts": pack.AlertCount,
+		},
+	})
+}
+
+// handleNetworkMapWorkspace returns the same Agenty/Sprzęt/Historia/Bezpieczeństwo packs
+// scoped to a user/smart map selection.
+func (s *Server) handleNetworkMapWorkspace(w http.ResponseWriter, r *http.Request) {
+	mapID := chi.URLParam(r, "id")
+	if !reUUID.MatchString(mapID) {
+		writeErr(w, 404, "not_found", "Nie znaleziono mapy.")
+		return
+	}
+	tid, bid := requestScope(r)
+	var name, kind, owner, branch string
+	var filter []byte
+	err := s.Store.DB.QueryRow(r.Context(), `
+		SELECT m.name, m.kind, m.tenant_id::text, COALESCE(m.branch_id::text,''), m.filter_jsonb
+		FROM network_maps m
+		WHERE m.id=$1::uuid AND ($2='' OR m.tenant_id=$2::uuid)
+		  AND ($3='' OR m.branch_id IS NULL OR m.branch_id=$3::uuid)`, mapID, tid, bid).
+		Scan(&name, &kind, &owner, &branch, &filter)
+	if err == pgx.ErrNoRows {
+		writeErr(w, 404, "not_found", "Nie znaleziono mapy.")
+		return
+	}
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+
+	var filt map[string]any
+	_ = json.Unmarshal(filter, &filt)
+	if filt == nil {
+		filt = map[string]any{}
+	}
+	source, _ := filt["source"].(string)
+	source = strings.ToLower(strings.TrimSpace(source))
+	appMatch, _ := filt["app_match"].(string)
+	if appMatch == "" {
+		if v, ok := filt["software"].(string); ok {
+			appMatch = strings.TrimSpace(v)
+		}
+	}
+
+	deviceIDs, devices, err := s.mapWorkspaceDevices(r.Context(), mapID, owner, branch, kind, source)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	agentRows, agentIDs, err := s.mapWorkspaceAgents(r.Context(), owner, branch, kind, source, appMatch, devices)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	pack, err := s.buildWorkspacePack(r.Context(), deviceIDs, agentIDs, agentRows, "")
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"map": map[string]any{
+			"id": mapID, "name": name, "kind": kind, "source": source,
+			"tenant_id": owner, "branch_id": branch,
+		},
+		"devices":  devices,
+		"agents":   pack.Agents,
+		"hardware": pack.Hardware,
+		"history":  pack.History,
+		"security": pack.Security,
+		"counts": map[string]any{
+			"devices": len(devices), "agents": len(pack.Agents),
+			"history": len(pack.History), "alerts": pack.AlertCount,
+		},
+	})
+}
+
+func (s *Server) mapWorkspaceDevices(ctx context.Context, mapID, owner, branch, kind, source string) ([]string, []map[string]any, error) {
+	var q string
+	var args []any
+	switch {
+	case kind == "smart" && (source == "missing_agent" || source == "no_agent"):
+		q = `
+			SELECT d.id::text, host(d.ip), COALESCE(d.hostname,''), d.device_type, d.status,
+			       d.last_seen_at, COALESCE(d.meta->>'linked_agent_id','')
+			FROM network_devices d
+			JOIN network_sites ns ON ns.id = d.site_id
+			WHERE ($1='' OR ns.tenant_id=$1::uuid)
+			  AND ($2='' OR ns.branch_id=$2::uuid OR ns.branch_id IS NULL)
+			ORDER BY d.ip LIMIT 4000`
+		args = []any{owner, branch}
+	case kind == "smart" && (source == "importance" || source == "critical_important" || source == "wazne"):
+		q = `
+			SELECT d.id::text, host(d.ip), COALESCE(d.hostname,''), d.device_type, d.status,
+			       d.last_seen_at, COALESCE(d.meta->>'linked_agent_id','')
+			FROM network_devices d
+			JOIN network_sites ns ON ns.id = d.site_id
+			WHERE ($1='' OR ns.tenant_id=$1::uuid)
+			  AND ($2='' OR ns.branch_id=$2::uuid OR ns.branch_id IS NULL)
+			  AND lower(COALESCE(d.meta->>'importance','')) IN ('critical','important')
+			ORDER BY d.ip LIMIT 4000`
+		args = []any{owner, branch}
+	default:
+		q = `
+			SELECT d.id::text, host(d.ip), COALESCE(d.hostname,''), d.device_type, d.status,
+			       d.last_seen_at, COALESCE(d.meta->>'linked_agent_id','')
+			FROM network_map_members mm
+			JOIN network_devices d ON d.id = mm.device_id
+			WHERE mm.map_id=$1::uuid
+			ORDER BY d.ip LIMIT 4000`
+		args = []any{mapID}
+	}
+	rows, err := s.Store.DB.Query(ctx, q, args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	var devices []map[string]any
+	var ids []string
+	for rows.Next() {
+		var id, ip, host, dtype, status, linked string
+		var last *time.Time
+		if err := rows.Scan(&id, &ip, &host, &dtype, &status, &last, &linked); err != nil {
+			return nil, nil, err
+		}
+		ids = append(ids, id)
+		devices = append(devices, map[string]any{
+			"id": id, "ip": ip, "hostname": host, "device_type": dtype, "status": status,
+			"last_seen_at": last, "agent_id": linked,
+		})
+	}
+	if devices == nil {
+		devices = []map[string]any{}
+	}
+	return ids, devices, nil
+}
+
+func (s *Server) mapWorkspaceAgents(ctx context.Context, owner, branch, kind, source, appMatch string, devices []map[string]any) ([]map[string]any, []string, error) {
+	linked := map[string]struct{}{}
+	for _, d := range devices {
+		if aid, _ := d["agent_id"].(string); reUUID.MatchString(aid) {
+			linked[aid] = struct{}{}
+		}
+	}
+	includeAgents := kind == "smart" && (source == "agents" || source == "connected_agents")
+	inventorySmart := kind == "smart" && (source == "bitlocker_off" || source == "bitlocker_on" || source == "bitlocker" ||
+		source == "software" || source == "app_version")
+
+	list, err := s.Store.ListAgents(ctx, owner, branch)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	invByAgent := map[string][]byte{}
+	if inventorySmart {
+		if irows, ierr := s.Store.DB.Query(ctx, `
+			SELECT DISTINCT ON (ai.agent_id) ai.agent_id::text, COALESCE(ai.data, '{}'::jsonb)
+			FROM agent_inventory ai
+			JOIN agents a ON a.id = ai.agent_id
+			WHERE a.status <> 'revoked'
+			  AND ($1='' OR a.tenant_id=$1::uuid)
+			  AND ($2='' OR a.branch_id=$2::uuid)
+			ORDER BY ai.agent_id, ai.collected_at DESC`, owner, branch); ierr == nil {
+			defer irows.Close()
+			for irows.Next() {
+				var aid string
+				var raw []byte
+				if irows.Scan(&aid, &raw) == nil {
+					invByAgent[aid] = raw
+				}
+			}
+		}
+	}
+
+	type storeAgentLite struct {
+		id, hostname, ip, os, version, status, client, branch string
+		online, linked, filtered                              bool
+	}
+	var out []map[string]any
+	var ids []string
+	seen := map[string]struct{}{}
+	add := func(a storeAgentLite) {
+		if _, ok := seen[a.id]; ok {
+			return
+		}
+		seen[a.id] = struct{}{}
+		ids = append(ids, a.id)
+		out = append(out, map[string]any{
+			"id": a.id, "hostname": a.hostname, "ip": a.ip, "os": a.os,
+			"agent_version": a.version, "status": a.status, "online": a.online,
+			"client": a.client, "branch": a.branch,
+			"match": map[string]any{"linked_device": a.linked, "map_filter": a.filtered},
+		})
+	}
+
+	for _, a := range list {
+		if a.Status == "revoked" {
+			continue
+		}
+		_, isLinked := linked[a.ID]
+		lite := storeAgentLite{
+			id: a.ID, hostname: a.Hostname, ip: a.LastIP, os: a.OS,
+			version: a.AgentVersion, status: a.Status, online: a.Online,
+			client: a.Client, branch: a.Branch, linked: isLinked,
+		}
+		if includeAgents {
+			if source == "connected_agents" && !a.Online {
+				continue
+			}
+			if source == "agents" && !a.Online && a.Status != "active" {
+				continue
+			}
+			lite.filtered = true
+			add(lite)
+			continue
+		}
+		if inventorySmart {
+			invRaw := invByAgent[a.ID]
+			if len(invRaw) == 0 {
+				invRaw = []byte("{}")
+			}
+			keep := false
+			switch source {
+			case "bitlocker_off":
+				has, _, anyOff := inventoryBitLockerFlags(invRaw)
+				keep = has && anyOff
+			case "bitlocker_on":
+				has, anyOn, _ := inventoryBitLockerFlags(invRaw)
+				keep = has && anyOn
+			case "bitlocker":
+				has, _, _ := inventoryBitLockerFlags(invRaw)
+				keep = has
+			case "software", "app_version":
+				keep = inventoryHasApp(invRaw, appMatch)
+			}
+			if keep {
+				lite.filtered = true
+				add(lite)
+			}
+			continue
+		}
+		if isLinked {
+			add(lite)
+		}
+	}
+	if out == nil {
+		out = []map[string]any{}
+	}
+	return out, ids, nil
+}
+
+func inventoryHasApp(invRaw []byte, match string) bool {
+	match = strings.ToLower(strings.TrimSpace(match))
+	if match == "" || len(invRaw) == 0 {
+		return false
+	}
+	var inv map[string]any
+	if json.Unmarshal(invRaw, &inv) != nil || inv == nil {
+		return false
+	}
+	apps, _ := inv["software"].([]any)
+	if apps == nil {
+		if soft, _ := inv["apps"].([]any); soft != nil {
+			apps = soft
+		}
+	}
+	for _, raw := range apps {
+		m, _ := raw.(map[string]any)
+		if m == nil {
+			continue
+		}
+		name := strings.ToLower(strings.TrimSpace(fmt.Sprint(m["name"])))
+		if name == "" {
+			name = strings.ToLower(strings.TrimSpace(fmt.Sprint(m["display_name"])))
+		}
+		if name != "" && strings.Contains(name, match) {
+			return true
+		}
+	}
+	return false
+}
+
+type workspacePack struct {
+	Agents     []map[string]any
+	Hardware   []map[string]any
+	History    []map[string]any
+	Security   map[string]any
+	AlertCount int
+}
+
+func (s *Server) buildWorkspacePack(ctx context.Context, deviceIDs, agentIDs []string, agentRows []map[string]any, siteIDForAlerts string) (*workspacePack, error) {
+	if agentRows == nil {
+		agentRows = []map[string]any{}
+	}
+	invByAgent := map[string][]byte{}
 	if len(agentIDs) > 0 {
-		if irows, ierr := s.Store.DB.Query(r.Context(), `
+		if irows, ierr := s.Store.DB.Query(ctx, `
 			SELECT DISTINCT ON (ai.agent_id) ai.agent_id::text, COALESCE(ai.data, '{}'::jsonb)
 			FROM agent_inventory ai
 			WHERE ai.agent_id = ANY($1::uuid[])
@@ -116,7 +425,7 @@ func (s *Server) handleNetworkSiteWorkspace(w http.ResponseWriter, r *http.Reque
 	var hardware []map[string]any
 	var securityBL []map[string]any
 	var securityFW []map[string]any
-	for _, a := range siteAgents {
+	for _, a := range agentRows {
 		aid, _ := a["id"].(string)
 		host, _ := a["hostname"].(string)
 		raw := invByAgent[aid]
@@ -155,8 +464,7 @@ func (s *Server) handleNetworkSiteWorkspace(w http.ResponseWriter, r *http.Reque
 			securityBL = append(securityBL, map[string]any{"agent_id": aid, "hostname": host, "bitlocker": bl})
 			if sec, _ := inv["security"].(map[string]any); sec != nil {
 				if fw, _ := sec["firewall"].(map[string]any); fw != nil {
-					en := fw["enabled"]
-					securityFW = append(securityFW, map[string]any{"agent_id": aid, "hostname": host, "firewall": en})
+					securityFW = append(securityFW, map[string]any{"agent_id": aid, "hostname": host, "firewall": fw["enabled"]})
 				}
 			}
 		} else {
@@ -174,31 +482,32 @@ func (s *Server) handleNetworkSiteWorkspace(w http.ResponseWriter, r *http.Reque
 		securityFW = []map[string]any{}
 	}
 
-	// Recent check results for site devices.
 	var history []map[string]any
-	hrows, herr := s.Store.DB.Query(r.Context(), `
-		SELECT r.observed_at, c.kind, COALESCE(c.name,''), host(d.ip), COALESCE(d.hostname,''),
-		       r.ok, COALESCE(r.latency_ms,0), COALESCE(r.message,'')
-		FROM network_check_results r
-		JOIN network_checks c ON c.id = r.check_id
-		JOIN network_devices d ON d.id = c.device_id
-		WHERE d.site_id=$1::uuid AND r.observed_at > now() - interval '7 days'
-		ORDER BY r.observed_at DESC
-		LIMIT 200`, siteID)
-	if herr == nil {
-		defer hrows.Close()
-		for hrows.Next() {
-			var at time.Time
-			var kind, cname, ip, host, msg string
-			var ok bool
-			var lat float64
-			if hrows.Scan(&at, &kind, &cname, &ip, &host, &ok, &lat, &msg) != nil {
-				continue
+	if len(deviceIDs) > 0 {
+		hrows, herr := s.Store.DB.Query(ctx, `
+			SELECT r.observed_at, c.kind, COALESCE(c.name,''), host(d.ip), COALESCE(d.hostname,''),
+			       r.ok, COALESCE(r.latency_ms,0), COALESCE(r.message,'')
+			FROM network_check_results r
+			JOIN network_checks c ON c.id = r.check_id
+			JOIN network_devices d ON d.id = c.device_id
+			WHERE d.id = ANY($1::uuid[]) AND r.observed_at > now() - interval '7 days'
+			ORDER BY r.observed_at DESC
+			LIMIT 200`, deviceIDs)
+		if herr == nil {
+			defer hrows.Close()
+			for hrows.Next() {
+				var at time.Time
+				var kind, cname, ip, host, msg string
+				var ok bool
+				var lat float64
+				if hrows.Scan(&at, &kind, &cname, &ip, &host, &ok, &lat, &msg) != nil {
+					continue
+				}
+				history = append(history, map[string]any{
+					"observed_at": at, "kind": kind, "check": cname, "ip": ip, "hostname": host,
+					"ok": ok, "latency_ms": lat, "message": msg,
+				})
 			}
-			history = append(history, map[string]any{
-				"observed_at": at, "kind": kind, "check": cname, "ip": ip, "hostname": host,
-				"ok": ok, "latency_ms": lat, "message": msg,
-			})
 		}
 	}
 	if history == nil {
@@ -206,46 +515,61 @@ func (s *Server) handleNetworkSiteWorkspace(w http.ResponseWriter, r *http.Reque
 	}
 
 	var alerts []map[string]any
-	arows, aerr2 := s.Store.DB.Query(r.Context(), `
-		SELECT id::text, created_at, severity, title, status
-		FROM network_alerts WHERE site_id=$1::uuid
-		ORDER BY created_at DESC LIMIT 100`, siteID)
-	if aerr2 == nil {
-		defer arows.Close()
-		for arows.Next() {
-			var id, sev, title, st string
-			var created time.Time
-			if arows.Scan(&id, &created, &sev, &title, &st) != nil {
-				continue
+	if siteIDForAlerts != "" {
+		arows, aerr2 := s.Store.DB.Query(ctx, `
+			SELECT id::text, created_at, severity, title, status
+			FROM network_alerts WHERE site_id=$1::uuid
+			ORDER BY created_at DESC LIMIT 100`, siteIDForAlerts)
+		if aerr2 == nil {
+			defer arows.Close()
+			for arows.Next() {
+				var id, sev, title, st string
+				var created time.Time
+				if arows.Scan(&id, &created, &sev, &title, &st) != nil {
+					continue
+				}
+				alerts = append(alerts, map[string]any{
+					"id": id, "created_at": created, "severity": sev, "title": title, "status": st,
+				})
 			}
-			alerts = append(alerts, map[string]any{
-				"id": id, "created_at": created, "severity": sev, "title": title, "status": st,
-			})
+		}
+	} else if len(deviceIDs) > 0 {
+		arows, aerr2 := s.Store.DB.Query(ctx, `
+			SELECT id::text, created_at, severity, title, status
+			FROM network_alerts
+			WHERE device_id = ANY($1::uuid[]) OR site_id IN (
+				SELECT DISTINCT site_id FROM network_devices WHERE id = ANY($1::uuid[])
+			)
+			ORDER BY created_at DESC LIMIT 100`, deviceIDs)
+		if aerr2 == nil {
+			defer arows.Close()
+			for arows.Next() {
+				var id, sev, title, st string
+				var created time.Time
+				if arows.Scan(&id, &created, &sev, &title, &st) != nil {
+					continue
+				}
+				alerts = append(alerts, map[string]any{
+					"id": id, "created_at": created, "severity": sev, "title": title, "status": st,
+				})
+			}
 		}
 	}
 	if alerts == nil {
 		alerts = []map[string]any{}
 	}
 
-	writeJSON(w, 200, map[string]any{
-		"site": map[string]any{
-			"id": siteID, "name": name, "cidrs": cidrs,
-			"tenant_id": tenantID, "branch_id": branchID,
-		},
-		"devices": devices,
-		"agents":  siteAgents,
-		"hardware": hardware,
-		"history": history,
-		"security": map[string]any{
+	return &workspacePack{
+		Agents:   agentRows,
+		Hardware: hardware,
+		History:  history,
+		Security: map[string]any{
 			"bitlocker": securityBL,
 			"firewall":  securityFW,
 			"alerts":    alerts,
 		},
-		"counts": map[string]any{
-			"devices": len(devices), "agents": len(siteAgents),
-			"history": len(history), "alerts": len(alerts),
-		},
-	})
+		AlertCount: len(alerts),
+	}, nil
 }
 
 func parseSiteCIDRs(cidrs []string) []*net.IPNet {

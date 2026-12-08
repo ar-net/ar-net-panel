@@ -206,6 +206,7 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/network/sites", s.handleNetworkSites)
 					r.Get("/network/tree", s.handleNetworkTree)
 					r.Get("/network/maps", s.handleNetworkMapsList)
+					r.Get("/network/maps/{id}/workspace", s.handleNetworkMapWorkspace)
 					r.Get("/network/maps/{id}", s.handleNetworkMapGet)
 					r.Get("/msi-distribution-tasks", s.handleMSIDistributionTasks)
 					r.Get("/network/devices", s.handleNetworkDevices)

@@ -5663,14 +5663,26 @@ Get-Service ArNetAgent
         h("section", { class: "card" }, h("h2", {}, "Lokalizacje"),
           h("p", { class: "note" }, "Odkrywanie ciągłe: panel/agent skanuje cały CIDR (nie tylko znane IP), domyślnie co 5 min. Badge’e: niebieski=up · pomarańczowy=unknown · czerwony=down."),
           table(["Nazwa", "Oddział", "CIDR", "Up / wszystkie", "Alerty", "Sonda", "Ostatni skan", "Status", ""], siteRows, "Brak lokalizacji — dodaj pierwszą."),
-          (netTree.sites || []).length ? h("div", { class: "atlas-tree mt" },
-            h("h3", {}, "Atlas"),
-            (netTree.sites || []).map((s) => h("a", {
-              class: "atlas-tree-row" + (s.id === selected ? " active" : ""),
-              href: "#/siec/" + encodeURIComponent(s.id),
-            },
-              h("span", { class: "atlas-tree-name" }, s.name),
-              atlasStatusBadges(s)))) : null),
+          siteList.length ? h("div", { class: "atlas-tree mt" },
+            h("h3", {}, "Atlas · Oddziały"),
+            (() => {
+              const byBranch = {};
+              const order = [];
+              siteList.forEach((s) => {
+                const br = (s.branch || "").trim() || "Bez oddziału";
+                if (!byBranch[br]) { byBranch[br] = []; order.push(br); }
+                byBranch[br].push(s);
+              });
+              order.sort((a, b) => a.localeCompare(b, "pl"));
+              return order.map((br) => h("div", { class: "atlas-branch" },
+                h("div", { class: "atlas-branch-title muted" }, br + " · " + byBranch[br].length),
+                ...byBranch[br].map((s) => h("a", {
+                  class: "atlas-tree-row" + (s.id === selected ? " active" : ""),
+                  href: "#/siec/" + encodeURIComponent(s.id),
+                },
+                  h("span", { class: "atlas-tree-name" }, s.name),
+                  atlasStatusBadges(s)))));
+            })()) : null),
         h("p", { class: "row-actions" },
           h("a", { class: "btn sm", href: "#/siec/mapy" }, "Mapy / smart"),
           h("a", { class: "btn sm", href: "#/siec/mapy" }, "Podłączone agenty · Brak agenta")),
@@ -12606,7 +12618,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
   }
 
   function viewNetworkMaps() {
-    const mapId = (state.route.split("/")[2] || "").trim();
+    const routeParts = (state.route || "").split("?")[0].split("/").filter(Boolean);
+    const mapId = (routeParts[2] && /^[0-9a-f-]{36}$/i.test(routeParts[2]) ? routeParts[2] : "").trim();
+    const mapTabRaw = (routeParts[3] || "mapa").toLowerCase();
+    const mapTab = ["mapa", "lista", "agenty", "sprzet", "historia", "bezpieczenstwo"].includes(mapTabRaw) ? mapTabRaw : "mapa";
     return loadInto(async () => {
       if (mapId) {
         const detail = await api("GET", "/network/maps/" + encodeURIComponent(mapId) + "?include=check_summary");
@@ -12628,6 +12643,22 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         } else if (isAgents) {
           smartNote = "Węzły agentów pogrupowane według systemu operacyjnego (Windows 10 / 11 / Server…). Nazwa = hostname, pod spodem IP · latency z powiązanego checka.";
         }
+        let workspace = null;
+        if (mapTab === "agenty" || mapTab === "sprzet" || mapTab === "historia" || mapTab === "bezpieczenstwo") {
+          try { workspace = await api("GET", "/network/maps/" + encodeURIComponent(mapId) + "/workspace"); } catch (_) { workspace = null; }
+        }
+        const mapBase = "#/siec/mapy/" + encodeURIComponent(mapId);
+        const mapTabs = h("nav", { class: "tabs site-workspace-tabs", role: "tablist" },
+          [["mapa", "Mapa"], ["lista", "Lista"], ["agenty", "Agenty"], ["sprzet", "Sprzęt"], ["historia", "Historia"], ["bezpieczenstwo", "Bezpieczeństwo"]].map(([id, label]) =>
+            h("a", {
+              class: "tab" + (mapTab === id ? " active" : ""),
+              href: mapBase + (id === "mapa" ? "" : "/" + id),
+              role: "tab",
+              "aria-selected": mapTab === id ? "true" : "false",
+            }, label)));
+        const listNodes = []
+          .concat(detail.devices || [])
+          .concat(detail.agents || []);
         shell(h("div", { class: "stack" },
           moduleBanner(detail.name || "Mapa",
             (detail.kind === "smart" ? "Smart map" : "Mapa użytkownika") +
@@ -12641,10 +12672,81 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             [h("a", { class: "btn sm", href: "#/siec/mapy" }, "← Mapy"),
              h("a", { class: "btn sm", href: "#/siec" }, "Sieć"),
              h("a", { class: "btn sm", href: "#/agenci" }, "Agenci")]),
-          h("section", { class: "card" },
+          mapTabs,
+          mapTab === "mapa" ? h("section", { class: "card" },
             h("h2", {}, "Mapa inteligentna"),
             h("p", { class: "note" }, smartNote),
-            renderSmartMapCanvas(detail))));
+            renderSmartMapCanvas(detail)) : null,
+          mapTab === "lista" ? h("section", { class: "card" },
+            h("h2", {}, "Lista węzłów"),
+            table(["Nazwa", "IP", "Typ / grupa", "Status", ""],
+              listNodes.map((n) => h("tr", {},
+                h("td", {}, n.display_name || n.hostname || "—"),
+                h("td", { class: "mono" }, n.ip || n.last_ip || "—"),
+                h("td", {}, n.group || n.device_type || n.node_kind || "—"),
+                h("td", {}, n.online === true ? h("span", { class: "badge ok" }, "online")
+                  : n.status ? h("span", { class: "badge " + (n.status === "up" ? "ok" : n.status === "down" ? "hot" : "") }, n.status) : "—"),
+                h("td", {}, n.node_kind === "agent" || n.agent_id
+                  ? h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(n.agent_id || n.id) }, "Host")
+                  : h("a", { class: "btn sm", href: "#/siec/urzadzenie/" + encodeURIComponent(n.id) }, "Właściwości")))),
+              "Brak węzłów.")) : null,
+          mapTab === "agenty" ? h("section", { class: "card" },
+            h("h2", {}, "Agenty na mapie"),
+            h("p", { class: "note" }, "Agenty z filtra smart mapy lub powiązane z urządzeniami-członkami."),
+            table(["Host", "IP", "OS", "Wersja", "Status", ""],
+              ((workspace && workspace.agents) || []).map((a) => h("tr", {},
+                h("td", {}, h("a", { href: "#/computers/" + encodeURIComponent(a.id) }, a.hostname || "—")),
+                h("td", { class: "mono" }, a.ip || "—"),
+                h("td", {}, a.os || "—"),
+                h("td", { class: "mono" }, a.agent_version || "—"),
+                h("td", {}, a.online ? h("span", { class: "badge ok" }, "online") : h("span", { class: "badge" }, a.status || "offline")),
+                h("td", {}, h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(a.id) }, "Host")))),
+              workspace ? "Brak agentów w zakresie mapy." : "Nie udało się wczytać workspace.")) : null,
+          mapTab === "sprzet" ? h("section", { class: "card" },
+            h("h2", {}, "Sprzęt (rollup inventory)"),
+            table(["Host", "CPU", "RAM GB", "Dysk GB", ""],
+              ((workspace && workspace.hardware) || []).map((x) => h("tr", {},
+                h("td", {}, h("a", { href: "#/computers/" + encodeURIComponent(x.agent_id) + "/sprzet" }, x.hostname || "—")),
+                h("td", {}, x.cpu || "—"),
+                h("td", { class: "mono" }, x.ram_gb != null ? String(x.ram_gb) : "—"),
+                h("td", { class: "mono" }, x.disk_gb != null ? String(x.disk_gb) : "—"),
+                h("td", {}, h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(x.agent_id) + "/sprzet" }, "Szczegóły")))),
+              workspace ? "Brak danych sprzętowych." : "Nie udało się wczytać workspace.")) : null,
+          mapTab === "historia" ? h("section", { class: "card" },
+            h("h2", {}, "Historia checków (7 dni)"),
+            table(["Czas", "Host", "IP", "Check", "OK", "Latency", "Komunikat"],
+              ((workspace && workspace.history) || []).map((x) => h("tr", {},
+                h("td", {}, fmtDate(x.observed_at)),
+                h("td", {}, x.hostname || "—"),
+                h("td", { class: "mono" }, x.ip || "—"),
+                h("td", {}, (x.kind || "") + (x.check ? " · " + x.check : "")),
+                h("td", {}, x.ok ? h("span", { class: "badge ok" }, "ok") : h("span", { class: "badge hot" }, "fail")),
+                h("td", { class: "mono muted" }, x.latency_ms != null ? String(Math.round(x.latency_ms)) + " ms" : "—"),
+                h("td", { class: "muted" }, (x.message || "").slice(0, 80)))),
+              workspace ? "Brak wyników checków w ostatnich 7 dniach." : "Nie udało się wczytać workspace.")) : null,
+          mapTab === "bezpieczenstwo" ? h("div", { class: "stack" },
+            h("section", { class: "card" }, h("h2", {}, "BitLocker / Firewall"),
+              table(["Host", "BitLocker", "Firewall"],
+                (() => {
+                  const bl = ((workspace && workspace.security && workspace.security.bitlocker) || []);
+                  const fwBy = {};
+                  ((workspace && workspace.security && workspace.security.firewall) || []).forEach((f) => { fwBy[f.agent_id] = f.firewall; });
+                  return bl.map((b) => h("tr", {},
+                    h("td", {}, h("a", { href: "#/computers/" + encodeURIComponent(b.agent_id) + "/sprzet" }, b.hostname || "—")),
+                    h("td", {}, b.bitlocker === "włączony" ? h("span", { class: "badge ok" }, b.bitlocker)
+                      : b.bitlocker === "wyłączony" ? h("span", { class: "badge warn" }, b.bitlocker)
+                      : b.bitlocker),
+                    h("td", {}, fwBy[b.agent_id] === true ? h("span", { class: "badge ok" }, "włączony")
+                      : fwBy[b.agent_id] === false ? h("span", { class: "badge warn" }, "wyłączony")
+                      : "—")));
+                })(),
+                workspace ? "Brak agentów z inventory security." : "Nie udało się wczytać workspace.")),
+            h("section", { class: "card" }, h("h2", {}, "Alerty zakresu mapy"),
+              table(["Czas", "Ważność", "Tytuł", "Status", ""],
+                ((workspace && workspace.security && workspace.security.alerts) || []).map((a) => h("tr", {},
+                  h("td", {}, fmtDate(a.created_at)), h("td", {}, a.severity), h("td", {}, a.title), h("td", {}, a.status),
+                  h("td", {}, can("operator") && a.status === "open" ? h("button", { class: "btn sm", onclick: () => act(() => api("POST", "/network/alerts/" + a.id + "/ack", {})) }, "Ack") : null))),
+                "Brak alertów."))) : null));
         return;
       }
       const [maps, devices, tree] = await Promise.all([
