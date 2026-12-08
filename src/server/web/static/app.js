@@ -8777,6 +8777,30 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           viewHDTicketDetail(ticketId);
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Status / priorytet") : null;
+      const escalateBtn = (can("operator") && t.status !== "resolved" && t.status !== "closed")
+        ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+          if (!confirm("Eskalować ticket (podnieś priorytet o 1 poziom)?")) return;
+          try {
+            const r = await api("POST", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/escalate", {});
+            info("Eskalacja", h("p", {}, "Priorytet → " + (r.priority || "?") + " · poziom " + (r.escalation_level || 0)));
+            viewHDTicketDetail(ticketId);
+          } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+        } }, "Eskaluj") : null;
+      const canCSAT = (t.status === "resolved" || t.status === "closed") && t.csat_score == null
+        && (can("operator") || state.me.role === "client");
+      const csatBtn = canCSAT ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+        const a = await ask("Ocena satysfakcji (CSAT)", [
+          { name: "score", label: "Ocena 1–5", options: [["5", "5 — bardzo dobrze"], ["4", "4"], ["3", "3"], ["2", "2"], ["1", "1 — źle"]], value: "5" },
+          { name: "comment", label: "Komentarz (opcjonalnie)", rows: 3, placeholder: "Co poszło dobrze / co poprawić…" },
+        ], "Wyślij ocenę");
+        if (!a) return;
+        try {
+          await api("POST", "/helpdesk/tickets/" + encodeURIComponent(ticketId) + "/csat", {
+            score: Number(a.score) || 5, comment: a.comment || "",
+          });
+          viewHDTicketDetail(ticketId);
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Oceń CSAT") : null;
       const assignCatBtn = can("operator") ? h("button", { class: "btn sm", onclick: async () => {
         let staffOpts = [["", "— nieprzypisany —"]];
         const curCat = t.category_id || "";
@@ -8924,14 +8948,17 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       hdShell("tickety", "Ticket #" + (t.number || ""), t.subject || "",
         fileInput,
         h("div", { class: "row-actions" },
-          h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "← Lista"), statusBtn, assignCatBtn, hostBtn, uploadBtn, linkAssetBtn, requestApprovalBtn, applyWorkflowBtn, watchBtn),
+          h("a", { class: "btn sm", href: "#/helpdesk/tickety" }, "← Lista"), statusBtn, escalateBtn, csatBtn, assignCatBtn, hostBtn, uploadBtn, linkAssetBtn, requestApprovalBtn, applyWorkflowBtn, watchBtn),
         h("section", { class: "card" },
-          h("p", {}, hdStatusBadge(t.status), " ", hdPriorityBadge(t.priority), " · ", t.tenant_name || "—", " · ", t.requester_email || "—"),
+          h("p", {}, hdStatusBadge(t.status), " ", hdPriorityBadge(t.priority),
+            t.escalation_level > 0 ? h("span", { class: "badge warn" }, "eskalacja L" + t.escalation_level) : null,
+            " · ", t.tenant_name || "—", " · ", t.requester_email || "—"),
           h("p", { class: "muted" }, "Kategoria: ", t.category_name || "—", " · Przypisany: ", t.assignee_email || "—"),
           h("p", { class: "muted" }, "Host: ", t.agent_hostname
             ? h("a", { href: "#/computers/" + encodeURIComponent(t.agent_id) }, t.agent_hostname)
             : "—", " · SLA: ", t.sla_name || "—",
-            " · Czas łącznie: ", String(t.time_spent_total_min || 0), " min"),
+            " · Czas łącznie: ", String(t.time_spent_total_min || 0), " min",
+            t.csat_score != null ? (" · CSAT: " + t.csat_score + "/5") : ""),
           h("p", { class: "row-actions" },
             hdDueBadge("Odpowiedź", t.respond_due_at),
             hdDueBadge("Rozwiązanie", t.resolve_due_at),
@@ -9685,6 +9712,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           kpi("Naruszenia SLA", String(kpiData.sla_breached || 0), "sla_breached"),
           kpi("Śr. wiek (h)", (kpiData.avg_aging_hours || 0).toFixed(1), "avg_aging_hours"),
           kpi("Rozwiązane dziś", String(kpiData.resolved_today || 0), "resolved_today"),
+          kpi("CSAT śr.", kpiData.csat_count ? String(kpiData.csat_avg) + " (" + kpiData.csat_count + ")" : "—", "csat_avg"),
+          kpi("Eskalowane (otwarte)", String(kpiData.escalated_open || 0), "escalated_open"),
           kpi("Krytycznych", String(byPriority.critical || 0), "z listy ticketów")),
         h("section", { class: "card" },
           h("h2", {}, "Podział wg statusu"),
@@ -11394,7 +11423,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             kpiCard("Naruszenia SLA", kpi.sla_breached || 0, (kpi.sla_breached || 0) > 0 ? "err" : "ok"),
             kpiCard("Śr. wiek zgłoszenia (h)", (kpi.avg_aging_hours || 0).toFixed(1), ""),
             kpiCard("Rozwiązane dziś", kpi.resolved_today || 0, "ok"),
-            kpiCard("Nieprzypisane", kpi.unassigned_count || 0, (kpi.unassigned_count || 0) > 0 ? "warn" : ""))));
+            kpiCard("Nieprzypisane", kpi.unassigned_count || 0, (kpi.unassigned_count || 0) > 0 ? "warn" : ""),
+            kpiCard("CSAT średnia", kpi.csat_count ? ((kpi.csat_avg || 0).toFixed(1) + " / 5") : "—", "ok"),
+            kpiCard("Ocen CSAT", kpi.csat_count || 0, ""),
+            kpiCard("Eskalowane (otwarte)", kpi.escalated_open || 0, (kpi.escalated_open || 0) > 0 ? "warn" : ""))));
     });
   }
 

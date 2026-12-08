@@ -71,7 +71,8 @@ func (s *Server) handleHDTicketList(w http.ResponseWriter, r *http.Request) {
 		       t.respond_due_at, t.resolve_due_at,
 		       COALESCE(sla.name,'') AS sla_name,
 		       COALESCE(t.agent_id::text,''),
-		       COALESCE(ag.hostname,'')
+		       COALESCE(ag.hostname,''),
+		       t.csat_score, t.escalation_level
 		FROM hd_tickets t
 		LEFT JOIN tenants ten ON ten.id = t.tenant_id
 		LEFT JOIN users au    ON au.id  = t.assignee_user_id
@@ -93,13 +94,15 @@ func (s *Server) handleHDTicketList(w http.ResponseWriter, r *http.Request) {
 		var id, num, subject, status2, prio, source, reqEmail, tenName, assEmail, assID, catID, catName, slaName, agentID, agentHost string
 		var createdAt, updatedAt time.Time
 		var respondDue, resolveDue *time.Time
+		var csatScore *int16
+		var escLevel int
 		if err := rows.Scan(&id, &num, &subject, &status2, &prio, &source, &reqEmail,
 			&createdAt, &updatedAt, &tenName, &assEmail, &assID, &catID, &catName,
-			&respondDue, &resolveDue, &slaName, &agentID, &agentHost); err != nil {
+			&respondDue, &resolveDue, &slaName, &agentID, &agentHost, &csatScore, &escLevel); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
-		list = append(list, map[string]any{
+		row := map[string]any{
 			"id": id, "number": num, "subject": subject, "status": status2, "priority": prio,
 			"source": source, "requester_email": reqEmail,
 			"created_at": createdAt, "updated_at": updatedAt,
@@ -107,7 +110,12 @@ func (s *Server) handleHDTicketList(w http.ResponseWriter, r *http.Request) {
 			"assignee_user_id": assID, "category_id": catID, "category_name": catName,
 			"respond_due_at": respondDue, "resolve_due_at": resolveDue,
 			"sla_name": slaName, "agent_id": agentID, "agent_hostname": agentHost,
-		})
+			"escalation_level": escLevel,
+		}
+		if csatScore != nil {
+			row["csat_score"] = int(*csatScore)
+		}
+		list = append(list, row)
 	}
 	writeJSON(w, 200, map[string]any{"tickets": nz(list)})
 }
@@ -226,7 +234,10 @@ func (s *Server) handleHDTicketGet(w http.ResponseWriter, r *http.Request) {
 
 	var ticketID, num, subject, body, status, prio, source, reqEmail, tenName, assEmail, assID, catID, catName, slaName, agentID, agentHost string
 	var createdAt, updatedAt time.Time
-	var respondDue, resolveDue *time.Time
+	var respondDue, resolveDue, csatAt, escalatedAt *time.Time
+	var csatScore *int16
+	var csatComment string
+	var escLevel int
 
 	err := s.Store.DB.QueryRow(r.Context(), `
 		SELECT t.id::text, t.number, t.subject, t.body, t.status, t.priority, t.source,
@@ -238,7 +249,8 @@ func (s *Server) handleHDTicketGet(w http.ResponseWriter, r *http.Request) {
 		       t.respond_due_at, t.resolve_due_at,
 		       COALESCE(sla.name,''),
 		       COALESCE(t.agent_id::text,''),
-		       COALESCE(ag.hostname,'')
+		       COALESCE(ag.hostname,''),
+		       t.csat_score, COALESCE(t.csat_comment,''), t.csat_at, t.escalation_level, t.escalated_at
 		FROM hd_tickets t
 		LEFT JOIN tenants ten ON ten.id = t.tenant_id
 		LEFT JOIN users au    ON au.id  = t.assignee_user_id
@@ -249,7 +261,8 @@ func (s *Server) handleHDTicketGet(w http.ResponseWriter, r *http.Request) {
 		id, tid,
 	).Scan(&ticketID, &num, &subject, &body, &status, &prio, &source, &reqEmail,
 		&createdAt, &updatedAt, &tenName, &assEmail, &assID, &catID, &catName,
-		&respondDue, &resolveDue, &slaName, &agentID, &agentHost)
+		&respondDue, &resolveDue, &slaName, &agentID, &agentHost,
+		&csatScore, &csatComment, &csatAt, &escLevel, &escalatedAt)
 
 	if err != nil {
 		s.txErr(w, r, err)
@@ -287,7 +300,7 @@ func (s *Server) handleHDTicketGet(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	writeJSON(w, 200, map[string]any{
+	out := map[string]any{
 		"id": ticketID, "number": num, "subject": subject, "body": body,
 		"status": status, "priority": prio, "source": source, "requester_email": reqEmail,
 		"created_at": createdAt, "updated_at": updatedAt,
@@ -296,8 +309,16 @@ func (s *Server) handleHDTicketGet(w http.ResponseWriter, r *http.Request) {
 		"respond_due_at": respondDue, "resolve_due_at": resolveDue,
 		"sla_name": slaName, "agent_id": agentID, "agent_hostname": agentHost,
 		"time_spent_total_min": timeSpentTotal,
-		"events":              nz(events),
-	})
+		"escalation_level":     escLevel,
+		"escalated_at":         escalatedAt,
+		"csat_comment":         csatComment,
+		"csat_at":              csatAt,
+		"events":               nz(events),
+	}
+	if csatScore != nil {
+		out["csat_score"] = int(*csatScore)
+	}
+	writeJSON(w, 200, out)
 }
 
 // handleHDTicketPatch updates a ticket's status, priority, assignee, category, or adds a comment.

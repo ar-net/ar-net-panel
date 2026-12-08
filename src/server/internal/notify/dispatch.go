@@ -174,6 +174,7 @@ var KnownEventTypes = []string{
 	"live_cpu_high", "live_mem_high", "live_disk_high",
 	"productivity_daily", "report_ready",
 	"block_violation", "snmp_trap",
+	"hd_sla_escalation",
 }
 
 // HostUnavailableEmailEvents are agent-offline / check-down / network-down keys.

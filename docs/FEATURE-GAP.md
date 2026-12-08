@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-08 · **Panel:** ≥ 0.15.21 · **Agent:** ≥ 0.13.5  
+**Data:** 2026-12-08 · **Panel:** ≥ 0.15.22 · **Agent:** ≥ 0.13.5  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs) + re-audit zakładek SPA (2026-12-08).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.15.x).
 
@@ -12,7 +12,7 @@
 
 Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Inventory · Users · SmartTime · DataGuard · HelpDesk · Alarmowanie): większość pozycji z publicznej tabeli „Functionality of modules” jest **OK** albo świadomie **Out** z produktowym odpowiednikiem (PAC/proxy zamiast kernel MITM, LGPO zamiast GPO DC, UIA zamiast DPI, SMIv2 zamiast pełnego MIB, Relay dial-out, `agent-android/`).
 
-### Pokrycie per moduł (2026-12-08, po 0.15.20)
+### Pokrycie per moduł (2026-12-08, po 0.15.22)
 
 | Moduł | Checklist API | Głębokość SPA/ops | Uwagi |
 |---|---|---|---|
@@ -20,16 +20,16 @@ Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Invent
 | Inventory / CMDB | ~99% | mocna | WinGet + dystrybucja **0.15.17**; graf relacji **0.15.20** |
 | Users / SmartTime | ~90% | mocna | WWW block = PAC; MITM Out |
 | DataGuard | ~95% | mocna | policy/ACL PATCH SPA **0.15.16** |
-| HelpDesk | ~99% API | **mocna 0.15.18** | SLA BH · KB cats/ratings · approval templates |
+| HelpDesk | ~99% API | **mocna 0.15.22** | CSAT + auto-escalation SLA **0.15.22** |
 | Alarmowanie / Raporty | ~95% | mocna | ~130 kinds; speech/XML Out |
-| Platforma / Mobile | ~85% | dobra | Play listing Out; lewe menu zawsze rozwinięte **0.15.19** |
+| Platforma / Mobile | ~90% | dobra | Ribbon Główne + Options **0.15.21**; Play listing Out |
 | Nakivo (extra) | n/a | read-only | restore później |
 
-**FEATURE-AUDIT (Missing: 0)** dotyczy **własnej** zadeklarowanej macierzy — nie oznacza „parytetu głębokości z nVision 17/18”. Po 0.15.20 realne luki to głównie:
+**FEATURE-AUDIT (Missing: 0)** dotyczy **własnej** zadeklarowanej macierzy — nie oznacza „parytetu głębokości z nVision 17/18”. Po 0.15.22 realne luki to głównie:
 
 1. **Out** — kernel MITM / MIB RFC compiler / netTools / Play listing / speech / built-in SMTP / XML (świadomie).  
 2. **Nakivo (extra)** — read-only podgląd ostatnich kopii z API; restore/testy później.  
-3. **Ops polish residual (P2, opcjonalne)** — CSAT / auto-escalation (MSP polish — **nie** jest natywną checklistą publiczną HelpDesk nVision).
+3. **Ops polish residual** — brak substantive P2 względem checklisty publicznej (CSAT/escalation **done 0.15.22**).
 
 **Już nie proponować ponownie (wdrożone 0.12–0.14.x):** licencja AR-…, mapy user/smart, profile agentów, smart groups/merge, compliance/Regulacje, productivity per-user + account picker, installer MSI/ZIP per client, docs operatorskie, RD cursor 0.12.4 / soft-KVM, tray + ACK, report account select, usunięcie Axence z UI, IPFIX/sFlow, Cloud Relay dial-out, PAC/deny-default, RSoP/LGPO, UIA, mega patterns, SNMP v3 GET, itd.
 
@@ -370,7 +370,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Alarmowanie / powiadomienia (sekcja 3.7) | **~97%** baseline MSP; OAuth2/szablony/delay/map-inherit = done (0.15.1) |
 | Świadome Out | Udokumentowane; nie liczyć jako dług |
 
-Po 0.15.20 głębokość MSP ≈ **~99%+** checklisty publicznej (Out wyłączone). Świadome Out: MITM / MIB / netTools / Play listing / speech / built-in SMTP / XML. Nakivo = extra monitoring (read-only). Residual P2 opcjonalny: CSAT/auto-escalation (nie checklista publiczna HD).
+Po 0.15.22 głębokość MSP ≈ **~99%+** checklisty publicznej (Out wyłączone). Świadome Out: MITM / MIB / netTools / Play listing / speech / built-in SMTP / XML. Nakivo = extra monitoring (read-only). Residual checklistowy: brak (Out + Nakivo restore).
 
 ### Fala 18 — Depth residual ops (0.15.16) — **done 2026-12-08**
 
@@ -410,6 +410,12 @@ Po 0.15.20 głębokość MSP ≈ **~99%+** checklisty publicznej (Out wyłączon
 3. Opcje: Skaner plików (`#/ustawienia/skaner` → file-scan-policy). → **done**.  
 4. Opcje: tray modes always/alarms/minimized + minimize-to-tray. → **done**.  
 5. Połączenie z serwerem / Konfiguracja usług (thick-client) → **Out** (SPA). Uwierzytelnianie → MFA/IP allowlist.
+
+### Fala 24 — HelpDesk CSAT + SLA escalation (0.15.22) — **done 2026-12-08**
+
+1. CSAT 1–5 na ticketach resolved/closed + KPI. → **done**.  
+2. Auto-eskalacja SLA (respond/resolve) + notify `hd_sla_escalation` + przycisk Eskaluj. → **done**.  
+3. Migracja `00098`. → **done**.
 
 ### Re-audit zakładek SPA (2026-12-08)
 

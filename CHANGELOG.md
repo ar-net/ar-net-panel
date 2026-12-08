@@ -1,5 +1,11 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.22 — HelpDesk CSAT + SLA auto-escalation (2026-12-08)
+
+- Ticket CSAT (1–5) after resolve/close; KPI avg + count; system event on rate.
+- Auto-escalation on respond/resolve SLA breach (priority bump, notify `hd_sla_escalation`); manual Escalate on ticket.
+- Migration `00098_hd_csat_escalation`.
+
 ## 0.15.21 — Main ribbon parity + Options depth (2026-12-08)
 
 - Ribbon Główne/Narzędzia/Informacje with action groups matching console Main toolbar; global search (Ctrl+G).

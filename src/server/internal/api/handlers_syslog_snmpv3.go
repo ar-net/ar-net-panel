@@ -1215,6 +1215,9 @@ func (s *Server) handleHDKPI(w http.ResponseWriter, r *http.Request) {
 		AvgAgingHours   float64 `json:"avg_aging_hours"`
 		ResolvedToday   int     `json:"resolved_today"`
 		UnassignedCount int     `json:"unassigned_count"`
+		CSATAvg         float64 `json:"csat_avg"`
+		CSATCount       int     `json:"csat_count"`
+		EscalatedOpen   int     `json:"escalated_open"`
 	}
 	var k kpi
 	_ = s.Store.DB.QueryRow(r.Context(), `
@@ -1223,16 +1226,23 @@ func (s *Server) handleHDKPI(w http.ResponseWriter, r *http.Request) {
 		  COUNT(*) FILTER (WHERE status NOT IN ('resolved','closed') AND resolve_due_at < now()) AS sla_breached,
 		  COALESCE(AVG(EXTRACT(EPOCH FROM (now()-created_at))/3600.0) FILTER (WHERE status NOT IN ('resolved','closed')),0) AS avg_aging_hours,
 		  COUNT(*) FILTER (WHERE status IN ('resolved','closed') AND resolved_at::date = current_date) AS resolved_today,
-		  COUNT(*) FILTER (WHERE status NOT IN ('resolved','closed') AND assignee_user_id IS NULL) AS unassigned_count
+		  COUNT(*) FILTER (WHERE status NOT IN ('resolved','closed') AND assignee_user_id IS NULL) AS unassigned_count,
+		  COALESCE(AVG(csat_score) FILTER (WHERE csat_score IS NOT NULL),0) AS csat_avg,
+		  COUNT(*) FILTER (WHERE csat_score IS NOT NULL) AS csat_count,
+		  COUNT(*) FILTER (WHERE status NOT IN ('resolved','closed') AND escalation_level > 0) AS escalated_open
 		FROM hd_tickets
 		WHERE ($1='' OR tenant_id=$1::uuid)`, tid,
-	).Scan(&k.OpenCount, &k.SLABreached, &k.AvgAgingHours, &k.ResolvedToday, &k.UnassignedCount)
+	).Scan(&k.OpenCount, &k.SLABreached, &k.AvgAgingHours, &k.ResolvedToday, &k.UnassignedCount,
+		&k.CSATAvg, &k.CSATCount, &k.EscalatedOpen)
 	writeJSON(w, 200, map[string]any{
 		"open_count":       k.OpenCount,
 		"sla_breached":     k.SLABreached,
 		"avg_aging_hours":  round2(k.AvgAgingHours),
 		"resolved_today":   k.ResolvedToday,
 		"unassigned_count": k.UnassignedCount,
+		"csat_avg":         round2(k.CSATAvg),
+		"csat_count":       k.CSATCount,
+		"escalated_open":   k.EscalatedOpen,
 	})
 }
 

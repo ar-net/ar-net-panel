@@ -487,6 +487,22 @@ func startBackground(ctx context.Context, srv *api.Server, st *store.Store) {
 			}
 		}()
 	}
+	// HelpDesk SLA auto-escalation (priority bump + notify).
+	go func() {
+		t := time.NewTicker(3 * time.Minute)
+		defer t.Stop()
+		time.Sleep(90 * time.Second)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if n := srv.RunHelpdeskEscalation(ctx); n > 0 {
+					slog.Info("helpdesk sla escalations", "count", n)
+				}
+			}
+		}
+	}()
 }
 
 // worker runs integration loops without the panel or agent HTTP servers.

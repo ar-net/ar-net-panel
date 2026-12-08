@@ -324,6 +324,7 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Use(requireHelpdeskPortalWriter)
 						r.Post("/helpdesk/tickets", s.handleHDTicketCreate)
 						r.Patch("/helpdesk/tickets/{id}", s.handleHDTicketPatch)
+						r.Post("/helpdesk/tickets/{id}/csat", s.handleHDTicketCSAT)
 					})
 					// ---------- Assets (read) ----------
 					r.Get("/assets", s.handleAssetList)
@@ -412,6 +413,7 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/helpdesk/tickets/{id}/approvals/{approvalID}/decide", s.handleHDTicketApprovalDecide)
 						r.Post("/helpdesk/tickets/{id}/watchers", s.handleHDTicketWatcherAdd)
 						r.Delete("/helpdesk/tickets/{id}/watchers/{userID}", s.handleHDTicketWatcherRemove)
+						r.Post("/helpdesk/tickets/{id}/escalate", s.handleHDTicketEscalate)
 						r.Post("/helpdesk/substitutions", s.handleHDSubstitutionCreate)
 						r.Delete("/helpdesk/substitutions/{id}", s.handleHDSubstitutionDelete)
 						r.Put("/whistleblower/policy", s.handleWhistleblowerPolicyPut)
