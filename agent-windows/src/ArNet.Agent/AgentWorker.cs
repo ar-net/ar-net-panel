@@ -40,10 +40,15 @@ public sealed class AgentWorker : BackgroundService
         if (OperatingSystem.IsWindows())
         {
             AgentProtect.ApplyServiceRecovery(_log);
-            TrayHub.Version = AgentInfo.Version;
-            TrayHub.Start(_log);
-            TrayLauncher.EnsureLogonTask(_log);
-            TrayLauncher.TryStartInActiveSession(_log);
+            if (!_o.IsScanServer)
+            {
+                TrayHub.Version = AgentInfo.Version;
+                TrayHub.Start(_log);
+                TrayLauncher.EnsureLogonTask(_log);
+                TrayLauncher.TryStartInActiveSession(_log);
+            }
+            else
+                _log.LogInformation("Scan server role: tray/Activity/DataGuard disabled; network probe enabled.");
         }
         var errs = _o.Validate(requireToken: false);
         if (errs.Count > 0)
@@ -64,15 +69,30 @@ public sealed class AgentWorker : BackgroundService
 
                 var (cpuPct, memPct, diskPct, netBps) = LiveMetrics.Sample();
                 string? hbActiveUrl = null, hbActiveTitle = null;
-                if (OperatingSystem.IsWindows())
+                if (OperatingSystem.IsWindows() && !_o.IsScanServer)
                 {
                     _activity.RefreshActiveTab();
                     var tab = _activity.GetActiveTabSnapshot();
                     if (!string.IsNullOrWhiteSpace(tab.ActiveUrl)) hbActiveUrl = tab.ActiveUrl;
                     if (!string.IsNullOrWhiteSpace(tab.ActiveTitle)) hbActiveTitle = tab.ActiveTitle;
                 }
+                var modules = _o.IsScanServer
+                    ? new Dictionary<string, string>
+                    {
+                        ["role"] = AgentOptions.RoleScanServer,
+                        ["heartbeat"] = "ok", ["inventory"] = "ok", ["commands"] = "pull",
+                        ["network"] = "probe", ["activity"] = "off", ["dataguard"] = "off",
+                        ["remote"] = "off", ["telemetry"] = "ok", ["patches"] = "off",
+                    }
+                    : new Dictionary<string, string>
+                    {
+                        ["role"] = AgentOptions.RoleEndpoint,
+                        ["heartbeat"] = "ok", ["inventory"] = "ok", ["commands"] = "pull",
+                        ["telemetry"] = "ok", ["patches"] = "ok", ["network"] = "probe",
+                        ["remote"] = "desktop", ["activity"] = "ok",
+                    };
                 var hb = await _client.HeartbeatAsync(new HeartbeatRequest(AgentInfo.Version, InventoryCollector.UptimeSec(),
-                    new() { ["heartbeat"] = "ok", ["inventory"] = "ok", ["commands"] = "pull", ["telemetry"] = "ok", ["patches"] = "ok", ["network"] = "probe", ["remote"] = "desktop", ["activity"] = "ok" },
+                    modules,
                     InventoryCollector.Hostname(), InventoryCollector.OsVersion(),
                     CpuPct: cpuPct, MemPct: memPct, DiskPct: diskPct, NetBps: netBps,
                     ActiveUrl: hbActiveUrl, ActiveTitle: hbActiveTitle), ct);
@@ -94,7 +114,7 @@ public sealed class AgentWorker : BackgroundService
                     }
                 }
 
-                if (OperatingSystem.IsWindows())
+                if (OperatingSystem.IsWindows() && !_o.IsScanServer)
                 {
                     UsbPolicyEnforcer.Apply(hb.UsbPolicy, _log);
                     _activity.ApplyPolicy(hb.ActivityPolicy);
@@ -108,19 +128,20 @@ public sealed class AgentWorker : BackgroundService
                     await SendInventoryAsync(ct);
                     nextInventory = DateTimeOffset.UtcNow + _o.InventoryInterval;
                 }
-                if (_telemetry.Due)
+                if (_telemetry.Due && !_o.IsScanServer)
                 {
                     try { await _telemetry.RunOnceAsync(_client, ct); }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     { _log.LogWarning(ex, "Telemetria nieudana — ponowię w następnym cyklu."); _telemetry.ScheduleSoon(); }
                 }
-                if (OperatingSystem.IsWindows())
+                if (OperatingSystem.IsWindows() && !_o.IsScanServer)
                 {
                     try { await _activity.TickAndMaybeUploadAsync(_client, ct); }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     { _log.LogWarning(ex, "Activity sample/upload failed"); }
                 }
-                RelayDialout.MaybeStart(_client, hb.RelayRecommended, _log, ct);
+                if (!_o.IsScanServer)
+                    RelayDialout.MaybeStart(_client, hb.RelayRecommended, _log, ct);
                 await FlushHelpdeskBroadcastAcksAsync(ct);
                 if (hb.RenewRecommended) await RenewAsync(ct);
 

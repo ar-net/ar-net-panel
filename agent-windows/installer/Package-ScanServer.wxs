@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Ar-Net Scan Server — MSI for Windows Server in the client LAN (Axence-like probe host).
+  Install: C:\Program Files\ArNet\ScanServer; data: %ProgramData%\ArNet\ScanServer.
+  Same SERVER_URL / LICENSE_KEY placeholders as the endpoint agent for panel personalization.
+  Silent: msiexec /i ArNetScanServer-…-x64.msi /qn
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Ar-Net Scan Server" Manufacturer=" / Ar-Net" Version="$(var.ProductVersion)"
+           UpgradeCode="8D4F2A3B-6C9E-5F70-AB2D-3E5C7F9A1B24" Scope="perMachine" Compressed="yes" InstallerVersion="500"
+           Language="1033" Codepage="1252">
+    <SummaryInformation Description="Ar-Net Scan Server — LAN discovery/SNMP probe (mTLS outbound :9443)" />
+    <MajorUpgrade DowngradeErrorMessage="A newer Ar-Net Scan Server is already installed." Schedule="afterInstallInitialize" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="mszip" />
+
+    <Property Id="SERVER_URL" Secure="yes" Value="https://arnet-server-url-placeholder.invalid:9443/______________________________________________" />
+    <Property Id="ENROLL_TOKEN" Secure="yes" Hidden="yes" />
+    <Property Id="LICENSE_KEY" Secure="yes" Hidden="yes" Value="AR-00000-00000-00000-00000" />
+    <Property Id="SERVER_CA_FILE" Secure="yes" />
+    <?if $(var.DefaultServerPin) != "" ?>
+    <Property Id="SERVER_PIN" Secure="yes" Value="$(var.DefaultServerPin)" />
+    <?else?>
+    <Property Id="SERVER_PIN" Secure="yes" />
+    <?endif?>
+    <Property Id="USE_TPM" Secure="yes" Value="1" />
+    <Property Id="AGENT_ROLE" Secure="yes" Value="scan_server" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <Property Id="EXISTING_SERVER_URL">
+      <RegistrySearch Id="ExistingScanServerUrl" Root="HKLM" Key="SOFTWARE\ArNet\ScanServer" Name="ServerUrl" Type="raw" Bitness="always64" />
+    </Property>
+
+    <Launch Condition="Installed OR SERVER_URL OR EXISTING_SERVER_URL OR UILevel &gt;= 5"
+            Message="Provide SERVER_URL=https://HOST:9443 and LICENSE_KEY=AR-… on first install (install on Windows Server in the client LAN)." />
+
+    <SetProperty Id="SERVER_CA_FILE" Value="[CommonAppDataFolder]ArNet\ScanServer\server-ca.crt"
+                 After="CostFinalize" Sequence="execute" Condition="NOT SERVER_CA_FILE" />
+    <SetProperty Id="SERVER_URL" Value="[EXISTING_SERVER_URL]"
+                 After="AppSearch" Sequence="first" Condition="NOT SERVER_URL AND EXISTING_SERVER_URL" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="ArNetDir" Name="ArNet">
+        <Directory Id="INSTALLFOLDER" Name="ScanServer" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="ArNetDataRoot" Name="ArNet">
+        <Directory Id="DATADIR" Name="ScanServer" />
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Ar-Net Scan Server" Level="1">
+      <Component Id="ScanServerExe" Directory="INSTALLFOLDER" Bitness="always64">
+        <File Id="ArNetScanServerExe" Source="$(var.PublishDir)ArNetAgent.exe" Name="ArNetAgent.exe" KeyPath="yes" />
+        <ServiceInstall Id="SvcInstall" Name="ArNetScanServer" DisplayName="Ar-Net Scan Server" Type="ownProcess" Start="auto" ErrorControl="normal"
+                        Account="LocalSystem" Vital="yes"
+                        Description="Ar-Net Scan Server $(var.ProductVersion) — LAN discovery/SNMP probe; outbound mTLS :9443 only.">
+          <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart"
+                              RestartServiceDelayInSeconds="60" ResetPeriodInDays="1" />
+        </ServiceInstall>
+        <ServiceControl Id="SvcControl" Name="ArNetScanServer" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+      </Component>
+
+      <Component Id="ScanServerCaInstallDir" Directory="INSTALLFOLDER" Bitness="always64">
+        <File Id="CaddyLocalRootCrtScan" Source="$(var.PublishDir)caddy-local-root.crt" KeyPath="yes" />
+      </Component>
+
+      <?ifdef IncludePublisherKey ?>
+      <Component Id="ScanServerPublisherKey" Directory="INSTALLFOLDER" Bitness="always64">
+        <File Id="UpdatePublisherPemScan" Source="$(var.PublishDir)update-publisher.pem" KeyPath="yes" />
+      </Component>
+      <?endif?>
+
+      <Component Id="ScanServerDataDir" Directory="DATADIR" Bitness="always64" Guid="C3D4E5F6-A7B8-4901-C234-56789ABCDEF0">
+        <CreateFolder>
+          <util:PermissionEx User="SYSTEM" GenericAll="yes" />
+          <util:PermissionEx User="Administrators" GenericAll="yes" />
+        </CreateFolder>
+        <RegistryValue Root="HKLM" Key="SOFTWARE\ArNet\ScanServer" Name="DataDir" Type="string" Value="[DATADIR]" KeyPath="yes" />
+      </Component>
+      <Component Id="ScanServerCa" Directory="DATADIR" Bitness="always64">
+        <File Id="ServerCaCrtScan" Source="$(var.PublishDir)caddy-local-root.crt" Name="server-ca.crt" KeyPath="yes" />
+      </Component>
+
+      <Component Id="ScanServerConfig" Directory="INSTALLFOLDER" Bitness="always64" Condition="SERVER_URL" Transitive="yes" Guid="D4E5F6A7-B8C9-4012-D345-6789ABCDEF01">
+        <RegistryKey Id="ArNetScanServerConfigKey" Root="HKLM" Key="SOFTWARE\ArNet\ScanServer" ForceCreateOnInstall="yes">
+          <util:PermissionEx User="SYSTEM" GenericAll="yes" />
+          <util:PermissionEx User="Administrators" GenericAll="yes" />
+          <RegistryValue Name="ServerUrl" Type="string" Value="[SERVER_URL]" KeyPath="yes" />
+          <RegistryValue Name="EnrollToken" Type="string" Value="[ENROLL_TOKEN]" />
+          <RegistryValue Name="LicenseKey" Type="string" Value="[LICENSE_KEY]" />
+          <RegistryValue Name="ServerCaFile" Type="string" Value="[SERVER_CA_FILE]" />
+          <RegistryValue Name="ServerPin" Type="string" Value="[SERVER_PIN]" />
+          <RegistryValue Name="UseTpm" Type="string" Value="[USE_TPM]" />
+          <RegistryValue Name="AgentRole" Type="string" Value="scan_server" />
+        </RegistryKey>
+      </Component>
+    </Feature>
+
+    <ui:WixUI Id="WixUI_InstallDir" />
+    <UIRef Id="AgentConfigUI" />
+    <UI>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="AgentConfigDlg" Order="5" />
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="AgentConfigDlg" Order="5" />
+    </UI>
+  </Package>
+</Wix>

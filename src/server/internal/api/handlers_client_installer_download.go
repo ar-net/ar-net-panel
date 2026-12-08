@@ -113,6 +113,10 @@ func (s *Server) handleClientInstallerBundle(w http.ResponseWriter, r *http.Requ
 		note = "Klucz wydany przed podglądem — rotate w Edytuj, aby zapisać kopię; bez tego nie da się zbudować spersonalizowanej paczki."
 	}
 	base := "/api/v1/clients/" + tenantID
+	scanAvail := false
+	if p, err := agentpkg.LatestScanServerMsi(s.agentDistDir()); err == nil && p != nil {
+		scanAvail = true
+	}
 	writeJSON(w, 200, map[string]any{
 		"tenant_id":            dto.TenantID,
 		"tenant_slug":          dto.TenantSlug,
@@ -121,12 +125,16 @@ func (s *Server) handleClientInstallerBundle(w http.ResponseWriter, r *http.Requ
 		"key_fresh":            false,
 		"personalized":         canPersonalize,
 		"msi_command":          "msiexec /i " + agentpkg.ClientPackageName(agentpkg.KindMsi, "latest", dto.TenantSlug) + " /qn",
+		"scan_msi_command":     "msiexec /i " + agentpkg.ClientPackageName(agentpkg.KindScanMsi, "latest", dto.TenantSlug) + " /qn",
 		"powershell":           "powershell -ExecutionPolicy Bypass -File .\\Install-Client.cmd",
 		"package_hint":         "Pobierz spersonalizowany MSI lub ZIP — parametry podłączenia są już w pliku (nie trzeba podawać LICENSE_KEY ręcznie).",
 		"download_zip":         base + "/agent-installer.zip",
 		"download_msi":         base + "/agent-installer.msi",
+		"download_scan_msi":    base + "/scan-server-installer.msi",
+		"scan_server_available": scanAvail,
 		"download_generic_zip": "/api/v1/agent-packages/ArNetAgent-latest-win-x64.zip",
 		"download_generic_msi": "/api/v1/agent-packages/ArNetAgent-latest-x64.msi",
+		"download_generic_scan_msi": "/api/v1/agent-packages/latest.scan.msi",
 		"note":                 note,
 	})
 }
@@ -139,6 +147,10 @@ func (s *Server) handleClientInstallerDownloadMSI(w http.ResponseWriter, r *http
 	s.serveClientInstaller(w, r, agentpkg.KindMsi)
 }
 
+func (s *Server) handleClientInstallerDownloadScanMSI(w http.ResponseWriter, r *http.Request) {
+	s.serveClientInstaller(w, r, agentpkg.KindScanMsi)
+}
+
 func (s *Server) clientPackageCacheDir(tenantID string) string {
 	root := "/var/lib/arnet/uploads"
 	if s.Cfg != nil && strings.TrimSpace(s.Cfg.UploadDir) != "" {
@@ -149,7 +161,7 @@ func (s *Server) clientPackageCacheDir(tenantID string) string {
 
 func clientPackageCacheKey(in agentpkg.PersonalizeInput, kind, version string) string {
 	sum := sha256.Sum256([]byte(strings.Join([]string{
-		kind, version, in.ServerURL, in.LicenseKey, in.ServerPin, in.TenantSlug,
+		kind, version, in.ServerURL, in.LicenseKey, in.ServerPin, in.TenantSlug, in.AgentRole,
 	}, "\x1e")))
 	return hex.EncodeToString(sum[:8])
 }
@@ -201,6 +213,18 @@ func (s *Server) serveClientInstaller(w http.ResponseWriter, r *http.Request, ki
 		baseName = base.Name
 		filename = agentpkg.ClientPackageName(agentpkg.KindMsi, version, dto.TenantSlug)
 		ctype = "application/x-msi"
+	case agentpkg.KindScanMsi:
+		in.AgentRole = "scan_server"
+		base, err := agentpkg.LatestScanServerMsi(s.agentDistDir())
+		if err != nil || base == nil {
+			writeErr(w, 404, "not_found", "Brak bazowego MSI Scan Server na serwerze (/opt/arnet/downloads). Zbuduj ArNetScanServer-…-x64.msi.")
+			return
+		}
+		version = base.Version
+		basePath = base.Path
+		baseName = base.Name
+		filename = agentpkg.ClientPackageName(agentpkg.KindScanMsi, version, dto.TenantSlug)
+		ctype = "application/x-msi"
 	default:
 		writeErr(w, 400, "bad_kind", "Nieobsługiwany format.")
 		return
@@ -229,11 +253,11 @@ func (s *Server) serveClientInstaller(w http.ResponseWriter, r *http.Request, ki
 				s.internalErr(w, r, err)
 				return
 			}
-		case agentpkg.KindMsi:
+		case agentpkg.KindMsi, agentpkg.KindScanMsi:
 			if err := agentpkg.PatchMSIFile(basePath, cachePath, in); err != nil {
 				// Legacy MSI without LICENSE_KEY placeholder → ZIP with msiexec.cmd
 				fallback = true
-				filename = strings.TrimSuffix(agentpkg.ClientPackageName(agentpkg.KindMsi, version, dto.TenantSlug), ".msi") + "-msi.zip"
+				filename = strings.TrimSuffix(agentpkg.ClientPackageName(kind, version, dto.TenantSlug), ".msi") + "-msi.zip"
 				ctype = "application/zip"
 				cachePath = filepath.Join(cacheDir, cacheKey+"-"+filename)
 				if err2 := agentpkg.MSIFallbackZIPFile(basePath, cachePath, in, baseName); err2 != nil {

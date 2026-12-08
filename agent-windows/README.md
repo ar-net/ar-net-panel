@@ -51,21 +51,37 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn `
 MSI zapisuje konfigurację w `HKLM\SOFTWARE\ArNet\Agent` (ACL: SYSTEM + Administratorzy).
 Odinstalowanie: `msiexec /x ArNetAgent-0.5.0-x64.msi /qn` (albo Apps & Features). Odwołaj agenta także w panelu.
 
+### Scan Server (Windows Server w LAN klienta)
+
+Osobny MSI (`ArNetScanServer-…-x64.msi`) — ta sama binarka, usługa `ArNetScanServer`,
+rejestr `HKLM\SOFTWARE\ArNet\ScanServer`, katalog `C:\Program Files\ArNet\ScanServer`.
+Rola `scan_server`: discovery/SNMP, bez Activity/WWW/USB/tray. Spersonalizowany download
+z panelu: Agenci → **Scan** / `…/clients/{id}/scan-server-installer.msi`.
+
 Budowa MSI:
 
+**Produkcja / panel MDR:** zawsze buduj na serwerze MDR (`/opt/arnet/build/agent-windows` +
+`scripts/build-linux.sh` → `/opt/arnet/downloads`). Nie wgrywaj lokalnie zbudowanych ZIP/MSI
+jako release produkcyjny.
+
+Na MDR wymagane:
+- Microsoft .NET SDK 8 w `/usr/share/dotnet` (z `Microsoft.NET.Sdk.WindowsDesktop` — AgentTray)
+- env: `/opt/arnet/build/dotnet-windowsdesktop.env` + `agent-build.env`
+- Docker image `jkroepke/wixtoolset` (MSI), `zip`
+
+```bash
+# Na MDR (źródło w /opt/arnet/build/agent-windows)
+source /opt/arnet/build/agent-build.env   # ARNET_PANEL_URL, PIN, DOWNLOADS_DIR, DOTNET_ROOT, …
+./scripts/build-linux.sh
+# SKIP_MSI=1 ./scripts/build-linux.sh   # ZIP only
+# Wynik: ArNetAgent-…-win-x64.zip, ArNetAgent-…-x64.msi, ArNetScanServer-…-x64.msi
+```
+
 ```powershell
-# Windows (.NET SDK 8 + WiX NuGet)
+# Windows — tylko lokalny smoke / dev (nie na produkcję MDR)
 .\scripts\build.ps1                # exe + zip + MSI (gdy WiX OK)
 .\scripts\build.ps1 -Msi -SignThumbprint <SHA1>
 .\scripts\build.ps1 -SkipMsi       # tylko katalog + zip
-```
-
-```bash
-# Linux (Docker image jkroepke/wixtoolset under Wine)
-# MSI is written to /tmp inside the container first — Wine cannot create MSI DBs on bind mounts (error 1627).
-ARNET_PANEL_URL=https://panel.example:9443 ARNET_SERVER_PIN=… \
-  ARNET_DOWNLOADS_DIR=/opt/arnet/downloads ./scripts/build-linux.sh
-# SKIP_MSI=1 ./scripts/build-linux.sh   # ZIP only
 ```
 
 ### ZIP + Install-ArNetAgent.ps1

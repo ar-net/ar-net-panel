@@ -1,0 +1,30 @@
+<!--
+  MSI Scan Server (WiX Toolset v5) — LAN discovery/SNMP probe on Windows Server.
+  Same PublishDir as the endpoint agent (ArNetAgent.exe + CA + publisher key).
+  SERVER_URL / LICENSE_KEY placeholders match agentpkg personalization.
+-->
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <OutputName>ArNetScanServer-$(ProductVersion)-x64</OutputName>
+    <Platform>x64</Platform>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <ProductVersion Condition="'$(ProductVersion)' == ''">0.5.13</ProductVersion>
+    <PublishDir Condition="'$(PublishDir)' == ''">..\dist\ArNetAgent-win-x64\</PublishDir>
+    <DefaultServerUrl Condition="'$(DefaultServerUrl)' == ''">https://panel.kolbaskowo.local:8443</DefaultServerUrl>
+    <DefaultServerPin Condition="'$(DefaultServerPin)' == ''"></DefaultServerPin>
+    <DefineConstants>ProductVersion=$(ProductVersion);PublishDir=$(PublishDir);DefaultServerUrl=$(DefaultServerUrl);DefaultServerPin=$(DefaultServerPin)</DefineConstants>
+    <SuppressValidation>false</SuppressValidation>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="Exists('$(PublishDir)update-publisher.pem')">
+    <DefineConstants>$(DefineConstants);IncludePublisherKey=1</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Package-ScanServer.wxs" />
+    <Compile Include="AgentConfigDlg.wxs" />
+    <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
+    <PackageReference Include="WixToolset.UI.wixext" Version="5.0.2" />
+  </ItemGroup>
+</Project>

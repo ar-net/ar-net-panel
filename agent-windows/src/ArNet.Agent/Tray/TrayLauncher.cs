@@ -45,6 +45,12 @@ public static class TrayLauncher
         try
         {
             if (ResolveTrayPath() == null) return;
+            // Avoid stacking icons when the service restarts while a tray is already visible.
+            if (Process.GetProcessesByName("ArNetAgentTray").Length > 0)
+            {
+                log.LogDebug("TrayLauncher: ArNetAgentTray already running — skip schtasks /Run");
+                return;
+            }
             var code = RunSchtasks($"/Run /TN \"{TaskName}\"");
             log.LogDebug("TrayLauncher: schtasks run exit={Code}", code);
         }

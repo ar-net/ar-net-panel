@@ -507,9 +507,81 @@
     return false;
   }
 
+  // Module/nav icons (outline SVG) — console chrome; no competitor assets.
+  const ICON_PATHS = {
+    dashboard: "M3 3h8v8H3V3zm10 0h8v5h-8V3zM3 13h8v8H3v-8zm10 7h8v-8h-8v8z",
+    network: "M12 2a3 3 0 0 1 3 3v1h4v4h-1a3 3 0 1 1 0 2h1v4h-4v1a3 3 0 1 1-2 0v-1H9v1a3 3 0 1 1-2 0v-1H3v-4h1a3 3 0 1 1 0-2H3V6h4V5a3 3 0 0 1 3-3z",
+    map: "M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3V6zm6 0v12m6-9v12",
+    inventory: "M4 7h16v12H4V7zm2-3h12l2 3H4l2-3zm4 8h4",
+    computers: "M4 5h16v10H4V5zm2 12h4m4 0h4M12 15v2",
+    users: "M16 11a4 4 0 1 0-8 0 4 4 0 0 0 8 0zM4 20a8 8 0 0 1 16 0",
+    dataguard: "M12 3l8 3v5c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-3z",
+    helpdesk: "M4 5h16v10H8l-4 4V5zm4 4h8M8 12h5",
+    alarms: "M12 3a7 7 0 0 1 7 7v3l2 3H3l2-3v-3a7 7 0 0 1 7-7zm0 16a2 2 0 0 0 2-2H10a2 2 0 0 0 2 2z",
+    agents: "M12 2l3 3-3 3-3-3 3-3zm0 7a5 5 0 0 1 5 5v2H7v-2a5 5 0 0 1 5-5zm-7 9h14v2H5v-2z",
+    settings: "M12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6zm0-6v2m0 14v2M4.9 6.3l1.4 1.4M17.7 16.3l1.4 1.4M3 12h2m14 0h2M4.9 17.7l1.4-1.4M17.7 7.7l1.4-1.4",
+    reports: "M5 4h14v16H5V4zm3 4h8M8 12h8M8 16h5",
+    backup: "M12 3a7 7 0 0 1 7 7h2l-3 4-3-4h2a5 5 0 1 0-5 5v2a7 7 0 0 1 0-14z",
+    license: "M7 4h10v16H7V4zm3 4h4M9 12h6M9 16h4",
+    mobile: "M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zm4 15h.01",
+    scripts: "M8 4h9l3 3v13H8V4zm9 0v3h3M10 10h6M10 14h6M10 18h4",
+    clients: "M3 10h7V4H3v6zm11-6v6h7V4h-7zM3 20h7v-6H3v6zm11 0h7v-6h-7v6z",
+    security: "M12 3l8 4v5c0 4.5-3 8-8 9-5-1-8-4.5-8-9V7l8-4zm-1 5v5l4 2",
+    audit: "M9 5H5v14h14v-4M14 5h5v5M9 15l3 3 8-10",
+    assets: "M4 8l8-4 8 4v8l-8 4-8-4V8zm8 0v12m0-12L4 12m8-4l8 4",
+    updates: "M12 3v6l3-3M12 3L9 6m3 15v-6l3 3m-3-3l-3 3M4 12h4m8 0h4",
+    winget: "M4 7h16v3H4V7zm2 5h12v7H6v-7zm3-8h6v3H9V4z",
+    product: "M12 2l9 5v10l-9 5-9-5V7l9-5zm0 5v13m0-13L5 11m7-4l7 4",
+    admin: "M12 2a4 4 0 0 1 4 4v2h2v12H6V8h2V6a4 4 0 0 1 4-4zm0 2a2 2 0 0 0-2 2v2h4V6a2 2 0 0 0-2-2z",
+    tools: "M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4L15 12l-2.3-2.3 2-3.4z",
+    search: "M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14zm9 16l-4-4",
+    bullet: "M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8z",
+  };
+  const ROUTE_ICON = {
+    przeglad: "dashboard", network: "network", siec: "network", "siec/mapy": "map",
+    "siec/duplikaty": "search", "siec/syslog": "reports", "siec/traps": "alarms",
+    "siec/port-maps": "map", "siec/netflow": "network", "siec/uptime-report": "reports",
+    "siec/mib-browser": "tools", "siec/snmpv3": "security",
+    inventory: "inventory", computers: "computers", licencje: "license",
+    "inventory/dystrybucja": "updates", "inventory/winget": "winget",
+    "inventory/offline": "inventory", aktualizacje: "updates",
+    assets: "assets", "assets/graf": "map",
+    users: "users", "users/obecnosc": "users", "users/smart-groups": "users",
+    "users/merge": "users", "users/ad-connectors": "admin", "users/wizytowki": "users",
+    "users/ad-tree": "admin", "users/ad-rsop": "security", "users/productywnosc-trend": "reports",
+    "users/rozpoznawanie": "search", "moja-aktywnosc": "users",
+    dataguard: "dataguard", "dataguard/acls": "security", "dataguard/device-policy": "dataguard",
+    helpdesk: "helpdesk", "helpdesk/tickety": "helpdesk", "helpdesk/nowy": "helpdesk",
+    "helpdesk/kpi": "reports", "helpdesk/komunikaty": "helpdesk", "helpdesk/raporty": "reports",
+    "helpdesk/sla": "alarms", "helpdesk/kategorie": "helpdesk", "helpdesk/pola": "settings",
+    "helpdesk/zastepstwa": "users", "helpdesk/kb": "reports", "helpdesk/sciezki-zatwierdzen": "audit",
+    "helpdesk/chat": "helpdesk", "helpdesk/poczta": "helpdesk", sygnalista: "security",
+    alarmowanie: "alarms", zdarzenia: "alarms", powiadomienia: "alarms", raporty: "reports",
+    nakivo: "backup", agenci: "agents", skrypty: "scripts",
+    "platforma/profile-agentow": "agents", regulacje: "audit", mobile: "mobile",
+    "o-programie": "license", produkt: "product", ustawienia: "settings",
+    klienci: "clients", uzytkownicy: "admin", audyt: "audit", bezpieczenstwo: "security",
+    "moje-zasoby": "assets",
+  };
+  const MODULE_ICON = {
+    AdminCenter: "dashboard", Network: "network", Inventory: "inventory",
+    Users: "users", "Users / SmartTime": "users", DataGuard: "dataguard",
+    HelpDesk: "helpdesk", Alarmowanie: "alarms", Backup: "backup",
+    Platforma: "agents", Administracja: "admin",
+  };
+  function ico(name, cls) {
+    const d = ICON_PATHS[name] || ICON_PATHS.bullet;
+    return h("span", { class: "nav-ico" + (cls ? (" " + cls) : ""), "aria-hidden": "true" },
+      h("svg:svg", { viewBox: "0 0 24 24", width: "16", height: "16", fill: "none", stroke: "currentColor", "stroke-width": "1.75", "stroke-linecap": "round", "stroke-linejoin": "round" },
+        h("svg:path", { d })));
+  }
+  function routeIco(id) {
+    return ico(ROUTE_ICON[id] || "bullet");
+  }
+
   function navLink(id, label, routeFull, hint, badge, nested) {
     const m = navMatch(routeFull, id);
-    const kids = [h("span", { class: "nav-label" }, label)];
+    const kids = [routeIco(id), h("span", { class: "nav-label" }, label)];
     if (badge === "later") kids.push(h("span", { class: "soon", title: hint || "" }, "później"));
     return h("a", {
       href: "#/" + id,
@@ -525,7 +597,9 @@
     const groups = isClient() ? NAV_GROUPS_CLIENT : NAV_GROUPS_OPS;
     const nodes = [];
     for (const g of groups) {
-      nodes.push(h("div", { class: "nav-sep", role: "presentation" }, g.title));
+      nodes.push(h("div", { class: "nav-sep", role: "presentation" },
+        ico(MODULE_ICON[g.title] || "bullet", "nav-ico-sep"),
+        h("span", {}, g.title)));
       for (const [id, label, hint, badge] of g.items) {
         nodes.push(navLink(id, label, routeFull, hint, badge, false));
       }
@@ -539,7 +613,8 @@
       }
     }
     if (!isClient() && isAdmin()) {
-      nodes.push(h("div", { class: "nav-sep", role: "presentation" }, "Administracja"));
+      nodes.push(h("div", { class: "nav-sep", role: "presentation" },
+        ico("admin", "nav-ico-sep"), h("span", {}, "Administracja")));
       for (const [id, label, hint] of NAV_ADMIN) nodes.push(navLink(id, label, routeFull, hint));
     }
     if (!isClient()) nodes.push(navLink("ustawienia", "Ustawienia", routeFull, "Opcje · raporty · konto"));
@@ -563,7 +638,7 @@
       role: "menuitem",
       title: label,
       onclick: () => { document.body.classList.remove("nav-open"); },
-    }, label);
+    }, routeIco(id), h("span", { class: "ribbon-link-label" }, label));
   }
 
   function ribbonGroup(title, links) {
@@ -1638,18 +1713,26 @@
         h("tbody", {}, rows)));
   }
   function pageHead(title, sub, ...right) {
+    const routeId = (location.hash || "").replace(/^#\/?/, "").split("?")[0];
+    const iconName = ROUTE_ICON[routeId] || MODULE_ICON[title] || "bullet";
     return h("div", { class: "page-head" },
-      h("div", { class: "page-head-copy" }, h("h1", {}, title), sub ? h("div", { class: "muted page-sub" }, sub) : null),
+      h("div", { class: "page-head-copy" },
+        h("h1", { class: "page-head-title" }, ico(iconName, "page-ico"), h("span", {}, title)),
+        sub ? h("div", { class: "muted page-sub" }, sub) : null),
       right && right.length ? h("div", { class: "row-actions page-head-actions" }, ...right.filter(Boolean)) : null);
   }
   function featureTile(href, title, desc, badge) {
+    const routeId = String(href || "").replace(/^#\/?/, "").split("?")[0];
     return h("a", { class: "feature-tile", href: href },
-      h("div", { class: "feature-tile-top" }, h("strong", {}, title), badge ? h("span", { class: "soon" }, badge) : null),
+      h("div", { class: "feature-tile-top" },
+        ico(ROUTE_ICON[routeId] || "bullet", "tile-ico"),
+        h("strong", {}, title),
+        badge ? h("span", { class: "soon" }, badge) : null),
       h("p", { class: "muted" }, desc));
   }
   function moduleLanding(title, lead, tiles) {
     return h("section", { class: "card module-landing" },
-      h("h1", {}, title),
+      h("h1", { class: "page-head-title" }, ico(MODULE_ICON[title] || "bullet", "page-ico"), h("span", {}, title)),
       lead ? h("p", { class: "lead muted" }, lead) : null,
       h("div", { class: "feature-grid" }, ...tiles));
   }
@@ -3989,7 +4072,8 @@
     try { pkg = await api("GET", "/agent-packages"); } catch (_) { /* brak paczki / endpointu */ }
     const items = pkg.items || [];
     const latestZip = items.find((p) => p.kind === "zip") || items.find((p) => /\.zip$/i.test(p.name || ""));
-    const latestMsi = items.find((p) => p.kind === "msi") || items.find((p) => /\.msi$/i.test(p.name || ""));
+    const latestMsi = items.find((p) => p.kind === "msi") || items.find((p) => /^ArNetAgent-.*\.msi$/i.test(p.name || ""));
+    const latestScanMsi = items.find((p) => p.kind === "scan_msi") || items.find((p) => /^ArNetScanServer-.*\.msi$/i.test(p.name || ""));
     const pin = pkg.server_pin || (latestZip && latestZip.server_pin) || (latestMsi && latestMsi.server_pin) || "";
     const sizeOf = (p) => p ? (p.size / 1e6).toFixed(1) + " MB" : "—";
     const host = location.hostname.includes(":") ? "[" + location.hostname + "]" : location.hostname;
@@ -4023,7 +4107,7 @@
     }
     const labelClient = clientName || (focusBundle && focusBundle.license && focusBundle.license.tenant_name) || "";
 
-    if (!latestZip && !latestMsi && !licenses.length) {
+    if (!latestZip && !latestMsi && !latestScanMsi && !licenses.length) {
       return h("section", { class: "card" },
         h("h2", {}, "Instalatory agentów"),
         h("div", { class: "empty" }, "Brak paczki na serwerze (/opt/arnet/downloads). Wgraj ZIP (build-linux.sh) i/lub MSI."));
@@ -4034,6 +4118,7 @@
         const b = await api("GET", "/clients/" + encodeURIComponent(l.tenant_id) + "/agent-installer");
         const msiHref = b.download_msi || ("/api/v1/clients/" + encodeURIComponent(l.tenant_id) + "/agent-installer.msi");
         const zipHref = b.download_zip || ("/api/v1/clients/" + encodeURIComponent(l.tenant_id) + "/agent-installer.zip");
+        const scanHref = b.download_scan_msi || ("/api/v1/clients/" + encodeURIComponent(l.tenant_id) + "/scan-server-installer.msi");
         const name = l.tenant_name || b.tenant_slug || "klient";
         info("Instalacja agenta · " + name,
           h("p", {}, "Spersonalizowany instalator dla ", h("b", {}, name),
@@ -4047,10 +4132,19 @@
           h("p", { class: "row-actions" },
             h("a", { class: "btn sm primary", href: msiHref, download: true }, "MSI · " + name),
             " ",
-            h("a", { class: "btn sm", href: zipHref, download: true }, "ZIP · " + name)),
+            h("a", { class: "btn sm", href: zipHref, download: true }, "ZIP · " + name),
+            latestScanMsi || b.scan_server_available
+              ? [" ", h("a", { class: "btn sm", href: scanHref, download: true }, "Scan Server · " + name)]
+              : null),
           h("h3", {}, "2. MSI (zalecane, jako Administrator)"),
           h("div", { class: "secret mono" }, b.msi_command ||
 `msiexec /i "ArNetAgent-…-${b.tenant_slug || "klient"}-x64.msi" /qn`),
+          (latestScanMsi || b.scan_server_available) ? h("h3", {}, "2b. Scan Server (Windows Server w LAN klienta)") : null,
+          (latestScanMsi || b.scan_server_available) ? h("div", { class: "secret mono" }, b.scan_msi_command ||
+`msiexec /i "ArNetScanServer-…-${b.tenant_slug || "klient"}-x64.msi" /qn`) : null,
+          (latestScanMsi || b.scan_server_available) ? h("p", { class: "muted" },
+            "Usługa ", h("code", {}, "ArNetScanServer"), " · katalog ", h("code", {}, "C:\\Program Files\\ArNet\\ScanServer"),
+            " · rola discovery/SNMP (bez Activity/WWW).") : null,
           h("h3", {}, "3. ZIP / PowerShell"),
           h("p", { class: "muted" }, "Rozpakuj ZIP i uruchom Install-Client.cmd (czyta install-config.json)."),
           h("div", { class: "secret mono" }, b.powershell ||
@@ -4069,6 +4163,7 @@
       const ready = !!l.key_revealable;
       const msiHref = "/api/v1/clients/" + encodeURIComponent(l.tenant_id) + "/agent-installer.msi";
       const zipHref = "/api/v1/clients/" + encodeURIComponent(l.tenant_id) + "/agent-installer.zip";
+      const scanHref = "/api/v1/clients/" + encodeURIComponent(l.tenant_id) + "/scan-server-installer.msi";
       const active = tid && l.tenant_id === tid;
       return h("tr", { class: active ? "row-active" : "" },
         h("td", {}, h("b", {}, name), active ? h("span", { class: "badge ok", style: "margin-left:.5rem" }, "Atlas") : null),
@@ -4084,6 +4179,9 @@
           ready
             ? h("a", { class: "btn sm", href: zipHref, download: true, title: "Spersonalizowany ZIP · " + name }, "ZIP")
             : h("button", { class: "btn sm", type: "button", disabled: true }, "ZIP"),
+          ready && latestScanMsi
+            ? h("a", { class: "btn sm", href: scanHref, download: true, title: "Scan Server MSI (Windows Server w LAN) · " + name }, "Scan")
+            : null,
           h("button", { class: "btn sm", type: "button", onclick: () => openClientInstallHelp(l) }, "Instrukcja"))));
     });
 
@@ -4091,7 +4189,8 @@
       ? h("div", { class: "stack" },
           h("h3", {}, "Instalatory per klient"),
           h("p", { class: "muted" }, "W widoku głównym widać wszystkich klientów. Każdy MSI/ZIP ma wbudowany ",
-            h("code", {}, "server_url"), " i ", h("code", {}, "LICENSE_KEY"), " tenanta — bez ręcznego dopisywania parametrów."),
+            h("code", {}, "server_url"), " i ", h("code", {}, "LICENSE_KEY"), " tenanta — bez ręcznego dopisywania parametrów. ",
+            "Przycisk ", h("b", {}, "Scan"), " = serwer skanowania w LAN klienta (Windows Server)."),
           table(["Klient", "Slug", "Agenty", "Paczka", "Pobierz"], clientRows))
       : h("p", { class: "note" }, "Brak klientów / licencji produktu.");
 
@@ -4107,10 +4206,18 @@
             href: (focusBundle && focusBundle.download_zip) || ("/api/v1/clients/" + encodeURIComponent(tid) + "/agent-installer.zip"),
             download: true,
           }, "Instalator " + (labelClient || "klienta") + " · ZIP"),
+          latestScanMsi || (focusBundle && focusBundle.scan_server_available)
+            ? h("a", {
+                class: "btn",
+                href: (focusBundle && focusBundle.download_scan_msi) || ("/api/v1/clients/" + encodeURIComponent(tid) + "/scan-server-installer.msi"),
+                download: true,
+                title: "Scan Server — discovery/SNMP na Windows Server w LAN klienta",
+              }, "Scan Server · MSI")
+            : null,
           pkg.ca_available ? h("a", { class: "btn", href: "/api/v1/agent-packages/caddy-local-root.crt" }, "Pobierz tylko CA") : null)
       : null;
 
-    const baseButtons = (latestMsi || latestZip)
+    const baseButtons = (latestMsi || latestZip || latestScanMsi)
       ? h("details", { class: "mt" },
           h("summary", {}, "Pakiet bazowy (bez klucza) — tylko admin / OTA"),
           h("p", { class: "muted" }, "Surowy MSI/ZIP z ", h("code", {}, "/api/v1/agent-packages"),
@@ -4118,11 +4225,15 @@
           latestMsi
             ? h("p", {}, "MSI ", h("b", { class: "mono" }, latestMsi.name), " · ", sizeOf(latestMsi))
             : h("p", { class: "muted" }, "MSI niedostępne na serwerze — budowa: ", h("code", {}, "build-linux.sh"), "."),
+          latestScanMsi
+            ? h("p", {}, "Scan Server MSI ", h("b", { class: "mono" }, latestScanMsi.name), " · ", sizeOf(latestScanMsi))
+            : h("p", { class: "muted" }, "Scan Server MSI niedostępne — zbuduj ArNetScanServer-…-x64.msi."),
           latestZip
             ? h("p", {}, "ZIP ", h("b", { class: "mono" }, latestZip.name), " · ", sizeOf(latestZip))
             : null,
           h("div", { class: "row-actions" },
             latestMsi ? h("a", { class: "btn sm", href: "/api/v1/agent-packages/latest.msi", download: true }, "Pakiet bazowy · MSI") : null,
+            latestScanMsi ? h("a", { class: "btn sm", href: "/api/v1/agent-packages/latest.scan.msi", download: true }, "Pakiet bazowy · Scan Server") : null,
             latestZip ? h("a", { class: "btn sm", href: "/api/v1/agent-packages/latest", download: true }, "Pakiet bazowy · ZIP") : null))
       : null;
 
@@ -4133,6 +4244,8 @@
         h("li", {}, "Na komputerze Windows uruchom instalator ", h("b", {}, "jako Administrator"),
           ". Spersonalizowana paczka ma już ", h("code", {}, "server_url"), " (panel :9443) i ", h("code", {}, "LICENSE_KEY"), "."),
         h("li", {}, "MSI cichy: ", h("code", { class: "mono" }, "msiexec /i ArNetAgent-<wersja>-<slug>-x64.msi /qn")),
+        h("li", {}, "Scan Server (opcjonalnie, Windows Server w LAN): ", h("code", { class: "mono" }, "msiexec /i ArNetScanServer-<wersja>-<slug>-x64.msi /qn"),
+          " → usługa ", h("code", {}, "ArNetScanServer"), ", katalog ", h("code", {}, "C:\\Program Files\\ArNet\\ScanServer"), "."),
         h("li", {}, "ZIP: rozpakuj → ", h("code", { class: "mono" }, "Install-Client.cmd"),
           " (albo ", h("code", { class: "mono" }, "Install-ArNetAgent.ps1"), " — czyta ", h("code", {}, "install-config.json"), ")."),
         h("li", {}, "Po ~60 s host pojawia się w panelu → Agenci. Katalog: ", h("code", {}, "C:\\Program Files\\ArNet\\Agent"), "."),
@@ -4142,6 +4255,7 @@
       steps.push(
         h("h3", {}, "Komendy dla kontekstu Atlas — " + (labelClient || "klient")),
         h("div", { class: "secret mono" }, focusBundle.msi_command || ""),
+        focusBundle.scan_msi_command ? h("div", { class: "secret mono" }, focusBundle.scan_msi_command) : null,
         h("div", { class: "secret mono" }, focusBundle.powershell || ""));
     } else if (!licenses.length && (latestMsi || latestZip)) {
       steps.push(

@@ -89,7 +89,7 @@ func (s *Server) handleAgentPackageDownload(w http.ResponseWriter, r *http.Reque
 	switch info.Kind {
 	case agentpkg.KindZip:
 		ct = "application/zip"
-	case agentpkg.KindMsi:
+	case agentpkg.KindMsi, agentpkg.KindScanMsi:
 		ct = "application/x-msi"
 	}
 	w.Header().Set("Content-Type", ct)

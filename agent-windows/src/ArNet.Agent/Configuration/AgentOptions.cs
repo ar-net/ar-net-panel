@@ -13,6 +13,9 @@ namespace ArNet.Agent.Configuration;
 public sealed class AgentOptions
 {
     public const string RegistryPath = @"SOFTWARE\ArNet\Agent";
+    public const string ScanServerRegistryPath = @"SOFTWARE\ArNet\ScanServer";
+    public const string RoleEndpoint = "endpoint";
+    public const string RoleScanServer = "scan_server";
 
     public Uri? ServerUrl { get; set; }
     public string? EnrollToken { get; set; }
@@ -21,6 +24,9 @@ public sealed class AgentOptions
     public string? ServerCaFile { get; set; }
     public IReadOnlyList<string> ServerPins { get; set; } = Array.Empty<string>();
     public string DataDir { get; set; } = DefaultDataDir();
+    /// <summary>endpoint (default workstation agent) or scan_server (LAN probe on Windows Server).</summary>
+    public string AgentRole { get; set; } = RoleEndpoint;
+    public bool IsScanServer => string.Equals(AgentRole, RoleScanServer, StringComparison.OrdinalIgnoreCase);
     public bool UseTpm { get; set; } = true;
     public TimeSpan HeartbeatInterval { get; set; } = TimeSpan.FromSeconds(60);
     public TimeSpan InventoryInterval { get; set; } = TimeSpan.FromHours(6);
@@ -38,17 +44,42 @@ public sealed class AgentOptions
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ArNet", "Agent")
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".arnet-agent");
 
+    public static string DefaultScanServerDataDir() =>
+        OperatingSystem.IsWindows()
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ArNet", "ScanServer")
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".arnet-scan-server");
+
     public static AgentOptions Load(IConfiguration? cfg = null)
     {
         var o = new AgentOptions();
         var env = (string k) => Environment.GetEnvironmentVariable(k) is { Length: > 0 } v ? v.Trim() : null;
-        o.DataDir = env("ARNET_AGENT_DATA_DIR") ?? cfg?["Agent:DataDir"] ?? o.DataDir;
+
+        var regScan = OperatingSystem.IsWindows() ? ReadRegistry(ScanServerRegistryPath) : new Dictionary<string, string>();
+        var regAgent = OperatingSystem.IsWindows() ? ReadRegistry(RegistryPath) : new Dictionary<string, string>();
+        var preferScan = regScan.ContainsKey("ServerUrl")
+            || string.Equals(env("ARNET_AGENT_ROLE"), RoleScanServer, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(regScan.GetValueOrDefault("AgentRole"), RoleScanServer, StringComparison.OrdinalIgnoreCase);
+        var reg = preferScan && regScan.Count > 0 ? regScan : regAgent;
+        if (preferScan)
+        {
+            o.AgentRole = RoleScanServer;
+            o.DataDir = env("ARNET_AGENT_DATA_DIR") ?? reg.GetValueOrDefault("DataDir") ?? DefaultScanServerDataDir();
+        }
+        else
+        {
+            o.DataDir = env("ARNET_AGENT_DATA_DIR") ?? cfg?["Agent:DataDir"] ?? reg.GetValueOrDefault("DataDir") ?? o.DataDir;
+        }
 
         var file = FileConfig.Read(o.ConfigFile);
-        var reg = OperatingSystem.IsWindows() ? ReadRegistry() : new Dictionary<string, string>();
 
         string? pick(string envName, string regName, string fileName) =>
             env(envName) ?? (reg.TryGetValue(regName, out var r) && r.Length > 0 ? r.Trim() : null) ?? (file.TryGetValue(fileName, out var f) && f.Length > 0 ? f.Trim() : null);
+
+        var role = pick("ARNET_AGENT_ROLE", "AgentRole", "agent_role");
+        if (!string.IsNullOrWhiteSpace(role))
+            o.AgentRole = string.Equals(role, RoleScanServer, StringComparison.OrdinalIgnoreCase) ? RoleScanServer : RoleEndpoint;
+        if (o.IsScanServer && (string.IsNullOrWhiteSpace(o.DataDir) || o.DataDir == DefaultDataDir()))
+            o.DataDir = DefaultScanServerDataDir();
 
         var url = pick("ARNET_AGENT_SERVER_URL", "ServerUrl", "server_url");
         if (url != null && Uri.TryCreate(url.TrimEnd('/'), UriKind.Absolute, out var u)) o.ServerUrl = u;
@@ -107,7 +138,7 @@ public sealed class AgentOptions
     }
 
     public string Describe() =>
-        $"server={ServerUrl}, data={DataDir}, ca_file={ServerCaFile ?? "(magazyn systemowy)"}, pins={ServerPins.Count}, tpm={UseTpm}, license={(string.IsNullOrEmpty(LicenseKey) ? "brak" : "ustawiony")}, token={(string.IsNullOrEmpty(EnrollToken) ? "brak" : "ustawiony")}";
+        $"role={AgentRole}, server={ServerUrl}, data={DataDir}, ca_file={ServerCaFile ?? "(magazyn systemowy)"}, pins={ServerPins.Count}, tpm={UseTpm}, license={(string.IsNullOrEmpty(LicenseKey) ? "brak" : "ustawiony")}, token={(string.IsNullOrEmpty(EnrollToken) ? "brak" : "ustawiony")}";
 
     /// <summary>Removes the one-time enrollment token from all persistent sources.</summary>
     public void ForgetEnrollToken()
@@ -122,16 +153,22 @@ public sealed class AgentOptions
                 k?.DeleteValue("EnrollToken", throwOnMissingValue: false);
             }
             catch (Exception) { /* best effort; token is one-time and already used */ }
+            try
+            {
+                using var k = Registry.LocalMachine.OpenSubKey(ScanServerRegistryPath, writable: true);
+                k?.DeleteValue("EnrollToken", throwOnMissingValue: false);
+            }
+            catch (Exception) { /* best effort */ }
         }
     }
 
-    private static Dictionary<string, string> ReadRegistry()
+    private static Dictionary<string, string> ReadRegistry(string path)
     {
         var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (!OperatingSystem.IsWindows()) return d;
         try
         {
-            using var k = Registry.LocalMachine.OpenSubKey(RegistryPath);
+            using var k = Registry.LocalMachine.OpenSubKey(path);
             if (k == null) return d;
             foreach (var n in k.GetValueNames())
                 if (k.GetValue(n) is string s) d[n] = s;

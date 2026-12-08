@@ -24,6 +24,10 @@ func TestClientPackageName(t *testing.T) {
 	if got != "ArNetAgent-0.12.1-ug-hq-x64.msi" {
 		t.Fatalf("msi name %q", got)
 	}
+	scan := ClientPackageName(KindScanMsi, "0.13.12", "ug-hq")
+	if scan != "ArNetScanServer-0.13.12-ug-hq-x64.msi" {
+		t.Fatalf("scan msi name %q", scan)
+	}
 	z := ClientPackageName(KindZip, "0.12.1", "ug")
 	if z != "ArNetAgent-0.12.1-ug-win-x64.zip" {
 		t.Fatalf("zip name %q", z)

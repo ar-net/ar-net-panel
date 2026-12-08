@@ -253,6 +253,7 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/clients/{id}/agent-installer", s.handleClientInstallerBundle)
 					r.Get("/clients/{id}/agent-installer.zip", s.handleClientInstallerDownloadZIP)
 					r.Get("/clients/{id}/agent-installer.msi", s.handleClientInstallerDownloadMSI)
+					r.Get("/clients/{id}/scan-server-installer.msi", s.handleClientInstallerDownloadScanMSI)
 					r.Get("/product-licenses", s.handleProductLicenseList)
 					r.Get("/about", s.handleAbout)
 					r.Get("/dataguard/policies", s.handleDataGuardPolicies)

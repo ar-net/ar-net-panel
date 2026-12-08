@@ -141,9 +141,9 @@ if ($wantMsi) {
     if ($Msi) { throw 'MSI build failed.' }
     Write-Warning 'MSI skipped (WiX/.NET SDK issue). ZIP is ready. Use -Msi to fail hard.'
   } else {
-    $msiFile = Get-ChildItem installer\bin\x64\Release\*.msi -ErrorAction SilentlyContinue |
+    $msiFile = Get-ChildItem installer\bin\x64\Release\ArNetAgent-*.msi -ErrorAction SilentlyContinue |
       Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if (-not $msiFile) { $msiFile = Get-ChildItem installer\bin -Recurse -Filter *.msi -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    if (-not $msiFile) { $msiFile = Get-ChildItem installer\bin -Recurse -Filter 'ArNetAgent-*.msi' -ErrorAction SilentlyContinue | Select-Object -First 1 }
     if (-not $msiFile) { throw 'MSI file not found after WiX build.' }
     $msiDest = "dist\ArNetAgent-$ver-x64.msi"
     Copy-Item -Force $msiFile.FullName $msiDest
@@ -155,6 +155,30 @@ Install:
   msiexec /i $msiDest /qn SERVER_URL=$DefaultServerUrl ENROLL_TOKEN=arnet-enr-XXXX
 CA + publisher key are in MSI. Dir: C:\Program Files\ArNet\Agent
 "@
+
+    Write-Host "Building Scan Server MSI..."
+    $scanArgs = @(
+      'build', 'installer\ArNet.ScanServer.Installer.wixproj', '-c', 'Release',
+      "-p:ProductVersion=$ver",
+      "-p:PublishDir=$publishAbs",
+      "-p:DefaultServerUrl=$DefaultServerUrl"
+    )
+    if ($DefaultServerPin) { $scanArgs += "-p:DefaultServerPin=$DefaultServerPin" }
+    & dotnet @scanArgs
+    if ($LASTEXITCODE) {
+      if ($Msi) { throw 'Scan Server MSI build failed.' }
+      Write-Warning 'Scan Server MSI skipped (WiX/.NET SDK issue).'
+    } else {
+      $scanFile = Get-ChildItem installer\bin\x64\Release\ArNetScanServer-*.msi -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+      if (-not $scanFile) { $scanFile = Get-ChildItem installer\bin -Recurse -Filter 'ArNetScanServer-*.msi' -ErrorAction SilentlyContinue | Select-Object -First 1 }
+      if (-not $scanFile) { throw 'Scan Server MSI file not found after WiX build.' }
+      $scanDest = "dist\ArNetScanServer-$ver-x64.msi"
+      Copy-Item -Force $scanFile.FullName $scanDest
+      Sign $scanDest
+      Write-Host "Scan Server MSI: $scanDest"
+      Write-Host "Install: msiexec /i $scanDest /qn   Dir: C:\Program Files\ArNet\ScanServer"
+    }
   }
 }
 

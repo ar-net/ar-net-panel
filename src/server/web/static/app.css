@@ -281,9 +281,27 @@ button.linkish {
 }
 .nav { display: flex; flex-direction: column; gap: 0; flex: 1; }
 .nav a {
-  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  display: flex; align-items: center; justify-content: flex-start; gap: 8px;
   color: var(--faint); padding: 4px 8px; border-radius: var(--radius); font-weight: 500; font-size: 12px;
 }
+.nav-ico {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; color: var(--accent); opacity: .85;
+}
+.nav a:hover .nav-ico, .nav a.active .nav-ico, .nav a.active-parent .nav-ico { opacity: 1; color: var(--accent); }
+.nav-ico-sep { width: 14px; height: 14px; opacity: .7; }
+.page-head-title, .module-landing > h1.page-head-title {
+  display: flex; align-items: center; gap: 10px; margin: 0;
+}
+.page-ico, .tile-ico { color: var(--accent); opacity: .9; }
+.page-ico svg { width: 22px; height: 22px; }
+.tile-ico { margin-right: 2px; }
+.feature-tile-top { display: flex; align-items: center; gap: 8px; }
+.ribbon .menubar a {
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.ribbon .menubar a .nav-ico { width: 15px; height: 15px; }
+.ribbon-link-label { min-width: 0; }
 .nav-tree {
   display: flex; flex-direction: column; gap: 0;
   margin: 0 0 4px 6px; padding: 2px 0 2px 8px;
@@ -302,8 +320,10 @@ button.linkish {
 .nav .soon, .soon {
   font-size: 9.5px; color: var(--warn); border: 1px solid rgba(255, 197, 61, .35);
   border-radius: 6px; padding: 1px 6px; font-weight: 600; letter-spacing: .02em; flex: 0 0 auto;
+  margin-left: auto;
 }
 .nav-sep {
+  display: flex; align-items: center; gap: 6px;
   margin: 8px 6px 3px; padding-top: 7px; border-top: 1px solid var(--line);
   font: 700 10px/1.2 var(--font-head); letter-spacing: .06em; text-transform: none; color: var(--text);
 }

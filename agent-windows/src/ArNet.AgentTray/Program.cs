@@ -9,6 +9,8 @@ namespace ArNet.AgentTray;
 internal static class Program
 {
     private const string PipeName = "ArNetAgentTray";
+    /// <summary>Per-user mutex so schtasks /Run + service restart cannot stack duplicate NotifyIcons.</summary>
+    private const string InstanceMutexName = @"Local\ArNetAgentTray-single";
     private static readonly string MutePath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "ArNet", "AgentTray", "mute-until.txt");
@@ -16,8 +18,18 @@ internal static class Program
     [STAThread]
     private static void Main()
     {
-        ApplicationConfiguration.Initialize();
-        Application.Run(new TrayApp());
+        using var mutex = new Mutex(initiallyOwned: true, InstanceMutexName, out var createdNew);
+        if (!createdNew)
+            return; // already running in this user session — exit quietly
+        try
+        {
+            ApplicationConfiguration.Initialize();
+            Application.Run(new TrayApp());
+        }
+        finally
+        {
+            try { mutex.ReleaseMutex(); } catch { /* ignore */ }
+        }
     }
 
     private sealed class TrayApp : ApplicationContext

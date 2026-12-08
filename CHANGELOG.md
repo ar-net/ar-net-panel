@@ -1,5 +1,12 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.57 — Nav icons + Scan Server package (2026-12-08)
+
+- Left nav / ribbon / module hubs use SVG icons (Axence-like).
+- **Scan Server** role (`agent_role=scan_server`): discovery/SNMP probe on Windows Server in the client LAN; no Activity/WWW/USB/tray.
+- Per-client download: `/api/v1/clients/{id}/scan-server-installer.msi` + Agenci UI **Scan** button.
+- Base package discovery: `ArNetScanServer-*-x64.msi` / `latest.scan.msi`; WiX `Package-ScanServer.wxs` + build scripts.
+
 ## 0.15.56 — WWW filter lists: allow before block (2026-12-08)
 
 - Per-client WWW filter list API/UI sorts **allow** rules above **block** (then static before dynamic).
@@ -9,6 +16,11 @@
 
 - `#/agenci` lists **all** tenants with labeled MSI/ZIP downloads and install instructions (Atlas only highlights the row).
 - Product-license table exposes direct MSI/ZIP links per client.
+
+## Agent 0.13.13 — Scan Server role (2026-12-08)
+
+- `AgentRole=scan_server` via `HKLM\SOFTWARE\ArNet\ScanServer` / env; skips tray, Activity, USB, WWW relay.
+- MSI `ArNetScanServer-…-x64.msi` installs service `ArNetScanServer` under `Program Files\ArNet\ScanServer`.
 
 ## Agent 0.13.12 — Correct SPKI pin for panel.ar-net.info (2026-12-08)
 

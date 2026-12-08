@@ -29,6 +29,7 @@ type InstallConfig struct {
 	ServerPin  string `json:"server_pin,omitempty"`
 	TenantSlug string `json:"tenant_slug,omitempty"`
 	TenantName string `json:"tenant_name,omitempty"`
+	AgentRole  string `json:"agent_role,omitempty"` // endpoint (default) | scan_server
 }
 
 // PersonalizeInput holds connection parameters for a tenant package.
@@ -38,6 +39,7 @@ type PersonalizeInput struct {
 	ServerPin  string
 	TenantSlug string
 	TenantName string
+	AgentRole  string // endpoint | scan_server
 }
 
 func (in PersonalizeInput) validate() error {
@@ -62,6 +64,10 @@ func (in PersonalizeInput) normalized() PersonalizeInput {
 	out.ServerPin = strings.TrimSpace(strings.ToLower(in.ServerPin))
 	out.TenantSlug = strings.TrimSpace(in.TenantSlug)
 	out.TenantName = strings.TrimSpace(in.TenantName)
+	out.AgentRole = strings.ToLower(strings.TrimSpace(in.AgentRole))
+	if out.AgentRole != "scan_server" {
+		out.AgentRole = "endpoint"
+	}
 	return out
 }
 
@@ -97,6 +103,8 @@ func ClientPackageName(kind, version, slug string) string {
 		ver = "latest"
 	}
 	switch kind {
+	case KindScanMsi:
+		return fmt.Sprintf("ArNetScanServer-%s-%s-x64.msi", ver, s)
 	case KindMsi:
 		return fmt.Sprintf("ArNetAgent-%s-%s-x64.msi", ver, s)
 	default:
@@ -243,6 +251,7 @@ func PersonalizeZIPTo(w io.Writer, basePath string, in PersonalizeInput) error {
 		ServerPin:  in.ServerPin,
 		TenantSlug: in.TenantSlug,
 		TenantName: in.TenantName,
+		AgentRole:  in.AgentRole,
 	}
 	cfgJSON, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
@@ -356,7 +365,7 @@ func MSIFallbackZIPTo(w io.Writer, baseMSIPath string, in PersonalizeInput, msiN
 
 	cfg, err := json.MarshalIndent(InstallConfig{
 		ServerURL: in.ServerURL, LicenseKey: in.LicenseKey, ServerPin: in.ServerPin,
-		TenantSlug: in.TenantSlug, TenantName: in.TenantName,
+		TenantSlug: in.TenantSlug, TenantName: in.TenantName, AgentRole: in.AgentRole,
 	}, "", "  ")
 	if err != nil {
 		return err

@@ -15,6 +15,7 @@
     <DefaultServerPin Condition="'$(DefaultServerPin)' == ''"></DefaultServerPin>
     <DefineConstants>ProductVersion=$(ProductVersion);PublishDir=$(PublishDir);DefaultServerUrl=$(DefaultServerUrl);DefaultServerPin=$(DefaultServerPin)</DefineConstants>
     <SuppressValidation>false</SuppressValidation>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
 
   <PropertyGroup Condition="Exists('$(PublishDir)update-publisher.pem')">
@@ -22,6 +23,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="Package.wxs" />
+    <Compile Include="AgentConfigDlg.wxs" />
     <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
     <PackageReference Include="WixToolset.UI.wixext" Version="5.0.2" />
   </ItemGroup>

@@ -6,6 +6,11 @@
 #   SKIP_MSI=1 ./scripts/build-linux.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Prefer Microsoft SDK with WindowsDesktop on MDR (see /opt/arnet/build/dotnet-windowsdesktop.env).
+if [[ -f /opt/arnet/build/dotnet-windowsdesktop.env ]]; then
+  # shellcheck disable=SC1091
+  source /opt/arnet/build/dotnet-windowsdesktop.env
+fi
 
 PANEL_URL="${ARNET_PANEL_URL:-https://panel.kolbaskowo.local:9443}"
 PANEL_PIN="${ARNET_SERVER_PIN:-}"
@@ -40,14 +45,27 @@ rm -rf "$helper_stage"
 echo "Prepared Embedded/ArNetRemoteHelper.exe"
 
 echo "==> Publish AgentTray (win-x64)"
+# Ubuntu's distro SDK often lacks Microsoft.NET.Sdk.WindowsDesktop (WinForms). Prefer a full
+# Microsoft SDK when present; otherwise reuse a previously built Embedded/ArNetAgentTray.exe
+# so MDR production builds can still complete on Linux.
 tray_stage="$(mktemp -d /tmp/arnet-tray-XXXXXX)"
-dotnet publish src/ArNet.AgentTray/ArNet.AgentTray.csproj -c Release -r win-x64 --self-contained true \
+if dotnet publish src/ArNet.AgentTray/ArNet.AgentTray.csproj -c Release -r win-x64 --self-contained true \
   -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
   -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:EnableWindowsTargeting=true \
-  -o "$tray_stage"
-cp -f "$tray_stage/ArNetAgentTray.exe" "$embed_dir/ArNetAgentTray.exe"
+  -o "$tray_stage"; then
+  cp -f "$tray_stage/ArNetAgentTray.exe" "$embed_dir/ArNetAgentTray.exe"
+  echo "Prepared Embedded/ArNetAgentTray.exe"
+else
+  if [[ -f "$embed_dir/ArNetAgentTray.exe" ]]; then
+    echo "WARN: AgentTray publish failed (likely missing WindowsDesktop SDK) — reusing existing Embedded/ArNetAgentTray.exe" >&2
+  else
+    echo "ERROR: AgentTray publish failed and Embedded/ArNetAgentTray.exe is missing." >&2
+    echo "Install Microsoft .NET 8 SDK with WindowsDesktop targeting pack, or copy a built tray exe into Embedded/." >&2
+    rm -rf "$tray_stage"
+    exit 1
+  fi
+fi
 rm -rf "$tray_stage"
-echo "Prepared Embedded/ArNetAgentTray.exe"
 
 if [[ "$SKIP_TESTS" != "1" ]]; then
   echo "==> Tests"
@@ -109,7 +127,19 @@ fi
 
 zip_path="dist/ArNetAgent-${ver}-win-x64.zip"
 rm -f "$zip_path"
-( cd "$out" && zip -qr "../ArNetAgent-${ver}-win-x64.zip" . )
+if command -v zip >/dev/null 2>&1; then
+  ( cd "$out" && zip -qr "../ArNetAgent-${ver}-win-x64.zip" . )
+else
+  echo "WARN: zip(1) missing — using python zipfile" >&2
+  python3 - <<PY
+import zipfile, pathlib
+root = pathlib.Path("$out")
+with zipfile.ZipFile("$zip_path", "w", compression=zipfile.ZIP_DEFLATED) as z:
+    for p in sorted(root.rglob("*")):
+        if p.is_file():
+            z.write(p, p.relative_to(root).as_posix())
+PY
+fi
 echo "ZIP: $zip_path ($(stat -c%s "$zip_path") bytes)"
 
 if [[ "$SKIP_MSI" != "1" ]]; then
@@ -118,6 +148,8 @@ if [[ "$SKIP_MSI" != "1" ]]; then
   # CRITICAL: Wine msi.dll cannot create MSI databases on bind-mounted paths (Z:\src\… → error 1627).
   # Build to /tmp inside the container (as the image user — do NOT use --user 0, Wine home breaks),
   # then copy the MSI onto the bind mount (dist/ must be world-writable for the image user).
+  # Wine also needs world-readable PublishDir files (WIX7013 Access denied on CA/pem).
+  chmod -R a+rX "$out" || true
   WIX_IMAGE="${ARNET_WIX_IMAGE:-jkroepke/wixtoolset}"
   root_abs="$(realpath .)"
   publish_in="/src/dist/ArNetAgent-${ver}-win-x64/"
@@ -208,10 +240,66 @@ ls -lah "$ARNET_WIX_DEST"
 
   [[ -f "$msi_dest" ]] || { echo "MSI not found after WiX Docker build: $msi_dest" >&2; exit 1; }
   echo "MSI: $msi_dest ($(stat -c%s "$msi_dest") bytes)"
+
+  # Scan Server MSI (same PublishDir; separate UpgradeCode / install path).
+  scan_dest="dist/ArNetScanServer-${ver}-x64.msi"
+  scan_tmp="/tmp/ArNetScanServer-${ver}-x64.msi"
+  echo "==> Scan Server MSI via ${WIX_IMAGE} -> ${scan_dest}"
+  wix_scan_env=(
+    -e "ARNET_WIX_VER=${ver}"
+    -e "ARNET_WIX_PUBLISH=${publish_in}"
+    -e "ARNET_WIX_URL=${PANEL_URL}"
+    -e "ARNET_WIX_PIN=${PANEL_PIN}"
+    -e "ARNET_WIX_OUT=${scan_tmp}"
+    -e "ARNET_WIX_DEST=/src/${scan_dest}"
+    -e "ARNET_WIX_PUBKEY=$([ -f "${out}/update-publisher.pem" ] && echo 1 || echo 0)"
+  )
+  wix_scan_inner='set -euo pipefail
+args=(
+  build installer/Package-ScanServer.wxs installer/AgentConfigDlg.wxs
+  -arch x64
+  -ext WixToolset.Util.wixext
+  -ext WixToolset.UI.wixext
+  -dcl mszip
+  -o "$ARNET_WIX_OUT"
+  -d "ProductVersion=$ARNET_WIX_VER"
+  -d "PublishDir=$ARNET_WIX_PUBLISH"
+  -d "DefaultServerUrl=$ARNET_WIX_URL"
+  -d "DefaultServerPin=$ARNET_WIX_PIN"
+)
+if [[ "${ARNET_WIX_PUBKEY}" == "1" ]]; then
+  args+=(-d IncludePublisherKey=1)
+fi
+wix "${args[@]}"
+mkdir -p "$(dirname "$ARNET_WIX_DEST")"
+cp -f "$ARNET_WIX_OUT" "$ARNET_WIX_DEST"
+'
+  rm -f "$scan_dest"
+  if [[ -n "${ARNET_DOCKER:-}" ]]; then
+    # shellcheck disable=SC2086
+    $ARNET_DOCKER run --rm -e WINEDEBUG=-all "${wix_scan_env[@]}" -v "${root_abs}:/src" -w /src "$WIX_IMAGE" bash -lc "$wix_scan_inner"
+  elif docker info >/dev/null 2>&1; then
+    docker run --rm -e WINEDEBUG=-all "${wix_scan_env[@]}" -v "${root_abs}:/src" -w /src "$WIX_IMAGE" bash -lc "$wix_scan_inner"
+  elif command -v sg >/dev/null 2>&1 && sg docker -c 'docker info' >/dev/null 2>&1; then
+    sg docker -c "docker run --rm -e WINEDEBUG=-all \
+      -e ARNET_WIX_VER=$(printf '%q' "$ver") \
+      -e ARNET_WIX_PUBLISH=$(printf '%q' "$publish_in") \
+      -e ARNET_WIX_URL=$(printf '%q' "$PANEL_URL") \
+      -e ARNET_WIX_PIN=$(printf '%q' "$PANEL_PIN") \
+      -e ARNET_WIX_OUT=$(printf '%q' "$scan_tmp") \
+      -e ARNET_WIX_DEST=$(printf '%q' "/src/${scan_dest}") \
+      -e ARNET_WIX_PUBKEY=$(printf '%q' "$([ -f "${out}/update-publisher.pem" ] && echo 1 || echo 0)") \
+      -v $(printf '%q' "${root_abs}"):/src -w /src $(printf '%q' "$WIX_IMAGE") \
+      bash -lc $(printf '%q' "$wix_scan_inner")"
+  else
+    sudo docker run --rm -e WINEDEBUG=-all "${wix_scan_env[@]}" -v "${root_abs}:/src" -w /src "$WIX_IMAGE" bash -lc "$wix_scan_inner"
+  fi
+  [[ -f "$scan_dest" ]] || { echo "Scan Server MSI not found: $scan_dest" >&2; exit 1; }
+  echo "Scan Server MSI: $scan_dest ($(stat -c%s "$scan_dest") bytes)"
 fi
 
 echo "==> SHA256"
-sha256sum "$out"/ArNetAgent.exe "$zip_path" dist/ArNetAgent-${ver}-x64.msi 2>/dev/null || true
+sha256sum "$out"/ArNetAgent.exe "$zip_path" dist/ArNetAgent-${ver}-x64.msi dist/ArNetScanServer-${ver}-x64.msi 2>/dev/null || true
 
 # Optional: install into panel downloads and refresh stable/latest names.
 # Example: ARNET_DOWNLOADS_DIR=/opt/arnet/downloads ARNET_UPDATE_PUBLISHER_KEY=... ./scripts/build-linux.sh
@@ -224,6 +312,10 @@ if [[ -n "$DOWNLOADS_DIR" && -d "$DOWNLOADS_DIR" ]]; then
     install -m 0644 "dist/ArNetAgent-${ver}-x64.msi" "${DOWNLOADS_DIR}/ArNetAgent-${ver}-x64.msi"
     install -m 0644 "dist/ArNetAgent-${ver}-x64.msi" "${DOWNLOADS_DIR}/ArNetAgent-x64.msi"
     ln -sfn "ArNetAgent-${ver}-x64.msi" "${DOWNLOADS_DIR}/ArNetAgent-latest-x64.msi"
+  fi
+  if [[ -f "dist/ArNetScanServer-${ver}-x64.msi" ]]; then
+    install -m 0644 "dist/ArNetScanServer-${ver}-x64.msi" "${DOWNLOADS_DIR}/ArNetScanServer-${ver}-x64.msi"
+    ln -sfn "ArNetScanServer-${ver}-x64.msi" "${DOWNLOADS_DIR}/ArNetScanServer-latest-x64.msi"
   fi
   PUB_KEY="${ARNET_UPDATE_PUBLISHER_KEY:-}"
   if [[ -z "$PUB_KEY" && -d /opt/arnet/secrets/update-publisher ]]; then
