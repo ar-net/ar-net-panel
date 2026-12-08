@@ -47,9 +47,9 @@ services:
       ARNET_MIGRATE_PASSWORD_FILE: /run/secrets/db_owner_password
       ARNET_MASTER_KEY_FILE: /run/secrets/master_key
       ARNET_AUTO_MIGRATE: "true"
-      # X-Real-IP only from Caddy. After attaching edge (LAN/ports), Docker may route
-      # Caddy→server via edge (not proxy) — trust both fixed Caddy addresses.
-      ARNET_TRUSTED_PROXIES: "172.30.57.10/32,172.19.0.10/32"
+      # X-Real-IP only from trusted proxies. Caddy sits on proxy (172.30.57.10);
+      # public-proxy/docker may present as edge bridge gateway 172.28.57.1.
+      ARNET_TRUSTED_PROXIES: "127.0.0.1/32,::1/128,172.28.57.0/24,172.30.57.0/24,172.19.0.0/24"
       ARNET_HEALTH_ALLOWED: "127.0.0.1/32"
       ARNET_BOOTSTRAP_PANEL_CIDRS: ${ARNET_ALLOWLIST_CIDRS:?ustaw ARNET_ALLOWLIST_CIDRS w .env}
       ARNET_BOOTSTRAP_AGENT_CIDRS: ${ARNET_AGENT_ALLOWLIST_CIDRS:-}
