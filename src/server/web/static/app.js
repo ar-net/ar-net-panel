@@ -281,6 +281,7 @@
     { title: "Users", items: [
       ["users", "Users", "Activity: WWW · app · czas · druk · polityka"],
     ], more: [
+      ["users/obecnosc", "Obecność", "Zalogowani teraz · presence"],
       ["users/smart-groups", "Smart groups", "Reguły członkostwa"],
       ["users/merge", "Scal tożsamości", "HOST\\user → kanoniczna"],
       ["users/ad-connectors", "Konektory AD", "LDAP/LDAPS · synchronizacja"],
@@ -405,6 +406,20 @@
     "moja-aktywnosc": ["Users / SmartTime", "Moja aktywność"],
     users: ["Users / SmartTime", "Users"],
     "users/podsumowanie": ["Users / SmartTime", "Podsumowanie"],
+    "users/uzytkownik": ["Users / SmartTime", "Właściwości użytkownika"],
+    "users/obecnosc": ["Users / SmartTime", "Obecność"],
+    "users/konta": ["Users / SmartTime", "Konta"],
+    "users/czas": ["Users / SmartTime", "Czas pracy"],
+    "users/aplikacje": ["Users / SmartTime", "Aplikacje"],
+    "users/www": ["Users / SmartTime", "Strony WWW"],
+    "users/wydruki": ["Users / SmartTime", "Wydruki"],
+    "users/lacze": ["Users / SmartTime", "Użycie łącza"],
+    "users/ekrany": ["Users / SmartTime", "Screenshoty"],
+    "users/email": ["Users / SmartTime", "E-mail"],
+    "users/blokady": ["Users / SmartTime", "Blokady"],
+    "users/naruszenia": ["Users / SmartTime", "Naruszenia"],
+    "users/produktywnosc": ["Users / SmartTime", "Produktywność"],
+    "users/polityka": ["Users / SmartTime", "Polityka"],
     "users/ad-connectors": ["Users / SmartTime", "Konektory AD"],
     "users/ad-tree": ["Users / SmartTime", "Drzewo AD"],
     "users/ad-rsop": ["Users / SmartTime", "RSoP / polityka lokalna"],
@@ -1052,6 +1067,10 @@
     }
     // Handle users sub-routes.
     if (r === "users" && parts[1]) {
+      if (parts[1] === "uzytkownik" && parts[2]) {
+        viewUserProperties(decodeURIComponent(parts.slice(2).join("/")));
+        return;
+      }
       const usersSubRoutes = {
         "ad-connectors": viewADConnectors,
         "ad-tree": viewADTree,
@@ -1060,6 +1079,7 @@
         "productywnosc-trend": viewProductivityTrend,
         "smart-groups": viewSmartGroups,
         "merge": viewUserMerge,
+        "obecnosc": viewUsersPresence,
       };
       if (usersSubRoutes[parts[1]]) { usersSubRoutes[parts[1]](); return; }
     }
@@ -1564,6 +1584,225 @@
     return viewActivitySummary(tabs);
   }
 
+  function userPropsHref(account) {
+    const a = String(account || "").trim();
+    if (!a) return "#/users/podsumowanie";
+    return "#/users/uzytkownik/" + encodeURIComponent(a);
+  }
+
+  function viewUserProperties(account) {
+    const acct = String(account || "").trim();
+    return loadInto(async () => {
+      if (!acct) {
+        shell(h("div", { class: "stack" }, pageHead("Użytkownik", "Brak konta"),
+          h("a", { class: "btn", href: "#/users/konta" }, "← Konta")));
+        return;
+      }
+      const def = activityDateDefaults();
+      const qs = activityQS(def.from, def.to, { account: acct });
+      const sam = (typeof accountKey === "function" ? accountKey(acct) : "") || acct.split("\\").pop() || acct;
+      const [summary, prod, work, apps, webs, prints, hosts, cards, ids, viol] = await Promise.all([
+        api("GET", "/activity/summary" + qs).catch(() => ({})),
+        api("GET", "/activity/productivity" + qs).catch(() => ({ score: {} })),
+        api("GET", "/activity/work-time" + qs).catch(() => ({ sessions: [] })),
+        api("GET", "/activity/apps" + qs).catch(() => ({ apps: [] })),
+        api("GET", "/activity/websites" + qs).catch(() => ({ websites: [] })),
+        api("GET", "/activity/prints" + qs).catch(() => ({ prints: [], pages_total: 0, est_cost_total: 0 })),
+        api("GET", "/host-users").catch(() => ({ primaries: [], others: [], users: [] })),
+        api("GET", "/ad/users/cards?q=" + encodeURIComponent(sam)).catch(() => ({ users: [] })),
+        api("GET", "/activity/identities").catch(() => ({ identities: [] })),
+        api("GET", "/activity/block-violations" + qs).catch(() => ({ violations: [] })),
+      ]);
+      const allHosts = [].concat(hosts.primaries || [], hosts.others || [], hosts.users || []);
+      const hostHits = allHosts.filter((u) => {
+        const a = String(u.account || "");
+        return a === acct || accountKey(a) === accountKey(acct) ||
+          String(u.name || "").toLowerCase() === String(sam).toLowerCase();
+      });
+      const card = (cards.users || []).find((u) =>
+        String(u.sam || "").toLowerCase() === String(sam).toLowerCase() ||
+        String(u.upn || "").toLowerCase() === String(acct).toLowerCase() ||
+        String(u.display_name || "").toLowerCase() === String(acct).toLowerCase()
+      ) || (cards.users || [])[0] || null;
+      const identity = (ids.identities || []).find((i) => {
+        const can = String(i.canonical || "");
+        const aliases = i.aliases || [];
+        return can === acct || accountKey(can) === accountKey(acct) ||
+          aliases.some((x) => x === acct || accountKey(x) === accountKey(acct));
+      }) || null;
+      const byUser = (summary.by_user || []).find((u) => u.account === acct) || (summary.by_user || [])[0] || {};
+      const score = prod.score || {};
+      const bl = score.by_level || {};
+      const logged = hostHits.filter((u) => u.logged_on);
+      const onlineHosts = hostHits.filter((u) => u.online);
+      const metricCard = (label, value, sub, pct) => {
+        const p = pct == null ? null : Math.max(0, Math.min(100, Number(pct)));
+        return h("div", { class: "metric-card" + (p != null && p < 40 ? " warn" : "") },
+          h("div", { class: "label" }, label),
+          h("div", { class: "value" }, value == null || value === "" ? "—" : String(value)),
+          sub ? h("div", { class: "sub" }, sub) : null,
+          p != null ? h("div", { class: "bar" }, h("i", { style: "width:" + p + "%" })) : null);
+      };
+      const byDay = {};
+      (work.sessions || []).forEach((s) => {
+        const day = String(s.started_at || "").slice(0, 10);
+        if (!day) return;
+        byDay[day] = (byDay[day] || 0) + (Number(s.active_seconds) || 0);
+      });
+      const dayCells = Object.keys(byDay).sort().map((day) => {
+        const sec = byDay[day];
+        const hrs = sec / 3600;
+        return {
+          day, value: hrs >= 1 ? hrs.toFixed(1) + "h" : Math.round(sec / 60) + "m",
+          title: day + ": " + fmtSec(sec),
+          cls: hrs >= 6 ? "ok" : (hrs >= 3 ? "" : "warn"),
+        };
+      });
+      const header = h("div", { class: "device-header" },
+        h("div", {},
+          h("a", { class: "btn sm", href: "#/users/konta" }, "← Konta"),
+          h("h1", { class: "device-title" }, card && card.display_name ? card.display_name : fmtAccountLabel(acct)),
+          h("div", { class: "muted" },
+            fmtAccountLabel(acct) +
+            (card && card.title ? " · " + card.title : "") +
+            (card && card.department ? " · " + card.department : "") +
+            (identity && identity.display_name ? " · tożsamość: " + identity.display_name : ""))),
+        h("div", { class: "device-header-actions" },
+          logged.length ? h("span", { class: "badge ok" }, "Zalogowany · " + logged.length) : h("span", { class: "badge" }, "Offline"),
+          onlineHosts.length ? h("span", { class: "badge ok" }, "Host online · " + onlineHosts.length) : null,
+          score.productive_pct != null
+            ? h("span", { class: "badge " + (Number(score.productive_pct) >= 50 ? "ok" : "warn") },
+                "Score " + Number(score.productive_pct).toFixed(0) + "%")
+            : null,
+          h("a", { class: "btn sm", href: "#/users/podsumowanie?account=" + encodeURIComponent(acct) }, "Podsumowanie"),
+          h("a", { class: "btn sm", href: "#/users/czas?account=" + encodeURIComponent(acct) }, "Czas pracy"),
+          h("a", { class: "btn sm", href: "#/raporty" }, "Audyt logowań"),
+          can("operator") ? h("button", { class: "btn sm", type: "button", onclick: () => downloadReport("login_audit", "csv") }, "CSV logowań") : null));
+
+      const side = h("nav", { class: "device-side-nav" },
+        [
+          ["#ogolne", "Ogólne"],
+          ["#aktywnosc", "Aktywność"],
+          ["#hosty", "Hosty"],
+          ["#ad", "Wizytówka AD"],
+          ["#naruszenia", "Naruszenia"],
+        ].map(([href, label]) => h("a", { href: href, class: "" }, label)));
+
+      shell(h("div", { class: "stack device-page user-props-page" },
+        moduleBanner("Users · właściwości",
+          "Pełny kontekst konta Windows / AD · Activity " + def.from + " → " + def.to,
+          ["Activity", "AD", "Hosty"],
+          [h("a", { class: "btn sm", href: "#/users/obecnosc" }, "Obecność"),
+           h("a", { class: "btn sm", href: "#/users/wizytowki" }, "Wizytówki")]),
+        header,
+        h("div", { class: "device-split" },
+          side,
+          h("div", { class: "device-main stack" },
+            h("section", { class: "card", id: "ogolne" },
+              h("h2", {}, "KPI (" + def.from + " → " + def.to + ")"),
+              h("div", { class: "device-metrics" },
+                metricCard("Czas aktywny", fmtSec(byUser.active_seconds || (summary.work && summary.work.active_seconds) || 0), "sesje", null),
+                metricCard("Produktywność", score.productive_pct != null ? Number(score.productive_pct).toFixed(1) + "%" : "—", "score", score.productive_pct),
+                metricCard("Aplikacje", fmtMs(byUser.app_active_ms || 0), "aktywny czas app", null),
+                metricCard("Wydruki",
+                  String(byUser.print_jobs != null ? byUser.print_jobs : ((prints.prints || []).length || 0)),
+                  (byUser.print_pages || prints.pages_total || 0) + " stron" +
+                  (prints.est_cost_total != null ? " · ~" + Number(prints.est_cost_total).toFixed(2) : ""), null))),
+            h("section", { class: "card", id: "aktywnosc" },
+              h("h2", {}, "Aktywność wg dnia"),
+              dayGrid(dayCells),
+              h("div", { class: "mt" }, prodBar(bl, { fmt: (ms) => fmtMs(ms) })),
+              h("div", { class: "cols mt" },
+                h("div", {},
+                  h("h3", {}, "Top aplikacje"),
+                  table(["Aplikacja", "Czas"], (apps.apps || summary.top_apps || []).slice(0, 12).map((a) => h("tr", {},
+                    h("td", {}, a.display_name || a.exe_name || a.name || "—"),
+                    h("td", {}, fmtMs(a.active_ms)))), "Brak.")),
+                h("div", {},
+                  h("h3", {}, "Top WWW"),
+                  table(["Host", "Wizyty", "Czas"], (webs.websites || summary.top_websites || []).slice(0, 12).map((x) => h("tr", {},
+                    h("td", { class: "mono" }, x.host || "—"),
+                    h("td", {}, String(x.visits || 0)),
+                    h("td", {}, fmtSec(x.active_seconds)))), "Brak.")))),
+            h("section", { class: "card", id: "hosty" },
+              h("h2", {}, "Hosty i sesje"),
+              table(["Konto", "Host", "Klient", "Admin", "Zalogowany", "Status", ""],
+                hostHits.map((u) => h("tr", {},
+                  h("td", { class: "mono" }, u.account),
+                  h("td", {}, h("a", { href: "#/computers/" + encodeURIComponent(u.agent_id) }, u.hostname || "—")),
+                  h("td", {}, u.client || "—"),
+                  h("td", {}, u.is_admin ? h("span", { class: "badge warn" }, "admin") : "—"),
+                  h("td", {}, u.logged_on ? h("span", { class: "badge ok" }, u.session_state || "tak") : "—"),
+                  h("td", {}, userStatusBadge(u)),
+                  h("td", {}, h("span", { class: "row-actions" },
+                    h("a", { class: "btn sm", href: "#/users/czas?account=" + encodeURIComponent(acct) + "&agent_id=" + encodeURIComponent(u.agent_id || "") }, "Activity"),
+                    hostCredentialActions(u))))),
+                "Brak dopasowanych hostów — sprawdź inwentaryzację kont.")),
+            h("section", { class: "card", id: "ad" },
+              h("h2", {}, "Wizytówka AD"),
+              card
+                ? h("table", { class: "kv" },
+                    h("tr", {}, h("th", {}, "Nazwa"), h("td", {}, card.display_name || "—")),
+                    h("tr", {}, h("th", {}, "SAM / UPN"), h("td", { class: "mono" }, (card.sam || "—") + " · " + (card.upn || "—"))),
+                    h("tr", {}, h("th", {}, "E-mail"), h("td", {}, card.mail || "—")),
+                    h("tr", {}, h("th", {}, "Tel / komórka"), h("td", {}, (card.telephone || "—") + " · " + (card.mobile || "—"))),
+                    h("tr", {}, h("th", {}, "Stanowisko / dział"), h("td", {}, (card.title || "—") + " · " + (card.department || "—"))),
+                    h("tr", {}, h("th", {}, "Przełożony"), h("td", {}, card.manager_name || card.manager_dn || "—")))
+                : h("p", { class: "muted" }, "Brak wizytówki AD — zsynchronizuj konektor lub sprawdź SAM."),
+              identity
+                ? h("p", { class: "note mt" }, "Tożsamość scalona: ", h("b", { class: "mono" }, identity.canonical),
+                    " · aliasy: ", (identity.aliases || []).join(", ") || "—")
+                : h("p", { class: "muted mt" }, "Brak scalenia tożsamości — ", h("a", { href: "#/users/merge" }, "Scal tożsamości"))),
+            h("section", { class: "card", id: "naruszenia" },
+              h("h2", {}, "Naruszenia blokad"),
+              table(["Czas", "Host", "Typ", "Cel"], (viol.violations || []).slice(0, 30).map((v) => h("tr", {},
+                h("td", {}, fmtDate(v.observed_at)),
+                h("td", { class: "mono" }, v.hostname || "—"),
+                h("td", {}, v.kind || "—"),
+                h("td", { class: "mono" }, v.target || "—"))),
+                "Brak naruszeń w okresie."),
+              h("div", { class: "row-actions mt" },
+                h("a", { class: "btn sm", href: "#/users/naruszenia?account=" + encodeURIComponent(acct) }, "Wszystkie naruszenia"),
+                h("a", { class: "btn sm", href: "#/users/ekrany?account=" + encodeURIComponent(acct) }, "Screenshoty"),
+                h("a", { class: "btn sm", href: "#/users/email?account=" + encodeURIComponent(acct) }, "E-mail"),
+                h("a", { class: "btn sm", href: "#/users/wydruki?account=" + encodeURIComponent(acct) }, "Wydruki")))))));
+    });
+  }
+
+  function viewUsersPresence() {
+    return loadInto(async () => {
+      const r = await api("GET", "/host-users");
+      const all = [].concat(r.primaries || [], r.others || [], r.users || []);
+      const logged = all.filter((u) => u.logged_on);
+      const online = all.filter((u) => u.online);
+      shell(h("div", { class: "stack" },
+        moduleBanner("Users · Obecność",
+          "Konta Windows zalogowane teraz (inventory agentów).",
+          ["Logged on", "Online"],
+          [h("a", { class: "btn sm", href: "#/users/konta" }, "Konta"),
+           h("a", { class: "btn sm", href: "#/users/podsumowanie" }, "Podsumowanie")]),
+        pageHead("Obecność",
+          logged.length + " zalogowanych · " + online.length + " hostów online · " + all.length + " kont"),
+        h("div", { class: "kpis" },
+          kpi("Zalogowani", String(logged.length), "sesje aktywne", logged.length ? "ok hero" : ""),
+          kpi("Hosty online", String(new Set(online.map((u) => u.agent_id)).size), "agenty", "ok"),
+          kpi("Admini online", String(logged.filter((u) => u.is_admin).length), "podniesione uprawnienia", "warn")),
+        h("section", { class: "card dense" },
+          table(["Konto", "Host", "Klient", "Sesja", "Admin", "Status", ""],
+            logged.map((u) => h("tr", {},
+              h("td", { class: "mono" },
+                h("a", { href: userPropsHref(u.account) }, fmtAccountLabel(u.account))),
+              h("td", {}, h("a", { href: "#/computers/" + encodeURIComponent(u.agent_id) }, u.hostname || "—"),
+                u.online ? " " : null, u.online ? h("span", { class: "badge ok" }, "online") : null),
+              h("td", {}, u.client || "—"),
+              h("td", {}, u.session_state || "logged_on"),
+              h("td", {}, u.is_admin ? h("span", { class: "badge warn" }, "admin") : "—"),
+              h("td", {}, userStatusBadge(u)),
+              h("td", {}, h("a", { class: "btn sm", href: userPropsHref(u.account) }, "Właściwości")))),
+            "Nikt nie jest zalogowany — odśwież inwentaryzację agentów."))));
+    });
+  }
+
   function activityBanner(tabs, extra) {
     return h("div", { class: "stack" },
       moduleBanner("Users · Activity",
@@ -1766,10 +2005,10 @@
             garbled ? h("p", { class: "note" },
               garbled + " rekord(y) z błędnym kodowaniem nazwy ukryte — agent ≥ 0.10.9 naprawia WTS UTF-16.") : null,
             h("section", { class: "card" }, h("h2", {}, "Per konto użytkownika"),
-              table(["Konto", "Host", "Aktywny", "Przerwy", "Aplikacje", "Wydruki", "Koszt ~"],
+              table(["Konto", "Host", "Aktywny", "Przerwy", "Aplikacje", "Wydruki", "Koszt ~", ""],
                 users.map((u) => h("tr", {},
                   h("td", { class: "mono" },
-                    h("a", { href: "#/users/podsumowanie?account=" + encodeURIComponent(u.account || "") }, fmtAccountLabel(u.account))),
+                    h("a", { href: userPropsHref(u.account) }, fmtAccountLabel(u.account))),
                   h("td", { class: "mono" }, (u.hostnames && u.hostnames.length)
                     ? (u.hostnames.length === 1
                       ? (u.agent_id
@@ -1781,7 +2020,8 @@
                   h("td", {}, fmtSec(u.idle_seconds)),
                   h("td", {}, fmtMs(u.app_active_ms)),
                   h("td", {}, String(u.print_jobs || 0) + " / " + String(u.print_pages || 0) + " str."),
-                  h("td", {}, u.est_print_cost != null ? Number(u.est_print_cost).toFixed(2) + " zł" : "—"))),
+                  h("td", {}, u.est_print_cost != null ? Number(u.est_print_cost).toFixed(2) + " zł" : "—"),
+                  h("td", {}, h("a", { class: "btn sm", href: userPropsHref(u.account) }, "Właściwości")))),
                 "Brak sesji Activity.")),
             h("div", { class: "cols" },
               h("section", { class: "card" }, h("h2", {}, "Top aplikacje"),
@@ -1984,10 +2224,11 @@
       const fromEl = inp({ type: "date", value: def.from });
       const toEl = inp({ type: "date", value: def.to });
       const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
+      const acctSel = await activityAccountSelect(() => load());
       shell(h("div", { class: "stack" },
         activityBanner(tabs, [can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport("print_audit", "csv") }, "CSV") : null]),
         pageHead("Wydruki", "Audyt PrintService · koszt z polityki Activity"),
-        activityRangeBar(fromEl, toEl, () => load()),
+        activityRangeBar(fromEl, toEl, () => load(), null, acctSel),
         body));
       async function load() {
         body.replaceChildren(h("div", { class: "boot" }, "Ładowanie…"));
@@ -2000,7 +2241,8 @@
               "Stawka: " + cpp.toFixed(2) + " / strona · łącznie ~" + total.toFixed(2) + " (" + (r.pages_total || 0) + " stron). Zmiana w zakładce Polityka."),
             h("section", { class: "card" },
               table(["Czas", "Host", "Konto", "Drukarka", "Dokument", "Strony", "Koszt"], (r.prints || []).map((p) => h("tr", {},
-                h("td", {}, fmtDate(p.observed_at)), h("td", { class: "mono" }, p.hostname || "—"), h("td", {}, fmtAccountLabel(p.account)),
+                h("td", {}, fmtDate(p.observed_at)), h("td", { class: "mono" }, p.hostname || "—"),
+                h("td", {}, h("a", { href: userPropsHref(p.account) }, fmtAccountLabel(p.account))),
                 h("td", {}, p.printer), h("td", {}, p.document_name || "—"), h("td", {}, String(p.pages)),
                 h("td", {}, p.est_cost != null ? Number(p.est_cost).toFixed(2) : "—"))),
                 "Brak wydruków.")));
@@ -2016,12 +2258,13 @@
       const fromEl = inp({ type: "date", value: def.from });
       const toEl = inp({ type: "date", value: def.to });
       const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
+      const acctSel = await activityAccountSelect(() => load());
       shell(h("div", { class: "stack" },
         activityBanner(tabs, [can("operator") ? h("button", { class: "btn sm", type: "button", onclick: () => {
           downloadClientCSV("bandwidth.csv", ["Dzien", "Host", "Konto", "In_inet", "Out_inet", "In_LAN", "Out_LAN"], body._csvRows || []);
         } }, "CSV") : null]),
         pageHead("Użycie łącza", "Liczniki NIC + share TcpTable (LAN vs Internet)"),
-        activityRangeBar(fromEl, toEl, () => load()),
+        activityRangeBar(fromEl, toEl, () => load(), null, acctSel),
         body));
       async function load() {
         body.replaceChildren(h("div", { class: "boot" }, "Ładowanie…"));
@@ -2033,7 +2276,8 @@
           const bwTable = h("section", { class: "card" },
             h("p", { class: "note" }, "LAN vs Internet (agent ≥ 0.10.3): NIC RFC1918 → LAN; pozostałe → Internet. Top procesy: agent ≥ 0.10.27."),
             table(["Dzień", "Host", "Konto", "In (inet)", "Out (inet)", "In (LAN)", "Out (LAN)"], rows.map((b) => h("tr", {},
-              h("td", {}, b.day), h("td", { class: "mono" }, b.hostname || "—"), h("td", {}, fmtAccountLabel(b.account)),
+              h("td", {}, b.day), h("td", { class: "mono" }, b.hostname || "—"),
+              h("td", {}, h("a", { href: userPropsHref(b.account) }, fmtAccountLabel(b.account))),
               h("td", {}, fmtBytes(b.bytes_in_internet)), h("td", {}, fmtBytes(b.bytes_out_internet)),
               h("td", {}, fmtBytes(b.bytes_in_local)), h("td", {}, fmtBytes(b.bytes_out_local)))),
               "Brak danych."));
@@ -2058,10 +2302,11 @@
       const fromEl = inp({ type: "date", value: def.from });
       const toEl = inp({ type: "date", value: def.to });
       const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
+      const acctSel = await activityAccountSelect(() => load());
       shell(h("div", { class: "stack" },
         activityBanner(tabs),
         pageHead("Screenshoty aktywności", "Agent ≥ 0.10.0 · polityka screenshots"),
-        activityRangeBar(fromEl, toEl, () => load()),
+        activityRangeBar(fromEl, toEl, () => load(), null, acctSel),
         body));
       async function load() {
         body.replaceChildren(h("div", { class: "boot" }, "Ładowanie…"));
@@ -2070,11 +2315,18 @@
           const shots = r.screenshots || [];
           body.replaceChildren(shots.length
             ? h("div", { class: "cols" }, ...shots.map((s) => h("section", { class: "card" },
-                h("h2", {}, (s.hostname || "host") + " · " + (s.account || "—")),
+                h("h2", {}, h("a", { href: userPropsHref(s.account) }, (s.hostname || "host") + " · " + fmtAccountLabel(s.account || "—"))),
                 h("p", { class: "muted" }, fmtDate(s.taken_at) + " · " + s.width + "×" + s.height),
                 h("img", {
                   src: "data:" + (s.content_type || "image/jpeg") + ";base64," + (s.data_base64 || ""),
-                  alt: "screenshot", style: "max-width:100%;border-radius:6px",
+                  alt: "screenshot", style: "max-width:100%;border-radius:6px;cursor:zoom-in",
+                  onclick: () => {
+                    info("Screenshot · " + fmtAccountLabel(s.account || ""),
+                      h("img", {
+                        src: "data:" + (s.content_type || "image/jpeg") + ";base64," + (s.data_base64 || ""),
+                        alt: "screenshot", style: "max-width:min(92vw,1100px);max-height:80vh",
+                      }));
+                  },
                 }))))
             : h("p", { class: "note" }, "Brak screenshotów — włącz w Polityce i poczekaj na interwał agenta."));
         } catch (e) { body.replaceChildren(errorCard(e)); }
@@ -2089,18 +2341,20 @@
       const fromEl = inp({ type: "date", value: def.from });
       const toEl = inp({ type: "date", value: def.to });
       const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
+      const acctSel = await activityAccountSelect(() => load());
       shell(h("div", { class: "stack" },
         activityBanner(tabs, [can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport("email_headers", "csv") }, "CSV") : null]),
         pageHead("Nagłówki e-mail", "From/To/Subject (Outlook / .eml / Thunderbird) — bez treści wiadomości"),
-        activityRangeBar(fromEl, toEl, () => load()),
+        activityRangeBar(fromEl, toEl, () => load(), null, acctSel),
         body));
       async function load() {
         body.replaceChildren(h("div", { class: "boot" }, "Ładowanie…"));
         try {
           const r = await api("GET", "/activity/emails" + activityQS(fromEl.value, toEl.value));
           body.replaceChildren(h("section", { class: "card" },
-            table(["Czas", "Host", "Kierunek", "Od", "Do", "Temat"], (r.emails || []).map((e) => h("tr", {},
+            table(["Czas", "Host", "Konto", "Kierunek", "Od", "Do", "Temat"], (r.emails || []).map((e) => h("tr", {},
               h("td", {}, fmtDate(e.observed_at)), h("td", { class: "mono" }, e.hostname || "—"),
+              h("td", {}, h("a", { href: userPropsHref(e.account) }, fmtAccountLabel(e.account))),
               h("td", {}, e.direction || "—"), h("td", {}, e.mail_from || "—"),
               h("td", {}, e.mail_to || "—"), h("td", {}, e.subject || "—"))),
               "Brak nagłówków.")));
@@ -2122,6 +2376,7 @@
         h("option", { value: "file_ext" }, "Rozszerzenia plików"),
         h("option", { value: "usb" }, "USB / DataGuard"));
       const body = h("div", { class: "stack" });
+      const acctSel = await activityAccountSelect(() => load());
       const kindLabel = (k) => ({ website: "WWW", app: "Aplikacja", file_ext: "Plik", usb: "USB" }[k] || k || "—");
       async function load() {
         try {
@@ -2134,7 +2389,7 @@
               table(["Czas", "Host", "Konto", "Typ", "Cel", "Szczegóły", "URL"], list.map((v) => h("tr", {},
                 h("td", {}, fmtDate(v.observed_at)),
                 h("td", { class: "mono" }, v.hostname || "—"),
-                h("td", {}, fmtAccountLabel(v.account)),
+                h("td", {}, h("a", { href: userPropsHref(v.account) }, fmtAccountLabel(v.account))),
                 h("td", {}, kindLabel(v.kind)),
                 h("td", { class: "mono" }, v.target || "—"),
                 h("td", { class: "small" }, v.detail || (v.count > 1 ? ("×" + v.count) : "—")),
@@ -2152,7 +2407,7 @@
             downloadClientCSV("block_violations.csv", ["Czas", "Host", "Konto", "Typ", "Cel", "Szczegoly", "URL"], body._csvRows || []);
           } }, "CSV") : null,
         ].filter(Boolean)),
-        activityRangeBar(fromEl, toEl, () => load()),
+        activityRangeBar(fromEl, toEl, () => load(), null, acctSel),
         h("div", { class: "row-actions mt" }, h("label", {}, "Typ ", kindSel)),
         pageHead("Naruszenia blokad", "Naruszenia: próby WWW, aplikacji (i pliki/USB gdy egzekwowane)."),
         h("div", { class: "form-row" }, field("viol-kind", "Typ", kindSel),
@@ -2670,7 +2925,7 @@
                   const top = (u.top || []).slice(0, 2).map((t) => t.label).join(", ") || "—";
                   return h("tr", {},
                     h("td", { class: "mono" },
-                      h("a", { href: "#/users/produktywnosc?account=" + encodeURIComponent(u.account || "") }, u.account || "(nieznane)")),
+                      h("a", { href: userPropsHref(u.account) }, u.account || "(nieznane)")),
                     h("td", {}, up),
                     h("td", { style: "min-width:140px" }, prodBar(ub, { hideLegend: true })),
                     h("td", {}, fmtMs(u.total_ms)),
@@ -2940,8 +3195,12 @@
             class: selectedHost === u.agent_id ? "active-row" : "",
             style: "cursor:pointer",
             onclick: () => { selectedHost = u.agent_id; draw(); },
+            ondblclick: () => { location.hash = userPropsHref(u.account); },
           },
-            h("td", { class: "mono" }, u.account),
+            h("td", { class: "mono" }, h("a", {
+              href: userPropsHref(u.account),
+              onclick: (ev) => ev.stopPropagation(),
+            }, fmtAccountLabel(u.account))),
             h("td", { class: "mono" }, h("a", { href: "#/computers/" + encodeURIComponent(u.agent_id) + "/users", onclick: (ev) => ev.stopPropagation() }, u.hostname),
               u.online ? " " : null, u.online ? h("span", { class: "badge ok" }, "online") : null),
             h("td", {}, u.client),
@@ -2951,6 +3210,7 @@
             h("td", {}, userStatusBadge(u)),
             h("td", {}, u.has_password ? h("span", { class: "badge ok" }, "w panelu") : h("span", { class: "muted" }, "—")),
             h("td", {}, h("span", { class: "row-actions", onclick: (ev) => ev.stopPropagation() },
+              h("a", { class: "btn sm", href: userPropsHref(u.account) }, "Właściwości"),
               h("button", { class: "btn sm", type: "button", onclick: () => navigator.clipboard.writeText(u.account).catch(() => {}) }, "Kopiuj"),
               hostCredentialActions(u))))),
           list.length ? null : "Brak głównych kont — wymagany agent ≥ 0.5.5 z odświeżoną inwentaryzacją."));
@@ -2999,6 +3259,7 @@
           "Konta lokalne Windows + statystyki Activity per konto (24 h). Encoding nazw: agent ≥ 0.10.9.",
           ["Konta", "Activity", "Credentials", "Event Log"],
           [h("a", { class: "btn sm", href: "#/users/podsumowanie" }, "Podsumowanie"),
+           h("a", { class: "btn sm", href: "#/users/obecnosc" }, "Obecność"),
            h("a", { class: "btn sm", href: "#/users/www" }, "Strony WWW"),
            h("a", { class: "btn sm", href: "#/zdarzenia" }, "Zdarzenia bezpieczeństwa"),
            h("a", { class: "btn sm", href: "#/computers" }, "Computers")]),
@@ -5474,7 +5735,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           h("section", { class: "card" },
             h("h2", {}, "Historia statusu"),
             table(["Czas", "Status", "Źródło"], histRows.map((x) => h("tr", {},
-              h("td", {}, fmtDate(x.observed_at)), h("td", {}, x.status), h("td", {}, x.source || "—"))), "Brak historii.")));
+              h("td", {}, fmtDate(x.observed_at)), h("td", {}, x.status), h("td", {}, x.source || "—"))), "Brak historii."))));
       } else if (tab === "podstawowe") {
         body = h("div", { class: "stack" },
           h("section", { class: "card" },
@@ -11039,16 +11300,19 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         try { data = await api("GET", "/ad/users/cards" + (q ? ("?q=" + encodeURIComponent(q)) : "")); }
         catch (_) { /* ignore */ }
         host.replaceChildren(table(
-          ["Nazwa", "SAM", "E-mail", "Tel", "Komórka", "Stanowisko", "Dział", "Przełożony"],
+          ["Nazwa", "SAM", "E-mail", "Tel", "Komórka", "Stanowisko", "Dział", "Przełożony", ""],
           (data.users || []).map((u) => h("tr", {},
             h("td", {}, u.display_name || "—"),
-            h("td", { class: "mono" }, u.sam || "—"),
+            h("td", { class: "mono" }, u.sam
+              ? h("a", { href: userPropsHref(u.sam) }, u.sam)
+              : "—"),
             h("td", {}, u.mail || u.upn || "—"),
             h("td", {}, u.telephone || "—"),
             h("td", {}, u.mobile || "—"),
             h("td", { class: "muted" }, u.title || "—"),
             h("td", { class: "muted" }, u.department || "—"),
-            h("td", { class: "muted" }, u.manager_name || u.manager_dn || "—"))),
+            h("td", { class: "muted" }, u.manager_name || u.manager_dn || "—"),
+            h("td", {}, u.sam ? h("a", { class: "btn sm", href: userPropsHref(u.sam) }, "Właściwości") : null))),
           "Brak użytkowników AD — zsynchronizuj konektor (pola mail/tel wypełnia sync Wave 6)."));
       };
       qInput.oninput = () => { clearTimeout(qInput._t); qInput._t = setTimeout(paint, 250); };
@@ -12280,12 +12544,39 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                 try {
                   const m = await api("GET", "/users/smart-groups/" + g.id + "/members");
                   info("Członkowie · " + g.name,
-                    table(["Konto", "Host", "Admin"], (m.members || []).map((x) => h("tr", {},
-                      h("td", { class: "mono" }, x.windows_account || "—"),
+                    table(["Konto", "Host", "Admin", ""], (m.members || []).map((x) => h("tr", {},
+                      h("td", { class: "mono" }, x.windows_account
+                        ? h("a", { href: userPropsHref(x.windows_account) }, x.windows_account)
+                        : "—"),
                       h("td", {}, x.hostname || "—"),
-                      h("td", {}, x.is_admin ? "tak" : "—"))), "Brak."));
+                      h("td", {}, x.is_admin ? "tak" : "—"),
+                      h("td", {}, x.windows_account
+                        ? h("a", { class: "btn sm", href: userPropsHref(x.windows_account) }, "Właściwości")
+                        : null))), "Brak."));
                 } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
               } }, "Członkowie"),
+              can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+                const rules = g.rules || {};
+                const a = await ask("Edytuj smart group · " + g.name, [
+                  { name: "name", label: "Nazwa", value: g.name || "" },
+                  { name: "domain", label: "Domena (opcjonalnie)", value: rules.domain || "" },
+                  { name: "has_agent", label: "Ma agenta", options: [["", "Bez filtra"], ["1", "Tak"], ["0", "Nie"]],
+                    value: rules.has_agent === true ? "1" : (rules.has_agent === false ? "0" : "") },
+                  { name: "description", label: "Opis", value: g.description || "" },
+                  totpField,
+                ], "Zapisz");
+                if (!a) return;
+                const nextRules = {};
+                if (a.domain) nextRules.domain = a.domain;
+                if (a.has_agent === "1") nextRules.has_agent = true;
+                if (a.has_agent === "0") nextRules.has_agent = false;
+                try {
+                  await api("PUT", "/users/smart-groups/" + g.id, {
+                    name: a.name, description: a.description || "", rules: nextRules, totp_code: a.totp_code || "",
+                  });
+                  render();
+                } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+              } }, "Edytuj") : null,
               can("operator") ? h("button", { class: "btn sm danger", type: "button", onclick: async () => {
                 const a = await ask("Usuń grupę", [totpField], "Usuń");
                 if (!a) return;

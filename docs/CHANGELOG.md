@@ -1,5 +1,12 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.24 — Users properties + full Activity coverage (2026-12-08)
+
+- User properties hub `#/users/uzytkownik/{account}`: KPI, day grid, top apps/WWW, hosts, AD card, violations.
+- Presence board `#/users/obecnosc` (logged-on now).
+- Account filter on prints / bandwidth / screenshots / email / violations; cross-links from Konta, Podsumowanie, AD cards, smart groups.
+- Smart groups Edit (PUT); screenshot lightbox; ROUTE_META for all Users tabs.
+
 ## 0.15.23 — Network map icons + device properties (2026-12-08)
 
 - Typed map icons (Firewall / NAS / Switch / Printer / Windows / Server) with SNMP/OS/offline badges.

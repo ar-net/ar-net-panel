@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-08 · **Panel:** ≥ 0.15.23 · **Agent:** ≥ 0.13.5  
+**Data:** 2026-12-08 · **Panel:** ≥ 0.15.24 · **Agent:** ≥ 0.13.5  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs) + re-audit zakładek SPA (2026-12-08).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.15.x).
 
@@ -18,7 +18,7 @@ Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Invent
 |---|---|---|---|
 | Network | ~98% | mocna | Ikony + właściwości urządzenia **0.15.23**; Out: MIB RFC compiler, netTools |
 | Inventory / CMDB | ~99% | mocna | WinGet + dystrybucja **0.15.17**; graf relacji **0.15.20** |
-| Users / SmartTime | ~90% | mocna | WWW block = PAC; MITM Out |
+| Users / SmartTime | ~95% | mocna | Właściwości użytkownika + obecność **0.15.24**; WWW=PAC; MITM Out |
 | DataGuard | ~95% | mocna | policy/ACL PATCH SPA **0.15.16** |
 | HelpDesk | ~99% API | **mocna 0.15.22** | CSAT + auto-escalation SLA **0.15.22** |
 | Alarmowanie / Raporty | ~95% | mocna | ~130 kinds; speech/XML Out |
@@ -423,6 +423,13 @@ Po 0.15.22 głębokość MSP ≈ **~99%+** checklisty publicznej (Out wyłączon
 2. Klik węzła mapy / smart map → `#/siec/urzadzenie/{id}`. → **done**.  
 3. Właściwości: gauges agenta, edycja podstawowych, NIC/SNMP, historia, zdalny dostęp. → **done**.  
 4. API `GET/PATCH /network/devices/{id}`. → **done**.
+
+### Fala 26 — Users properties + Activity depth (0.15.24) — **done 2026-12-08**
+
+1. `#/users/uzytkownik/{account}` — hub właściwości (KPI · hosty · AD · naruszenia). → **done**.  
+2. `#/users/obecnosc` — zalogowani teraz. → **done**.  
+3. Filtr konta na wydruki/łącze/ekrany/e-mail/naruszenia + cross-linki. → **done**.  
+4. Smart groups Edytuj (PUT) · lightbox screenshotów · ROUTE_META Users. → **done**.
 
 ### Re-audit zakładek SPA (2026-12-08)
 
