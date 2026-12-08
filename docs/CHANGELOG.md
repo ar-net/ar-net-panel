@@ -1,5 +1,12 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.39 — Atlas modes + smart defaults + add-device depth (2026-12-08)
+
+- Sieć atlas roots: **Urządzenia · Użytkownicy · Zasoby** (`#/siec?atlas=`).
+- **Utwórz brakujące** smart mapy: `POST /network/maps/ensure-smart-defaults` (connected/missing/ważne/BitLocker).
+- Dodaj urządzenie: typ, ważność, flagi Server/Router.
+- Statusbar event drawer: live alerts host + sieć.
+
 ## 0.15.38 — Map workspace tabs + atlas Oddziały (2026-12-08)
 
 - Smart/user maps: Mapa · Lista · Agenty · Sprzęt · Historia · Bezpieczeństwo (`#/siec/mapy/{id}/…`) via `GET /network/maps/{id}/workspace`.

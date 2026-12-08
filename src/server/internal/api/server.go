@@ -475,6 +475,7 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Patch("/mobile/devices/{id}", s.handleMobileDevicePatch)
 						r.Delete("/mobile/devices/{id}", s.handleMobileDeviceDelete)
 						r.Post("/network/maps", s.handleNetworkMapCreate)
+						r.Post("/network/maps/ensure-smart-defaults", s.handleNetworkSmartMapsEnsure)
 						r.Put("/network/maps/{id}", s.handleNetworkMapUpdate)
 						r.Delete("/network/maps/{id}", s.handleNetworkMapDelete)
 						r.Post("/network/devices", s.handleNetworkDeviceCreate)

@@ -871,10 +871,14 @@ func tcpProbe(ctx context.Context, host string, port int) (bool, float64, string
 
 func (s *Server) handleNetworkDeviceCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		SiteID   string `json:"site_id"`
-		IP       string `json:"ip"`
-		Hostname string `json:"hostname"`
-		TOTPCode string `json:"totp_code"`
+		SiteID     string `json:"site_id"`
+		IP         string `json:"ip"`
+		Hostname   string `json:"hostname"`
+		DeviceType string `json:"device_type"`
+		Importance string `json:"importance"`
+		IsServer   *bool  `json:"is_server"`
+		IsRouter   *bool  `json:"is_router"`
+		TOTPCode   string `json:"totp_code"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -886,20 +890,59 @@ func (s *Server) handleNetworkDeviceCreate(w http.ResponseWriter, r *http.Reques
 	if !s.reauth(w, r, req.TOTPCode) {
 		return
 	}
+	dtype := strings.ToLower(strings.TrimSpace(req.DeviceType))
+	allowedTypes := map[string]bool{
+		"unknown": true, "host": true, "server": true, "router": true, "switch": true,
+		"printer": true, "nas": true, "firewall": true, "ap": true, "camera": true,
+	}
+	if dtype == "" {
+		dtype = "unknown"
+	}
+	if req.IsServer != nil && *req.IsServer {
+		dtype = "server"
+	}
+	if req.IsRouter != nil && *req.IsRouter {
+		dtype = "router"
+	}
+	if !allowedTypes[dtype] {
+		writeErr(w, 400, "bad_type", "Nieobsługiwany typ urządzenia.")
+		return
+	}
+	imp := strings.ToLower(strings.TrimSpace(req.Importance))
+	if imp == "" {
+		imp = "normal"
+	}
+	allowedImp := map[string]bool{"critical": true, "important": true, "normal": true, "low": true}
+	if !allowedImp[imp] {
+		writeErr(w, 400, "bad_importance", "Ważność: critical|important|normal|low")
+		return
+	}
+	metaObj := map[string]any{"importance": imp}
+	if req.IsServer != nil {
+		metaObj["is_server"] = *req.IsServer
+	}
+	if req.IsRouter != nil {
+		metaObj["is_router"] = *req.IsRouter
+	}
+	metaBytes, _ := json.Marshal(metaObj)
 	var id string
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		err := tx.QueryRow(r.Context(), `
-			INSERT INTO network_devices (site_id, ip, hostname, status)
-			VALUES ($1::uuid,$2::inet,$3,'unknown')
-			ON CONFLICT (site_id, ip) DO UPDATE SET hostname=EXCLUDED.hostname
-			RETURNING id::text`, req.SiteID, req.IP, cleanText(req.Hostname, 253)).Scan(&id)
-		return audit.Entry{Action: "network.device_create", ObjectType: "network_device", ObjectID: id, Details: map[string]any{"ip": req.IP}}, err
+			INSERT INTO network_devices (site_id, ip, hostname, device_type, status, meta)
+			VALUES ($1::uuid,$2::inet,$3,$4,'unknown',$5::jsonb)
+			ON CONFLICT (site_id, ip) DO UPDATE SET
+				hostname=EXCLUDED.hostname,
+				device_type=EXCLUDED.device_type,
+				meta = COALESCE(network_devices.meta,'{}'::jsonb) || EXCLUDED.meta
+			RETURNING id::text`, req.SiteID, req.IP, cleanText(req.Hostname, 253), dtype, string(metaBytes)).Scan(&id)
+		return audit.Entry{Action: "network.device_create", ObjectType: "network_device", ObjectID: id,
+			Details: map[string]any{"ip": req.IP, "device_type": dtype, "importance": imp}}, err
 	})
 	if err != nil {
 		s.txErr(w, r, err)
 		return
 	}
-	writeJSON(w, 201, map[string]any{"ok": true, "id": id})
+	writeJSON(w, 201, map[string]any{"ok": true, "id": id, "device_type": dtype, "importance": imp})
 }
 
 func (s *Server) handleNetworkDeviceDelete(w http.ResponseWriter, r *http.Request) {

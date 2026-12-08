@@ -893,16 +893,37 @@
     return ({ critical: "Krytyczna", important: "Ważna", normal: "Normalna", low: "Niska" })[String(v || "").toLowerCase()] || "Normalna";
   }
 
-  function openStatusEventDrawer() {
-    const alerts = (state._statusOverview && state._statusOverview.recent_alerts) || [];
-    info("Ostatnie zdarzenia",
-      h("p", { class: "muted" }, "Szybki podgląd alertów (pełna lista: Alarmowanie → Zdarzenia)."),
+  async function openStatusEventDrawer() {
+    let alerts = (state._statusOverview && state._statusOverview.recent_alerts) || [];
+    let netAlerts = [];
+    try {
+      const [ov, na] = await Promise.all([
+        api("GET", "/dashboard/overview").catch(() => null),
+        api("GET", "/network/alerts").catch(() => ({ alerts: [] })),
+      ]);
+      if (ov) {
+        state._statusOverview = ov;
+        alerts = ov.recent_alerts || alerts;
+      }
+      netAlerts = (na && na.alerts) || [];
+    } catch (_) { /* ignore */ }
+    info("Szuflada zdarzeń",
+      h("p", { class: "muted" }, "Alerty panelu + sieci (pełna lista: Alarmowanie → Zdarzenia)."),
+      h("h3", {}, "Alerty hostów"),
       table(["Czas", "Sev", "Tytuł", "Host"], alerts.map((a) => h("tr", {},
         h("td", {}, fmtDate(a.created_at)),
         h("td", {}, sevBadge(a.severity)),
         h("td", {}, a.title || "—"),
-        h("td", {}, a.host || "—"))), "Brak otwartych alertów."),
-      h("p", { class: "mt" }, h("a", { class: "btn sm", href: "#/zdarzenia" }, "Otwórz Zdarzenia")));
+        h("td", {}, a.host || "—"))), "Brak alertów hostów."),
+      h("h3", { class: "mt" }, "Alerty sieci"),
+      table(["Czas", "Sev", "Tytuł", "Status"], netAlerts.slice(0, 12).map((a) => h("tr", {},
+        h("td", {}, fmtDate(a.created_at)),
+        h("td", {}, a.severity || "—"),
+        h("td", {}, a.title || "—"),
+        h("td", {}, a.status || "—"))), "Brak alertów sieci."),
+      h("p", { class: "mt row-actions" },
+        h("a", { class: "btn sm", href: "#/zdarzenia" }, "Zdarzenia"),
+        h("a", { class: "btn sm", href: "#/alarmowanie" }, "Alarmowanie")));
   }
 
   function buildStatusbar(me) {
@@ -5193,9 +5214,28 @@ Get-Service ArNetAgent
       ]);
       const siteList = sites.sites || [];
       const routeParts = state.route.split("?")[0].split("/").filter(Boolean);
+      const atlasMode = (() => {
+        const q = new URLSearchParams((location.hash.split("?")[1] || ""));
+        const v = (q.get("atlas") || "urzadzenia").toLowerCase();
+        return ["urzadzenia", "uzytkownicy", "zasoby"].includes(v) ? v : "urzadzenia";
+      })();
       const selected = (routeParts[1] && /^[0-9a-f-]{36}$/i.test(routeParts[1]) ? routeParts[1] : "") || (siteList[0] && siteList[0].id) || "";
       const siteTabRaw = (routeParts[2] || "mapa").toLowerCase();
       const siteTab = ["mapa", "lista", "agenty", "sprzet", "historia", "bezpieczenstwo"].includes(siteTabRaw) ? siteTabRaw : "mapa";
+      let atlasUsers = [];
+      let atlasAssets = [];
+      if (atlasMode === "uzytkownicy") {
+        try {
+          const ar = await api("GET", "/activity/accounts");
+          atlasUsers = ar.accounts || ar.items || [];
+        } catch (_) { atlasUsers = []; }
+      }
+      if (atlasMode === "zasoby") {
+        try {
+          const ar = await api("GET", "/assets");
+          atlasAssets = ar.assets || [];
+        } catch (_) { atlasAssets = []; }
+      }
       let map = { devices: [], layout: {} };
       let workspace = null;
       if (selected) {
@@ -5266,13 +5306,29 @@ Get-Service ArNetAgent
       } }, "Dodaj lokalizację") : null;
       const addDev = can("operator") && selected ? h("button", { class: "btn", onclick: async () => {
         const a = await ask("Dodaj urządzenie", [
-          { name: "ip", label: "Adres IP", placeholder: "192.168.10.1" },
-          { name: "hostname", label: "Hostname", placeholder: "gw-biuro" },
+          { name: "ip", label: "Adres IP / DNS", placeholder: "192.168.10.1" },
+          { name: "hostname", label: "Hostname / DNS", placeholder: "gw-biuro" },
+          { name: "device_type", label: "Typ", options: [
+            ["unknown", "unknown"], ["host", "host"], ["server", "server"], ["router", "router"],
+            ["firewall", "firewall"], ["switch", "switch"], ["printer", "printer"], ["nas", "nas"], ["ap", "ap"],
+          ], value: "host" },
+          { name: "importance", label: "Ważność", options: [
+            ["critical", "Krytyczna"], ["important", "Ważna"], ["normal", "Normalna"], ["low", "Niska"],
+          ], value: "normal" },
+          { name: "is_server", label: "Flaga Server", options: [["0", "Nie"], ["1", "Tak"]], value: "0" },
+          { name: "is_router", label: "Flaga Router", options: [["0", "Nie"], ["1", "Tak"]], value: "0" },
           totpField,
         ], "Dodaj");
         if (!a) return;
         try {
-          await api("POST", "/network/devices", { site_id: selected, ip: a.ip, hostname: a.hostname || "", totp_code: a.totp_code });
+          await api("POST", "/network/devices", {
+            site_id: selected, ip: a.ip, hostname: a.hostname || "",
+            device_type: a.device_type || "host",
+            importance: a.importance || "normal",
+            is_server: a.is_server === "1",
+            is_router: a.is_router === "1",
+            totp_code: a.totp_code,
+          });
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Dodaj urządzenie") : null;
@@ -5653,6 +5709,14 @@ Get-Service ArNetAgent
       const discMissing = (discovery.hosts_without_agent || []).filter((d) => !selected || d.site_id === selected);
       const host = location.hostname.includes(":") ? "[" + location.hostname + "]" : location.hostname;
       const srv = `https://${host}:9443`;
+      const atlasModeTabs = h("nav", { class: "tabs atlas-root-tabs", role: "tablist" },
+        [["urzadzenia", "Urządzenia"], ["uzytkownicy", "Użytkownicy"], ["zasoby", "Zasoby"]].map(([id, label]) =>
+          h("a", {
+            class: "tab" + (atlasMode === id ? " active" : ""),
+            href: "#/siec?atlas=" + id,
+            role: "tab",
+            "aria-selected": atlasMode === id ? "true" : "false",
+          }, label)));
       shell(h("div", { class: "stack" },
         moduleBanner("Network · Sieć",
           "Moduł Network: lokalizacje (oddziały/CIDR), discovery, mapa interaktywna, checki (PING/TCP/HTTP/SNMP), trendy ifIn/ifOut, alerty. SNMP v3 / traps / NetFlow — wdrażane.",
@@ -5660,7 +5724,32 @@ Get-Service ArNetAgent
           [create, addDev,
            h("a", { class: "btn sm", href: "#/network" }, "Centrum modułu"),
            h("a", { class: "btn sm", href: "#/raporty" }, "Raport sieci")].filter(Boolean)),
-        h("section", { class: "card" }, h("h2", {}, "Lokalizacje"),
+        atlasModeTabs,
+        atlasMode === "uzytkownicy" ? h("section", { class: "card" },
+          h("h2", {}, "Atlas · Użytkownicy"),
+          h("p", { class: "note" }, "Konta Activity w kontekście Atlas — pełny moduł Users: ", h("a", { href: "#/users/konta" }, "#/users")),
+          table(["Konto", "Aktywność (ms)", ""],
+            atlasUsers.slice(0, 200).map((u) => {
+              const acct = u.account || u.username || u.name || "—";
+              return h("tr", {},
+                h("td", {}, h("a", { href: "#/users/uzytkownik/" + encodeURIComponent(acct) }, acct)),
+                h("td", { class: "mono" }, u.active_ms != null ? String(u.active_ms) : "—"),
+                h("td", {}, h("a", { class: "btn sm", href: "#/users/podsumowanie?account=" + encodeURIComponent(acct) }, "Activity")));
+            }),
+            "Brak kont Activity w zakresie.")) : null,
+        atlasMode === "zasoby" ? h("section", { class: "card" },
+          h("h2", {}, "Atlas · Zasoby"),
+          h("p", { class: "note" }, "Ewidencja CMDB — pełny rejestr: ", h("a", { href: "#/assets" }, "#/assets")),
+          table(["Nazwa", "Kategoria", "S/N", "Lokalizacja", "Właściciel", ""],
+            atlasAssets.slice(0, 200).map((a) => h("tr", {},
+              h("td", {}, h("a", { href: "#/assets/" + encodeURIComponent(a.id) }, a.name || "—")),
+              h("td", {}, a.category || "—"),
+              h("td", { class: "mono" }, a.serial || "—"),
+              h("td", {}, a.location || "—"),
+              h("td", {}, a.owner || "—"),
+              h("td", {}, h("a", { class: "btn sm", href: "#/assets/" + encodeURIComponent(a.id) }, "Otwórz")))),
+            "Brak zasobów (wybierz kontekst klienta, jeśli Atlas MSP).")) : null,
+        atlasMode === "urzadzenia" ? h("section", { class: "card" }, h("h2", {}, "Lokalizacje"),
           h("p", { class: "note" }, "Odkrywanie ciągłe: panel/agent skanuje cały CIDR (nie tylko znane IP), domyślnie co 5 min. Badge’e: niebieski=up · pomarańczowy=unknown · czerwony=down."),
           table(["Nazwa", "Oddział", "CIDR", "Up / wszystkie", "Alerty", "Sonda", "Ostatni skan", "Status", ""], siteRows, "Brak lokalizacji — dodaj pierwszą."),
           siteList.length ? h("div", { class: "atlas-tree mt" },
@@ -5678,15 +5767,15 @@ Get-Service ArNetAgent
                 h("div", { class: "atlas-branch-title muted" }, br + " · " + byBranch[br].length),
                 ...byBranch[br].map((s) => h("a", {
                   class: "atlas-tree-row" + (s.id === selected ? " active" : ""),
-                  href: "#/siec/" + encodeURIComponent(s.id),
+                  href: "#/siec/" + encodeURIComponent(s.id) + "?atlas=urzadzenia",
                 },
                   h("span", { class: "atlas-tree-name" }, s.name),
                   atlasStatusBadges(s)))));
-            })()) : null),
-        h("p", { class: "row-actions" },
+            })()) : null) : null,
+        atlasMode === "urzadzenia" ? h("p", { class: "row-actions" },
           h("a", { class: "btn sm", href: "#/siec/mapy" }, "Mapy / smart"),
-          h("a", { class: "btn sm", href: "#/siec/mapy" }, "Podłączone agenty · Brak agenta")),
-        selected ? h("nav", { class: "tabs site-workspace-tabs", role: "tablist" },
+          h("a", { class: "btn sm", href: "#/siec/mapy" }, "Podłączone agenty · Brak agenta")) : null,
+        atlasMode === "urzadzenia" && selected ? h("nav", { class: "tabs site-workspace-tabs", role: "tablist" },
           [["mapa", "Mapa"], ["lista", "Lista"], ["agenty", "Agenty"], ["sprzet", "Sprzęt"], ["historia", "Historia"], ["bezpieczenstwo", "Bezpieczeństwo"]].map(([id, label]) =>
             h("a", {
               class: "tab" + (siteTab === id ? " active" : ""),
@@ -5694,12 +5783,12 @@ Get-Service ArNetAgent
               role: "tab",
               "aria-selected": siteTab === id ? "true" : "false",
             }, label))) : null,
-        siteTab === "mapa" ? h("section", { class: "card mt" }, h("h2", {}, "Mapa", h("span", { class: "net-map-toolbar" },
+        atlasMode === "urzadzenia" && siteTab === "mapa" ? h("section", { class: "card mt" }, h("h2", {}, "Mapa", h("span", { class: "net-map-toolbar" },
           gridLayoutBtn, alignHBtn, alignVBtn, centerMapBtn, compactMapBtn, saveMap)), mapBox,
           h("p", { class: "note" }, canEditMap
             ? "Linie = gateway → host (/24). Drag ze snap 5%. Toolbar: Siatka · Wyrównaj · Wyśrodkuj · Zagęść · Zapisz układ."
             : "Podgląd mapy (tylko odczyt). Linie łączą gateway z hostami. Zielona obwódka = host z agentem.")) : null,
-        siteTab === "mapa" ? h("section", { class: "card mt" }, h("h2", {}, "Discovery — agenci vs hosty bez agenta"),
+        atlasMode === "urzadzenia" && siteTab === "mapa" ? h("section", { class: "card mt" }, h("h2", {}, "Discovery — agenci vs hosty bez agenta"),
           h("p", { class: "muted" }, "Porównanie agentów zapisanych w panelu z hostami odkrytymi w lokalizacjach (sonda / ręczne IP). Na hostach bez agenta zainstaluj MSI z zakładki Agenci."),
           h("div", { class: "cols" },
             h("div", {},
@@ -5718,7 +5807,7 @@ Get-Service ArNetAgent
           h("div", { class: "secret mono" },
 `# Przyklad instalacji na hoscie bez agenta (Administrator):
 msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr-XXXX`)) : null,
-        (siteTab === "lista" || siteTab === "mapa") ? h("section", { class: "card mt dense" },
+        atlasMode === "urzadzenia" && (siteTab === "lista" || siteTab === "mapa") ? h("section", { class: "card mt dense" },
           h("h2", {}, "Urządzenia",
             h("a", { class: "btn sm", href: "#/siec/mapy" }, "Mapy"),
             h("a", { class: "btn sm", href: "#/siec/duplikaty" }, "Duplikaty"),
@@ -5786,7 +5875,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                   render();
                 } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
               } }, "Usuń") : null)))), "Brak urządzeń.", true)) : null,
-        siteTab === "agenty" ? h("section", { class: "card mt" },
+        atlasMode === "urzadzenia" && siteTab === "agenty" ? h("section", { class: "card mt" },
           h("h2", {}, "Agenty w lokalizacji"),
           h("p", { class: "note" }, "Agenty powiązane z urządzeniami lokalizacji lub z IP w CIDR lokalizacji."),
           table(["Host", "IP", "OS", "Wersja", "Status", "Dopasowanie", ""],
@@ -5802,7 +5891,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               ].filter(Boolean).join(" · ") || "—"),
               h("td", {}, h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(a.id) }, "Host")))),
             workspace ? "Brak agentów w zakresie lokalizacji." : "Nie udało się wczytać workspace.")) : null,
-        siteTab === "sprzet" ? h("section", { class: "card mt" },
+        atlasMode === "urzadzenia" && siteTab === "sprzet" ? h("section", { class: "card mt" },
           h("h2", {}, "Sprzęt (rollup inventory)"),
           h("p", { class: "note" }, "CPU / RAM / dysk z ostatniego inventory agentów lokalizacji."),
           table(["Host", "CPU", "RAM GB", "Dysk GB", ""],
@@ -5813,7 +5902,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               h("td", { class: "mono" }, x.disk_gb != null ? String(x.disk_gb) : "—"),
               h("td", {}, h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(x.agent_id) + "/sprzet" }, "Szczegóły")))),
             workspace ? "Brak danych sprzętowych." : "Nie udało się wczytać workspace.")) : null,
-        siteTab === "historia" ? h("section", { class: "card mt" },
+        atlasMode === "urzadzenia" && siteTab === "historia" ? h("section", { class: "card mt" },
           h("h2", {}, "Historia checków (7 dni)"),
           table(["Czas", "Host", "IP", "Check", "OK", "Latency", "Komunikat"],
             ((workspace && workspace.history) || []).map((x) => h("tr", {},
@@ -5825,7 +5914,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               h("td", { class: "mono muted" }, x.latency_ms != null ? String(Math.round(x.latency_ms)) + " ms" : "—"),
               h("td", { class: "muted" }, (x.message || "").slice(0, 80)))),
             workspace ? "Brak wyników checków w ostatnich 7 dniach." : "Nie udało się wczytać workspace.")) : null,
-        siteTab === "bezpieczenstwo" ? h("div", { class: "stack mt" },
+        atlasMode === "urzadzenia" && siteTab === "bezpieczenstwo" ? h("div", { class: "stack mt" },
           h("section", { class: "card" }, h("h2", {}, "BitLocker / Firewall"),
             table(["Host", "BitLocker", "Firewall"],
               (() => {
@@ -5848,7 +5937,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                 h("td", {}, fmtDate(a.created_at)), h("td", {}, a.severity), h("td", {}, a.title), h("td", {}, a.status),
                 h("td", {}, can("operator") && a.status === "open" ? h("button", { class: "btn sm", onclick: () => act(() => api("POST", "/network/alerts/" + a.id + "/ack", {})) }, "Ack") : null))),
               "Brak alertów."))) : null,
-        (siteTab === "mapa" || siteTab === "lista") ? h("section", { class: "card mt" }, h("h2", {}, "Alerty sieci"),
+        atlasMode === "urzadzenia" && (siteTab === "mapa" || siteTab === "lista") ? h("section", { class: "card mt" }, h("h2", {}, "Alerty sieci"),
           table(["Czas", "Ważność", "Tytuł", "Status", ""], (alerts.alerts || []).filter((a) => !selected || a.site_id === selected).map((a) => h("tr", {},
             h("td", {}, fmtDate(a.created_at)), h("td", {}, a.severity), h("td", {}, a.title), h("td", {}, a.status),
             h("td", {}, can("operator") && a.status === "open" ? h("button", { class: "btn sm", onclick: () => act(() => api("POST", "/network/alerts/" + a.id + "/ack", {})) }, "Ack") : null))), "Brak otwartych alertów.", true)) : null));
@@ -12754,6 +12843,23 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         api("GET", "/network/devices").catch(() => ({ devices: [] })),
         api("GET", "/network/tree").catch(() => ({})),
       ]);
+      const ensureSmartBtn = can("operator") ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+        const a = await ask("Utwórz brakujące smart mapy", [
+          { text: "Doda brakujące domyślne: Podłączone agenty · Brak agenta · Ważne · BitLocker off/on (nie nadpisuje istniejących)." },
+          totpField,
+        ], "Utwórz brakujące");
+        if (!a) return;
+        try {
+          const r = await api("POST", "/network/maps/ensure-smart-defaults", {
+            totp_code: a.totp_code || "",
+            tenant_id: state.contextTenant || undefined,
+          });
+          info("Smart mapy",
+            h("p", {}, "Utworzono: " + (r.created_count || 0)),
+            h("p", { class: "muted" }, "Pominięte (już są): " + ((r.skipped || []).join(", ") || "—")));
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Utwórz brakujące") : null;
       const create = can("operator") ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
         const a = await ask("Nowa mapa", [
           { name: "name", label: "Nazwa", value: "" },
@@ -12966,7 +13072,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           } }, "Usuń") : null))));
       shell(h("div", { class: "stack" },
         moduleBanner("Mapy sieci", "User / smart · agenty · brak agenta · BitLocker · wersje aplikacji", ["User", "Smart", "BitLocker", "Apps"],
-          [create, agentsMapBtn, missingAgentBtn, importanceMapBtn, bitlockerOffBtn, bitlockerOnBtn, appMapBtn, h("a", { class: "btn sm", href: "#/siec" }, "Sieć")].filter(Boolean)),
+          [create, ensureSmartBtn, agentsMapBtn, missingAgentBtn, importanceMapBtn, bitlockerOffBtn, bitlockerOnBtn, appMapBtn, h("a", { class: "btn sm", href: "#/siec" }, "Sieć")].filter(Boolean)),
         h("p", { class: "note" }, "Drzewo: prywatne " + ((tree.maps_private || []).length) + " · publiczne " + ((tree.maps_public || []).length) +
           " · Smart: agenty / brak agenta / BitLocker on·off / aplikacja (grupuj wersję)."),
         (tree.sites || []).length ? h("section", { class: "card dense" },
