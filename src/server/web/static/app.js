@@ -583,8 +583,8 @@
         ribbonGroup("Narzędzia", [
           ribbonLink("agenci", "Agenci", routeFull),
           ribbonLink("siec/duplikaty", "Duplikaty", routeFull),
-          ribbonLink("platforma/profile-agentow", "Profile agentów", routeFull),
-          ribbonLink("inventory/winget", "WinGet fleet", routeFull),
+          ribbonLink("platforma/profile-agentow", "Profile", routeFull),
+          ribbonLink("inventory/winget", "WinGet", routeFull),
           ribbonLink("inventory/offline", "Skaner offline", routeFull),
           ribbonLink("mobile", "Mobile", routeFull),
           ribbonLink("nakivo", "Backup", routeFull),
@@ -593,37 +593,37 @@
       // Main toolbar parity (HelpDesk · Admin · Reports · Inventory · DataGuard · Options).
       body = h("div", { class: "ribbon-row ribbon-main-actions" },
         ribbonGroup("HelpDesk", [
-          ribbonLink("helpdesk", "Otwórz HelpDesk", routeFull),
-          ribbonLink("inventory/winget", "Zarządzanie oprogramowaniem", routeFull),
-          ribbonLink("inventory/dystrybucja", "Zadania dystrybucji", routeFull),
+          ribbonLink("helpdesk", "HelpDesk", routeFull),
+          ribbonLink("inventory/winget", "Oprogramowanie", routeFull),
+          ribbonLink("inventory/dystrybucja", "Dystrybucja", routeFull),
           ribbonLink("helpdesk/komunikaty", "Komunikaty", routeFull),
         ]),
         ribbonGroup("Admin", [
           ribbonLink("przeglad", "AdminCenter", routeFull),
-          ribbonLink("skrypty", "Biblioteka skryptów", routeFull),
+          ribbonLink("skrypty", "Skrypty", routeFull),
         ]),
         ribbonGroup("Raporty i alarmy", [
           ribbonLink("raporty", "Raporty", routeFull),
-          ribbonLink("zdarzenia", "Dziennik zdarzeń", routeFull),
+          ribbonLink("zdarzenia", "Zdarzenia", routeFull),
           ribbonLink("alarmowanie", "Alarmy", routeFull),
         ]),
         ribbonGroup("Inwentaryzacja", [
-          ribbonLink("assets", "Generuj protokół / Assets", routeFull),
-          ribbonLink("inventory/dystrybucja", "Menedżer pakietów MSI", routeFull),
-          ribbonLink("assets", "Drukuj kody kreskowe", routeFull),
-          ribbonLink("ustawienia/zasoby", "Ustawienia zasobów", routeFull),
-          ribbonLink("users/produktywnosc", "Kategorie aplikacji", routeFull),
-          ribbonLink("assets", "Zarządzaj wzorcami", routeFull),
-          ribbonLink("licencje", "Konfiguruj typ licencji", routeFull),
+          ribbonLink("assets", "Assets / protokół", routeFull),
+          ribbonLink("inventory/dystrybucja", "Pakiety MSI", routeFull),
+          ribbonLink("assets", "Kody kreskowe", routeFull),
+          ribbonLink("ustawienia/zasoby", "Zasoby", routeFull),
+          ribbonLink("users/produktywnosc", "Kategorie app", routeFull),
+          ribbonLink("assets", "Wzorce", routeFull),
+          ribbonLink("licencje", "Typy licencji", routeFull),
         ]),
         ribbonGroup("DataGuard", [
-          ribbonLink("dataguard", "Audyt DataGuard", routeFull),
+          ribbonLink("dataguard", "DataGuard", routeFull),
         ]),
         ribbonGroup("Wydruki", [
-          ribbonLink("users/wydruki", "Audyt wydruków", routeFull),
+          ribbonLink("users/wydruki", "Wydruki", routeFull),
         ]),
         ribbonGroup("Compliance", [
-          ribbonLink("regulacje", "Regulacje prawne", routeFull),
+          ribbonLink("regulacje", "Regulacje", routeFull),
           ribbonLink("ustawienia", "Opcje", routeFull),
         ]));
     }

@@ -1,16 +1,16 @@
 # Session checkpoint — Ar-Net Control Panel
 
 **Date:** 2026-12-08  
-**Panel VERSION:** `0.15.25` (production deployed)  
-**Git:** `main` @ `55908c44c145a59deb8f85ac9011b0a4e80e0abd`  
+**Panel VERSION:** `0.15.26` (production deployed)  
 **Remote:** `https://github.com/ArqTras/agent-panel`
 
 ## Where we stopped
 
-Last shipped wave: **network service detection** (Fala 27).
+Last shipped wave: **readable top ribbon** (0.15.26), after **service detection** (0.15.25 / Fala 27).
 
 | Item | Status |
 |---|---|
+| Top ribbon readability (contrast, type size, wrap, shorter labels) | Done **0.15.26** |
 | `POST /network/devices/{id}/detect-services` | Done — probe `tcp_services`, seed `network_checks` + `last_ok` |
 | `POST /network/sites/{id}/detect-services` | Done — batch (default 40, max 100) |
 | SPA „Wykryj serwisy” | Done — device list, properties, check modal, site row |
@@ -27,6 +27,7 @@ Last shipped wave: **network service detection** (Fala 27).
 | 0.15.23 | Network map icons + device properties |
 | 0.15.24 | Users properties + Activity coverage |
 | 0.15.25 | Service detection + map chips |
+| 0.15.26 | Readable top ribbon menu |
 
 ## Coverage snapshot
 

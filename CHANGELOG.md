@@ -1,5 +1,10 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.26 — Readable top ribbon menu (2026-12-08)
+
+- Larger ribbon tab/link type, higher contrast labels, wrapped action groups.
+- Shorter Main toolbar captions; clearer hover/active states.
+
 ## 0.15.25 — Network service detection (2026-12-08)
 
 - Detect TCP services from Options → Monitorowanie → `tcp_services` (SSH/HTTP/HTTPS/SMB/RDP/SNMP/print/DNS…).
