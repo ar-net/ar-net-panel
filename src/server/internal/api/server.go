@@ -217,6 +217,7 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/network/checks/{id}/results", s.handleCheckResults)
 					r.Get("/network/discovery", s.handleNetworkDiscovery)
 					r.Get("/network/sites/{id}/map", s.handleNetworkMap)
+					r.Get("/network/sites/{id}/workspace", s.handleNetworkSiteWorkspace)
 					r.Get("/network/alerts", s.handleNetworkAlerts)
 					// ---------- Network deep (read) ----------
 					r.Get("/network/traps", s.handleNetworkTraps)

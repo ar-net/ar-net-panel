@@ -1,5 +1,10 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.31 — Site workspace tabs (2026-12-08)
+
+- Site selection workspace: Mapa · Lista · Agenty · Sprzęt · Historia · Bezpieczeństwo (`#/siec/{id}/…`).
+- `GET /network/sites/{id}/workspace` — agents in CIDR/linked devices, hardware rollup, 7-day check history, BitLocker/Firewall + alerts.
+
 ## 0.15.30 — Smart maps BitLocker + app versions (2026-12-08)
 
 - Smart map sources: `bitlocker_off` / `bitlocker_on` / `bitlocker` from inventory `security.bitlocker`.

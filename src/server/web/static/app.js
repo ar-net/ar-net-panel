@@ -5081,10 +5081,17 @@ Get-Service ArNetAgent
         api("GET", "/network/tree").catch(() => ({ sites: [], maps_private: [], maps_public: [] })),
       ]);
       const siteList = sites.sites || [];
-      const selected = state.route.split("/")[1] || (siteList[0] && siteList[0].id) || "";
+      const routeParts = state.route.split("?")[0].split("/").filter(Boolean);
+      const selected = (routeParts[1] && /^[0-9a-f-]{36}$/i.test(routeParts[1]) ? routeParts[1] : "") || (siteList[0] && siteList[0].id) || "";
+      const siteTabRaw = (routeParts[2] || "mapa").toLowerCase();
+      const siteTab = ["mapa", "lista", "agenty", "sprzet", "historia", "bezpieczenstwo"].includes(siteTabRaw) ? siteTabRaw : "mapa";
       let map = { devices: [], layout: {} };
+      let workspace = null;
       if (selected) {
         try { map = await api("GET", "/network/sites/" + selected + "/map"); } catch (_) { /* ignore */ }
+        if (siteTab === "agenty" || siteTab === "sprzet" || siteTab === "historia" || siteTab === "bezpieczenstwo") {
+          try { workspace = await api("GET", "/network/sites/" + selected + "/workspace"); } catch (_) { workspace = null; }
+        }
       }
       const layout = (map.layout && typeof map.layout === "object") ? map.layout : {};
       const ipInCidrs = (ip, cidrs) => {
@@ -5549,12 +5556,20 @@ Get-Service ArNetAgent
         h("p", { class: "row-actions" },
           h("a", { class: "btn sm", href: "#/siec/mapy" }, "Mapy / smart"),
           h("a", { class: "btn sm", href: "#/siec/mapy" }, "Podłączone agenty · Brak agenta")),
-        h("section", { class: "card mt" }, h("h2", {}, "Mapa", h("span", { class: "net-map-toolbar" },
+        selected ? h("nav", { class: "tabs site-workspace-tabs", role: "tablist" },
+          [["mapa", "Mapa"], ["lista", "Lista"], ["agenty", "Agenty"], ["sprzet", "Sprzęt"], ["historia", "Historia"], ["bezpieczenstwo", "Bezpieczeństwo"]].map(([id, label]) =>
+            h("a", {
+              class: "tab" + (siteTab === id ? " active" : ""),
+              href: "#/siec/" + encodeURIComponent(selected) + (id === "mapa" ? "" : "/" + id),
+              role: "tab",
+              "aria-selected": siteTab === id ? "true" : "false",
+            }, label))) : null,
+        siteTab === "mapa" ? h("section", { class: "card mt" }, h("h2", {}, "Mapa", h("span", { class: "net-map-toolbar" },
           gridLayoutBtn, alignHBtn, alignVBtn, centerMapBtn, compactMapBtn, saveMap)), mapBox,
           h("p", { class: "note" }, canEditMap
             ? "Linie = gateway → host (/24). Drag ze snap 5%. Toolbar: Siatka · Wyrównaj · Wyśrodkuj · Zagęść · Zapisz układ."
-            : "Podgląd mapy (tylko odczyt). Linie łączą gateway z hostami. Zielona obwódka = host z agentem.")),
-        h("section", { class: "card mt" }, h("h2", {}, "Discovery — agenci vs hosty bez agenta"),
+            : "Podgląd mapy (tylko odczyt). Linie łączą gateway z hostami. Zielona obwódka = host z agentem.")) : null,
+        siteTab === "mapa" ? h("section", { class: "card mt" }, h("h2", {}, "Discovery — agenci vs hosty bez agenta"),
           h("p", { class: "muted" }, "Porównanie agentów zapisanych w panelu z hostami odkrytymi w lokalizacjach (sonda / ręczne IP). Na hostach bez agenta zainstaluj MSI z zakładki Agenci."),
           h("div", { class: "cols" },
             h("div", {},
@@ -5572,8 +5587,8 @@ Get-Service ArNetAgent
                 "Brak hostów bez agenta (uruchom Sondę albo dodaj urządzenia).", true))),
           h("div", { class: "secret mono" },
 `# Przyklad instalacji na hoscie bez agenta (Administrator):
-msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr-XXXX`)),
-        h("section", { class: "card mt dense" },
+msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr-XXXX`)) : null,
+        (siteTab === "lista" || siteTab === "mapa") ? h("section", { class: "card mt dense" },
           h("h2", {}, "Urządzenia",
             h("a", { class: "btn sm", href: "#/siec/mapy" }, "Mapy"),
             h("a", { class: "btn sm", href: "#/siec/duplikaty" }, "Duplikaty"),
@@ -5640,11 +5655,73 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                   await api("DELETE", "/network/devices/" + encodeURIComponent(d.id), { totp_code: a.totp_code || "" });
                   render();
                 } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-              } }, "Usuń") : null)))), "Brak urządzeń.", true)),
-        h("section", { class: "card mt" }, h("h2", {}, "Alerty sieci"),
+              } }, "Usuń") : null)))), "Brak urządzeń.", true)) : null,
+        siteTab === "agenty" ? h("section", { class: "card mt" },
+          h("h2", {}, "Agenty w lokalizacji"),
+          h("p", { class: "note" }, "Agenty powiązane z urządzeniami lokalizacji lub z IP w CIDR lokalizacji."),
+          table(["Host", "IP", "OS", "Wersja", "Status", "Dopasowanie", ""],
+            ((workspace && workspace.agents) || []).map((a) => h("tr", {},
+              h("td", {}, h("a", { href: "#/computers/" + encodeURIComponent(a.id) }, a.hostname || "—")),
+              h("td", { class: "mono" }, a.ip || "—"),
+              h("td", {}, a.os || "—"),
+              h("td", { class: "mono" }, a.agent_version || "—"),
+              h("td", {}, a.online ? h("span", { class: "badge ok" }, "online") : h("span", { class: "badge" }, a.status || "offline")),
+              h("td", { class: "muted" }, [
+                a.match && a.match.linked_device ? "urządzenie" : null,
+                a.match && a.match.in_cidr ? "CIDR" : null,
+              ].filter(Boolean).join(" · ") || "—"),
+              h("td", {}, h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(a.id) }, "Host")))),
+            workspace ? "Brak agentów w zakresie lokalizacji." : "Nie udało się wczytać workspace.")) : null,
+        siteTab === "sprzet" ? h("section", { class: "card mt" },
+          h("h2", {}, "Sprzęt (rollup inventory)"),
+          h("p", { class: "note" }, "CPU / RAM / dysk z ostatniego inventory agentów lokalizacji."),
+          table(["Host", "CPU", "RAM GB", "Dysk GB", ""],
+            ((workspace && workspace.hardware) || []).map((x) => h("tr", {},
+              h("td", {}, h("a", { href: "#/computers/" + encodeURIComponent(x.agent_id) + "/sprzet" }, x.hostname || "—")),
+              h("td", {}, x.cpu || "—"),
+              h("td", { class: "mono" }, x.ram_gb != null ? String(x.ram_gb) : "—"),
+              h("td", { class: "mono" }, x.disk_gb != null ? String(x.disk_gb) : "—"),
+              h("td", {}, h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(x.agent_id) + "/sprzet" }, "Szczegóły")))),
+            workspace ? "Brak danych sprzętowych." : "Nie udało się wczytać workspace.")) : null,
+        siteTab === "historia" ? h("section", { class: "card mt" },
+          h("h2", {}, "Historia checków (7 dni)"),
+          table(["Czas", "Host", "IP", "Check", "OK", "Latency", "Komunikat"],
+            ((workspace && workspace.history) || []).map((x) => h("tr", {},
+              h("td", {}, fmtDate(x.observed_at)),
+              h("td", {}, x.hostname || "—"),
+              h("td", { class: "mono" }, x.ip || "—"),
+              h("td", {}, (x.kind || "") + (x.check ? " · " + x.check : "")),
+              h("td", {}, x.ok ? h("span", { class: "badge ok" }, "ok") : h("span", { class: "badge hot" }, "fail")),
+              h("td", { class: "mono muted" }, x.latency_ms != null ? String(Math.round(x.latency_ms)) + " ms" : "—"),
+              h("td", { class: "muted" }, (x.message || "").slice(0, 80)))),
+            workspace ? "Brak wyników checków w ostatnich 7 dniach." : "Nie udało się wczytać workspace.")) : null,
+        siteTab === "bezpieczenstwo" ? h("div", { class: "stack mt" },
+          h("section", { class: "card" }, h("h2", {}, "BitLocker / Firewall"),
+            table(["Host", "BitLocker", "Firewall"],
+              (() => {
+                const bl = ((workspace && workspace.security && workspace.security.bitlocker) || []);
+                const fwBy = {};
+                ((workspace && workspace.security && workspace.security.firewall) || []).forEach((f) => { fwBy[f.agent_id] = f.firewall; });
+                return bl.map((b) => h("tr", {},
+                  h("td", {}, h("a", { href: "#/computers/" + encodeURIComponent(b.agent_id) + "/sprzet" }, b.hostname || "—")),
+                  h("td", {}, b.bitlocker === "włączony" ? h("span", { class: "badge ok" }, b.bitlocker)
+                    : b.bitlocker === "wyłączony" ? h("span", { class: "badge warn" }, b.bitlocker)
+                    : b.bitlocker),
+                  h("td", {}, fwBy[b.agent_id] === true ? h("span", { class: "badge ok" }, "włączony")
+                    : fwBy[b.agent_id] === false ? h("span", { class: "badge warn" }, "wyłączony")
+                    : "—")));
+              })(),
+              workspace ? "Brak agentów z inventory security." : "Nie udało się wczytać workspace.")),
+          h("section", { class: "card" }, h("h2", {}, "Alerty lokalizacji"),
+            table(["Czas", "Ważność", "Tytuł", "Status", ""],
+              ((workspace && workspace.security && workspace.security.alerts) || []).map((a) => h("tr", {},
+                h("td", {}, fmtDate(a.created_at)), h("td", {}, a.severity), h("td", {}, a.title), h("td", {}, a.status),
+                h("td", {}, can("operator") && a.status === "open" ? h("button", { class: "btn sm", onclick: () => act(() => api("POST", "/network/alerts/" + a.id + "/ack", {})) }, "Ack") : null))),
+              "Brak alertów."))) : null,
+        (siteTab === "mapa" || siteTab === "lista") ? h("section", { class: "card mt" }, h("h2", {}, "Alerty sieci"),
           table(["Czas", "Ważność", "Tytuł", "Status", ""], (alerts.alerts || []).filter((a) => !selected || a.site_id === selected).map((a) => h("tr", {},
             h("td", {}, fmtDate(a.created_at)), h("td", {}, a.severity), h("td", {}, a.title), h("td", {}, a.status),
-            h("td", {}, can("operator") && a.status === "open" ? h("button", { class: "btn sm", onclick: () => act(() => api("POST", "/network/alerts/" + a.id + "/ack", {})) }, "Ack") : null))), "Brak otwartych alertów.", true))));
+            h("td", {}, can("operator") && a.status === "open" ? h("button", { class: "btn sm", onclick: () => act(() => api("POST", "/network/alerts/" + a.id + "/ack", {})) }, "Ack") : null))), "Brak otwartych alertów.", true)) : null));
     });
   }
 

@@ -38,7 +38,7 @@ See [FEATURE-GAP.md](FEATURE-GAP.md) (panel ≥ 0.15.25). Network / Inventory / 
 From live nVision 18 walk ([NVISION-LIVE-AUDIT.md](NVISION-LIVE-AUDIT.md)):
 
 1. ~~Connected agents / Missing agent / atlas badges~~ → **0.15.27**  
-2. Site workspace pack: Agents · Hardware · History · Security (P1)
+2. ~~Site workspace pack~~ → done 0.15.31 (Mapa/Lista/Agenty/Sprzęt/Historia/Bezpieczeństwo)
 3. ~~BitLocker / app-version smart maps~~ → done 0.15.30
 4. Device counters wizard (P1)
 5. WWW-block depth stays PAC-only (MITM Out)
