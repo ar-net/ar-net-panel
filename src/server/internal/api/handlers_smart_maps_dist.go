@@ -152,6 +152,30 @@ func (s *Server) attachDeviceLatencies(r *http.Request, devices []map[string]any
 	}
 }
 
+func deviceIconKind(group, agentOS, deviceType string, hasAgent bool) string {
+	os := strings.ToLower(agentOS)
+	g := strings.ToLower(group)
+	t := strings.ToLower(deviceType)
+	switch {
+	case strings.Contains(os, "windows") || strings.HasPrefix(g, "windows"):
+		return "windows"
+	case g == "firewall" || t == "router" || t == "firewall":
+		return "firewall"
+	case g == "nas" || t == "nas":
+		return "nas"
+	case g == "switch" || t == "switch":
+		return "switch"
+	case g == "printer" || t == "printer":
+		return "printer"
+	case g == "server" || t == "server":
+		return "server"
+	case hasAgent:
+		return "pc"
+	default:
+		return "host"
+	}
+}
+
 func (s *Server) enrichDeviceDisplay(r *http.Request, devices []map[string]any) {
 	s.annotateDevicesWithAgents(r, devices)
 	for _, d := range devices {
@@ -163,7 +187,17 @@ func (s *Server) enrichDeviceDisplay(r *http.Request, devices []map[string]any) 
 		dtype, _ := d["device_type"].(string)
 		vendor, _ := d["vendor"].(string)
 		snmp, _ := d["snmp_sysdescr"].(string)
-		d["group"] = classifyDeviceGroup(dtype, host+" "+name, vendor, snmp)
+		group := classifyDeviceGroup(dtype, host+" "+name, vendor, snmp)
+		agentOS, _ := d["agent_os"].(string)
+		hasAgent, _ := d["has_agent"].(bool)
+		// Prefer OS group label when an agent is linked and type is generic host.
+		if hasAgent && (group == "Host" || dtype == "" || dtype == "unknown" || dtype == "host") {
+			if og := classifyOSGroup(agentOS); strings.HasPrefix(og, "Windows") || og == "Linux" {
+				group = og
+			}
+		}
+		d["group"] = group
+		d["icon_kind"] = deviceIconKind(group, agentOS, dtype, hasAgent)
 	}
 	s.attachDeviceLatencies(r, devices)
 }
@@ -337,11 +371,13 @@ func (s *Server) handleNetworkMapGet(w http.ResponseWriter, r *http.Request) {
 						continue
 					}
 				}
+				osGroup := classifyOSGroup(a.OS)
 				node := map[string]any{
 					"id": a.ID, "agent_id": a.ID, "hostname": a.Hostname, "display_name": preferDeviceName(a.Hostname, a.LastIP, ""),
-					"ip": a.LastIP, "last_ip": a.LastIP, "os": a.OS, "os_group": classifyOSGroup(a.OS),
+					"ip": a.LastIP, "last_ip": a.LastIP, "os": a.OS, "agent_os": a.OS, "os_group": osGroup,
 					"agent_version": a.AgentVersion, "status": a.Status, "online": a.Online,
-					"has_agent": true, "node_kind": "agent", "group": classifyOSGroup(a.OS),
+					"has_agent": true, "node_kind": "agent", "group": osGroup,
+					"icon_kind": deviceIconKind(osGroup, a.OS, "host", true),
 					"client": a.Client, "branch": a.Branch,
 				}
 				agents = append(agents, node)

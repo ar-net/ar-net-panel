@@ -1,5 +1,12 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.23 — Network map icons + device properties (2026-12-08)
+
+- Typed map icons (Firewall / NAS / Switch / Printer / Windows / Server) with SNMP/OS/offline badges.
+- Hostname/DNS primary labels; click/double-click map node → `#/siec/urzadzenie/{id}` properties.
+- Device properties: performance gauges (linked agent), basic info edit, NIC/SNMP interfaces, status history, remote access.
+- API: `GET/PATCH /network/devices/{id}`.
+
 ## 0.15.22 — HelpDesk CSAT + SLA auto-escalation (2026-12-08)
 
 - Ticket CSAT (1–5) after resolve/close; KPI avg + count; system event on rate.

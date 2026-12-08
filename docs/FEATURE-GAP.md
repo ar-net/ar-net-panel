@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-08 · **Panel:** ≥ 0.15.22 · **Agent:** ≥ 0.13.5  
+**Data:** 2026-12-08 · **Panel:** ≥ 0.15.23 · **Agent:** ≥ 0.13.5  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs) + re-audit zakładek SPA (2026-12-08).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.15.x).
 
@@ -16,7 +16,7 @@ Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Invent
 
 | Moduł | Checklist API | Głębokość SPA/ops | Uwagi |
 |---|---|---|---|
-| Network | ~95% | mocna | Out: MIB RFC compiler, netTools |
+| Network | ~98% | mocna | Ikony + właściwości urządzenia **0.15.23**; Out: MIB RFC compiler, netTools |
 | Inventory / CMDB | ~99% | mocna | WinGet + dystrybucja **0.15.17**; graf relacji **0.15.20** |
 | Users / SmartTime | ~90% | mocna | WWW block = PAC; MITM Out |
 | DataGuard | ~95% | mocna | policy/ACL PATCH SPA **0.15.16** |
@@ -417,6 +417,13 @@ Po 0.15.22 głębokość MSP ≈ **~99%+** checklisty publicznej (Out wyłączon
 2. Auto-eskalacja SLA (respond/resolve) + notify `hd_sla_escalation` + przycisk Eskaluj. → **done**.  
 3. Migracja `00098`. → **done**.
 
+### Fala 25 — Network map icons + device properties (0.15.23) — **done 2026-12-08**
+
+1. Typed icons (Firewall/NAS/Switch/Printer/Windows/Server) + badges. → **done**.  
+2. Klik węzła mapy / smart map → `#/siec/urzadzenie/{id}`. → **done**.  
+3. Właściwości: gauges agenta, edycja podstawowych, NIC/SNMP, historia, zdalny dostęp. → **done**.  
+4. API `GET/PATCH /network/devices/{id}`. → **done**.
+
 ### Re-audit zakładek SPA (2026-12-08)
 
 | Grupa | Pozycje (ops) | Wired | Uwagi UX |
@@ -441,11 +448,12 @@ Porównanie z zrzutami ekranu (mapa urządzeń · mapa „Podłączone agenty”
 
 ### 8.1 Mapa urządzeń (grupy Firewall / NAS / Switch / Printer)
 
-| Element nVision | Ar-Net przed luką | Gap | Pri |
+| Element nVision | Ar-Net | Gap | Pri |
 |---|---|---|---|
-| Węzeł: ikona + **latency ms** + badge protokołu (SNMP) | Mapa lokalizacji: kropka + `hostname \|\| ip`; chips tylko w tabeli urządzeń | Latency + svc-chips na węźle mapy | P1 |
-| Etykieta: **hostname/DNS** nad IP (IP jako secondary) | Często samo IP / `gateway` gdy brak PTR | Preferencja hostname/DNS (agent → device → IP) | P0 |
-| Smart boxy po typie urządzenia | Brak grupowania wizualnego po `device_type` | Grupy smart map (Firewall/NAS/Switch/Printer/…) | P1 |
+| Węzeł: ikona + **latency ms** + badge protokołu (SNMP) | Typed icons + latency + svc-chips + SNMP badge **0.15.23** | — | — |
+| Etykieta: **hostname/DNS** nad IP (IP jako secondary) | `display_name` + secondary IP | — | — |
+| Smart boxy po typie urządzenia | Grupy smart map (Firewall/NAS/Switch/Printer/…) | — | — |
+| Klik → właściwości urządzenia | `#/siec/urzadzenie/{id}` (CPU/RAM/NIC/SNMP/checki) **0.15.23** | — | — |
 | Toolbar edycji mapy | Drag + siatka + align/center/compact + zapis | OK (0.15.8) | P3 |
 
 ### 8.2 Mapa „Podłączone agenty” (grupy Windows 10 / 11)
@@ -474,9 +482,11 @@ Porównanie z zrzutami ekranu (mapa urządzeń · mapa „Podłączone agenty”
 | Item | Status |
 |---|---|
 | FEATURE-GAP sekcja 8 | done |
-| `display_name` + hostname preference na mapie/liście | done (ta fala) |
-| svc-chips + latency na węzłach mapy lokalizacji | done (ta fala) |
-| Smart map detail: agenci + grupowanie OS / device_type | done (ta fala) |
+| `display_name` + hostname preference na mapie/liście | done |
+| svc-chips + latency na węzłach mapy lokalizacji | done |
+| Typed icons + SNMP/OS/offline badges | done **0.15.23** |
+| Klik mapy → właściwości (`GET/PATCH /network/devices/{id}`) | done **0.15.23** |
+| Smart map detail: agenci + grupowanie OS / device_type | done |
 | UI „Zadania dystrybucji” + API batch `deploy_msi` | done |
 | Retry / cancel / defer / naming / EXE UX / WinGet batch | done **0.15.17** |
 | Packet-loss % / custom tools na mapie | done (Wave 5) |
