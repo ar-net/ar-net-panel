@@ -687,10 +687,10 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if pubStr, ok := pub.(string); ok && pubStr != "" && pending > 0 {
 		slog.Info("agent heartbeat with pending commands", "agent", a.ID, "hostname", a.Hostname, "pending", pending, "sign_pubkey_len", len(pubStr))
 	}
-	// LAN control-panel: keep agents snappy for remote desktop / commands (was 60s).
-	hbSec := 5
+	// LAN control-panel: snappy Pliki / RD — idle 2s, pending commands 1s (agent ≥ 0.13.8).
+	hbSec := 2
 	if pending > 0 {
-		hbSec = 3
+		hbSec = 1
 	}
 	resp := map[string]any{
 		"status":                 "active",

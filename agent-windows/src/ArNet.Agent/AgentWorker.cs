@@ -78,6 +78,22 @@ public sealed class AgentWorker : BackgroundService
                     ActiveUrl: hbActiveUrl, ActiveTitle: hbActiveTitle), ct);
                 ApplyAgentId(hb.AgentId);
                 ApplyServerSignPubkey(hb.ServerSignPubkey);
+                backoff = TimeSpan.FromSeconds(5);
+
+                // Interactive ops (Pliki / procesy): pull commands BEFORE inventory/USB/telemetry
+                // so operator wait is ~1 heartbeat, not heartbeat + heavy work.
+                var hadPending = hb.CommandsPending > 0;
+                if (hadPending)
+                {
+                    await ProcessCommandsAsync(ct);
+                    // Burst: catch follow-up file_list clicks while operator browses.
+                    for (var burst = 0; burst < 2; burst++)
+                    {
+                        await Task.Delay(120, ct);
+                        await ProcessCommandsAsync(ct);
+                    }
+                }
+
                 if (OperatingSystem.IsWindows())
                 {
                     UsbPolicyEnforcer.Apply(hb.UsbPolicy, _log);
@@ -86,7 +102,6 @@ public sealed class AgentWorker : BackgroundService
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     { _log.LogWarning(ex, "WebFilter dynamic sync failed"); }
                 }
-                backoff = TimeSpan.FromSeconds(5);
 
                 if (DateTimeOffset.UtcNow >= nextInventory)
                 {
@@ -106,12 +121,13 @@ public sealed class AgentWorker : BackgroundService
                     { _log.LogWarning(ex, "Activity sample/upload failed"); }
                 }
                 RelayDialout.MaybeStart(_client, hb.RelayRecommended, _log, ct);
-                if (hb.CommandsPending > 0) await ProcessCommandsAsync(ct);
                 await FlushHelpdeskBroadcastAcksAsync(ct);
                 if (hb.RenewRecommended) await RenewAsync(ct);
 
-                // Responsive remote desktop: never sleep longer than 5s between cycles.
-                var interval = TimeSpan.FromSeconds(Math.Clamp(hb.HeartbeatIntervalSec > 0 ? hb.HeartbeatIntervalSec : 5, 3, 5));
+                // Idle 2s; with pending/recent commands 1s (was clamped to 3–5s → Pliki felt ~30s).
+                var want = hb.HeartbeatIntervalSec > 0 ? hb.HeartbeatIntervalSec : 2;
+                if (hadPending) want = Math.Min(want, 1);
+                var interval = TimeSpan.FromSeconds(Math.Clamp(want, 1, 5));
                 if (_o.HeartbeatInterval < interval) interval = _o.HeartbeatInterval; // dev override
                 await Task.Delay(interval, ct);
             }

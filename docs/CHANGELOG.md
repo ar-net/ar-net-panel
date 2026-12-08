@@ -1,5 +1,10 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.47 — Faster Pliki command path (agent 0.13.8) (2026-12-08)
+
+- Heartbeat idle **2s** / pending **1s** (was 5/3); agent processes commands before inventory/USB.
+- Agent **0.13.8**: burst re-pull after pending so folder refresh is ~1–3 s instead of ~30 s.
+
 ## 0.15.46 — Fast Pliki wait + local↔host copy (2026-12-08)
 
 - `files/list` and `files/get` wait server-side for agent result (no SPA 30s timeout).
