@@ -297,6 +297,7 @@
       ["users/ad-tree", "Drzewo AD / OU", "Grupy · OU z DN"],
       ["users/ad-rsop", "RSoP / polityka lokalna", "gpresult · LGPO na hoście"],
       ["users/productywnosc-trend", "Trend produktywności", "SmartTime — wykres"],
+      ["users/rozpoznawanie", "Rozpoznawanie aplikacji", "Nierozpoznane + one-click reguły"],
       ["moja-aktywnosc", "Moja aktywność", "Self-service portal"],
     ]},
     { title: "DataGuard", items: [
@@ -434,6 +435,7 @@
     "users/blokady": ["Users / SmartTime", "Blokady"],
     "users/naruszenia": ["Users / SmartTime", "Naruszenia"],
     "users/produktywnosc": ["Users / SmartTime", "Produktywność"],
+    "users/rozpoznawanie": ["Users / SmartTime", "Rozpoznawanie aplikacji"],
     "users/polityka": ["Users / SmartTime", "Polityka"],
     "users/ad-connectors": ["Users / SmartTime", "Konektory AD"],
     "users/ad-tree": ["Users / SmartTime", "Drzewo AD"],
@@ -628,6 +630,7 @@
           ribbonLink("assets", "Kody kreskowe", routeFull),
           ribbonLink("ustawienia/zasoby", "Zasoby", routeFull),
           ribbonLink("users/produktywnosc", "Kategorie app", routeFull),
+          ribbonLink("users/rozpoznawanie", "Rozpoznawanie", routeFull),
           ribbonLink("assets", "Wzorce", routeFull),
           ribbonLink("licencje", "Typy licencji", routeFull),
         ]),
@@ -1777,6 +1780,7 @@
       ["blokady", "Blokady"],
       ["naruszenia", "Naruszenia"],
       ["produktywnosc", "Produktywność"],
+      ["rozpoznawanie", "Rozpoznawanie"],
       ["polityka", "Polityka"],
     ], tab === "aktywnosc" ? "podsumowanie" : tab);
     if (requireUsersTenant(tabs)) return;
@@ -1792,6 +1796,7 @@
     if (tab === "blokady") return viewActivityBlocks(tabs);
     if (tab === "naruszenia") return viewActivityBlockViolations(tabs);
     if (tab === "produktywnosc") return viewActivityProductivity(tabs);
+    if (tab === "rozpoznawanie") return viewActivityRecognition(tabs);
     return viewActivitySummary(tabs);
   }
 
@@ -2326,14 +2331,33 @@
       async function load() {
         body.replaceChildren(h("div", { class: "boot" }, "Ładowanie…"));
         try {
-          const r = await api("GET", "/activity/apps" + activityQS(fromEl.value, toEl.value));
-          body.replaceChildren(h("section", { class: "card" },
-            table(["Dzień", "Host", "Konto", "Exe", "Kategoria", "Poziom", "Aktywny", "Running", "Elev"], (r.apps || []).map((a) => h("tr", {},
+          const tid = state.contextTenant || (state.me && state.me.tenant_id) || "";
+          const [r, prod] = await Promise.all([
+            api("GET", "/activity/apps" + activityQS(fromEl.value, toEl.value)),
+            api("GET", "/activity/productivity" + activityQS(fromEl.value, toEl.value)).catch(() => ({ categories: [] })),
+          ]);
+          const cats = prod.categories || [];
+          const unclass = (r.apps || []).filter((a) => !a.level || a.level === "unclassified").length;
+          body.replaceChildren(
+            h("p", { class: "row-actions" },
+              h("span", { class: unclass ? "badge warn" : "badge ok" }, "Bez kategorii: " + unclass),
+              h("a", { class: "btn sm", href: "#/users/rozpoznawanie" }, "Rozpoznawanie")),
+            h("section", { class: "card" },
+            table(["Dzień", "Host", "Konto", "Exe", "Kategoria", "Poziom", "Aktywny", "Running", ""], (r.apps || []).map((a) => h("tr", {},
               h("td", {}, a.day), h("td", { class: "mono" }, a.hostname || "—"), h("td", {}, fmtAccountLabel(a.account)),
               h("td", {}, a.display_name || a.exe_name),
               h("td", {}, a.category || "—"), h("td", {}, fmtProdLevel(a.level)),
               h("td", {}, fmtMs(a.active_ms)), h("td", {}, fmtMs(a.running_ms)),
-              h("td", {}, a.elevated ? "tak" : "—"))), "Brak danych.")));
+              h("td", {}, (can("admin") && (!a.level || a.level === "unclassified")) ? h("button", {
+                class: "btn sm", type: "button",
+                onclick: async () => {
+                  const pat = (a.exe_name || a.display_name || "").replace(/\.exe$/i, "").toLowerCase();
+                  try {
+                    const ok = await quickAddProductivityRule("app", pat, cats, tid);
+                    if (ok) load();
+                  } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+                },
+              }, "+ reguła") : null))), "Brak danych.")));
         } catch (e) { body.replaceChildren(errorCard(e)); }
       }
       await load();
@@ -3059,13 +3083,114 @@
     });
   }
 
+  async function quickAddProductivityRule(kind, pattern, categories, tid) {
+    if (!tid) { info("Wybierz klienta", h("p", {}, "Ustaw kontekst Atlas.")); return false; }
+    const catOpts = (categories || []).filter((c) => !tid || c.tenant_id === tid)
+      .map((c) => [c.id, c.name + " (" + c.level + ")"]);
+    if (!catOpts.length) { info("Najpierw kategoria", h("p", {}, "Dodaj kategorię produktywności.")); return false; }
+    const a = await ask("Reguła rozpoznawania", [
+      { name: "category_id", label: "Kategoria", options: catOpts },
+      { name: "kind", label: "Typ", options: [["app", "Aplikacja"], ["website", "WWW"]], value: kind || "app" },
+      { name: "pattern", label: "Wzorzec", value: pattern || "" },
+      totpField,
+    ], "Dodaj");
+    if (!a) return false;
+    await api("POST", "/activity/productivity/rules", {
+      tenant_id: tid, category_id: a.category_id, kind: a.kind || kind || "app",
+      pattern: a.pattern || pattern, totp_code: a.totp_code,
+    });
+    return true;
+  }
+
+  function viewActivityRecognition(tabs) {
+    return loadInto(async () => {
+      const def = activityDateDefaults();
+      const fromEl = inp({ type: "date", value: def.from });
+      const toEl = inp({ type: "date", value: def.to });
+      const body = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
+      const acctSel = await activityAccountSelect(() => load());
+      const tid = state.contextTenant || (state.me && state.me.tenant_id) || "";
+      let categories = [];
+      try {
+        const prod = await api("GET", "/activity/productivity" + activityQS(fromEl.value, toEl.value));
+        categories = prod.categories || [];
+      } catch (_) { /* ignore */ }
+      async function load() {
+        body.replaceChildren(h("div", { class: "boot" }, "Ładowanie…"));
+        try {
+          const qs = activityQS(fromEl.value, toEl.value) + "&limit=60";
+          const [apps, webs] = await Promise.all([
+            api("GET", "/activity/unclassified-apps" + qs).catch((e) => ({ items: [], note: e.message })),
+            api("GET", "/activity/unclassified-websites" + qs).catch((e) => ({ items: [], note: e.message })),
+          ]);
+          const appItems = apps.items || [];
+          const webItems = webs.items || [];
+          const addBtn = (it) => can("admin") ? h("button", {
+            class: "btn sm primary", type: "button",
+            onclick: async () => {
+              try {
+                const ok = await quickAddProductivityRule(it.kind || "app", it.suggest_pattern || it.label, categories, tid);
+                if (ok) { info("Reguła", h("p", {}, "Dodano wzorzec „" + (it.suggest_pattern || it.label) + "”.")); load(); }
+              } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            },
+          }, "Dodaj regułę") : null;
+          body.replaceChildren(
+            (apps.note || webs.note) ? h("p", { class: "note" }, apps.note || webs.note) : null,
+            h("div", { class: "kpis" },
+              kpi("App bez kategorii", String(appItems.length), (apps.from || "") + " → " + (apps.to || ""), appItems.length ? "warn hero" : "ok hero"),
+              kpi("WWW bez kategorii", String(webItems.length), "hosty", webItems.length ? "warn" : "ok"),
+              kpi("Zakres", "", "top usage × reguły substring", "ok")),
+            h("section", { class: "card" },
+              h("h2", {}, "Nierozpoznane aplikacje"),
+              h("p", { class: "note" }, "Top usage bez reguły produktywności. One-click tworzy wzorzec (exe/nazwa) w wybranej kategorii."),
+              table(["Aplikacja", "Exe", "Czas", "Hosty", "Konta", "Sugestia", ""],
+                appItems.map((it) => h("tr", {},
+                  h("td", {}, it.label || "—"),
+                  h("td", { class: "mono muted" }, it.exe_name || "—"),
+                  h("td", {}, fmtMs(it.active_ms)),
+                  h("td", {}, String(it.hosts || 0)),
+                  h("td", {}, String(it.accounts || 0)),
+                  h("td", { class: "mono" }, it.suggest_pattern || "—"),
+                  h("td", {}, addBtn(it)))),
+                "Brak nierozpoznanych aplikacji w zakresie — albo brak usage, albo wszystko ma regułę.")),
+            h("section", { class: "card" },
+              h("h2", {}, "Nierozpoznane WWW"),
+              h("p", { class: "note" }, "Hosty bez reguły. Sugestia = domena rejestracyjna (bez www)."),
+              table(["Host", "Czas", "Wizyty", "Hosty", "Konta", "Sugestia", ""],
+                webItems.map((it) => h("tr", {},
+                  h("td", { class: "mono" }, it.host || it.label || "—"),
+                  h("td", {}, fmtMs(it.active_ms)),
+                  h("td", {}, String(it.visits || 0)),
+                  h("td", {}, String(it.hosts || 0)),
+                  h("td", {}, String(it.accounts || 0)),
+                  h("td", { class: "mono" }, it.suggest_pattern || "—"),
+                  h("td", {}, addBtn(it)))),
+                "Brak nierozpoznanych hostów WWW.")),
+            h("p", { class: "row-actions" },
+              h("a", { class: "btn sm", href: "#/users/produktywnosc" }, "Kategorie / reguły"),
+              h("a", { class: "btn sm", href: "#/assets" }, "Wzorce SW (inventory)")));
+        } catch (e) { body.replaceChildren(errorCard(e)); }
+      }
+      shell(h("div", { class: "stack" },
+        activityBanner(tabs, [
+          h("a", { class: "btn sm", href: "#/users/produktywnosc" }, "Produktywność"),
+          h("a", { class: "btn sm", href: "#/assets" }, "Wzorce SW"),
+        ]),
+        pageHead("Rozpoznawanie aplikacji", "Nierozpoznane app/WWW z Activity → one-click reguły SmartTime"),
+        activityRangeBar(fromEl, toEl, () => load(), null, acctSel),
+        body));
+      await load();
+    });
+  }
+
   function viewActivityProductivity(tabs) {
     return loadInto(async () => {
       const def = activityDateDefaults();
       const fromEl = inp({ type: "date", value: def.from });
       const toEl = inp({ type: "date", value: def.to });
       const scoreBody = h("div", { class: "stack" }, h("div", { class: "boot" }, "Ładowanie…"));
-      const acctSel = await activityAccountSelect(() => loadScore());
+      const unclassBody = h("div", { class: "stack" });
+      const acctSel = await activityAccountSelect(() => { loadScore(); loadUnclassified(); });
       let clients = { clients: [] }, data = { categories: [], rules: [] };
       try { clients = await api("GET", "/clients"); } catch (_) { /* ignore */ }
       try { data = await api("GET", "/activity/productivity" + activityQS(fromEl.value, toEl.value)); } catch (_) { /* ignore */ }
@@ -3090,25 +3215,51 @@
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Dodaj kategorię") : null;
       const addRule = can("admin") ? h("button", { class: "btn primary", onclick: async () => {
-        if (!tidProd) { info("Wybierz klienta", h("p", {}, "Ustaw kontekst Atlas.")); return; }
-        const catOpts = (data.categories || []).filter((c) => !tidProd || c.tenant_id === tidProd)
-          .map((c) => [c.id, c.name + " (" + c.level + ")"]);
-        if (!catOpts.length) { info("Najpierw kategoria", h("p", {}, "Dodaj kategorię.")); return; }
-        const a = await ask("Reguła mapowania", [
-          { name: "category_id", label: "Kategoria", options: catOpts },
-          { name: "kind", label: "Typ", options: [["app", "Aplikacja"], ["website", "WWW"]], value: "app" },
-          { name: "pattern", label: "Wzorzec", placeholder: "slack.exe / youtube.com" },
-          totpField,
-        ], "Dodaj");
-        if (!a) return;
         try {
-          await api("POST", "/activity/productivity/rules", {
-            tenant_id: tidProd, category_id: a.category_id, kind: a.kind, pattern: a.pattern, totp_code: a.totp_code,
-          });
-          render();
+          const ok = await quickAddProductivityRule("app", "", data.categories || [], tidProd);
+          if (ok) render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Dodaj regułę") : null;
       const fmtMin = (ms) => String(Math.round((ms || 0) / 60000)) + " min";
+      async function loadUnclassified() {
+        unclassBody.replaceChildren(h("div", { class: "boot" }, "Ładowanie nierozpoznanych…"));
+        try {
+          const qs = activityQS(fromEl.value, toEl.value) + "&limit=12";
+          const [apps, webs] = await Promise.all([
+            api("GET", "/activity/unclassified-apps" + qs).catch(() => ({ items: [] })),
+            api("GET", "/activity/unclassified-websites" + qs).catch(() => ({ items: [] })),
+          ]);
+          const appItems = (apps.items || []).slice(0, 12);
+          const webItems = (webs.items || []).slice(0, 8);
+          const mkAdd = (it) => can("admin") ? h("button", {
+            class: "btn sm", type: "button",
+            onclick: async () => {
+              try {
+                const ok = await quickAddProductivityRule(it.kind || "app", it.suggest_pattern || it.label, data.categories || [], tidProd);
+                if (ok) { render(); }
+              } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            },
+          }, "+ reguła") : null;
+          unclassBody.replaceChildren(
+            h("section", { class: "card" },
+              h("h2", {}, "Nierozpoznane (top)",
+                h("a", { class: "btn sm", href: "#/users/rozpoznawanie" }, "Pełna lista")),
+              h("p", { class: "note" }, "Aplikacje i WWW bez reguły — szybkie dodanie wzorca obniża KPI „Bez kategorii”."),
+              h("div", { class: "cols" },
+                h("div", {},
+                  h("h3", {}, "Aplikacje (" + appItems.length + ")"),
+                  table(["Nazwa", "Czas", ""], appItems.map((it) => h("tr", {},
+                    h("td", {}, it.label, h("div", { class: "mono muted small" }, it.suggest_pattern || "")),
+                    h("td", {}, fmtMs(it.active_ms)),
+                    h("td", {}, mkAdd(it)))), "Brak")),
+                h("div", {},
+                  h("h3", {}, "WWW (" + webItems.length + ")"),
+                  table(["Host", "Czas", ""], webItems.map((it) => h("tr", {},
+                    h("td", { class: "mono" }, it.host || it.label),
+                    h("td", {}, fmtMs(it.active_ms)),
+                    h("td", {}, mkAdd(it)))), "Brak")))));
+        } catch (e) { unclassBody.replaceChildren(errorCard(e)); }
+      }
       async function loadScore() {
         scoreBody.replaceChildren(h("div", { class: "boot" }, "Ładowanie…"));
         try {
@@ -3123,7 +3274,7 @@
               kpi("Użytkownicy", String(users.length), acct ? fmtAccountLabel(acct) : "konta z usage", "ok hero"),
               kpi("Produktywne", pct + "%", (sc.from || "") + " → " + (sc.to || ""), Number(pct) >= 50 ? "ok hero" : "warn hero"),
               kpi("Nieproduktywne", fmtMin(bl.unproductive), "wg reguł", (bl.unproductive || 0) > 0 ? "warn" : "ok"),
-              kpi("Bez kategorii", fmtMin(bl.unclassified), "brak reguły", "ok")),
+              kpi("Bez kategorii", fmtMin(bl.unclassified), "brak reguły", (bl.unclassified || 0) > 0 ? "warn" : "ok")),
             h("section", { class: "card" },
               h("h2", {}, "Stacked produktywność"),
               prodBar(bl, { fmt: (ms) => fmtMin(ms) }),
@@ -3153,10 +3304,12 @@
         activityBanner(tabs, [
           can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport("productivity_summary", "csv") }, "CSV") : null,
           h("a", { class: "btn sm", href: "#/users/productywnosc-trend" }, "Trend"),
+          h("a", { class: "btn sm", href: "#/users/rozpoznawanie" }, "Rozpoznawanie"),
         ].filter(Boolean)),
         pageHead("Produktywność", "Poziomy: produktywne / nieproduktywne / neutralne · score per użytkownik (usage × reguły WWW/app)"),
-        activityRangeBar(fromEl, toEl, () => loadScore(), null, acctSel),
+        activityRangeBar(fromEl, toEl, () => { loadScore(); loadUnclassified(); }, null, acctSel),
         scoreBody,
+        unclassBody,
         h("section", { class: "card" }, h("h2", {}, `Kategorie (${(data.categories || []).length})`, addCat),
           h("p", { class: "note" }, "Domyślne przykłady domen jak w klasycznym SmartTime (office/github vs facebook/youtube vs wikipedia). Reguły można edytować."),
           table(["Nazwa", "Poziom", "Przykłady WWW", "Klient"], (data.categories || []).map((c) => {
@@ -3175,8 +3328,9 @@
               if (!a) return;
               try { await api("DELETE", "/activity/productivity/rules/" + encodeURIComponent(r.id), { totp_code: a.totp_code }); render(); }
               catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
-            } }, "Usuń") : null))), "Brak reguł."))));
+            } }, "Usuń") : null))),             "Brak reguł."))));
       await loadScore();
+      await loadUnclassified();
     });
   }
 
@@ -10909,13 +11063,49 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "+ Dodaj wzorzec") : null;
+      const suggestBox = h("div", { class: "stack" });
+      const suggestBtn = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+        suggestBox.replaceChildren(h("div", { class: "boot" }, "Analiza inventory…"));
+        try {
+          const sug = await api("GET", "/assets/software-patterns/suggest?limit=40");
+          const items = sug.suggestions || [];
+          if (sug.note) {
+            suggestBox.replaceChildren(h("p", { class: "note" }, sug.note));
+            return;
+          }
+          suggestBox.replaceChildren(
+            h("h3", {}, "Sugestie z inventory (" + items.length + ")"),
+            h("p", { class: "note" }, "Produkty z agentów bez pokrycia wzorcem (global + tenant). One-click tworzy wzorzec tenantowy."),
+            table(["Produkt", "Publisher", "Hosty", "Sugestia RE", ""],
+              items.map((s) => h("tr", {},
+                h("td", {}, s.name || "—"),
+                h("td", { class: "muted" }, s.publisher || "—"),
+                h("td", {}, String(s.hosts || 0)),
+                h("td", { class: "mono small" }, s.suggest_product_re || "—"),
+                h("td", {}, h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+                  try {
+                    await api("POST", "/assets/software-patterns", {
+                      name: s.suggest_name || s.name,
+                      product_pattern: s.suggest_product_re,
+                      publisher_regex: s.suggest_publisher_re || "",
+                      category: s.suggest_category || "unclassified",
+                      tenant_id: effectiveTenantId(),
+                    });
+                    info("Wzorzec", h("p", {}, "Dodano „" + (s.suggest_name || s.name) + "”."));
+                    render();
+                  } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+                } }, "Dodaj")))),
+              "Brak niepokrytych produktów — inventory puste albo wzorce pokrywają wszystko."));
+        } catch (e) { suggestBox.replaceChildren(errorCard(e)); }
+      } }, "Sugeruj z inventory") : null;
 
       shell(h("div", { class: "stack" },
         moduleBanner("Inventory · Zasoby (Assets)",
           "Rejestr zasobów IT — sprzęt, seryjne, właściciel, lokalizacja · CSV · wzorce SW.",
           ["Serial", "CSV", "Wzorce SW"],
           [h("a", { class: "btn sm", href: "#/computers" }, "Computers"),
-           h("a", { class: "btn sm", href: "#/licencje" }, "Licencje")]),
+           h("a", { class: "btn sm", href: "#/licencje" }, "Licencje"),
+           h("a", { class: "btn sm", href: "#/users/rozpoznawanie" }, "Rozpoznawanie Activity")]),
         pageHead("Rejestr zasobów IT", `Łącznie: ${assets.length}`, h("span", { class: "row-actions" }, addBtn, addTypeBtn, csvExport, csvImport)),
         h("section", { class: "card" },
           h("h2", {}, `Typy CMDB (${assetTypes.length})`),
@@ -10955,8 +11145,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               } }, "+ Atrybut") : null))),
             "Brak typów — uruchom migrację 00070.")),
         h("section", { class: "card" },
-          h("div", { class: "row-actions" }, h("h2", {}, "Wzorce oprogramowania"), addPatternBtn),
-          h("p", { class: "note" }, "Globalne wzorce (seed 00040/00046/00048 + mega 00054) + per tenant. Katalog nadal rosnący."),
+          h("div", { class: "row-actions" }, h("h2", {}, "Wzorce oprogramowania"), addPatternBtn, suggestBtn),
+          h("p", { class: "note" }, "Globalne wzorce (seed 00040/00046/00048 + mega 00054) + per tenant. „Sugeruj z inventory” = produkty bez pokrycia."),
           table(["Nazwa", "Publisher RE", "Product RE", "Kategoria", ""],
             (patterns.patterns || []).map((p) => h("tr", {},
               h("td", {}, p.name), h("td", { class: "mono muted" }, p.publisher_regex || "—"),
@@ -10966,7 +11156,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                 try { await api("DELETE", "/assets/software-patterns/" + p.id); render(); }
                 catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
               } }, "Usuń") : null))),
-            "Brak wzorców (uruchom migracje 00040–00054).")),
+            "Brak wzorców (uruchom migracje 00040–00054)."),
+          suggestBox),
         (() => {
           const selected = new Set();
           const bulkBtn = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {

@@ -1,5 +1,12 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.41 — Application recognition (unclassified + inventory suggest) (2026-12-08)
+
+- **Rozpoznawanie aplikacji** (`#/users/rozpoznawanie`): top nierozpoznanych app/WWW + one-click reguły SmartTime.
+- API: `GET /activity/unclassified-apps`, `GET /activity/unclassified-websites`, `GET /assets/software-patterns/suggest`.
+- Produktywność / Aplikacje: skrót „Bez kategorii” z szybkim `+ reguła`.
+- Assets: **Sugeruj z inventory** — produkty bez pokrycia wzorcem → tenant pattern.
+
 ## 0.15.40 — Atlas Users/Assets depth + shell event drawer + MIB ★ (2026-12-08)
 
 - Atlas **Użytkownicy**: wyszukiwanie, grupowanie po domenie, obecność z `/host-users` (zalogowany / host / admin).
