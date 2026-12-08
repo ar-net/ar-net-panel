@@ -126,6 +126,8 @@ $wantMsi = $Msi -or (-not $SkipMsi)
 if ($wantMsi) {
   $publishAbs = (Resolve-Path $out).Path
   if (-not $publishAbs.EndsWith('\') -and -not $publishAbs.EndsWith('/')) { $publishAbs += '\' }
+  # Stale WiX obj/bin from a previous ProductVersion can leave MSB3030 (missing target MSI).
+  Remove-Item -Recurse -Force installer\obj, installer\bin -ErrorAction SilentlyContinue
   Write-Host "Building MSI PublishDir=$publishAbs URL=$DefaultServerUrl PIN=$([bool]$DefaultServerPin) ..."
   $msiArgs = @(
     'build', 'installer\ArNet.Agent.Installer.wixproj', '-c', 'Release',
