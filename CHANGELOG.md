@@ -1,5 +1,12 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.40 — Atlas Users/Assets depth + shell event drawer + MIB ★ (2026-12-08)
+
+- Atlas **Użytkownicy**: wyszukiwanie, grupowanie po domenie, obecność z `/host-users` (zalogowany / host / admin).
+- Atlas **Zasoby**: wyszukiwanie + grupowanie po lokalizacji.
+- Statusbar **Alarmy** → trwała, zwijana szuflada zdarzeń w shell (host + sieć), nie tylko modal.
+- MIB browser: ulubione MIB/OID (localStorage ★), filtr „tylko ulubione”, pasek szybkiego skoku do OID.
+
 ## 0.15.39 — Atlas modes + smart defaults + add-device depth (2026-12-08)
 
 - Sieć atlas roots: **Urządzenia · Użytkownicy · Zasoby** (`#/siec?atlas=`).

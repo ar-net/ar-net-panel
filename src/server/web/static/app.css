@@ -233,6 +233,47 @@ body.console-mode .feature-tile { border-radius: var(--radius); }
   color: inherit; cursor: pointer; font: inherit; line-height: inherit;
 }
 .statusbar-btn:hover { border-color: rgba(59,199,255,.35); color: var(--text); }
+.statusbar-btn.active {
+  border-color: rgba(59,199,255,.45); color: var(--text);
+  background: rgba(59,199,255,.14);
+}
+.event-drawer {
+  border-top: 1px solid var(--line);
+  background: var(--console-panel);
+  max-height: 280px; overflow: hidden;
+  display: flex; flex-direction: column;
+}
+.event-drawer.collapsed { display: none; }
+.event-drawer-head {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 6px 12px; border-bottom: 1px solid rgba(255,255,255,.06);
+  font-size: 12px;
+}
+.event-drawer-spacer { flex: 1 1 auto; }
+.event-drawer-body {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 12px;
+  padding: 8px 12px 10px; overflow: auto; min-height: 0;
+}
+.event-drawer-body h3 { margin: 0 0 6px; font-size: 12px; }
+.event-drawer-body .table-wrap { max-height: 200px; }
+@media (max-width: 900px) {
+  .event-drawer-body { grid-template-columns: 1fr; }
+}
+.atlas-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0 10px; }
+.atlas-filter .search { flex: 1 1 220px; min-width: 160px; }
+.mib-fav-btn {
+  appearance: none; border: 0; background: transparent; cursor: pointer;
+  color: var(--faint); padding: 0 4px 0 0; font-size: 13px; line-height: 1;
+}
+.mib-fav-btn.on { color: #e6b84d; }
+.mib-fav-btn:hover { color: var(--text); }
+.mib-oid-line { display: flex; align-items: baseline; gap: 2px; }
+.mib-fav-strip { margin: 0 0 8px; }
+button.linkish {
+  appearance: none; border: 0; background: transparent; padding: 0;
+  color: var(--accent); cursor: pointer; text-decoration: underline;
+  font: inherit;
+}
 .side-tagline { margin: -2px 8px 4px; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; }
 .nav.module-nav {
   display: flex; flex-direction: column; gap: 0; flex: 1; min-height: 0;

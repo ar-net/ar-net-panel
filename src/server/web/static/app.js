@@ -7,6 +7,9 @@
   let statusClockTimer = null;
   let statusTotalsTimer = null;
   let dgFilePathPrefix = ""; // DataGuard file-audit path filter (Wave 11)
+  let _atlasUsersQ = "";
+  let _atlasAssetsQ = "";
+  let _mibFavOnly = false;
 
   function clearStatusClock() {
     if (statusClockTimer) { clearInterval(statusClockTimer); statusClockTimer = null; }
@@ -893,37 +896,60 @@
     return ({ critical: "Krytyczna", important: "Ważna", normal: "Normalna", low: "Niska" })[String(v || "").toLowerCase()] || "Normalna";
   }
 
-  async function openStatusEventDrawer() {
-    let alerts = (state._statusOverview && state._statusOverview.recent_alerts) || [];
-    let netAlerts = [];
+  function mibFavSet() {
+    try { return new Set(JSON.parse(localStorage.getItem("arnet_mib_favs") || "[]")); } catch (_) { return new Set(); }
+  }
+  function mibFavToggle(id) {
+    const s = mibFavSet();
+    if (s.has(id)) s.delete(id); else s.add(id);
+    localStorage.setItem("arnet_mib_favs", JSON.stringify([...s]));
+  }
+
+  async function refreshEventDrawerData() {
     try {
       const [ov, na] = await Promise.all([
         api("GET", "/dashboard/overview").catch(() => null),
         api("GET", "/network/alerts").catch(() => ({ alerts: [] })),
       ]);
-      if (ov) {
-        state._statusOverview = ov;
-        alerts = ov.recent_alerts || alerts;
-      }
-      netAlerts = (na && na.alerts) || [];
+      if (ov) state._statusOverview = ov;
+      state._eventNetAlerts = (na && na.alerts) || [];
     } catch (_) { /* ignore */ }
-    info("Szuflada zdarzeń",
-      h("p", { class: "muted" }, "Alerty panelu + sieci (pełna lista: Alarmowanie → Zdarzenia)."),
-      h("h3", {}, "Alerty hostów"),
-      table(["Czas", "Sev", "Tytuł", "Host"], alerts.map((a) => h("tr", {},
-        h("td", {}, fmtDate(a.created_at)),
-        h("td", {}, sevBadge(a.severity)),
-        h("td", {}, a.title || "—"),
-        h("td", {}, a.host || "—"))), "Brak alertów hostów."),
-      h("h3", { class: "mt" }, "Alerty sieci"),
-      table(["Czas", "Sev", "Tytuł", "Status"], netAlerts.slice(0, 12).map((a) => h("tr", {},
-        h("td", {}, fmtDate(a.created_at)),
-        h("td", {}, a.severity || "—"),
-        h("td", {}, a.title || "—"),
-        h("td", {}, a.status || "—"))), "Brak alertów sieci."),
-      h("p", { class: "mt row-actions" },
+  }
+
+  function buildEventDrawerPanel() {
+    const open = !!state._eventDrawerOpen;
+    if (!open) return h("div", { id: "shell-event-drawer", class: "event-drawer collapsed", "aria-hidden": "true" });
+    const alerts = (state._statusOverview && state._statusOverview.recent_alerts) || [];
+    const netAlerts = state._eventNetAlerts || [];
+    return h("div", { id: "shell-event-drawer", class: "event-drawer", role: "region", "aria-label": "Szuflada zdarzeń" },
+      h("div", { class: "event-drawer-head" },
+        h("strong", {}, "Zdarzenia"),
+        h("span", { class: "muted" }, "host + sieć"),
+        h("span", { class: "event-drawer-spacer" }),
         h("a", { class: "btn sm", href: "#/zdarzenia" }, "Zdarzenia"),
-        h("a", { class: "btn sm", href: "#/alarmowanie" }, "Alarmowanie")));
+        h("a", { class: "btn sm", href: "#/alarmowanie" }, "Alarmowanie"),
+        h("button", { class: "btn sm", type: "button", onclick: () => { state._eventDrawerOpen = false; render(); } }, "Zamknij")),
+      h("div", { class: "event-drawer-body" },
+        h("div", {},
+          h("h3", {}, "Hosty"),
+          table(["Czas", "Sev", "Tytuł", "Host"], alerts.slice(0, 8).map((a) => h("tr", {},
+            h("td", {}, fmtDate(a.created_at)),
+            h("td", {}, sevBadge(a.severity)),
+            h("td", {}, a.title || "—"),
+            h("td", {}, a.host || "—"))), "Brak")),
+        h("div", {},
+          h("h3", {}, "Sieć"),
+          table(["Czas", "Sev", "Tytuł", "Status"], netAlerts.slice(0, 8).map((a) => h("tr", {},
+            h("td", {}, fmtDate(a.created_at)),
+            h("td", {}, a.severity || "—"),
+            h("td", {}, a.title || "—"),
+            h("td", {}, a.status || "—"))), "Brak"))));
+  }
+
+  async function openStatusEventDrawer() {
+    state._eventDrawerOpen = !state._eventDrawerOpen;
+    if (state._eventDrawerOpen) await refreshEventDrawerData();
+    render();
   }
 
   function buildStatusbar(me) {
@@ -948,9 +974,10 @@
         title: "Checki / usługi: OK / FAIL",
       }, "Usł. ", String(chkOk), "/", String(chkDown)),
       h("button", {
-        class: "statusbar-item statusbar-chip statusbar-btn" + (openAl ? " hot" : ""),
+        class: "statusbar-item statusbar-chip statusbar-btn" + (openAl ? " hot" : "") + (state._eventDrawerOpen ? " active" : ""),
         type: "button",
-        title: "Otwórz szufladę zdarzeń",
+        title: state._eventDrawerOpen ? "Zamknij szufladę zdarzeń" : "Otwórz szufladę zdarzeń",
+        "aria-pressed": state._eventDrawerOpen ? "true" : "false",
         onclick: () => openStatusEventDrawer(),
       }, "Alarmy ", String(openAl)),
       h("span", { class: "statusbar-spacer" }),
@@ -1049,6 +1076,7 @@
     const nav = buildNav(routeFull);
     const menubar = buildMenubar(routeFull);
     const statusbar = buildStatusbar(me);
+    const eventDrawer = buildEventDrawerPanel();
     const clientLabel = me.tenant_name
       ? h("div", { class: "side-foot", id: "shell-foot" },
           h("div", { class: "side-foot-title" }, me.tenant_name),
@@ -1118,13 +1146,28 @@
         || (ws && ws.querySelector(":scope > .menubar")) || shellRoot.querySelector(".menubar");
       if (oldRibbon) oldRibbon.replaceWith(menubar);
       else if (ws) ws.insertBefore(menubar, ws.firstChild);
+      const oldDrawer = shellRoot.querySelector("#shell-event-drawer");
+      if (oldDrawer) oldDrawer.replaceWith(eventDrawer);
       const oldStatus = shellRoot.querySelector(".statusbar");
       if (oldStatus) oldStatus.replaceWith(statusbar);
+      else {
+        const workspace = shellRoot.querySelector(".workspace");
+        if (workspace) {
+          if (!shellRoot.querySelector("#shell-event-drawer")) workspace.append(eventDrawer);
+          workspace.append(statusbar);
+        }
+      }
+      if (!shellRoot.querySelector("#shell-event-drawer")) {
+        const workspace = shellRoot.querySelector(".workspace");
+        const st = workspace && workspace.querySelector(".statusbar");
+        if (workspace && st) workspace.insertBefore(eventDrawer, st);
+        else if (workspace) workspace.append(eventDrawer);
+      }
       const main = shellRoot.querySelector("#main");
       if (main) main.replaceChildren(...mainKids);
       else {
         const workspace = shellRoot.querySelector(".workspace");
-        if (workspace) workspace.append(h("main", { class: "main", id: "main" }, ...mainKids));
+        if (workspace) workspace.insertBefore(h("main", { class: "main", id: "main" }, ...mainKids), workspace.querySelector("#shell-event-drawer") || workspace.querySelector(".statusbar") || null);
         else shellRoot.append(h("main", { class: "main", id: "main" }, ...mainKids));
       }
       refreshStatusClock(shellRoot.querySelector("#shell-clock"));
@@ -1142,6 +1185,7 @@
       const workspace = h("div", { class: "workspace" },
         menubar,
         h("main", { class: "main", id: "main" }, ...mainKids),
+        eventDrawer,
         statusbar);
       shellRoot = h("div", { class: "shell", id: "shell-root" },
         backdrop, side, workspace);
@@ -5224,10 +5268,29 @@ Get-Service ArNetAgent
       const siteTab = ["mapa", "lista", "agenty", "sprzet", "historia", "bezpieczenstwo"].includes(siteTabRaw) ? siteTabRaw : "mapa";
       let atlasUsers = [];
       let atlasAssets = [];
+      let atlasPresence = {}; // accountKey → { logged_on, hostname, online, session_state }
       if (atlasMode === "uzytkownicy") {
         try {
-          const ar = await api("GET", "/activity/accounts");
+          const [ar, hu] = await Promise.all([
+            api("GET", "/activity/accounts").catch(() => ({ accounts: [] })),
+            api("GET", "/host-users").catch(() => ({ primaries: [], users: [] })),
+          ]);
           atlasUsers = ar.accounts || ar.items || [];
+          const hosts = hu.primaries || hu.users || [];
+          hosts.forEach((u) => {
+            const k = (typeof accountKey === "function" ? accountKey(u.account || u.name || "") : String(u.account || u.name || "").toLowerCase());
+            if (!k) return;
+            const prev = atlasPresence[k];
+            if (!prev || (u.logged_on && !prev.logged_on) || (u.online && !prev.online)) {
+              atlasPresence[k] = {
+                logged_on: !!u.logged_on,
+                online: !!u.online,
+                hostname: u.hostname || "",
+                session_state: u.session_state || "",
+                is_admin: !!u.is_admin,
+              };
+            }
+          });
         } catch (_) { atlasUsers = []; }
       }
       if (atlasMode === "zasoby") {
@@ -5725,30 +5788,90 @@ Get-Service ArNetAgent
            h("a", { class: "btn sm", href: "#/network" }, "Centrum modułu"),
            h("a", { class: "btn sm", href: "#/raporty" }, "Raport sieci")].filter(Boolean)),
         atlasModeTabs,
-        atlasMode === "uzytkownicy" ? h("section", { class: "card" },
-          h("h2", {}, "Atlas · Użytkownicy"),
-          h("p", { class: "note" }, "Konta Activity w kontekście Atlas — pełny moduł Users: ", h("a", { href: "#/users/konta" }, "#/users")),
-          table(["Konto", "Aktywność (ms)", ""],
-            atlasUsers.slice(0, 200).map((u) => {
-              const acct = u.account || u.username || u.name || "—";
-              return h("tr", {},
-                h("td", {}, h("a", { href: "#/users/uzytkownik/" + encodeURIComponent(acct) }, acct)),
-                h("td", { class: "mono" }, u.active_ms != null ? String(u.active_ms) : "—"),
-                h("td", {}, h("a", { class: "btn sm", href: "#/users/podsumowanie?account=" + encodeURIComponent(acct) }, "Activity")));
-            }),
-            "Brak kont Activity w zakresie.")) : null,
-        atlasMode === "zasoby" ? h("section", { class: "card" },
-          h("h2", {}, "Atlas · Zasoby"),
-          h("p", { class: "note" }, "Ewidencja CMDB — pełny rejestr: ", h("a", { href: "#/assets" }, "#/assets")),
-          table(["Nazwa", "Kategoria", "S/N", "Lokalizacja", "Właściciel", ""],
-            atlasAssets.slice(0, 200).map((a) => h("tr", {},
-              h("td", {}, h("a", { href: "#/assets/" + encodeURIComponent(a.id) }, a.name || "—")),
-              h("td", {}, a.category || "—"),
-              h("td", { class: "mono" }, a.serial || "—"),
-              h("td", {}, a.location || "—"),
-              h("td", {}, a.owner || "—"),
-              h("td", {}, h("a", { class: "btn sm", href: "#/assets/" + encodeURIComponent(a.id) }, "Otwórz")))),
-            "Brak zasobów (wybierz kontekst klienta, jeśli Atlas MSP).")) : null,
+        atlasMode === "uzytkownicy" ? (() => {
+          const q = (_atlasUsersQ || "").trim().toLowerCase();
+          const enriched = atlasUsers.map((u) => {
+            const acct = u.account || u.username || u.name || "";
+            const k = (typeof accountKey === "function" ? accountKey(acct) : String(acct).toLowerCase());
+            const pres = atlasPresence[k] || {};
+            const domain = (acct.includes("\\") ? acct.split("\\")[0] : (acct.includes("@") ? acct.split("@")[1] : "LOKALNE")) || "LOKALNE";
+            return { u, acct, k, pres, domain: String(domain).toUpperCase() };
+          }).filter((row) => {
+            if (!q) return true;
+            const hay = [row.acct, row.domain, row.pres.hostname, row.u.active_ms].join(" ").toLowerCase();
+            return hay.includes(q);
+          });
+          const byDomain = {};
+          const order = [];
+          enriched.forEach((row) => {
+            if (!byDomain[row.domain]) { byDomain[row.domain] = []; order.push(row.domain); }
+            byDomain[row.domain].push(row);
+          });
+          order.sort((a, b) => a.localeCompare(b, "pl"));
+          const loggedN = enriched.filter((r) => r.pres.logged_on).length;
+          return h("section", { class: "card" },
+            h("h2", {}, "Atlas · Użytkownicy"),
+            h("p", { class: "note" }, "Activity + obecność z agentów (host-users). Pełny moduł: ", h("a", { href: "#/users/konta" }, "#/users")),
+            h("div", { class: "filter-row atlas-filter" },
+              h("input", {
+                type: "search", class: "search", placeholder: "Szukaj konta / domeny / hosta…",
+                value: _atlasUsersQ,
+                oninput: (ev) => { _atlasUsersQ = ev.target.value; render(); },
+              }),
+              h("span", { class: "badge ok" }, "Zalogowani " + loggedN),
+              h("span", { class: "muted" }, enriched.length + " / " + atlasUsers.length)),
+            order.length ? order.map((dom) => h("div", { class: "atlas-branch" },
+              h("div", { class: "atlas-branch-title muted" }, dom + " · " + byDomain[dom].length),
+              table(["Konto", "Obecność", "Host", "Aktywność (ms)", ""],
+                byDomain[dom].slice(0, 120).map((row) => h("tr", {},
+                  h("td", {}, h("a", { href: "#/users/uzytkownik/" + encodeURIComponent(row.acct) }, row.acct),
+                    row.pres.is_admin ? " " : null,
+                    row.pres.is_admin ? h("span", { class: "badge warn" }, "admin") : null),
+                  h("td", {}, row.pres.logged_on
+                    ? h("span", { class: "badge ok" }, row.pres.session_state || "zalogowany")
+                    : h("span", { class: "muted" }, "—")),
+                  h("td", { class: "mono" }, row.pres.hostname || "—"),
+                  h("td", { class: "mono" }, row.u.active_ms != null ? String(row.u.active_ms) : "—"),
+                  h("td", {}, h("a", { class: "btn sm", href: "#/users/podsumowanie?account=" + encodeURIComponent(row.acct) }, "Activity")))),
+                null))) : h("p", { class: "empty" }, q ? "Brak wyników wyszukiwania." : "Brak kont Activity w zakresie."));
+        })() : null,
+        atlasMode === "zasoby" ? (() => {
+          const q = (_atlasAssetsQ || "").trim().toLowerCase();
+          const filtered = atlasAssets.filter((a) => {
+            if (!q) return true;
+            const hay = [a.name, a.category, a.serial, a.location, a.owner, a.status].join(" ").toLowerCase();
+            return hay.includes(q);
+          });
+          const byLoc = {};
+          const order = [];
+          filtered.forEach((a) => {
+            const loc = (a.location || "").trim() || "Bez lokalizacji";
+            if (!byLoc[loc]) { byLoc[loc] = []; order.push(loc); }
+            byLoc[loc].push(a);
+          });
+          order.sort((a, b) => a.localeCompare(b, "pl"));
+          return h("section", { class: "card" },
+            h("h2", {}, "Atlas · Zasoby"),
+            h("p", { class: "note" }, "Ewidencja CMDB pogrupowana po lokalizacji — pełny rejestr: ", h("a", { href: "#/assets" }, "#/assets")),
+            h("div", { class: "filter-row atlas-filter" },
+              h("input", {
+                type: "search", class: "search", placeholder: "Szukaj nazwy / S/N / lokalizacji / właściciela…",
+                value: _atlasAssetsQ,
+                oninput: (ev) => { _atlasAssetsQ = ev.target.value; render(); },
+              }),
+              h("span", { class: "muted" }, filtered.length + " / " + atlasAssets.length + " · " + order.length + " lokalizacji")),
+            order.length ? order.map((loc) => h("div", { class: "atlas-branch" },
+              h("div", { class: "atlas-branch-title muted" }, loc + " · " + byLoc[loc].length),
+              table(["Nazwa", "Kategoria", "S/N", "Właściciel", "Status", ""],
+                byLoc[loc].slice(0, 120).map((a) => h("tr", {},
+                  h("td", {}, h("a", { href: "#/assets/" + encodeURIComponent(a.id) }, a.name || "—")),
+                  h("td", {}, a.category || "—"),
+                  h("td", { class: "mono" }, a.serial || "—"),
+                  h("td", {}, a.owner || "—"),
+                  h("td", {}, a.status || "—"),
+                  h("td", {}, h("a", { class: "btn sm", href: "#/assets/" + encodeURIComponent(a.id) }, "Otwórz")))),
+                null))) : h("p", { class: "empty" }, q ? "Brak wyników wyszukiwania." : "Brak zasobów (wybierz kontekst klienta, jeśli Atlas MSP)."));
+        })() : null,
         atlasMode === "urzadzenia" ? h("section", { class: "card" }, h("h2", {}, "Lokalizacje"),
           h("p", { class: "note" }, "Odkrywanie ciągłe: panel/agent skanuje cały CIDR (nie tylko znane IP), domyślnie co 5 min. Badge’e: niebieski=up · pomarańczowy=unknown · czerwony=down."),
           table(["Nazwa", "Oddział", "CIDR", "Up / wszystkie", "Alerty", "Sonda", "Ostatni skan", "Status", ""], siteRows, "Brak lokalizacji — dodaj pierwszą."),
@@ -10932,23 +11055,31 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     const hay = (oid + " " + name).toLowerCase();
     return hay.includes(q);
   }
-  function mibOidTreeBlocks(tree, depth, searchQ, hintMap) {
+  function mibOidTreeBlocks(tree, depth, searchQ, hintMap, favs) {
     depth = depth || 0;
     searchQ = (searchQ || "").trim().toLowerCase();
+    favs = favs || mibFavSet();
     if (tree == null) return [];
-    if (Array.isArray(tree)) return tree.flatMap((n) => mibOidTreeBlocks(n, depth, searchQ, hintMap));
+    if (Array.isArray(tree)) return tree.flatMap((n) => mibOidTreeBlocks(n, depth, searchQ, hintMap, favs));
     if (typeof tree === "object") {
       const oid = tree.oid != null ? String(tree.oid) : (tree.id != null ? String(tree.id) : "");
       const name = tree.name || tree.label || tree.descr || tree.symbol || "";
       const kids = tree.children || tree.nodes || tree.subtree;
-      const kidBlocks = kids ? mibOidTreeBlocks(kids, depth + 1, searchQ, hintMap) : [];
+      const kidBlocks = kids ? mibOidTreeBlocks(kids, depth + 1, searchQ, hintMap, favs) : [];
       const selfMatch = mibOidMatchesSearch(oid, name, searchQ);
       if (searchQ && !selfMatch && !kidBlocks.length) return [];
       const line = [oid, name].filter(Boolean).join(" — ") || "—";
       const extra = mibOidLineExtra(oid, hintMap);
+      const isFav = oid && favs.has(oid);
       const blocks = [];
       if (!searchQ || selfMatch) {
-        blocks.push(h("div", { class: "mono small", style: "padding-left:" + (depth * 14) + "px" }, line + extra));
+        blocks.push(h("div", { class: "mib-oid-line mono small", style: "padding-left:" + (depth * 14) + "px" },
+          oid ? h("button", {
+            type: "button", class: "mib-fav-btn" + (isFav ? " on" : ""),
+            title: isFav ? "Usuń z ulubionych" : "Dodaj do ulubionych",
+            onclick: (ev) => { ev.stopPropagation(); mibFavToggle(oid); render(); },
+          }, isFav ? "★" : "☆") : null,
+          h("span", {}, line + extra)));
       }
       return blocks.concat(kidBlocks);
     }
@@ -10996,19 +11127,31 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             } catch (e) { info("Błąd importu", h("p", { class: "err" }, e.message || String(e))); }
           },
         })) : null;
+      const favs = mibFavSet();
+      const favOidList = [...favs].filter((id) => id.includes("."));
       const mibRows = [];
-      mibs.forEach((m) => {
+      const visibleMibs = _mibFavOnly
+        ? mibs.filter((m) => favs.has("mib:" + m.id) || mibTreeHasFavOid(m.oid_tree, favs))
+        : mibs;
+      visibleMibs.forEach((m) => {
         const expanded = _mibExpandId === m.id;
+        const modFav = favs.has("mib:" + m.id);
         mibRows.push(h("tr", {
           style: "cursor:pointer",
           onclick: () => { _mibExpandId = expanded ? null : m.id; render(); },
         },
-        h("td", {}, (expanded ? "▼ " : "▶ ") + m.name),
+        h("td", {},
+          h("button", {
+            type: "button", class: "mib-fav-btn" + (modFav ? " on" : ""),
+            title: modFav ? "Usuń MIB z ulubionych" : "Dodaj MIB do ulubionych",
+            onclick: (ev) => { ev.stopPropagation(); mibFavToggle("mib:" + m.id); render(); },
+          }, modFav ? "★" : "☆"),
+          " ", (expanded ? "▼ " : "▶ ") + m.name),
         h("td", { class: "mono muted" }, m.source_filename || "—"),
         h("td", { class: "muted" }, mibOidNodeCount(m.oid_tree) || "—"),
         h("td", { class: "muted" }, fmtDate(m.created_at))));
         if (expanded) {
-          const blocks = mibOidTreeBlocks(m.oid_tree, 0, _mibOidSearch, hintMap);
+          const blocks = mibOidTreeBlocks(m.oid_tree, 0, _mibOidSearch, hintMap, favs);
           mibRows.push(h("tr", {},
             h("td", { colspan: 4 },
               h("div", { style: "max-height:320px;overflow:auto;padding:.35rem 0" },
@@ -11022,23 +11165,55 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         value: _mibOidSearch,
         oninput: (ev) => { _mibOidSearch = ev.target.value; render(); },
       });
+      const favToggle = h("button", {
+        type: "button",
+        class: "btn sm" + (_mibFavOnly ? " primary" : ""),
+        onclick: () => { _mibFavOnly = !_mibFavOnly; render(); },
+      }, _mibFavOnly ? "★ Tylko ulubione" : "☆ Ulubione");
+      const favStrip = favOidList.length
+        ? h("p", { class: "mib-fav-strip muted small" },
+            "Ulubione OID: ",
+            ...favOidList.slice(0, 24).flatMap((oid, i) => [
+              i ? " · " : null,
+              h("button", {
+                type: "button", class: "linkish mono",
+                title: "Szukaj " + oid,
+                onclick: () => { _mibOidSearch = oid; _mibFavOnly = false; render(); },
+              }, oid),
+            ]))
+        : null;
       const noteEl = res.note ? h("p", { class: "note" }, res.note) : null;
       const pollHint = pollCount
         ? h("p", { class: "muted small" }, "Wzbogacenie ifDescr: " + pollCount + " interfejsów z ostatnich sond SNMP (IF-MIB).")
         : h("p", { class: "muted small" }, "Brak danych ifDescr z sond — uruchom checki SNMP i snmp_poll_interfaces na urządzeniach sieciowych.");
       shell(h("div", { class: "stack" },
-        moduleBanner("Network · MIB Browser", "Import JSON (oid_tree) lub tekst SMIv2 (.mib/.txt).", ["MIB", "OID", "SMIv2"], []),
-        pageHead("MIB Browser", `${mibs.length} wgranych`, fileImport),
+        moduleBanner("Network · MIB Browser", "Import JSON (oid_tree) lub tekst SMIv2 (.mib/.txt). Ulubione OID w localStorage.", ["MIB", "OID", "SMIv2"], []),
+        pageHead("MIB Browser", `${mibs.length} wgranych` + (favs.size ? " · " + favs.size + " ★" : ""), fileImport),
         noteEl,
         pollHint,
-        h("section", { class: "card filter-row" }, searchEl),
+        h("section", { class: "card filter-row" }, searchEl, favToggle),
+        favStrip,
         h("section", { class: "card" },
           mibRows.length
             ? h("div", { class: "table-wrap" }, h("table", {},
               h("thead", {}, h("tr", {}, ["Nazwa", "Plik", "Węzły OID", "Data"].map((x) => h("th", {}, x)))),
               h("tbody", {}, mibRows)))
-            : h("div", { class: "empty" }, "Brak definicji MIB. Zaimportuj JSON (oid_tree) lub plik .mib/.txt."))));
+            : h("div", { class: "empty" }, _mibFavOnly
+              ? "Brak ulubionych MIB / OID — oznacz gwiazdką."
+              : "Brak definicji MIB. Zaimportuj JSON (oid_tree) lub plik .mib/.txt."))));
     });
+  }
+
+  function mibTreeHasFavOid(tree, favs) {
+    if (!tree || !favs || !favs.size) return false;
+    if (Array.isArray(tree)) return tree.some((n) => mibTreeHasFavOid(n, favs));
+    if (typeof tree === "object") {
+      const oid = tree.oid != null ? String(tree.oid) : (tree.id != null ? String(tree.id) : "");
+      if (oid && favs.has(oid)) return true;
+      const kids = tree.children || tree.nodes || tree.subtree;
+      return kids ? mibTreeHasFavOid(kids, favs) : false;
+    }
+    return false;
   }
 
   // ---------- SNMP v3 Credentials View ----------
