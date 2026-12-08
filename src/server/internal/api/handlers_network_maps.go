@@ -39,6 +39,8 @@ func serviceChipKey(kind string, params []byte) string {
 			return "http"
 		case 445:
 			return "smb"
+		case 9100:
+			return "print"
 		default:
 			return ""
 		}
@@ -60,7 +62,7 @@ func chipStatus(ok *bool) string {
 func emptyServiceSummary() map[string]string {
 	return map[string]string{
 		"ping": "na", "dns": "na", "http": "na", "snmp": "na",
-		"rdp": "na", "ssh": "na", "smb": "na",
+		"rdp": "na", "ssh": "na", "smb": "na", "print": "na",
 	}
 }
 

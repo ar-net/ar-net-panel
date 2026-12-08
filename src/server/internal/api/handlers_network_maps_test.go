@@ -18,6 +18,7 @@ func TestServiceChipKey(t *testing.T) {
 		{"tcp_port", `{"port":22}`, "ssh"},
 		{"tcp_port", `{"port":443}`, "http"},
 		{"tcp_port", `{"port":445}`, "smb"},
+		{"tcp_port", `{"port":9100}`, "print"},
 		{"tcp_port", `{"port":1234}`, ""},
 		{"udp", "", ""},
 	}
@@ -40,7 +41,7 @@ func TestChipStatus(t *testing.T) {
 		t.Fatal("fail")
 	}
 	sum := emptyServiceSummary()
-	for _, k := range []string{"ping", "dns", "http", "snmp", "rdp", "ssh", "smb"} {
+	for _, k := range []string{"ping", "dns", "http", "snmp", "rdp", "ssh", "smb", "print"} {
 		if sum[k] != "na" {
 			t.Fatalf("%s = %q", k, sum[k])
 		}

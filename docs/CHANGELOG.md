@@ -1,5 +1,11 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.25 — Network service detection (2026-12-08)
+
+- Detect TCP services from Options → Monitorowanie → `tcp_services` (SSH/HTTP/HTTPS/SMB/RDP/SNMP/print/DNS…).
+- API: `POST /network/devices/{id}/detect-services`, `POST /network/sites/{id}/detect-services` — probe + seed `network_checks` with `last_ok` for map chips.
+- SPA: „Wykryj serwisy” on device list, device properties, check modal, and site row; print chip on map.
+
 ## 0.15.24 — Users properties + full Activity coverage (2026-12-08)
 
 - User properties hub `#/users/uzytkownik/{account}`: KPI, day grid, top apps/WWW, hosts, AD card, violations.

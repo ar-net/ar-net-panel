@@ -1,6 +1,6 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-08 · **Panel:** ≥ 0.15.24 · **Agent:** ≥ 0.13.5  
+**Data:** 2026-12-08 · **Panel:** ≥ 0.15.25 · **Agent:** ≥ 0.13.5  
 **Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs) + re-audit zakładek SPA (2026-12-08).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.15.x).
 
@@ -16,7 +16,7 @@ Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Invent
 
 | Moduł | Checklist API | Głębokość SPA/ops | Uwagi |
 |---|---|---|---|
-| Network | ~98% | mocna | Ikony + właściwości urządzenia **0.15.23**; Out: MIB RFC compiler, netTools |
+| Network | ~99% | mocna | Ikony + właściwości **0.15.23**; wykrywanie serwisów + chipy **0.15.25**; Out: MIB RFC compiler, netTools |
 | Inventory / CMDB | ~99% | mocna | WinGet + dystrybucja **0.15.17**; graf relacji **0.15.20** |
 | Users / SmartTime | ~95% | mocna | Właściwości użytkownika + obecność **0.15.24**; WWW=PAC; MITM Out |
 | DataGuard | ~95% | mocna | policy/ACL PATCH SPA **0.15.16** |
@@ -58,7 +58,8 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Feature | Status | Effort | Pri | Uwagi Ar-Net |
 |---|---|---|---|---|
 | Discovery / mapy / checki / SNMP v1–3 / Syslog / traps / NetFlow+IPFIX+sFlow | OK | — | — | Domknięte 0.12–0.14 |
-| Check summary chips / duplikaty / user+smart maps | OK | — | — | 0.14.2 |
+| Wykrywanie serwisów (TCP ports → checki + chipy mapy) | OK | — | — | **0.15.25**: `detect-services` device/site + `tcp_services` |
+| Check summary chips / duplikaty / user+smart maps | OK | — | — | 0.14.2 + print chip **0.15.25** |
 | Packet loss / packet stats (PING…) | OK | — | — | Wave 5: 4-sample ICMP + `packet_loss_pct` / `last_packet_loss_pct` |
 | SNMP środowiskowe (toner/temp/wilgotność) | OK | — | — | Wave 7: `snmp_oid_profiles` (printer/UPS/environment) + apply → checki |
 | Port mapping + traffic | OK | — | — | Wave 9 correlate + Wave 10 SNMP rates on port maps |
@@ -431,6 +432,12 @@ Po 0.15.22 głębokość MSP ≈ **~99%+** checklisty publicznej (Out wyłączon
 3. Filtr konta na wydruki/łącze/ekrany/e-mail/naruszenia + cross-linki. → **done**.  
 4. Smart groups Edytuj (PUT) · lightbox screenshotów · ROUTE_META Users. → **done**.
 
+### Fala 27 — Network service detection (0.15.25) — **done 2026-12-08**
+
+1. `POST /network/devices/{id}/detect-services` — skan `tcp_services` + seed checków z `last_ok`. → **done**.  
+2. `POST /network/sites/{id}/detect-services` — batch (max 100, default 40). → **done**.  
+3. SPA „Wykryj serwisy” (lista / właściwości / checki / lokalizacja) + chip `print`. → **done**.
+
 ### Re-audit zakładek SPA (2026-12-08)
 
 | Grupa | Pozycje (ops) | Wired | Uwagi UX |
@@ -491,6 +498,7 @@ Porównanie z zrzutami ekranu (mapa urządzeń · mapa „Podłączone agenty”
 | FEATURE-GAP sekcja 8 | done |
 | `display_name` + hostname preference na mapie/liście | done |
 | svc-chips + latency na węzłach mapy lokalizacji | done |
+| Wykrywanie serwisów (`detect-services`) + seed chipów | done **0.15.25** |
 | Typed icons + SNMP/OS/offline badges | done **0.15.23** |
 | Klik mapy → właściwości (`GET/PATCH /network/devices/{id}`) | done **0.15.23** |
 | Smart map detail: agenci + grupowanie OS / device_type | done |

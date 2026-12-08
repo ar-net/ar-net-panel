@@ -729,7 +729,30 @@
   function svcChipRow(services) {
     const s = services || {};
     return h("span", { class: "svc-chip-row" },
-      ["ping", "dns", "http", "snmp", "rdp", "ssh", "smb"].map((k) => svcChip(k, s[k])));
+      ["ping", "dns", "http", "snmp", "rdp", "ssh", "smb", "print"].map((k) => svcChip(k, s[k])));
+  }
+  async function detectDeviceServices(deviceId, opts) {
+    const a = await ask("Wykryj serwisy — skan portów", [
+      { text: "Skanuje porty z Opcje → Monitorowanie → tcp_services (SSH/HTTP/SMB/RDP/SNMP/print…). Tworzy checki i odświeża chipy na mapie." },
+      totpField,
+    ], "Wykryj");
+    if (!a) return null;
+    try {
+      const r = await api("POST", "/network/devices/" + encodeURIComponent(deviceId) + "/detect-services", {
+        totp_code: a.totp_code || "",
+      });
+      const open = r.open || 0;
+      const created = r.created || 0;
+      info("Wykrywanie serwisów",
+        h("p", {}, "Otwarte: " + open + " · utworzono checków: " + created + " · zaktualizowano: " + (r.updated || 0)),
+        h("p", { class: "muted" }, "Porty: " + ((r.ports || []).join(", ") || "—")),
+        r.services ? h("div", { class: "mt" }, svcChipRow(r.services)) : null);
+      if (opts && opts.onDone) opts.onDone(r);
+      return r;
+    } catch (e) {
+      info("Błąd", h("p", { class: "err" }, e.message));
+      return null;
+    }
   }
   /** Primary label like nVision: hostname/DNS first, IP only as fallback. */
   function deviceDisplayName(d) {
@@ -5175,6 +5198,22 @@ Get-Service ArNetAgent
               setTimeout(render, res.async ? 2500 : 800);
             } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
           } }, "Sonda") : null,
+          can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+            const a = await ask("Wykryj serwisy — lokalizacja " + s.name, [
+              { text: "Skanuje typowe porty (tcp_services) na urządzeniach up/unknown w tej lokalizacji (max 40) i tworzy checki + chipy na mapie." },
+              totpField,
+            ], "Wykryj");
+            if (!a) return;
+            try {
+              const r = await api("POST", "/network/sites/" + encodeURIComponent(s.id) + "/detect-services", {
+                totp_code: a.totp_code || "", limit: 40,
+              });
+              info("Wykrywanie serwisów · " + s.name,
+                h("p", {}, "Urządzenia: " + (r.devices || 0) + " · otwarte: " + (r.open || 0) +
+                  " · checków +" + (r.created || 0) + " / ~" + (r.updated || 0)));
+              render();
+            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+          } }, "Wykryj serwisy") : null,
           can("admin") ? h("button", { class: "btn sm danger", onclick: async () => {
             const a = await ask("Usuń lokalizację " + s.name, [
               { text: "Usunie urządzenia, checki, alerty i mapę (CASCADE)." },
@@ -5565,6 +5604,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             h("td", {}, h("span", { class: "row-actions" },
               h("a", { class: "btn sm", href: "#/siec/urzadzenie/" + encodeURIComponent(d.id) }, "Właściwości"),
               h("button", { class: "btn sm", onclick: () => showDeviceChecks(d) }, "Checki"),
+              can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+                const r = await detectDeviceServices(d.id);
+                if (r) render();
+              } }, "Wykryj serwisy") : null,
               can("operator") ? h("button", { class: "btn sm danger", onclick: async () => {
                 const a = await ask("Usuń urządzenie " + deviceDisplayName(d), [totpField], "Usuń");
                 if (!a) return;
@@ -5633,6 +5676,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             ? h("button", { class: "btn primary", onclick: () => openRemoteDesktop(agent.id, agent.hostname || name, false) }, "Zdalny dostęp")
             : null,
           agent ? h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(agent.id) }, "Komputer") : null,
+          can("operator") ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+            const r = await detectDeviceServices(deviceId);
+            if (r) viewNetworkDevice(deviceId, tab);
+          } }, "Wykryj serwisy") : null,
           h("button", { class: "btn sm", type: "button", onclick: () => showDeviceChecks(d) }, "Checki")));
 
       const side = h("nav", { class: "device-side-nav" },
@@ -5967,10 +6014,14 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             table(["#", "Interfejs", "Prędkość", "Teraz IN", "Teraz OUT", "Kiedy", "24h"], rows2, "Brak interfejsów."));
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Trendy SNMP") : null;
+      const detectBtn = can("operator") ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+        const r = await detectDeviceServices(dev.id);
+        if (r) showDeviceChecks(dev);
+      } }, "Wykryj serwisy") : null;
       info("Checki — " + (dev.hostname || dev.ip),
-        h("p", { class: "muted" }, "Agent ≥ 0.6.0: ICMP/SNMP; TCP/HTTP także z panelu. Trendy ifIn/ifOut: agent ≥ 0.10.16. Profile OID: Wave 7."),
-        h("div", { class: "row-actions" }, addBtn, snmpProfileBtn, snmpTrendBtn),
-        table(["Nazwa", "Typ", "Parametry", "Interwał", "Ostatni", "Latency", "Loss", "Kiedy", ""], rows, "Brak checków — dodaj PING/TCP/HTTP/SNMP."),
+        h("p", { class: "muted" }, "Agent ≥ 0.6.0: ICMP/SNMP; TCP/HTTP także z panelu. „Wykryj serwisy” skanuje porty z Opcje → tcp_services."),
+        h("div", { class: "row-actions" }, detectBtn, addBtn, snmpProfileBtn, snmpTrendBtn),
+        table(["Nazwa", "Typ", "Parametry", "Interwał", "Ostatni", "Latency", "Loss", "Kiedy", ""], rows, "Brak checków — wykryj serwisy albo dodaj PING/TCP/HTTP/SNMP."),
         h("h3", {}, "Historia statusu hosta"),
         table(["Czas", "Status", "Źródło"], (hist.history || []).map((x) => h("tr", {},
           h("td", {}, fmtDate(x.observed_at)), h("td", {}, x.status), h("td", {}, x.source))), "Brak zmian statusu."));
