@@ -1,5 +1,10 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.44 — Agent 0.13.6 OTA (file explorer + AV inventory) (2026-12-08)
+
+- Publish **ArNetAgent 0.13.6** as panel latest (`ArNetAgent-latest-win-x64.zip` + `agent_releases`).
+- Agent: `file_list` / `file_get` host explorer, `security.antivirus` (SecurityCenter2); tray/helper aligned to 0.13.6.
+
 ## 0.15.43 — Fix duplicate goose migration 97 (2026-12-08)
 
 - Rename host-files migration to `00099_agent_host_files` (was colliding with HD KB/workflows `00097`).
