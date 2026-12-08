@@ -1,5 +1,11 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.36 — Device counters + statusbar depth (2026-12-08)
+
+- **Utwórz licznik** wizard: `GET /network/counter-presets`, `POST /network/devices/{id}/counters` — IF-MIB traffic/errors/operStatus, HOST-RESOURCES CPU/storage, sysUpTime, custom OID → `snmp_oid` checks with optional warn/crit.
+- Device **ważność** (`importance`: critical/important/normal/low) on PATCH + properties edit; smart map preset „Ważne”.
+- Statusbar: device up/warn/down, service check OK/FAIL, open alarms; click alarms → event drawer from overview recent alerts.
+
 ## 0.15.35 — Client org admin = operator powers (2026-12-08)
 
 - Role `client` ranks as operator for API/SPA (`can("operator")`, `requireRole(operator)`), still tenant-scoped — not MSP admin.

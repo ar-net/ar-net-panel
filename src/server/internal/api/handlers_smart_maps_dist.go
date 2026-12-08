@@ -319,13 +319,14 @@ func (s *Server) handleNetworkMapGet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	missingAgent := kind == "smart" && (source == "missing_agent" || source == "no_agent")
+	importanceSmart := kind == "smart" && (source == "importance" || source == "critical_important" || source == "wazne")
 	inventorySmart := kind == "smart" && (source == "bitlocker_off" || source == "bitlocker_on" || source == "bitlocker" ||
 		source == "software" || source == "app_version")
 	includeAgents := kind == "smart" && (source == "agents" || source == "connected_agents")
 	if v, ok := filt["include_agents"].(bool); ok && v {
 		includeAgents = true
 	}
-	if missingAgent || inventorySmart {
+	if missingAgent || inventorySmart || importanceSmart {
 		includeAgents = false
 	}
 	groupBy, _ := filt["group_by"].(string)
@@ -335,6 +336,8 @@ func (s *Server) handleNetworkMapGet(w http.ResponseWriter, r *http.Request) {
 			groupBy = "os"
 		case missingAgent:
 			groupBy = "device_type"
+		case importanceSmart:
+			groupBy = "importance"
 		case source == "bitlocker_off" || source == "bitlocker_on" || source == "bitlocker":
 			groupBy = "bitlocker"
 		case source == "software" || source == "app_version":
@@ -372,6 +375,43 @@ func (s *Server) handleNetworkMapGet(w http.ResponseWriter, r *http.Request) {
 				"id": did, "site_id": site, "site": siteName, "ip": ip, "mac": mac, "hostname": host, "vendor": vendor,
 				"device_type": dtype, "status": status, "last_seen_at": last, "snmp_sysdescr": snmp,
 				"node_kind": "device",
+			})
+		}
+	} else if importanceSmart {
+		// Devices marked critical/important (atlas "Important" smart map).
+		drows, err := s.Store.DB.Query(r.Context(), `
+			SELECT d.id::text, d.site_id::text, host(d.ip), COALESCE(d.mac::text,''), d.hostname, d.vendor,
+			       d.device_type, d.status, d.last_seen_at, d.snmp_sysdescr, COALESCE(ns.name,''),
+			       lower(COALESCE(d.meta->>'importance',''))
+			FROM network_devices d
+			JOIN network_sites ns ON ns.id = d.site_id
+			WHERE ($1='' OR ns.tenant_id=$1::uuid)
+			  AND ($2='' OR ns.branch_id=$2::uuid OR ns.branch_id IS NULL)
+			  AND lower(COALESCE(d.meta->>'importance','')) IN ('critical','important')
+			ORDER BY CASE lower(COALESCE(d.meta->>'importance','')) WHEN 'critical' THEN 0 ELSE 1 END, d.ip
+			LIMIT 4000`, owner, branch)
+		if err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		defer drows.Close()
+		for drows.Next() {
+			var did, site, ip, mac, host, vendor, dtype, status, snmp, siteName, importance string
+			var last *time.Time
+			if err := drows.Scan(&did, &site, &ip, &mac, &host, &vendor, &dtype, &status, &last, &snmp, &siteName, &importance); err != nil {
+				s.internalErr(w, r, err)
+				return
+			}
+			g := "Ważne"
+			if importance == "critical" {
+				g = "Krytyczne"
+			} else if importance == "important" {
+				g = "Ważne"
+			}
+			devices = append(devices, map[string]any{
+				"id": did, "site_id": site, "site": siteName, "ip": ip, "mac": mac, "hostname": host, "vendor": vendor,
+				"device_type": dtype, "status": status, "last_seen_at": last, "snmp_sysdescr": snmp,
+				"importance": importance, "group": g, "node_kind": "device",
 			})
 		}
 	} else {
@@ -602,7 +642,7 @@ func (s *Server) handleNetworkMapGet(w http.ResponseWriter, r *http.Request) {
 			g, _ := a["group"].(string)
 			addToGroup(g, a)
 		}
-	} else if missingAgent {
+	} else if missingAgent || importanceSmart {
 		for _, d := range devices {
 			g, _ := d["group"].(string)
 			addToGroup(g, d)
@@ -639,7 +679,7 @@ func (s *Server) handleNetworkMapGet(w http.ResponseWriter, r *http.Request) {
 		"created_at": created, "updated_at": updated,
 		"devices": devices, "agents": agents, "groups": groupList,
 		"group_by": groupBy, "include_agents": includeAgents || inventorySmart,
-		"missing_agent": missingAgent, "source": source,
+		"missing_agent": missingAgent, "importance_smart": importanceSmart, "source": source,
 		"members": len(devices) + len(agents),
 	}
 	if appMatch != "" {

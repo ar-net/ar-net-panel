@@ -22,13 +22,16 @@ type Overview struct {
 	Hosts           []AgentRow     `json:"hosts"`
 }
 
-// NetworkSummary for the dashboard KPI strip.
+// NetworkSummary for the dashboard KPI strip / statusbar.
 type NetworkSummary struct {
-	Sites   int `json:"sites"`
-	Devices int `json:"devices"`
-	Up      int `json:"up"`
-	Down    int `json:"down"`
-	Alerts  int `json:"alerts"`
+	Sites      int `json:"sites"`
+	Devices    int `json:"devices"`
+	Up         int `json:"up"`
+	Down       int `json:"down"`
+	Warn       int `json:"warn"`
+	Alerts     int `json:"alerts"`
+	ChecksOk   int `json:"checks_ok"`
+	ChecksDown int `json:"checks_down"`
 }
 
 // AgentCounts by status.
@@ -117,9 +120,15 @@ func (s *Store) RealOverview(ctx context.Context, tenantID, branchID string) (*O
 			(SELECT count(*) FROM network_devices d JOIN network_sites s ON s.id=d.site_id WHERE ($1 = '' OR s.tenant_id = $1::uuid) AND ($2 = '' OR s.branch_id = $2::uuid)),
 			(SELECT count(*) FROM network_devices d JOIN network_sites s ON s.id=d.site_id WHERE d.status='up' AND ($1 = '' OR s.tenant_id = $1::uuid) AND ($2 = '' OR s.branch_id = $2::uuid)),
 			(SELECT count(*) FROM network_devices d JOIN network_sites s ON s.id=d.site_id WHERE d.status='down' AND ($1 = '' OR s.tenant_id = $1::uuid) AND ($2 = '' OR s.branch_id = $2::uuid)),
-			(SELECT count(*) FROM network_alerts a JOIN network_sites s ON s.id=a.site_id WHERE a.status='open' AND ($1 = '' OR s.tenant_id = $1::uuid) AND ($2 = '' OR s.branch_id = $2::uuid))`,
+			(SELECT count(*) FROM network_devices d JOIN network_sites s ON s.id=d.site_id WHERE d.status IN ('warn','warning','degraded') AND ($1 = '' OR s.tenant_id = $1::uuid) AND ($2 = '' OR s.branch_id = $2::uuid)),
+			(SELECT count(*) FROM network_alerts a JOIN network_sites s ON s.id=a.site_id WHERE a.status='open' AND ($1 = '' OR s.tenant_id = $1::uuid) AND ($2 = '' OR s.branch_id = $2::uuid)),
+			(SELECT count(*) FROM network_checks c JOIN network_devices d ON d.id=c.device_id JOIN network_sites s ON s.id=d.site_id
+				WHERE c.enabled AND c.last_ok IS TRUE AND ($1 = '' OR s.tenant_id = $1::uuid) AND ($2 = '' OR s.branch_id = $2::uuid)),
+			(SELECT count(*) FROM network_checks c JOIN network_devices d ON d.id=c.device_id JOIN network_sites s ON s.id=d.site_id
+				WHERE c.enabled AND c.last_ok IS FALSE AND ($1 = '' OR s.tenant_id = $1::uuid) AND ($2 = '' OR s.branch_id = $2::uuid))`,
 		tenantID, branchID).
-		Scan(&o.Network.Sites, &o.Network.Devices, &o.Network.Up, &o.Network.Down, &o.Network.Alerts)
+		Scan(&o.Network.Sites, &o.Network.Devices, &o.Network.Up, &o.Network.Down, &o.Network.Warn,
+			&o.Network.Alerts, &o.Network.ChecksOk, &o.Network.ChecksDown)
 	rows, err := s.DB.Query(ctx, `SELECT a.id::text, a.severity, a.title, COALESCE(g.hostname,'—'), a.status::text, a.created_at
 		FROM alerts a LEFT JOIN agents g ON g.id=a.agent_id
 		WHERE ($1 = '' OR a.tenant_id = $1::uuid) AND ($2 = '' OR g.branch_id = $2::uuid)

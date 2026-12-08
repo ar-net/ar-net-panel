@@ -220,6 +220,19 @@ body.console-mode .feature-tile { border-radius: var(--radius); }
 .statusbar-sep { opacity: .45; user-select: none; }
 .statusbar-spacer { flex: 1 1 auto; min-width: 8px; }
 .statusbar-clock { color: var(--faint); }
+.statusbar-chip {
+  padding: 0 6px; border-radius: 3px;
+  background: rgba(255,255,255,.04); border: 1px solid transparent;
+  font-variant-numeric: tabular-nums;
+}
+.statusbar-chip.ok { color: var(--ok, #3dd68c); }
+.statusbar-chip.warn { color: var(--warn, #e6b84d); }
+.statusbar-chip.hot { color: var(--hot, #ff6b6b); border-color: rgba(255,107,107,.25); }
+.statusbar-btn {
+  appearance: none; background: rgba(255,255,255,.04); border: 1px solid transparent;
+  color: inherit; cursor: pointer; font: inherit; line-height: inherit;
+}
+.statusbar-btn:hover { border-color: rgba(59,199,255,.35); color: var(--text); }
 .side-tagline { margin: -2px 8px 4px; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; }
 .nav.module-nav {
   display: flex; flex-direction: column; gap: 0; flex: 1; min-height: 0;

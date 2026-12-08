@@ -100,15 +100,16 @@ func (s *Server) handleNetworkDevicePatch(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var req struct {
-		Hostname   *string         `json:"hostname"`
-		DeviceType *string         `json:"device_type"`
-		Vendor     *string         `json:"vendor"`
-		Notes      *string         `json:"notes"`
-		Info1      *string         `json:"info1"`
-		Info2      *string         `json:"info2"`
-		Monitor    *bool           `json:"monitor_enabled"`
-		Meta       json.RawMessage `json:"meta"`
-		TOTPCode   string          `json:"totp_code"`
+		Hostname    *string         `json:"hostname"`
+		DeviceType  *string         `json:"device_type"`
+		Vendor      *string         `json:"vendor"`
+		Notes       *string         `json:"notes"`
+		Info1       *string         `json:"info1"`
+		Info2       *string         `json:"info2"`
+		Monitor     *bool           `json:"monitor_enabled"`
+		Importance  *string         `json:"importance"`
+		Meta        json.RawMessage `json:"meta"`
+		TOTPCode    string          `json:"totp_code"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -161,6 +162,14 @@ func (s *Server) handleNetworkDevicePatch(w http.ResponseWriter, r *http.Request
 		}
 		if req.Monitor != nil {
 			metaObj["monitor_enabled"] = *req.Monitor
+		}
+		if req.Importance != nil {
+			imp := strings.ToLower(strings.TrimSpace(*req.Importance))
+			allowedImp := map[string]bool{"critical": true, "important": true, "normal": true, "low": true}
+			if !allowedImp[imp] {
+				return audit.Entry{}, userErr{400, "bad_importance", "Ważność: critical|important|normal|low"}
+			}
+			metaObj["importance"] = imp
 		}
 		if len(req.Meta) > 2 {
 			extra := map[string]any{}

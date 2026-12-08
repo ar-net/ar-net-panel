@@ -5,10 +5,14 @@
   const state = { me: null, csrf: "", route: "", demo: false, contextTenant: localStorage.getItem("arnet_ctx_tenant") || "" };
   let shellRoot = null; // persistent console layout (nav reuse across routes)
   let statusClockTimer = null;
+  let statusTotalsTimer = null;
   let dgFilePathPrefix = ""; // DataGuard file-audit path filter (Wave 11)
 
   function clearStatusClock() {
     if (statusClockTimer) { clearInterval(statusClockTimer); statusClockTimer = null; }
+  }
+  function clearStatusTotals() {
+    if (statusTotalsTimer) { clearInterval(statusTotalsTimer); statusTotalsTimer = null; }
   }
 
   function statusClockText() {
@@ -30,6 +34,7 @@
   function mountAuth(...nodes) {
     shellRoot = null;
     clearStatusClock();
+    clearStatusTotals();
     document.body.classList.remove("console-mode", "nav-open");
     mount(...nodes);
   }
@@ -883,15 +888,110 @@
     return "—";
   }
 
+  function importanceLabel(v) {
+    return ({ critical: "Krytyczna", important: "Ważna", normal: "Normalna", low: "Niska" })[String(v || "").toLowerCase()] || "Normalna";
+  }
+
+  function openStatusEventDrawer() {
+    const alerts = (state._statusOverview && state._statusOverview.recent_alerts) || [];
+    info("Ostatnie zdarzenia",
+      h("p", { class: "muted" }, "Szybki podgląd alertów (pełna lista: Alarmowanie → Zdarzenia)."),
+      table(["Czas", "Sev", "Tytuł", "Host"], alerts.map((a) => h("tr", {},
+        h("td", {}, fmtDate(a.created_at)),
+        h("td", {}, sevBadge(a.severity)),
+        h("td", {}, a.title || "—"),
+        h("td", {}, a.host || "—"))), "Brak otwartych alertów."),
+      h("p", { class: "mt" }, h("a", { class: "btn sm", href: "#/zdarzenia" }, "Otwórz Zdarzenia")));
+  }
+
   function buildStatusbar(me) {
+    const o = state._statusOverview || {};
+    const net = o.network || {};
+    const up = net.up || 0, warn = net.warn || 0, down = net.down || 0;
+    const chkOk = net.checks_ok || 0, chkDown = net.checks_down || 0;
+    const openAl = o.open_alerts || 0;
     return h("footer", { class: "statusbar", id: "shell-statusbar" },
       h("span", { class: "statusbar-item mono" }, "panel v" + me.version),
       h("span", { class: "statusbar-sep", "aria-hidden": "true" }, "·"),
       h("span", { class: "statusbar-item" }, roleLabel()),
       h("span", { class: "statusbar-sep", "aria-hidden": "true" }, "·"),
       h("span", { class: "statusbar-item statusbar-ctx" }, statusContextLabel(me)),
+      h("span", { class: "statusbar-sep", "aria-hidden": "true" }, "·"),
+      h("span", {
+        class: "statusbar-item statusbar-chip" + (down ? " hot" : warn ? " warn" : " ok"),
+        title: "Urządzenia sieciowe: up / warn / down",
+      }, "Urz. ", String(up), "/", String(warn), "/", String(down)),
+      h("span", {
+        class: "statusbar-item statusbar-chip" + (chkDown ? " hot" : " ok"),
+        title: "Checki / usługi: OK / FAIL",
+      }, "Usł. ", String(chkOk), "/", String(chkDown)),
+      h("button", {
+        class: "statusbar-item statusbar-chip statusbar-btn" + (openAl ? " hot" : ""),
+        type: "button",
+        title: "Otwórz szufladę zdarzeń",
+        onclick: () => openStatusEventDrawer(),
+      }, "Alarmy ", String(openAl)),
       h("span", { class: "statusbar-spacer" }),
       h("span", { class: "statusbar-clock mono", id: "shell-clock" }, statusClockText()));
+  }
+
+  async function refreshStatusTotals() {
+    if (!state.me) return;
+    try {
+      state._statusOverview = await api("GET", "/dashboard/overview");
+    } catch (_) { /* ignore */ }
+    if (!shellRoot) return;
+    const old = shellRoot.querySelector("#shell-statusbar");
+    if (old) old.replaceWith(buildStatusbar(state.me));
+  }
+
+  function ensureStatusTotalsPoll() {
+    if (statusTotalsTimer) return;
+    refreshStatusTotals();
+    statusTotalsTimer = setInterval(refreshStatusTotals, 60000);
+  }
+
+  async function openDeviceCounterWizard(dev) {
+    try {
+      const pr = await api("GET", "/network/counter-presets");
+      const presets = pr.presets || [];
+      if (!presets.length) {
+        info("Liczniki", h("p", { class: "muted" }, "Brak presetów."));
+        return;
+      }
+      const a = await ask("Utwórz licznik — " + (dev.hostname || dev.ip || ""), [
+        { text: "Tworzy checki snmp_oid (ruch IF-MIB, CPU HOST-RESOURCES, własny OID…) z opcjonalnymi progami." },
+        { name: "preset_id", label: "Typ licznika", options: presets.map((p) => [p.id, (p.category || "") + ": " + p.name]) },
+        { name: "name", label: "Etykieta (opcjonalnie)", placeholder: "np. WAN uplink" },
+        { name: "if_index", label: "ifIndex / indeks (≥1, dla IF/storage)", placeholder: "1", value: "1" },
+        { name: "oid", label: "OID (tylko Własny OID)", placeholder: "1.3.6.1.2.1.1.5.0" },
+        { name: "community", label: "Community", placeholder: "public", value: "public" },
+        { name: "interval", label: "Interwał (s)", placeholder: "60", value: "60" },
+        { name: "warn_at", label: "Próg ostrzeżenia (opcjonalnie)", placeholder: "np. 80" },
+        { name: "crit_at", label: "Próg krytyczny (opcjonalnie)", placeholder: "np. 95" },
+        totpField,
+      ], "Utwórz");
+      if (!a || !a.preset_id) return;
+      const body = {
+        preset_id: a.preset_id,
+        name: (a.name || "").trim(),
+        community: (a.community || "public").trim() || "public",
+        if_index: Math.max(0, parseInt(a.if_index || "0", 10) || 0),
+        oid: (a.oid || "").trim(),
+        interval_sec: Math.max(15, parseInt(a.interval || "60", 10) || 60),
+        totp_code: a.totp_code || "",
+      };
+      const warn = parseFloat(a.warn_at);
+      const crit = parseFloat(a.crit_at);
+      if (Number.isFinite(warn)) body.warn_at = warn;
+      if (Number.isFinite(crit)) body.crit_at = crit;
+      const r = await api("POST", "/network/devices/" + encodeURIComponent(dev.id) + "/counters", body);
+      info("Licznik", h("p", {}, "Utworzono " + (r.count || 0) + " checków SNMP OID."));
+      return r;
+    } catch (e) {
+      info("Błąd", h("p", { class: "err" }, e.message));
+      return null;
+    }
   }
 
   function crumbs(routeFull) {
@@ -1006,6 +1106,7 @@
         else shellRoot.append(h("main", { class: "main", id: "main" }, ...mainKids));
       }
       refreshStatusClock(shellRoot.querySelector("#shell-clock"));
+      ensureStatusTotalsPoll();
     } else {
       const backdrop = h("div", {
         class: "nav-backdrop",
@@ -1024,6 +1125,7 @@
         backdrop, side, workspace);
       mount(shellRoot);
       refreshStatusClock(shellRoot.querySelector("#shell-clock"));
+      ensureStatusTotalsPoll();
     }
 
     if (!isClient() && !me.tenant_id && state._clientsCache === undefined && !state._clientsLoading) {
@@ -5842,6 +5944,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               h("tr", {}, h("th", {}, "Rola / grupa"), h("td", {}, d.group || "—")),
               h("tr", {}, h("th", {}, "Info 1"), h("td", {}, meta.info1 || "—")),
               h("tr", {}, h("th", {}, "Info 2"), h("td", {}, meta.info2 || "—")),
+              h("tr", {}, h("th", {}, "Ważność"), h("td", {}, importanceLabel(meta.importance))),
               h("tr", {}, h("th", {}, "Uwagi"), h("td", {}, meta.notes || "—")),
               h("tr", {}, h("th", {}, "Monitoring"), h("td", {}, meta.monitor_enabled === false ? "wyłączony" : "włączony"))),
             can("operator") ? h("button", { class: "btn sm primary mt", type: "button", onclick: async () => {
@@ -5852,6 +5955,9 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                   ["firewall", "firewall"], ["switch", "switch"], ["printer", "printer"], ["nas", "nas"], ["ap", "ap"],
                 ], value: d.device_type || "unknown" },
                 { name: "vendor", label: "Vendor", value: d.vendor || "" },
+                { name: "importance", label: "Ważność", options: [
+                  ["critical", "Krytyczna"], ["important", "Ważna"], ["normal", "Normalna"], ["low", "Niska"],
+                ], value: meta.importance || "normal" },
                 { name: "info1", label: "Info 1", value: meta.info1 || "" },
                 { name: "info2", label: "Info 2", value: meta.info2 || "" },
                 { name: "notes", label: "Uwagi", value: meta.notes || "", rows: 3 },
@@ -5862,6 +5968,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               try {
                 await api("PATCH", "/network/devices/" + encodeURIComponent(deviceId), {
                   hostname: a.hostname, device_type: a.device_type, vendor: a.vendor,
+                  importance: a.importance || "normal",
                   info1: a.info1, info2: a.info2, notes: a.notes,
                   monitor_enabled: a.monitor_enabled !== "0",
                   totp_code: a.totp_code || "",
@@ -5919,7 +6026,13 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                   metricCard("Sieć", agent.live_net_bps != null ? (Math.round(agent.live_net_bps / 1024) + " KB/s") : "—", "live", null))
               : h("p", { class: "muted" }, "Wymagany agent na hoście."),
             h("p", { class: "mt" }, "Latency urządzenia: ", h("b", {}, latencyLabel(d) || "—")),
-            agent ? h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(agent.id) + "/podstawowe" }, "Pełny widok komputera") : null));
+            h("div", { class: "row-actions mt" },
+              can("operator") ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+                const r = await openDeviceCounterWizard(d);
+                if (r) showDeviceChecks(d);
+              } }, "Utwórz licznik…") : null,
+              can("operator") ? h("button", { class: "btn sm", type: "button", onclick: () => showDeviceChecks(d) }, "Checki") : null,
+              agent ? h("a", { class: "btn sm", href: "#/computers/" + encodeURIComponent(agent.id) + "/podstawowe" }, "Pełny widok komputera") : null)));
       } else if (tab === "snmp") {
         let ifaces = [];
         let note = "";
@@ -6060,6 +6173,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             } }, "Usuń") : null)));
       });
       const hasSnmp = checks.some((c) => c.kind === "snmp" || c.kind === "snmp_oid");
+      const counterBtn = can("operator") ? h("button", { class: "btn sm primary", onclick: async () => {
+        const r = await openDeviceCounterWizard(dev);
+        if (r) showDeviceChecks(dev);
+      } }, "Utwórz licznik…") : null;
       const snmpProfileBtn = can("operator") ? h("button", { class: "btn sm", onclick: async () => {
         try {
           const pr = await api("GET", "/network/snmp-oid-profiles");
@@ -6129,8 +6246,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         if (r) showDeviceChecks(dev);
       } }, "Wykryj serwisy") : null;
       info("Checki — " + (dev.hostname || dev.ip),
-        h("p", { class: "muted" }, "Agent ≥ 0.6.0: ICMP/SNMP; TCP/HTTP także z panelu. „Wykryj serwisy” skanuje porty z Opcje → tcp_services."),
-        h("div", { class: "row-actions" }, detectBtn, addBtn, snmpProfileBtn, snmpTrendBtn),
+        h("p", { class: "muted" }, "Agent ≥ 0.6.0: ICMP/SNMP; TCP/HTTP także z panelu. „Utwórz licznik” = snmp_oid z presetu IF-MIB/HOST-RESOURCES."),
+        h("div", { class: "row-actions" }, detectBtn, addBtn, counterBtn, snmpProfileBtn, snmpTrendBtn),
         table(["Nazwa", "Typ", "Parametry", "Interwał", "Ostatni", "Latency", "Loss", "Kiedy", ""], rows, "Brak checków — wykryj serwisy albo dodaj PING/TCP/HTTP/SNMP."),
         h("h3", {}, "Historia statusu hosta"),
         table(["Czas", "Status", "Źródło"], (hist.history || []).map((x) => h("tr", {},
@@ -12490,9 +12607,12 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         const isSoftware = src === "software" || src === "app_version";
         const isAgents = !!detail.include_agents || src === "agents" || src === "connected_agents" || isBitLocker || isSoftware;
         const isMissing = !!detail.missing_agent || src === "missing_agent" || src === "no_agent";
+        const isImportant = !!detail.importance_smart || src === "importance" || src === "critical_important" || src === "wazne";
         let smartNote = "Urządzenia pogrupowane według typu (Firewall / NAS / Switch / Printer / …). Latency i chipy usług z checków.";
         if (isMissing) {
           smartNote = "Urządzenia sieciowe bez powiązanego agenta (pogrupowane według typu). Klik → właściwości urządzenia.";
+        } else if (isImportant) {
+          smartNote = "Urządzenia z ważnością Krytyczna / Ważna (meta.importance). Grupy: Krytyczne · Ważne.";
         } else if (isBitLocker) {
           smartNote = "Agenty wg stanu BitLocker z inventory (security.bitlocker). Klik → host.";
         } else if (isSoftware) {
@@ -12507,6 +12627,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               (isSoftware ? " · aplikacja" : "") +
               (isAgents && !isBitLocker && !isSoftware ? " · podłączone agenty" : "") +
               (isMissing ? " · brak agenta" : "") +
+              (isImportant ? " · ważne" : "") +
               " · grupowanie: " + (detail.group_by || "—"),
             [detail.kind || "map", detail.visibility || "private", String(detail.members || 0) + " węzłów"],
             [h("a", { class: "btn sm", href: "#/siec/mapy" }, "← Mapy"),
@@ -12531,6 +12652,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             ["", "—"],
             ["agents", "Podłączone agenty (grupuj OS)"],
             ["missing_agent", "Brak agenta (grupuj typ)"],
+            ["importance", "Ważne / krytyczne"],
             ["bitlocker_off", "BitLocker wyłączony"],
             ["bitlocker_on", "BitLocker włączony"],
             ["software", "Aplikacja (wersja)"],
@@ -12553,6 +12675,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           filter.source = "missing_agent";
           filter.group_by = "device_type";
           defaultName = "Brak agenta";
+        } else if (a.preset === "importance" || (a.kind === "smart" && /ważn|krytycz/i.test(a.name || ""))) {
+          filter.source = "importance";
+          filter.group_by = "importance";
+          defaultName = "Ważne";
         } else if (a.preset === "bitlocker_off" || (a.kind === "smart" && /bitlocker.*wył|bitlocker\s*off/i.test(a.name || ""))) {
           filter.source = "bitlocker_off";
           filter.group_by = "bitlocker";
@@ -12620,6 +12746,25 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           else render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Brak agenta") : null;
+      const importanceMapBtn = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+        const a = await ask("Mapa: Ważne", [
+          { text: "Urządzenia z ważnością Krytyczna lub Ważna (ustawianą we właściwościach urządzenia)." },
+          { name: "name", label: "Nazwa", value: "Ważne" },
+          totpField,
+        ], "Utwórz");
+        if (!a) return;
+        try {
+          const created = await api("POST", "/network/maps", {
+            name: a.name || "Ważne", kind: "smart", visibility: "private",
+            description: "Urządzenia critical/important",
+            filter: { source: "importance", group_by: "importance" },
+            totp_code: a.totp_code || "",
+            tenant_id: state.contextTenant || undefined,
+          });
+          if (created && created.id) location.hash = "#/siec/mapy/" + created.id;
+          else render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Ważne") : null;
       const bitlockerOffBtn = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
         const a = await ask("Mapa: BitLocker wyłączony", [
           { text: "Agenty z co najmniej jednym wolumenem bez ochrony BitLocker (inventory ≥ 0.8.0)." },
@@ -12711,7 +12856,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           } }, "Usuń") : null))));
       shell(h("div", { class: "stack" },
         moduleBanner("Mapy sieci", "User / smart · agenty · brak agenta · BitLocker · wersje aplikacji", ["User", "Smart", "BitLocker", "Apps"],
-          [create, agentsMapBtn, missingAgentBtn, bitlockerOffBtn, bitlockerOnBtn, appMapBtn, h("a", { class: "btn sm", href: "#/siec" }, "Sieć")].filter(Boolean)),
+          [create, agentsMapBtn, missingAgentBtn, importanceMapBtn, bitlockerOffBtn, bitlockerOnBtn, appMapBtn, h("a", { class: "btn sm", href: "#/siec" }, "Sieć")].filter(Boolean)),
         h("p", { class: "note" }, "Drzewo: prywatne " + ((tree.maps_private || []).length) + " · publiczne " + ((tree.maps_public || []).length) +
           " · Smart: agenty / brak agenta / BitLocker on·off / aplikacja (grupuj wersję)."),
         (tree.sites || []).length ? h("section", { class: "card dense" },
