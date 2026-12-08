@@ -770,6 +770,7 @@
       info("Wykrywanie serwisów",
         h("p", {}, "Otwarte: " + open + " · utworzono checków: " + created + " · zaktualizowano: " + (r.updated || 0)),
         h("p", { class: "muted" }, "Porty: " + ((r.ports || []).join(", ") || "—")),
+        r.partial ? h("p", { class: "muted" }, "Skan częściowy (limit czasu).") : null,
         r.services ? h("div", { class: "mt" }, svcChipRow(r.services)) : null);
       if (opts && opts.onDone) opts.onDone(r);
       return r;
@@ -5331,19 +5332,26 @@ Get-Service ArNetAgent
           } }, "Sonda") : null,
           can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
             const a = await ask("Wykryj serwisy — lokalizacja " + s.name, [
-              { text: "Skanuje typowe porty (tcp_services) na urządzeniach up/unknown w tej lokalizacji (max 40) i tworzy checki + chipy na mapie." },
+              { text: "Skanuje typowe porty (tcp_services) na urządzeniach up/unknown (domyślnie do 20, równolegle, limit czasu ~55 s) i tworzy checki + chipy na mapie." },
               totpField,
             ], "Wykryj");
             if (!a) return;
             try {
               const r = await api("POST", "/network/sites/" + encodeURIComponent(s.id) + "/detect-services", {
-                totp_code: a.totp_code || "", limit: 40,
+                totp_code: a.totp_code || "", limit: 20,
               });
               info("Wykrywanie serwisów · " + s.name,
-                h("p", {}, "Urządzenia: " + (r.devices || 0) + " · otwarte: " + (r.open || 0) +
-                  " · checków +" + (r.created || 0) + " / ~" + (r.updated || 0)));
+                h("p", {}, "Urządzenia: " + (r.devices || 0) + (r.queued && r.queued !== r.devices ? " / " + r.queued : "") +
+                  " · otwarte: " + (r.open || 0) +
+                  " · checków +" + (r.created || 0) + " / ~" + (r.updated || 0)),
+                r.truncated ? h("p", { class: "muted" }, "Skan przerwany limitem czasu — odśwież i uruchom ponownie, by objąć kolejne hosty.") : null);
               render();
-            } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } catch (e) {
+              const msg = e.status === 502 || e.status === 504
+                ? "Skan lokalizacji przekroczył limit proxy — spróbuj ponownie (skrócony limit) albo wykrywaj serwisy per urządzenie."
+                : e.message;
+              info("Błąd", h("p", { class: "err" }, msg));
+            }
           } }, "Wykryj serwisy") : null,
           can("admin") ? h("button", { class: "btn sm danger", onclick: async () => {
             const a = await ask("Usuń lokalizację " + s.name, [

@@ -1,5 +1,10 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.37 — Fix site „Wykryj serwisy” 502 timeout (2026-12-08)
+
+- Site detect-services was sequential and could run >90s → Caddy EOF/502.
+- Faster short dials, 8-way parallel scan, overall 55s budget with partial results; SPA default limit 20 + clearer timeout message.
+
 ## 0.15.36 — Device counters + statusbar depth (2026-12-08)
 
 - **Utwórz licznik** wizard: `GET /network/counter-presets`, `POST /network/devices/{id}/counters` — IF-MIB traffic/errors/operStatus, HOST-RESOURCES CPU/storage, sysUpTime, custom OID → `snmp_oid` checks with optional warn/crit.
