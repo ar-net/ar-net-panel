@@ -82,6 +82,7 @@ type Handler struct {
 	Trusted      *ipallow.Matcher
 	Version      string
 	DistDir      string // Windows agent ZIP packages (self_update / package download)
+	UploadDir    string // writable transfers (host-files / remote-files); downloads is often :ro
 	CertValidity time.Duration
 	Now          func() time.Time
 	CmdSigner    *cmdsign.Signer // nil => commands queued without signature (rejected by modern agents)

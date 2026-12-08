@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/ar-net/ar-net-panel/server/internal/audit"
+	"github.com/ar-net/ar-net-panel/server/internal/productivity"
 	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
 
@@ -186,14 +187,24 @@ func (s *Server) handleActivitySummary(w http.ResponseWriter, r *http.Request) {
 		WHERE ($1='' OR u.tenant_id=$1::uuid)
 		  AND ($2='' OR EXISTS (SELECT 1 FROM agents ag WHERE ag.id=u.agent_id AND ag.branch_id=$2::uuid))
 		  AND u.day >= $3::date AND u.day <= $4::date`+appClause+`
-		GROUP BY 1,2 ORDER BY 3 DESC LIMIT 10`, appArgs...)
+		GROUP BY 1,2 ORDER BY 3 DESC LIMIT 80`, appArgs...)
 	if err == nil {
 		defer q.Close()
 		for q.Next() {
 			var exe, name string
 			var ms int64
-			if q.Scan(&exe, &name, &ms) == nil {
-				topApps = append(topApps, map[string]any{"exe_name": exe, "display_name": name, "active_ms": ms})
+			if q.Scan(&exe, &name, &ms) != nil {
+				continue
+			}
+			if productivity.IsSystemNoise(exe) || productivity.IsSystemNoise(name) {
+				continue
+			}
+			topApps = append(topApps, map[string]any{
+				"exe_name": exe, "display_name": name, "active_ms": ms,
+				"group": productivity.AppGroup(exe),
+			})
+			if len(topApps) >= 10 {
+				break
 			}
 		}
 	}
@@ -400,7 +411,14 @@ func (s *Server) handleActivityApps(w http.ResponseWriter, r *http.Request) {
 	where, args = appendAccountFilter(r, "u.account", where, args)
 	ag, args := withAgent(r, "u.agent_id", args)
 	where += ag
-	args = append(args, limit)
+	fetchLimit := limit * 4
+	if fetchLimit < 200 {
+		fetchLimit = 200
+	}
+	if fetchLimit > 2000 {
+		fetchLimit = 2000
+	}
+	args = append(args, fetchLimit)
 	rows, err := s.Store.DB.Query(r.Context(), `
 		SELECT u.day, u.account, u.exe_name, u.display_name, u.active_ms, u.running_ms, u.elevated,
 			COALESCE(a.hostname,''), COALESCE(a.id::text,'')
@@ -423,6 +441,9 @@ func (s *Server) handleActivityApps(w http.ResponseWriter, r *http.Request) {
 			s.internalErr(w, r, err)
 			return
 		}
+		if productivity.IsSystemNoise(exe) || productivity.IsSystemNoise(name) {
+			continue
+		}
 		label := name
 		if strings.TrimSpace(label) == "" {
 			label = exe
@@ -431,8 +452,11 @@ func (s *Server) handleActivityApps(w http.ResponseWriter, r *http.Request) {
 		list = append(list, map[string]any{
 			"day": day.Format("2006-01-02"), "account": account, "exe_name": exe, "display_name": name,
 			"active_ms": active, "running_ms": running, "elevated": elev, "hostname": host, "agent_id": agentID,
-			"level": level, "category": category,
+			"level": level, "category": category, "group": productivity.AppGroup(exe),
 		})
+		if len(list) >= limit {
+			break
+		}
 	}
 	if list == nil {
 		list = []map[string]any{}

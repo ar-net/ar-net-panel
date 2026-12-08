@@ -10,12 +10,42 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+const maxHostFileBytes = 256 << 20
+
 func (h *Handler) hostFilesRoot() string {
-	base := h.distDir()
+	base := strings.TrimSpace(h.UploadDir)
 	if base == "" {
-		base = "/opt/arnet/downloads"
+		base = "/var/lib/arnet/uploads"
 	}
 	return filepath.Join(base, "host-files")
+}
+
+func winPathBase(p string) string {
+	p = strings.TrimSpace(p)
+	p = strings.ReplaceAll(p, `\`, `/`)
+	return filepath.Base(p)
+}
+
+func safeStorageName(name string) string {
+	name = winPathBase(name)
+	if name == "" || name == "." || name == ".." {
+		return "file.bin"
+	}
+	var b strings.Builder
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '.', r == '-', r == '_', r == ' ', r == '(', r == ')':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	out := strings.TrimSpace(b.String())
+	if out == "" {
+		return "file.bin"
+	}
+	return out
 }
 
 // handleHostFileUpload receives a file_get payload from the agent (no RD session).
@@ -43,15 +73,15 @@ func (h *Handler) handleHostFileUpload(w http.ResponseWriter, r *http.Request) {
 		internalErr(w, r, err)
 		return
 	}
-	storage := filepath.Join(dir, xferID+"_"+filepath.Base(filename))
+	storage := filepath.Join(dir, xferID+"_"+safeStorageName(filename))
 	out, err := os.OpenFile(storage, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
 	if err != nil {
 		internalErr(w, r, err)
 		return
 	}
-	n, copyErr := io.Copy(out, io.LimitReader(r.Body, (64<<20)+1))
+	n, copyErr := io.Copy(out, io.LimitReader(r.Body, maxHostFileBytes+1))
 	_ = out.Close()
-	if copyErr != nil || n > 64<<20 {
+	if copyErr != nil || n > maxHostFileBytes {
 		_ = os.Remove(storage)
 		_, _ = h.DB.Exec(r.Context(), `
 			UPDATE agent_file_transfers SET status='failed', error='too large or IO', finished_at=now()
@@ -100,7 +130,7 @@ func (h *Handler) handleHostFileDownload(w http.ResponseWriter, r *http.Request)
 	_, _ = h.DB.Exec(r.Context(), `
 		UPDATE agent_file_transfers SET status='transferring' WHERE id=$1::uuid AND status='pending'`, xferID)
 	w.Header().Set("Content-Type", "application/octet-stream")
-	safe := strings.ReplaceAll(filepath.Base(filename), `"`, "")
+	safe := strings.ReplaceAll(safeStorageName(filename), `"`, "")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+safe+`"`)
 	_, _ = io.Copy(w, f)
 }

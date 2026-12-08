@@ -22,10 +22,14 @@ import (
 	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
 
-const maxRemoteTransferBytes = 64 << 20 // 64 MiB
+const maxRemoteTransferBytes = 256 << 20 // 256 MiB
 
 func (s *Server) remoteFilesDir(sessionID string) string {
-	return filepath.Join(s.deployDistDir(), "remote-files", sessionID)
+	root := "/var/lib/arnet/uploads"
+	if s.Cfg != nil && strings.TrimSpace(s.Cfg.UploadDir) != "" {
+		root = s.Cfg.UploadDir
+	}
+	return filepath.Join(root, "remote-files", sessionID)
 }
 
 // ---------- Remote: BlockInput toggle ----------
@@ -165,7 +169,7 @@ func (s *Server) handleRemoteFileUpload(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := r.ParseMultipartForm(maxRemoteTransferBytes); err != nil {
-		writeErr(w, 400, "bad_multipart", "Nie udało się odczytać pliku (max 64 MiB).")
+		writeErr(w, 400, "bad_multipart", "Nie udało się odczytać pliku (max 256 MiB).")
 		return
 	}
 	file, hdr, err := r.FormFile("file")
@@ -213,7 +217,7 @@ func (s *Server) handleRemoteFileUpload(w http.ResponseWriter, r *http.Request) 
 			UPDATE remote_file_transfers SET status='failed', error='too large or IO error', finished_at=now()
 			WHERE id=$1::uuid`, xferID)
 		_ = os.Remove(storage)
-		writeErr(w, 400, "too_large", "Plik przekracza limit 64 MiB.")
+		writeErr(w, 400, "too_large", "Plik przekracza limit 256 MiB.")
 		return
 	}
 	_, _ = s.Store.DB.Exec(r.Context(), `

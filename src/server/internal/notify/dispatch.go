@@ -88,18 +88,15 @@ func (d *Dispatcher) deliver(ctx context.Context, kind string, enc []byte, ev Ev
 	if subject == "" {
 		subject = ev.Type
 	}
-	body := fmt.Sprintf("%s\nseverity: %s\ntype: %s\nat: %s\n", subject, ev.Severity, ev.Type, ev.At.Format(time.RFC3339))
-	if len(ev.Details) > 0 {
-		b, _ := json.MarshalIndent(ev.Details, "", "  ")
-		body += string(b) + "\n"
-	}
+	bodies := BuildEmailBodies(ev)
+	body := bodies.Plain
+	htmlBody := bodies.HTML
 	// Optional per-event HTML / subject templates ({{host}}, {{rule}}, {{message}}, {{type}}, {{severity}}).
 	subjTpl, _ := ev.Details["email_subject_tpl"].(string)
 	bodyHTMLTpl, _ := ev.Details["email_body_html"].(string)
 	if strings.TrimSpace(subjTpl) != "" {
 		subject = renderAlertTemplate(subjTpl, ev)
 	}
-	htmlBody := ""
 	if strings.TrimSpace(bodyHTMLTpl) != "" {
 		htmlBody = renderAlertTemplate(bodyHTMLTpl, ev)
 	}

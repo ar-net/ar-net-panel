@@ -45,7 +45,7 @@ __SITE_BLOCK__ {
 	respond /healthz 404
 
 	request_body {
-		max_size 2MB
+		max_size 256MB
 	}
 	reverse_proxy 127.0.0.1:8080 {
 		header_up X-Real-IP {remote_host}
@@ -87,7 +87,7 @@ __SITE_BLOCK_AGENT__ {
 	respond @nocert `{"error":{"code":"client_cert_required","message":"Wymagany certyfikat klienta (mTLS)."}}` 401
 
 	request_body {
-		max_size 10MB
+		max_size 256MB
 	}
 	reverse_proxy 127.0.0.1:8081 {
 		header_up X-Real-IP {remote_host}

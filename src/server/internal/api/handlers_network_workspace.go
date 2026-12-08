@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"strings"
@@ -425,6 +426,7 @@ func (s *Server) buildWorkspacePack(ctx context.Context, deviceIDs, agentIDs []s
 	var hardware []map[string]any
 	var securityBL []map[string]any
 	var securityFW []map[string]any
+	var securityAV []map[string]any
 	for _, a := range agentRows {
 		aid, _ := a["id"].(string)
 		host, _ := a["hostname"].(string)
@@ -433,22 +435,7 @@ func (s *Server) buildWorkspacePack(ctx context.Context, deviceIDs, agentIDs []s
 		if len(raw) > 0 {
 			var inv map[string]any
 			_ = json.Unmarshal(raw, &inv)
-			if sys, ok := inv["system"].(map[string]any); ok {
-				if v := strings.TrimSpace(fmt.Sprint(sys["cpu"])); v != "" && v != "<nil>" {
-					hw["cpu"] = v
-				}
-				if v := strings.TrimSpace(fmt.Sprint(sys["processor"])); hw["cpu"] == "—" && v != "" && v != "<nil>" {
-					hw["cpu"] = v
-				}
-			}
-			if mem, ok := inv["memory"].(map[string]any); ok {
-				hw["ram_gb"] = coalesceNum(mem["total_gb"], mem["total_gb"])
-			}
-			if disks, ok := inv["disks"].([]any); ok && len(disks) > 0 {
-				if d0, ok := disks[0].(map[string]any); ok {
-					hw["disk_gb"] = coalesceNum(d0["size_gb"], d0["total_gb"])
-				}
-			}
+			fillWorkspaceHardware(hw, inv)
 			hasData, anyOn, anyOff := inventoryBitLockerFlags(raw)
 			bl := "brak danych"
 			if hasData {
@@ -464,8 +451,11 @@ func (s *Server) buildWorkspacePack(ctx context.Context, deviceIDs, agentIDs []s
 			securityBL = append(securityBL, map[string]any{"agent_id": aid, "hostname": host, "bitlocker": bl})
 			if sec, _ := inv["security"].(map[string]any); sec != nil {
 				if fw, _ := sec["firewall"].(map[string]any); fw != nil {
-					securityFW = append(securityFW, map[string]any{"agent_id": aid, "hostname": host, "firewall": fw["enabled"]})
+					securityFW = append(securityFW, map[string]any{"agent_id": aid, "hostname": host, "firewall": firewallEnabledLabel(fw)})
 				}
+				securityAV = append(securityAV, map[string]any{
+					"agent_id": aid, "hostname": host, "antivirus": antivirusSummary(sec["antivirus"]),
+				})
 			}
 		} else {
 			securityBL = append(securityBL, map[string]any{"agent_id": aid, "hostname": host, "bitlocker": "brak danych"})
@@ -480,6 +470,9 @@ func (s *Server) buildWorkspacePack(ctx context.Context, deviceIDs, agentIDs []s
 	}
 	if securityFW == nil {
 		securityFW = []map[string]any{}
+	}
+	if securityAV == nil {
+		securityAV = []map[string]any{}
 	}
 
 	var history []map[string]any
@@ -566,10 +559,160 @@ func (s *Server) buildWorkspacePack(ctx context.Context, deviceIDs, agentIDs []s
 		Security: map[string]any{
 			"bitlocker": securityBL,
 			"firewall":  securityFW,
+			"antivirus": securityAV,
 			"alerts":    alerts,
 		},
 		AlertCount: len(alerts),
 	}, nil
+}
+
+// fillWorkspaceHardware maps agent inventory (0.10+/0.13.x) into rollup CPU/RAM/disk fields.
+func fillWorkspaceHardware(hw map[string]any, inv map[string]any) {
+	if hw == nil || inv == nil {
+		return
+	}
+	if v := strings.TrimSpace(fmt.Sprint(inv["cpu_model"])); v != "" && v != "<nil>" {
+		hw["cpu"] = v
+	}
+	if hwObj, ok := inv["hardware"].(map[string]any); ok {
+		switch cpu := hwObj["cpu"].(type) {
+		case map[string]any:
+			if v := strings.TrimSpace(fmt.Sprint(cpu["name"])); hw["cpu"] == "—" && v != "" && v != "<nil>" {
+				hw["cpu"] = v
+			}
+			if hw["cpu"] == "—" {
+				if v := strings.TrimSpace(fmt.Sprint(cpu["model"])); v != "" && v != "<nil>" {
+					hw["cpu"] = v
+				}
+			}
+		case string:
+			if hw["cpu"] == "—" && strings.TrimSpace(cpu) != "" {
+				hw["cpu"] = strings.TrimSpace(cpu)
+			}
+		}
+		if mods, ok := hwObj["memory_modules"].([]any); ok && len(mods) > 0 {
+			var sum float64
+			var n int
+			for _, m := range mods {
+				mm, ok := m.(map[string]any)
+				if !ok {
+					continue
+				}
+				if gb := coalesceNum(mm["size_gb"], mm["capacity_gb"]); gb != nil {
+					sum += gb.(float64)
+					n++
+				}
+			}
+			if n > 0 {
+				hw["ram_gb"] = math.Round(sum*10) / 10
+			}
+		}
+		if hw["ram_gb"] == nil {
+			hw["ram_gb"] = coalesceNum(hwObj["ram_gb"], hwObj["memory_gb"])
+		}
+	}
+	if hw["cpu"] == "—" {
+		if sys, ok := inv["system"].(map[string]any); ok {
+			if v := strings.TrimSpace(fmt.Sprint(sys["cpu"])); v != "" && v != "<nil>" {
+				hw["cpu"] = v
+			}
+			if v := strings.TrimSpace(fmt.Sprint(sys["processor"])); hw["cpu"] == "—" && v != "" && v != "<nil>" {
+				hw["cpu"] = v
+			}
+		}
+	}
+	if hw["ram_gb"] == nil {
+		if mem, ok := inv["memory"].(map[string]any); ok {
+			hw["ram_gb"] = coalesceNum(mem["total_gb"], mem["size_gb"])
+		}
+	}
+	if hw["ram_gb"] == nil {
+		if mb := coalesceNum(inv["memory_mb"]); mb != nil {
+			hw["ram_gb"] = math.Round(mb.(float64)/1024*10) / 10
+		}
+	}
+	if disks, ok := inv["disks"].([]any); ok && len(disks) > 0 {
+		var sum float64
+		var n int
+		for _, d := range disks {
+			dm, ok := d.(map[string]any)
+			if !ok {
+				continue
+			}
+			if gb := coalesceNum(dm["size_gb"], dm["total_gb"]); gb != nil {
+				sum += gb.(float64)
+				n++
+			}
+		}
+		if n > 0 {
+			hw["disk_gb"] = math.Round(sum*10) / 10
+		}
+	}
+}
+
+func firewallEnabledLabel(fw map[string]any) any {
+	if fw == nil {
+		return nil
+	}
+	if v, ok := fw["enabled"]; ok && v != nil {
+		switch t := v.(type) {
+		case bool:
+			return t
+		case map[string]any:
+			// domain/private/public profile map
+			on, off := 0, 0
+			for _, p := range []string{"domain", "private", "public"} {
+				switch x := t[p].(type) {
+				case bool:
+					if x {
+						on++
+					} else {
+						off++
+					}
+				}
+			}
+			if on > 0 && off == 0 {
+				return true
+			}
+			if off > 0 && on == 0 {
+				return false
+			}
+			if on > 0 && off > 0 {
+				return "częściowo"
+			}
+		}
+		return v
+	}
+	return nil
+}
+
+func antivirusSummary(v any) string {
+	arr, ok := v.([]any)
+	if !ok || len(arr) == 0 {
+		return "brak danych"
+	}
+	names := make([]string, 0, 3)
+	for _, it := range arr {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		name := strings.TrimSpace(fmt.Sprint(m["name"]))
+		if name == "" || name == "<nil>" {
+			name = strings.TrimSpace(fmt.Sprint(m["display_name"]))
+		}
+		if name == "" || name == "<nil>" {
+			continue
+		}
+		names = append(names, name)
+		if len(names) >= 3 {
+			break
+		}
+	}
+	if len(names) == 0 {
+		return "brak danych"
+	}
+	return strings.Join(names, ", ")
 }
 
 func parseSiteCIDRs(cidrs []string) []*net.IPNet {

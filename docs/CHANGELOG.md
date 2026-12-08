@@ -1,5 +1,33 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.52 — App usage groups + system-noise filter (2026-12-08)
+
+- Reports/UI hide Windows noise (`dwm`, `csrss`, `LogonUI`, …); add kind **`app_usage_by_group`** (Document editing / Web Browsing / E-mail…).
+- Activity summary top-apps + `app_usage` / `app_usage_top` / productivity skip system processes; seed favorite in Activity space.
+- Agent **0.13.10**: expanded `IsNoise` and never attributes active time to noise CPU leaders.
+
+## 0.15.51 — Default report spaces + favorite templates (2026-12-08)
+
+- `POST /reports/ensure-defaults` seeds 5 spaces (Activity/Sieć/Security/Inventory/HD) and ~25 core favorites with last-30-days PDF params.
+- Raporty hub auto-fills empty spaces/ulubione; button „Wstaw podstawowe szablony”.
+
+## 0.15.50 — Professional HTML alert/report e-mails (2026-12-08)
+
+- Default alert/report mail: intro + gray metadata box (Tytuł/Opis/Ważność/Host/metryki) + footer — Axence-like layout.
+- Multipart HTML+plain; custom `email_body_html` on rules still overrides.
+
+## 0.15.49 — Map Sprzęt CPU/RAM from real inventory (2026-12-08)
+
+- Workspace **Sprzęt** rollup reads `cpu_model` / `hardware.cpu.name` and RAM from `memory_modules` (fallback `memory_mb`).
+- Disk GB sums all fixed volumes; Bezpieczeństwo shows AV; report `hardware_summary` aligned.
+
+## 0.15.48 — Fix Pliki download/upload (writable store + 256 MiB) (2026-12-08)
+
+- Host file transfers write to `ARNET_UPLOAD_DIR` (`./data/uploads`) — `downloads` stays `:ro`.
+- Caddy `request_body` raised to **256MB** (panel + agent) so Pobierz / Wgraj work beyond 2–10 MB.
+- Fix Windows path basename on Linux (`C:\TEMP\file` → `file`); mark failed `file_get` transfers.
+- SPA: **Wgraj z mojego komputera…** + size guard; agent **0.13.9** raises file limit to 256 MiB.
+
 ## 0.15.47 — Faster Pliki command path (agent 0.13.8) (2026-12-08)
 
 - Heartbeat idle **2s** / pending **1s** (was 5/3); agent processes commands before inventory/USB.

@@ -43,6 +43,8 @@ func CollectRows(ctx context.Context, db *pgxpool.Pool, kind, tenantID string, p
 		return visitedWebsiteRows(ctx, db, tenantID, params, accounts)
 	case "app_usage":
 		return appUsageRows(ctx, db, tenantID, params, accounts)
+	case "app_usage_by_group":
+		return appUsageByGroupRows(ctx, db, tenantID, params, accounts)
 	case "work_time":
 		return workTimeRows(ctx, db, tenantID, params, accounts)
 	case "print_audit":
@@ -696,14 +698,15 @@ func visitedWebsiteRows(ctx context.Context, db *pgxpool.Pool, tenantID string, 
 func appUsageRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params, accounts []string) ([][]string, error) {
 	from, to := p.Window(30)
 	branch := strings.TrimSpace(p.BranchID)
-	rows := [][]string{{"day", "hostname", "account", "exe", "active_ms", "running_ms", "level", "category"}}
+	rows := [][]string{{"day", "hostname", "account", "exe", "group", "active_ms", "running_ms", "level", "category"}}
 	match := loadProductivityMatcher(ctx, db, tenantID)
 	q, err := db.Query(ctx, `
-		SELECT u.day::text, COALESCE(a.hostname,'—'), u.account, u.exe_name, u.active_ms::text, u.running_ms::text
+		SELECT u.day::text, COALESCE(a.hostname,'—'), u.account, u.exe_name,
+		       COALESCE(NULLIF(u.display_name,''), u.exe_name), u.active_ms::text, u.running_ms::text
 		FROM activity_app_usage u LEFT JOIN agents a ON a.id=u.agent_id
 		WHERE u.day >= $2::date AND u.day <= $3::date AND ($1='' OR u.tenant_id=$1::uuid)
 		  AND ($4='' OR a.branch_id=$4::uuid)
-		ORDER BY u.day DESC, u.active_ms DESC LIMIT 5000`, tenantID, from.Format("2006-01-02"), to.Format("2006-01-02"), branch)
+		ORDER BY u.day DESC, u.active_ms DESC LIMIT 8000`, tenantID, from.Format("2006-01-02"), to.Format("2006-01-02"), branch)
 	if err != nil {
 		if strings.Contains(err.Error(), "activity_app_usage") {
 			return rows, nil
@@ -712,17 +715,114 @@ func appUsageRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Para
 	}
 	defer q.Close()
 	for q.Next() {
-		var day, host, acct, exe, act, run string
-		if err := q.Scan(&day, &host, &acct, &exe, &act, &run); err != nil {
+		var day, host, acct, exe, display, act, run string
+		if err := q.Scan(&day, &host, &acct, &exe, &display, &act, &run); err != nil {
 			return nil, err
 		}
 		if !accountAllowedReport(acct, accounts) {
 			continue
 		}
+		if productivity.IsSystemNoise(exe) || productivity.IsSystemNoise(display) {
+			continue
+		}
 		level, category := match("app", exe)
-		rows = append(rows, []string{day, host, acct, exe, act, run, level, category})
+		group := productivity.AppGroup(exe)
+		if group == productivity.GroupUnassigned {
+			group = productivity.AppGroup(display)
+		}
+		rows = append(rows, []string{day, host, acct, exe, group, act, run, level, category})
+		if len(rows) > 5001 {
+			break
+		}
 	}
 	return rows, q.Err()
+}
+
+func appUsageByGroupRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params, accounts []string) ([][]string, error) {
+	from, to := p.Window(30)
+	branch := strings.TrimSpace(p.BranchID)
+	rows := [][]string{{"group", "active_ms", "running_ms", "apps", "share_pct"}}
+	type agg struct {
+		active, running int64
+		apps            int
+	}
+	by := map[string]*agg{}
+	q, err := db.Query(ctx, `
+		SELECT COALESCE(u.account,''), COALESCE(NULLIF(u.exe_name,''), ''), COALESCE(NULLIF(u.display_name,''), ''),
+		       COALESCE(SUM(u.active_ms),0)::bigint, COALESCE(SUM(u.running_ms),0)::bigint
+		FROM activity_app_usage u LEFT JOIN agents a ON a.id=u.agent_id
+		WHERE u.day >= $2::date AND u.day <= $3::date AND ($1='' OR u.tenant_id=$1::uuid)
+		  AND ($4='' OR a.branch_id=$4::uuid)
+		GROUP BY 1, 2, 3`, tenantID, from.Format("2006-01-02"), to.Format("2006-01-02"), branch)
+	if err != nil {
+		if strings.Contains(err.Error(), "activity_app_usage") {
+			return rows, nil
+		}
+		return nil, err
+	}
+	defer q.Close()
+	var totalActive int64
+	for q.Next() {
+		var acct, exe, display string
+		var act, run int64
+		if q.Scan(&acct, &exe, &display, &act, &run) != nil {
+			continue
+		}
+		if !accountAllowedReport(acct, accounts) {
+			continue
+		}
+		if productivity.IsSystemNoise(exe) || productivity.IsSystemNoise(display) {
+			continue
+		}
+		label := exe
+		if label == "" {
+			label = display
+		}
+		g := productivity.AppGroup(label)
+		if g == productivity.GroupUnassigned && display != "" {
+			g = productivity.AppGroup(display)
+		}
+		a := by[g]
+		if a == nil {
+			a = &agg{}
+			by[g] = a
+		}
+		a.active += act
+		a.running += run
+		a.apps++
+		totalActive += act
+	}
+	if err := q.Err(); err != nil {
+		return nil, err
+	}
+	type row struct {
+		group string
+		a     *agg
+	}
+	ordered := make([]row, 0, len(by))
+	for g, a := range by {
+		ordered = append(ordered, row{g, a})
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].a.active == ordered[j].a.active {
+			return ordered[i].group < ordered[j].group
+		}
+		return ordered[i].a.active > ordered[j].a.active
+	})
+	for _, r := range ordered {
+		pct := ""
+		if totalActive > 0 {
+			pct = fmt.Sprintf("%.1f", float64(r.a.active)*100/float64(totalActive))
+		}
+		rows = append(rows, []string{
+			r.group,
+			fmt.Sprintf("%d", r.a.active),
+			fmt.Sprintf("%d", r.a.running),
+			fmt.Sprintf("%d", r.a.apps),
+			pct,
+		})
+	}
+	return rows, nil
 }
 
 func workTimeRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params, accounts []string) ([][]string, error) {
@@ -847,11 +947,11 @@ func productivitySummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID str
 		}
 		return u
 	}
-	aq, err := db.Query(ctx, `
+		aq, err := db.Query(ctx, `
 		SELECT COALESCE(NULLIF(account,''), '(nieznane)'), COALESCE(NULLIF(display_name,''), exe_name), SUM(active_ms)::bigint
 		FROM activity_app_usage
 		WHERE day >= $2::date AND day <= $3::date AND ($1='' OR tenant_id=$1::uuid)
-		GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 5000`, tenantID, from.Format("2006-01-02"), to.Format("2006-01-02"))
+		GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 8000`, tenantID, from.Format("2006-01-02"), to.Format("2006-01-02"))
 	if err == nil {
 		defer aq.Close()
 		for aq.Next() {
@@ -861,6 +961,9 @@ func productivitySummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID str
 				continue
 			}
 			if !accountAllowedReport(account, accounts) {
+				continue
+			}
+			if productivity.IsSystemNoise(name) {
 				continue
 			}
 			lvl, cat := matchFull("app", name)

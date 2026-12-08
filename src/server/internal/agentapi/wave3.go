@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -19,9 +20,9 @@ import (
 )
 
 func (h *Handler) remoteFilesRoot() string {
-	base := h.distDir()
+	base := strings.TrimSpace(h.UploadDir)
 	if base == "" {
-		base = "/opt/arnet/downloads"
+		base = "/var/lib/arnet/uploads"
 	}
 	return filepath.Join(base, "remote-files")
 }

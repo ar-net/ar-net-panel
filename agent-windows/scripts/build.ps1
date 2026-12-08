@@ -15,7 +15,7 @@ param(
   [string]$SignThumbprint,
   [string]$TimestampUrl = 'http://timestamp.digicert.com',
   [string]$CaddyRootCrt = $(if ($env:ARNET_CADDY_ROOT_CRT) { $env:ARNET_CADDY_ROOT_CRT } else { '' }),
-  [string]$DefaultServerUrl = $(if ($env:ARNET_PANEL_URL) { $env:ARNET_PANEL_URL } else { 'https://panel.kolbaskowo.local:9443' }),
+  [string]$DefaultServerUrl = $(if ($env:ARNET_PANEL_URL) { $env:ARNET_PANEL_URL } else { 'https://panel.ar-net.info:9443' }),
   [string]$DefaultServerPin = $(if ($env:ARNET_SERVER_PIN) { $env:ARNET_SERVER_PIN } else { '' }),
   [switch]$Msi,
   [switch]$SkipMsi

@@ -379,6 +379,7 @@ public sealed class ActivityService : IDisposable
     {
         var elapsedMs = (long)(elapsedMsBase * 1000);
         var cpuNow = new Dictionary<int, TimeSpan>();
+        // Prefer non-noise CPU leaders so dwm/csrss/LogonUI do not steal "active" time.
         int topPid = -1;
         double topDelta = 0;
         foreach (var p in Process.GetProcesses())
@@ -387,15 +388,17 @@ public sealed class ActivityService : IDisposable
             {
                 if (p.SessionId != sessionId) { p.Dispose(); continue; }
                 var name = SafeName(p);
-                if (string.IsNullOrEmpty(name) || IsNoise(name)) { p.Dispose(); continue; }
+                if (string.IsNullOrEmpty(name)) { p.Dispose(); continue; }
+                var noise = IsNoise(name);
                 TimeSpan cpu;
                 try { cpu = p.TotalProcessorTime; } catch { p.Dispose(); continue; }
                 cpuNow[p.Id] = cpu;
-                if (_prevCpu.TryGetValue(p.Id, out var prev))
+                if (!noise && _prevCpu.TryGetValue(p.Id, out var prev))
                 {
                     var d = (cpu - prev).TotalMilliseconds;
                     if (d > topDelta) { topDelta = d; topPid = p.Id; }
                 }
+                if (noise) { p.Dispose(); continue; }
                 var key = name;
                 if (!_apps.TryGetValue(key, out var cur))
                     cur = (0, 0, false, Trunc(p.ProcessName, 120));
@@ -416,7 +419,7 @@ public sealed class ActivityService : IDisposable
                 if (top.SessionId == sessionId)
                 {
                     var key = SafeName(top);
-                    if (!string.IsNullOrEmpty(key) && _apps.TryGetValue(key, out var cur))
+                    if (!string.IsNullOrEmpty(key) && !IsNoise(key) && _apps.TryGetValue(key, out var cur))
                     {
                         cur.activeMs += elapsedMs;
                         _apps[key] = cur;
@@ -878,11 +881,33 @@ public sealed class ActivityService : IDisposable
         catch { return p.ProcessName + ".exe"; }
     }
 
-    private static bool IsNoise(string name) =>
-        name.Equals("Idle", StringComparison.OrdinalIgnoreCase)
-        || name.Equals("System", StringComparison.OrdinalIgnoreCase)
-        || name.Equals("Registry", StringComparison.OrdinalIgnoreCase)
-        || name.StartsWith("svchost", StringComparison.OrdinalIgnoreCase);
+    private static readonly HashSet<string> NoiseExes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Idle", "System", "Registry", "smss.exe", "csrss.exe", "wininit.exe", "services.exe",
+        "lsass.exe", "svchost.exe", "fontdrvhost.exe", "dwm.exe", "winlogon.exe", "LogonUI.exe",
+        "userinit.exe", "sihost.exe", "taskhostw.exe", "taskhost.exe", "RuntimeBroker.exe",
+        "ApplicationFrameHost.exe", "ShellExperienceHost.exe", "StartMenuExperienceHost.exe",
+        "SearchApp.exe", "SearchHost.exe", "SearchUI.exe", "TextInputHost.exe", "ctfmon.exe",
+        "conhost.exe", "dllhost.exe", "rundll32.exe", "backgroundTaskHost.exe", "smartscreen.exe",
+        "SecurityHealthService.exe", "SecurityHealthSystray.exe", "MsMpEng.exe", "NisSrv.exe",
+        "Widgets.exe", "WidgetService.exe", "LockApp.exe", "SystemSettings.exe",
+        "SystemSettingsBroker.exe", "CrossDeviceService.exe", "PhoneExperienceHost.exe",
+        "GameBar.exe", "GameBarFTServer.exe", "audiodg.exe", "spoolsv.exe", "WUDFHost.exe",
+        "ArNetAgent.exe", "ArNetAgentTray.exe", "ArNetRemoteHelper.exe",
+        "nVisionA_Session.exe", "nVision.exe", "Memory Compression", "Secure System",
+        "Identity_Helper.exe", "CrashHelper.exe", "StoreDesktopExtension.exe",
+    };
+
+    private static bool IsNoise(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return true;
+        var n = Path.GetFileName(name.Trim());
+        if (NoiseExes.Contains(n)) return true;
+        if (n.StartsWith("svchost", StringComparison.OrdinalIgnoreCase)) return true;
+        if (n.StartsWith("Windows.", StringComparison.OrdinalIgnoreCase)) return true;
+        if (n.StartsWith("Microsoft.Windows.", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
 
     private static string Trunc(string s, int n)
     {

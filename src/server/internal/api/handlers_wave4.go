@@ -191,9 +191,12 @@ func (s *Server) handleRemoteScreenMask(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleReportFavoritesList(w http.ResponseWriter, r *http.Request) {
 	uid := current(r).User.ID
 	rows, err := s.Store.DB.Query(r.Context(), `
-		SELECT id::text, COALESCE(tenant_id::text,''), kind, label, params, created_at
-		FROM report_favorites WHERE user_id=$1::uuid
-		ORDER BY created_at DESC LIMIT 100`, uid)
+		SELECT f.id::text, COALESCE(f.tenant_id::text,''), f.kind, f.label, f.params, f.created_at,
+		       COALESCE(f.space_id::text,''), COALESCE(s.name,'')
+		FROM report_favorites f
+		LEFT JOIN report_spaces s ON s.id = f.space_id
+		WHERE f.user_id=$1::uuid
+		ORDER BY COALESCE(s.name,''), f.created_at DESC LIMIT 100`, uid)
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -201,10 +204,10 @@ func (s *Server) handleReportFavoritesList(w http.ResponseWriter, r *http.Reques
 	defer rows.Close()
 	var list []map[string]any
 	for rows.Next() {
-		var id, ten, kind, label string
+		var id, ten, kind, label, spaceID, spaceName string
 		var params []byte
 		var created time.Time
-		if err := rows.Scan(&id, &ten, &kind, &label, &params, &created); err != nil {
+		if err := rows.Scan(&id, &ten, &kind, &label, &params, &created, &spaceID, &spaceName); err != nil {
 			s.internalErr(w, r, err)
 			return
 		}
@@ -213,6 +216,7 @@ func (s *Server) handleReportFavoritesList(w http.ResponseWriter, r *http.Reques
 		list = append(list, map[string]any{
 			"id": id, "tenant_id": ten, "kind": kind, "label": label,
 			"title": reports.KindTitle(kind), "params": p, "created_at": created,
+			"space_id": spaceID, "space_name": spaceName,
 		})
 	}
 	writeJSON(w, 200, map[string]any{"favorites": nz(list)})
@@ -223,6 +227,7 @@ func (s *Server) handleReportFavoriteCreate(w http.ResponseWriter, r *http.Reque
 		Kind     string         `json:"kind"`
 		Label    string         `json:"label"`
 		TenantID string         `json:"tenant_id"`
+		SpaceID  string         `json:"space_id"`
 		Params   map[string]any `json:"params"`
 	}
 	if !decode(w, r, &req) {
@@ -244,6 +249,11 @@ func (s *Server) handleReportFavoriteCreate(w http.ResponseWriter, r *http.Reque
 	if params == nil {
 		params = []byte("{}")
 	}
+	spaceID := strings.TrimSpace(req.SpaceID)
+	if spaceID != "" && !reUUID.MatchString(spaceID) {
+		writeErr(w, 400, "bad_space", "Nieprawidłowe space_id.")
+		return
+	}
 	uid := current(r).User.ID
 	var id string
 	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
@@ -254,12 +264,12 @@ func (s *Server) handleReportFavoriteCreate(w http.ResponseWriter, r *http.Reque
 			      = COALESCE(NULLIF($3,'')::uuid,'00000000-0000-0000-0000-000000000000'::uuid)`,
 			uid, req.Kind, tid)
 		e := tx.QueryRow(r.Context(), `
-			INSERT INTO report_favorites (user_id, tenant_id, kind, label, params)
-			VALUES ($1::uuid, NULLIF($2,'')::uuid, $3, $4, $5::jsonb) RETURNING id::text`,
-			uid, tid, req.Kind, label, params).Scan(&id)
+			INSERT INTO report_favorites (user_id, tenant_id, kind, label, params, space_id)
+			VALUES ($1::uuid, NULLIF($2,'')::uuid, $3, $4, $5::jsonb, NULLIF($6,'')::uuid) RETURNING id::text`,
+			uid, tid, req.Kind, label, params, spaceID).Scan(&id)
 		return audit.Entry{
 			Action: "reports.favorite", ObjectType: "report_favorite", ObjectID: id,
-			Details: map[string]any{"kind": req.Kind},
+			Details: map[string]any{"kind": req.Kind, "space_id": spaceID},
 		}, e
 	})
 	if err != nil {

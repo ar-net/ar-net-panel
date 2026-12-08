@@ -2325,7 +2325,7 @@
         : null;
       shell(h("div", { class: "stack" },
         activityBanner(tabs, [can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport("app_usage", "csv") }, "CSV") : null]),
-        pageHead("Aplikacje", "Czas aktywny vs running · kategoria produktywności"),
+        pageHead("Aplikacje", "Czas aktywny vs running · grupy jak Document editing / Web Browsing (bez procesów systemowych)"),
         activityRangeBar(fromEl, toEl, () => load(), collect, acctSel),
         body));
       async function load() {
@@ -2341,11 +2341,14 @@
           body.replaceChildren(
             h("p", { class: "row-actions" },
               h("span", { class: unclass ? "badge warn" : "badge ok" }, "Bez kategorii: " + unclass),
+              can("operator") ? h("button", { class: "btn sm", type: "button",
+                onclick: () => downloadReport("app_usage_by_group", "csv") }, "CSV wg grupy") : null,
               h("a", { class: "btn sm", href: "#/users/rozpoznawanie" }, "Rozpoznawanie")),
             h("section", { class: "card" },
-            table(["Dzień", "Host", "Konto", "Exe", "Kategoria", "Poziom", "Aktywny", "Running", ""], (r.apps || []).map((a) => h("tr", {},
+            table(["Dzień", "Host", "Konto", "Exe", "Grupa", "Kategoria", "Poziom", "Aktywny", "Running", ""], (r.apps || []).map((a) => h("tr", {},
               h("td", {}, a.day), h("td", { class: "mono" }, a.hostname || "—"), h("td", {}, fmtAccountLabel(a.account)),
               h("td", {}, a.display_name || a.exe_name),
+              h("td", {}, a.group || "—"),
               h("td", {}, a.category || "—"), h("td", {}, fmtProdLevel(a.level)),
               h("td", {}, fmtMs(a.active_ms)), h("td", {}, fmtMs(a.running_ms)),
               h("td", {}, (can("admin") && (!a.level || a.level === "unclassified")) ? h("button", {
@@ -4849,17 +4852,17 @@ Get-Service ArNetAgent
           }, "↑ W górę") : null;
           const rootBtn = h("button", { class: "btn sm", type: "button", onclick: () => loadDir("") }, "Dyski");
           const uploadBtn = (can("operator") && d.status !== "revoked" && cur)
-            ? h("button", { class: "btn sm", type: "button", onclick: () => uploadLocal() }, "Wyślij z PC…")
+            ? h("button", { class: "btn sm primary", type: "button", onclick: () => uploadLocal() }, "Wgraj z mojego komputera…")
             : null;
           explorerBox.replaceChildren(
             h("div", { class: "row-actions" },
               h("strong", { class: "mono" }, cur || "(dyski)"),
               upBtn, rootBtn, uploadBtn,
               can("operator") && d.status !== "revoked" ? h("button", {
-                class: "btn sm primary", type: "button",
+                class: "btn sm", type: "button",
                 onclick: () => loadDir(browsePath),
               }, "Odśwież") : null),
-            h("p", { class: "note" }, "Kopiowanie: Pobierz = host→Twój PC · Wyślij z PC = lokalny→host (max 64 MiB). Agent ≥ 0.13.7 dla uploadu."),
+            h("p", { class: "note" }, "Pobierz = host→Twój PC · Wgraj z mojego komputera = lokalny→host (max 256 MiB). Agent ≥ 0.13.9."),
             table(["Nazwa", "Rozmiar", "mtime", ""], entries.map((e) => h("tr", {},
               h("td", {}, e.is_dir
                 ? h("a", { href: "#", onclick: (ev) => { ev.preventDefault(); loadDir(e.path); } }, "📁 " + (e.name || e.path))
@@ -4870,9 +4873,14 @@ Get-Service ArNetAgent
                 class: "btn sm primary", type: "button",
                 onclick: async () => {
                   try {
+                    const maxBytes = 256 * 1024 * 1024;
+                    if (e.size != null && Number(e.size) > maxBytes) {
+                      info("Za duży plik", h("p", { class: "err" }, "Limit pobierania to 256 MiB (plik: " + fmtSize(e.size) + ")."));
+                      return;
+                    }
                     info("Pobieranie z hosta", h("p", {}, e.path + " → Twój PC…"));
                     const r = await api("POST", "/agents/" + encodeURIComponent(id) + "/files/get", {
-                      path: e.path, totp_code: "", wait_sec: 45,
+                      path: e.path, totp_code: "", wait_sec: 120,
                     });
                     await paintTransfers();
                     if (r.status === "succeeded" && r.transfer_id) {
@@ -4883,7 +4891,7 @@ Get-Service ArNetAgent
                       info("Błąd", h("p", { class: "err" }, r.message || "file_get failed"));
                       return;
                     }
-                    const hit = r.command_id ? await pollAgentCmd(r.command_id, 60) : null;
+                    const hit = r.command_id ? await pollAgentCmd(r.command_id, 120) : null;
                     await paintTransfers();
                     if (hit && hit.cmd && hit.cmd.status === "succeeded" && r.transfer_id) {
                       await downloadXfer(r.transfer_id, e.name || r.filename);
@@ -4931,7 +4939,7 @@ Get-Service ArNetAgent
         const uploadLocal = async () => {
           if (!(can("operator") && d.status !== "revoked")) return;
           if (!browsePath) {
-            info("Upload", h("p", {}, "Wejdź najpierw w katalog na hoście (nie w widok dysków)."));
+            info("Wgrywanie", h("p", {}, "Wejdź najpierw w katalog na hoście (nie w widok dysków)."));
             return;
           }
           const input = h("input", { type: "file", style: "display:none" });
@@ -4941,7 +4949,12 @@ Get-Service ArNetAgent
             input.remove();
             if (!file) return;
             try {
-              info("Upload", h("p", {}, "Wysyłam " + file.name + " → " + browsePath + " …"));
+              const maxBytes = 256 * 1024 * 1024;
+              if (file.size > maxBytes) {
+                info("Za duży plik", h("p", { class: "err" }, "Limit wgrywania to 256 MiB."));
+                return;
+              }
+              info("Wgrywanie", h("p", {}, "Wysyłam " + file.name + " → " + browsePath + " …"));
               const fd = new FormData();
               fd.append("file", file, file.name);
               fd.append("dest_dir", browsePath);
@@ -4958,14 +4971,14 @@ Get-Service ArNetAgent
               if (!res.ok) throw new Error(((data || {}).error || {}).message || ("HTTP " + res.status));
               await paintTransfers();
               if (data.status === "succeeded") {
-                info("Upload OK", h("p", {}, data.host_path || file.name));
+                info("Wgrano", h("p", {}, data.host_path || file.name));
                 await loadDir(browsePath);
               } else if (data.status === "failed") {
-                info("Upload błąd", h("p", { class: "err" }, data.message || "file_put failed"));
+                info("Wgrywanie — błąd", h("p", { class: "err" }, data.message || "file_put failed"));
               } else {
-                info("W toku", h("p", {}, "Komenda u agenta — odśwież listę za chwilę (agent ≥ 0.13.7)."));
+                info("W toku", h("p", {}, "Komenda u agenta — odśwież listę za chwilę (agent ≥ 0.13.9)."));
               }
-            } catch (e) { info("Upload", h("p", { class: "err" }, e.message)); }
+            } catch (e) { info("Wgrywanie", h("p", { class: "err" }, e.message)); }
           };
           input.click();
         };
@@ -6486,12 +6499,14 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               h("td", { class: "muted" }, (x.message || "").slice(0, 80)))),
             workspace ? "Brak wyników checków w ostatnich 7 dniach." : "Nie udało się wczytać workspace.")) : null,
         atlasMode === "urzadzenia" && siteTab === "bezpieczenstwo" ? h("div", { class: "stack mt" },
-          h("section", { class: "card" }, h("h2", {}, "BitLocker / Firewall"),
-            table(["Host", "BitLocker", "Firewall"],
+          h("section", { class: "card" }, h("h2", {}, "BitLocker / Firewall / AV"),
+            table(["Host", "BitLocker", "Firewall", "AV"],
               (() => {
                 const bl = ((workspace && workspace.security && workspace.security.bitlocker) || []);
                 const fwBy = {};
+                const avBy = {};
                 ((workspace && workspace.security && workspace.security.firewall) || []).forEach((f) => { fwBy[f.agent_id] = f.firewall; });
+                ((workspace && workspace.security && workspace.security.antivirus) || []).forEach((a) => { avBy[a.agent_id] = a.antivirus; });
                 return bl.map((b) => h("tr", {},
                   h("td", {}, h("a", { href: "#/computers/" + encodeURIComponent(b.agent_id) + "/sprzet" }, b.hostname || "—")),
                   h("td", {}, b.bitlocker === "włączony" ? h("span", { class: "badge ok" }, b.bitlocker)
@@ -6499,7 +6514,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                     : b.bitlocker),
                   h("td", {}, fwBy[b.agent_id] === true ? h("span", { class: "badge ok" }, "włączony")
                     : fwBy[b.agent_id] === false ? h("span", { class: "badge warn" }, "wyłączony")
-                    : "—")));
+                    : (fwBy[b.agent_id] != null ? String(fwBy[b.agent_id]) : "—")),
+                  h("td", {}, avBy[b.agent_id] || "—")));
               })(),
               workspace ? "Brak agentów z inventory security." : "Nie udało się wczytać workspace.")),
           h("section", { class: "card" }, h("h2", {}, "Alerty lokalizacji"),
@@ -7202,6 +7218,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     ["usb_events", "USB / DataGuard", "Podłączenia nośników"],
     ["visited_websites", "Odwiedzone strony WWW", "Domeny DNS Activity"],
     ["app_usage", "Użycie aplikacji", "Czas aktywny / running"],
+    ["app_usage_by_group", "Użycie wg grupy", "Document editing / Web Browsing / E-mail…"],
     ["work_time", "Czas pracy", "Sesje aktywne / idle"],
     ["print_audit", "Audyt wydruków", "Drukarka · strony · dokument"],
     ["email_headers", "Nagłówki e-mail", "From/To/Subject"],
@@ -7736,9 +7753,17 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       try { favorites = await api("GET", "/reports/favorites"); } catch (_) { /* ignore */ }
       try { history = await api("GET", "/reports/history"); } catch (_) { /* ignore */ }
       try { spaces = await api("GET", "/reports/spaces"); } catch (_) { /* ignore */ }
+      // First visit: seed 5 category spaces + core favorites (last 30 days, PDF).
+      if (can("operator") && (!(spaces.spaces || []).length || !(favorites.favorites || []).length)) {
+        try {
+          await api("POST", "/reports/ensure-defaults", { totp_code: "" });
+          favorites = await api("GET", "/reports/favorites").catch(() => favorites);
+          spaces = await api("GET", "/reports/spaces").catch(() => spaces);
+        } catch (_) { /* ignore — button below still available */ }
+      }
 
       const categories = [
-        ["activity", "Activity / SmartTime", ["login_audit", "security_summary", "work_time", "app_usage", "visited_websites", "print_audit", "print_cost_summary", "email_headers", "productivity_summary", "productivity_rules", "productivity_by_day", "work_time_by_day", "app_usage_top", "website_top", "idle_time_summary", "print_by_user", "screenshot_by_user", "email_volume_summary", "block_violations", "block_violations_by_day", "bandwidth_summary", "bandwidth_by_process", "smarttime_top_users", "screenshot_summary", "compliance_acks", "whistleblower_inbox", "after_hours_apps", "after_hours_www", "ad_group_members", "business_hours_config"]],
+        ["activity", "Activity / SmartTime", ["login_audit", "security_summary", "work_time", "app_usage", "app_usage_by_group", "visited_websites", "print_audit", "print_cost_summary", "email_headers", "productivity_summary", "productivity_rules", "productivity_by_day", "work_time_by_day", "app_usage_top", "website_top", "idle_time_summary", "print_by_user", "screenshot_by_user", "email_volume_summary", "block_violations", "block_violations_by_day", "bandwidth_summary", "bandwidth_by_process", "smarttime_top_users", "screenshot_summary", "compliance_acks", "whistleblower_inbox", "after_hours_apps", "after_hours_www", "ad_group_members", "business_hours_config"]],
         ["network", "Sieć", ["network_uptime", "network_map_uptime", "alerts_summary", "alert_rules_catalog", "alert_action_log", "quiet_hours_rules", "snmp_oid_status", "port_map_summary", "port_traffic", "traps_summary", "syslog_summary", "netflow_summary", "check_failures", "map_devices_by_group", "trap_oid_detail", "trap_oid_labeled", "network_sites_summary", "map_context_tools", "mib_oid_catalog", "devices_by_site", "checks_by_kind", "alerts_open_aging", "snmp_interface_summary", "netflow_top_talkers", "discovery_hosts_summary", "map_uptime_by_device"]],
         ["security", "Security / DataGuard", ["usb_events", "usb_file_audit", "dataguard_acl_summary", "usb_temp_history", "dataguard_device_policy", "dataguard_ntfs_paths", "usb_events_by_day", "usb_file_ops_summary", "dataguard_acl_principals", "device_policy_principals", "audit_log_export", "login_failures_summary", "alert_rules_fire_rate", "notify_channel_health", "smtp_server_status"]],
         ["inventory", "Inventory / CMDB", ["patch_compliance", "inventory_snapshot", "inventory_changes", "asset_relations", "asset_ops", "license_compliance", "software_seats", "exe_inventory", "mobile_inventory_audit", "startup_items", "registry_inventory", "msi_catalog", "offline_scans", "mobile_mdm_summary", "asset_attributes", "asset_types_catalog", "software_patterns", "license_keys", "asset_by_type", "mobile_barcode_scans", "winget_inventory", "winget_upgrades_due", "agents_by_version", "software_install_delta", "hardware_summary", "patch_missing_by_kb", "license_overuse", "winget_source_summary", "asset_relations_count"]],
@@ -7804,6 +7829,22 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "+ Przestrzeń") : null;
+      const seedDefaultsBtn = can("operator") ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+        try {
+          const r = await api("POST", "/reports/ensure-defaults", { totp_code: "" });
+          info("Szablony", h("p", {},
+            "Przestrzenie +" + (r.spaces_created || 0) + " · ulubione +" + (r.favorites_created || 0)
+            + (r.params ? (" · zakres " + r.params.from + " → " + r.params.to + " · " + (r.params.format || "pdf").toUpperCase()) : "")));
+          render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Wstaw podstawowe szablony") : null;
+
+      const favBySpace = {};
+      (favorites.favorites || []).forEach((f) => {
+        const key = f.space_id || "";
+        if (!favBySpace[key]) favBySpace[key] = [];
+        favBySpace[key].push(f);
+      });
 
       shell(h("div", { class: "stack" },
         moduleBanner("Alarmowanie · Raporty",
@@ -7814,30 +7855,43 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
            h("a", { class: "btn sm", href: "#/powiadomienia" }, "Kanały e-mail"),
            h("a", { class: "btn sm", href: "#/helpdesk/raporty" }, "HelpDesk SLA")]),
         alarmowanieModuleTabs("raporty"),
-        pageHead("Raporty", "Wizard 3-krokowy · przestrzenie · ulubione · historia"),
+        pageHead("Raporty", "Wizard 3-krokowy · przestrzenie · ulubione · historia", seedDefaultsBtn),
         filters,
         h("section", { class: "card" }, h("h2", {}, "Wizard raportu"), wizHost),
         h("section", { class: "card" },
-          h("h2", {}, "Przestrzenie", addSpaceBtn),
-          table(["Nazwa", "Opis", ""], (spaces.spaces || []).map((sp) => {
+          h("h2", {}, "Przestrzenie", h("span", { class: "row-actions" }, seedDefaultsBtn, addSpaceBtn)),
+          table(["Nazwa", "Opis", "Szablony", ""], (spaces.spaces || []).map((sp) => {
+            const linked = (favBySpace[sp.id] || []).map((f) => f.label || f.kind).slice(0, 8).join(" · ") || "—";
             const del = can("admin") ? h("button", { class: "btn sm danger", onclick: async () => {
               if (!confirm("Usunąć przestrzeń " + sp.name + "?")) return;
               try { await api("DELETE", "/reports/spaces/" + encodeURIComponent(sp.id), { totp_code: "" }); render(); }
               catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
             } }, "Usuń") : null;
-            return h("tr", {}, h("td", {}, sp.name), h("td", { class: "muted" }, sp.description || "—"), h("td", {}, del));
-          }), "Brak przestrzeni — utwórz grupę szablonów.")),
+            return h("tr", {},
+              h("td", {}, h("strong", {}, sp.name)),
+              h("td", { class: "muted" }, sp.description || "—"),
+              h("td", { class: "muted small" }, linked),
+              h("td", {}, del));
+          }), "Brak przestrzeni — kliknij „Wstaw podstawowe szablony”.")),
         h("section", { class: "card" },
           h("h2", {}, "Ulubione"),
-          table(["Etykieta", "Typ", ""], (favorites.favorites || []).map((f) => {
+          table(["Przestrzeń", "Etykieta", "Typ", "Zakres", ""], (favorites.favorites || []).map((f) => {
+            const p = f.params || {};
+            const range = (p.from || p.to) ? ((p.from || "…") + " → " + (p.to || "…") + (p.format ? " · " + String(p.format).toUpperCase() : "")) : "—";
             const actions = h("div", { class: "row-actions" },
               can("operator") ? h("button", { class: "btn sm primary", onclick: () => openReportPreview(f.kind, f.label || f.title) }, "Podgląd") : null,
+              can("operator") ? h("button", { class: "btn sm", onclick: () => downloadReport(f.kind, (p.format || "pdf")) }, (p.format || "pdf").toUpperCase()) : null,
               can("operator") ? h("button", { class: "btn sm danger", onclick: async () => {
                 try { await api("DELETE", "/reports/favorites/" + encodeURIComponent(f.id)); render(); }
                 catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
               } }, "Usuń") : null);
-            return h("tr", {}, h("td", {}, f.label || f.title || f.kind), h("td", { class: "mono muted" }, f.kind), h("td", {}, actions));
-          }), "Brak ulubionych.")),
+            return h("tr", {},
+              h("td", { class: "muted" }, f.space_name || "—"),
+              h("td", {}, f.label || f.title || f.kind),
+              h("td", { class: "mono muted" }, f.kind),
+              h("td", { class: "muted small" }, range),
+              h("td", {}, actions));
+          }), "Brak ulubionych — kliknij „Wstaw podstawowe szablony”.")),
         h("section", { class: "card" },
           h("h2", {}, "Historia generacji"),
           table(["Czas", "Raport", "Format", "Status"], (history.history || []).map((j) => h("tr", {},
@@ -13474,12 +13528,14 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                 h("td", { class: "muted" }, (x.message || "").slice(0, 80)))),
               workspace ? "Brak wyników checków w ostatnich 7 dniach." : "Nie udało się wczytać workspace.")) : null,
           mapTab === "bezpieczenstwo" ? h("div", { class: "stack" },
-            h("section", { class: "card" }, h("h2", {}, "BitLocker / Firewall"),
-              table(["Host", "BitLocker", "Firewall"],
+            h("section", { class: "card" }, h("h2", {}, "BitLocker / Firewall / AV"),
+              table(["Host", "BitLocker", "Firewall", "AV"],
                 (() => {
                   const bl = ((workspace && workspace.security && workspace.security.bitlocker) || []);
                   const fwBy = {};
+                  const avBy = {};
                   ((workspace && workspace.security && workspace.security.firewall) || []).forEach((f) => { fwBy[f.agent_id] = f.firewall; });
+                  ((workspace && workspace.security && workspace.security.antivirus) || []).forEach((a) => { avBy[a.agent_id] = a.antivirus; });
                   return bl.map((b) => h("tr", {},
                     h("td", {}, h("a", { href: "#/computers/" + encodeURIComponent(b.agent_id) + "/sprzet" }, b.hostname || "—")),
                     h("td", {}, b.bitlocker === "włączony" ? h("span", { class: "badge ok" }, b.bitlocker)
@@ -13487,7 +13543,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                       : b.bitlocker),
                     h("td", {}, fwBy[b.agent_id] === true ? h("span", { class: "badge ok" }, "włączony")
                       : fwBy[b.agent_id] === false ? h("span", { class: "badge warn" }, "wyłączony")
-                      : "—")));
+                      : (fwBy[b.agent_id] != null ? String(fwBy[b.agent_id]) : "—")),
+                    h("td", {}, avBy[b.agent_id] || "—")));
                 })(),
                 workspace ? "Brak agentów z inventory security." : "Nie udało się wczytać workspace.")),
             h("section", { class: "card" }, h("h2", {}, "Alerty zakresu mapy"),

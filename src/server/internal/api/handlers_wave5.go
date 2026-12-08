@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/ar-net/ar-net-panel/server/internal/audit"
+	"github.com/ar-net/ar-net-panel/server/internal/reports"
 	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
 
@@ -184,6 +186,113 @@ func (s *Server) handleReportSpaceCreate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "id": id})
+}
+
+// defaultReportSpaces seeds category folders on the Raporty hub.
+var defaultReportSpaces = []struct {
+	Name, Desc string
+	Kinds      []string
+}{
+	{"Activity / SmartTime", "WWW, aplikacje, czas pracy, produktywność, logowania",
+		[]string{"visited_websites", "productivity_summary", "work_time", "app_usage", "app_usage_by_group", "login_audit", "print_audit"}},
+	{"Sieć", "Uptime, mapy, alerty i checki sieciowe",
+		[]string{"network_uptime", "network_map_uptime", "alerts_summary", "check_failures", "snmp_oid_status"}},
+	{"Security / DataGuard", "USB, logowania, audyt i status SMTP",
+		[]string{"usb_events", "usb_file_audit", "security_summary", "login_failures_summary", "audit_log_export"}},
+	{"Inventory / CMDB", "Sprzęt, patchy, oprogramowanie, agenci",
+		[]string{"hardware_summary", "patch_compliance", "inventory_snapshot", "agents_by_version", "winget_upgrades_due"}},
+	{"HelpDesk / Ops", "SLA, sesje zdalne, backup, status agentów",
+		[]string{"helpdesk_sla", "agent_online_summary", "backup_rpo", "remote_sessions", "file_scan_summary"}},
+}
+
+// handleReportEnsureDefaults creates the five category spaces (if missing) and
+// fills the current user's favorites with core templates linked to those spaces.
+func (s *Server) handleReportEnsureDefaults(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TOTPCode string `json:"totp_code"`
+	}
+	_ = decode(w, r, &req)
+	// Favorites are user-owned; spaces need operator+. Soft reauth when TOTP provided.
+	if strings.TrimSpace(req.TOTPCode) != "" && !s.reauth(w, r, req.TOTPCode) {
+		return
+	}
+	tid, _ := requestScope(r)
+	uid := current(r).User.ID
+	now := time.Now().In(func() *time.Location {
+		if loc, err := time.LoadLocation("Europe/Warsaw"); err == nil {
+			return loc
+		}
+		return time.FixedZone("CET", 3600)
+	}())
+	from := now.AddDate(0, -1, 0).Format("2006-01-02")
+	to := now.Format("2006-01-02")
+	defaultParams, _ := json.Marshal(map[string]any{
+		"from": from, "to": to, "format": "pdf",
+	})
+
+	spaceIDs := map[string]string{}
+	spacesCreated, favsCreated := 0, 0
+	err := s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
+		for _, sp := range defaultReportSpaces {
+			var id string
+			e := tx.QueryRow(r.Context(), `
+				SELECT id::text FROM report_spaces
+				WHERE lower(name)=lower($1)
+				  AND COALESCE(tenant_id,'00000000-0000-0000-0000-000000000000'::uuid)
+				      = COALESCE(NULLIF($2,'')::uuid,'00000000-0000-0000-0000-000000000000'::uuid)`,
+				sp.Name, tid).Scan(&id)
+			if e == pgx.ErrNoRows {
+				e = tx.QueryRow(r.Context(), `
+					INSERT INTO report_spaces (tenant_id, name, description)
+					VALUES (NULLIF($1,'')::uuid, $2, $3) RETURNING id::text`,
+					tid, sp.Name, sp.Desc).Scan(&id)
+				if e != nil {
+					return audit.Entry{}, e
+				}
+				spacesCreated++
+			} else if e != nil {
+				return audit.Entry{}, e
+			}
+			spaceIDs[sp.Name] = id
+
+			for _, kind := range sp.Kinds {
+				if !reports.ValidKind(kind) {
+					continue
+				}
+				label := reports.KindTitle(kind)
+				var existing string
+				_ = tx.QueryRow(r.Context(), `
+					SELECT id::text FROM report_favorites
+					WHERE user_id=$1::uuid AND kind=$2
+					  AND COALESCE(tenant_id,'00000000-0000-0000-0000-000000000000'::uuid)
+					      = COALESCE(NULLIF($3,'')::uuid,'00000000-0000-0000-0000-000000000000'::uuid)`,
+					uid, kind, tid).Scan(&existing)
+				if existing != "" {
+					_, _ = tx.Exec(r.Context(), `
+						UPDATE report_favorites SET space_id=$2::uuid, label=$3, params=$4::jsonb
+						WHERE id=$1::uuid`, existing, id, label, defaultParams)
+					continue
+				}
+				if _, e := tx.Exec(r.Context(), `
+					INSERT INTO report_favorites (user_id, tenant_id, kind, label, params, space_id)
+					VALUES ($1::uuid, NULLIF($2,'')::uuid, $3, $4, $5::jsonb, $6::uuid)`,
+					uid, tid, kind, label, defaultParams, id); e != nil {
+					return audit.Entry{}, e
+				}
+				favsCreated++
+			}
+		}
+		return audit.Entry{Action: "reports.ensure_defaults", ObjectType: "report_space", ObjectID: uid,
+			Details: map[string]any{"spaces_created": spacesCreated, "favorites_created": favsCreated}}, nil
+	})
+	if err != nil {
+		s.txErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok": true, "spaces_created": spacesCreated, "favorites_created": favsCreated,
+		"spaces": spaceIDs, "params": map[string]any{"from": from, "to": to, "format": "pdf"},
+	})
 }
 
 func (s *Server) handleReportSpaceDelete(w http.ResponseWriter, r *http.Request) {

@@ -84,6 +84,7 @@ func New(cfg *config.Config, st *store.Store, box *secretbox.Box, static fs.FS, 
 	s.Agents.Relay = remotedesk.NewRelayRegistry()
 	if cfg != nil {
 		s.Agents.DistDir = cfg.AgentDistDir
+		s.Agents.UploadDir = cfg.UploadDir
 		s.Agents.RelayEnabled = cfg.RelayEnabled
 	}
 	s.PanelGuard = ipallow.NewGuard(func(ctx context.Context) ([]netip.Prefix, error) { return st.AllowPrefixes(ctx, "panel") }, AllowlistCacheTTL, s.trusted)
@@ -384,6 +385,7 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/reports/favorites", s.handleReportFavoriteCreate)
 						r.Delete("/reports/favorites/{id}", s.handleReportFavoriteDelete)
 						r.Post("/reports/spaces", s.handleReportSpaceCreate)
+						r.Post("/reports/ensure-defaults", s.handleReportEnsureDefaults)
 						r.Delete("/reports/spaces/{id}", s.handleReportSpaceDelete)
 						r.Post("/network/map-tools", s.handleMapToolCreate)
 						r.Delete("/network/map-tools/{id}", s.handleMapToolDelete)

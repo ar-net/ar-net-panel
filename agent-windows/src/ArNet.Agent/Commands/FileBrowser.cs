@@ -7,12 +7,12 @@ namespace ArNet.Agent.Commands;
 
 /// <summary>
 /// Host file explorer: list drives/directories and push a file to the panel (file_get).
-/// Paths with ".." are rejected. Max file size 64 MiB.
+/// Paths with ".." are rejected. Max file size 256 MiB.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static class FileBrowser
 {
-    private const long MaxBytes = 64L << 20;
+    private const long MaxBytes = 256L << 20;
 
     public static (bool ok, string msg, Dictionary<string, object?> details) List(JsonElement payload)
     {
@@ -118,7 +118,7 @@ internal static class FileBrowser
                 return (false, "file not found");
             var len = new FileInfo(full).Length;
             if (len > MaxBytes)
-                return (false, "file exceeds 64 MiB limit");
+                return (false, "file exceeds 256 MiB limit");
 
             await using var fs = File.OpenRead(full);
             await client.UploadFileAsync(uploadPath.TrimStart('/'), fs, "application/octet-stream", ct).ConfigureAwait(false);
@@ -157,7 +157,7 @@ internal static class FileBrowser
             if (len > MaxBytes)
             {
                 File.Delete(tmp);
-                return (false, "file exceeds 64 MiB limit");
+                return (false, "file exceeds 256 MiB limit");
             }
             File.Move(tmp, full, overwrite: true);
             log.LogInformation("file_put wrote {Path} ({Bytes} B)", full, len);

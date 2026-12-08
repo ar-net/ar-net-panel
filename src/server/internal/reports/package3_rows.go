@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/ar-net/ar-net-panel/server/internal/productivity"
 )
 
 func scanSoft(ctx context.Context, db *pgxpool.Pool, header []string, q string, args ...any) ([][]string, error) {
@@ -63,12 +65,37 @@ func workTimeByDayRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p
 
 func appUsageTopRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
 	from, to := p.Window(30)
-	return scanSoft(ctx, db, []string{"exe_name", "display_name", "active_ms", "sessions"}, `
+	raw, err := scanSoft(ctx, db, []string{"exe_name", "display_name", "active_ms", "sessions", "group"}, `
 		SELECT COALESCE(exe_name,''), COALESCE(display_name,''),
-		       COALESCE(SUM(active_ms),0)::text, COUNT(*)::text
+		       COALESCE(SUM(active_ms),0)::text, COUNT(*)::text, ''
 		FROM activity_app_usage
 		WHERE day >= $2::date AND day <= $3::date AND ($1='' OR tenant_id=$1::uuid)
-		GROUP BY 1, 2 ORDER BY SUM(active_ms) DESC NULLS LAST LIMIT 500`, tenantID, from, to)
+		GROUP BY 1, 2 ORDER BY SUM(active_ms) DESC NULLS LAST LIMIT 2000`, tenantID, from, to)
+	if err != nil {
+		return raw, err
+	}
+	out := [][]string{{"exe_name", "display_name", "group", "active_ms", "sessions"}}
+	for i, line := range raw {
+		if i == 0 {
+			continue
+		}
+		if len(line) < 4 {
+			continue
+		}
+		exe, display := line[0], line[1]
+		if productivity.IsSystemNoise(exe) || productivity.IsSystemNoise(display) {
+			continue
+		}
+		g := productivity.AppGroup(exe)
+		if g == productivity.GroupUnassigned {
+			g = productivity.AppGroup(display)
+		}
+		out = append(out, []string{exe, display, g, line[2], line[3]})
+		if len(out) > 501 {
+			break
+		}
+	}
+	return out, nil
 }
 
 func websiteTopRows(ctx context.Context, db *pgxpool.Pool, tenantID string, p Params) ([][]string, error) {
@@ -238,10 +265,20 @@ func softwareInstallDeltaRows(ctx context.Context, db *pgxpool.Pool, tenantID st
 func hardwareSummaryRows(ctx context.Context, db *pgxpool.Pool, tenantID string, _ Params) ([][]string, error) {
 	return scanSoft(ctx, db, []string{"hostname", "cpu", "ram_gb", "disk_gb", "os"}, `
 		SELECT a.hostname,
-		       COALESCE(i.data->'hardware'->>'cpu', ''),
-		       COALESCE(i.data->'hardware'->>'ram_gb', ''),
-		       COALESCE(i.data->'hardware'->>'disk_gb', ''),
-		       COALESCE(i.data->'os'->>'caption', '')
+		       COALESCE(NULLIF(i.data->>'cpu_model',''), NULLIF(i.data->'hardware'->'cpu'->>'name',''), ''),
+		       COALESCE(
+		         NULLIF(ROUND((
+		           SELECT SUM((m->>'size_gb')::numeric)
+		           FROM jsonb_array_elements(COALESCE(i.data->'hardware'->'memory_modules','[]'::jsonb)) m
+		         )::numeric, 1)::text, ''),
+		         CASE WHEN NULLIF(i.data->>'memory_mb','') IS NOT NULL
+		              THEN ROUND((i.data->>'memory_mb')::numeric / 1024, 1)::text END,
+		         ''),
+		       COALESCE((
+		         SELECT ROUND(SUM(COALESCE((d->>'total_gb')::numeric,(d->>'size_gb')::numeric)),1)::text
+		         FROM jsonb_array_elements(COALESCE(i.data->'disks','[]'::jsonb)) d
+		       ), ''),
+		       COALESCE(NULLIF(i.data->>'os_version',''), NULLIF(i.data->'os'->>'caption',''), '')
 		FROM agents a
 		LEFT JOIN LATERAL (
 		  SELECT data FROM agent_inventory ai WHERE ai.agent_id=a.id ORDER BY collected_at DESC LIMIT 1

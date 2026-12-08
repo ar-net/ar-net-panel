@@ -18,10 +18,25 @@ import (
 	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
 
-const maxAgentHostFileBytes = 64 << 20
+const maxAgentHostFileBytes = 256 << 20
+
+func (s *Server) uploadRootDir() string {
+	if s.Cfg != nil && strings.TrimSpace(s.Cfg.UploadDir) != "" {
+		return s.Cfg.UploadDir
+	}
+	return "/var/lib/arnet/uploads"
+}
 
 func (s *Server) agentHostFilesDir(agentID string) string {
-	return filepath.Join(s.deployDistDir(), "host-files", agentID)
+	return filepath.Join(s.uploadRootDir(), "host-files", agentID)
+}
+
+// winPathBase returns the last path element for Windows or POSIX paths (Linux filepath.Base
+// leaves "C:\\TEMP\\a.log" intact because '\' is not a separator).
+func winPathBase(p string) string {
+	p = strings.TrimSpace(p)
+	p = strings.ReplaceAll(p, `\`, `/`)
+	return filepath.Base(p)
 }
 
 // waitAgentCommand polls until the command finishes or timeout elapses.
@@ -194,7 +209,7 @@ func (s *Server) handleAgentFileGet(w http.ResponseWriter, r *http.Request) {
 	if !reUUID.MatchString(id) || !s.agentInScope(w, r, id) {
 		return
 	}
-	name := filepath.Base(path)
+	name := winPathBase(path)
 	if name == "" || name == "." || name == ".." {
 		writeErr(w, 400, "bad_filename", "Nieprawidłowa nazwa pliku.")
 		return
@@ -225,12 +240,23 @@ func (s *Server) handleAgentFileGet(w http.ResponseWriter, r *http.Request) {
 	}
 	wait := time.Duration(req.WaitSec) * time.Second
 	if wait <= 0 {
-		wait = 45 * time.Second
+		wait = 60 * time.Second
 	}
-	if wait > 90*time.Second {
-		wait = 90 * time.Second
+	if wait > 180*time.Second {
+		wait = 180 * time.Second
 	}
 	st, res, _ := s.waitAgentCommand(r.Context(), cmdID, wait)
+	if st == "failed" {
+		msg := ""
+		if res != nil {
+			if lt, ok := res["log_tail"].(string); ok {
+				msg = lt
+			}
+		}
+		_, _ = s.Store.DB.Exec(r.Context(), `
+			UPDATE agent_file_transfers SET status='failed', error=$2, finished_at=now()
+			WHERE id=$1::uuid AND status IN ('pending','transferring')`, xferID, msg)
+	}
 	out := map[string]any{
 		"ok": st == "succeeded", "transfer_id": xferID, "command_id": cmdID, "filename": name, "status": st,
 	}
@@ -253,7 +279,7 @@ func (s *Server) handleAgentFilePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := r.ParseMultipartForm(maxAgentHostFileBytes); err != nil {
-		writeErr(w, 400, "bad_multipart", "Nie udało się odczytać pliku (max 64 MiB).")
+		writeErr(w, 400, "bad_multipart", "Nie udało się odczytać pliku (max 256 MiB).")
 		return
 	}
 	if !s.reauth(w, r, r.FormValue("totp_code")) {
@@ -270,7 +296,7 @@ func (s *Server) handleAgentFilePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
-	name := filepath.Base(strings.TrimSpace(hdr.Filename))
+	name := winPathBase(hdr.Filename)
 	if name == "" || name == "." || name == ".." {
 		writeErr(w, 400, "bad_filename", "Nieprawidłowa nazwa pliku.")
 		return
@@ -309,7 +335,7 @@ func (s *Server) handleAgentFilePut(w http.ResponseWriter, r *http.Request) {
 		_, _ = s.Store.DB.Exec(r.Context(), `
 			UPDATE agent_file_transfers SET status='failed', error='too large or IO', finished_at=now()
 			WHERE id=$1::uuid`, xferID)
-		writeErr(w, 400, "too_large", "Plik przekracza limit 64 MiB.")
+		writeErr(w, 400, "too_large", "Plik przekracza limit 256 MiB.")
 		return
 	}
 	_, _ = s.Store.DB.Exec(r.Context(), `

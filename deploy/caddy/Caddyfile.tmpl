@@ -44,8 +44,9 @@ __SITE_BLOCK__ {
 	# healthz tylko z wnętrza kontenera
 	respond /healthz 404
 
+	# Pliki: operator → host (multipart) oraz większe załączniki HD.
 	request_body {
-		max_size 2MB
+		max_size 256MB
 	}
 	# Prefer fixed proxy-net address (not Docker DNS `server`, which may resolve via edge).
 	reverse_proxy 172.30.57.2:8080 {
@@ -87,8 +88,9 @@ __SITE_BLOCK_AGENT__ {
 	header @nocert Content-Type "application/json; charset=utf-8"
 	respond @nocert `{"error":{"code":"client_cert_required","message":"Wymagany certyfikat klienta (mTLS)."}}` 401
 
+	# Agent host-files upload (file_get) + remote file push — LAN transfers up to 256 MiB.
 	request_body {
-		max_size 10MB
+		max_size 256MB
 	}
 	reverse_proxy 172.30.57.2:8081 {
 		header_up X-Real-IP {remote_host}

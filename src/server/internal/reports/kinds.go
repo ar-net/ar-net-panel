@@ -7,7 +7,7 @@ var AllowedKinds = []string{
 	"patch_compliance", "backup_rpo", "network_uptime",
 	"license_compliance", "agent_outdated", "security_summary",
 	"inventory_changes", "usb_events",
-	"visited_websites", "app_usage", "work_time", "print_audit",
+	"visited_websites", "app_usage", "app_usage_by_group", "work_time", "print_audit",
 	"email_headers", "productivity_summary", "usb_file_audit",
 	"alerts_summary", "helpdesk_sla", "inventory_snapshot",
 	"block_violations", "bandwidth_summary",
@@ -107,6 +107,8 @@ func KindTitle(kind string) string {
 		return "Odwiedzone strony WWW"
 	case "app_usage":
 		return "Użycie aplikacji"
+	case "app_usage_by_group":
+		return "Użycie aplikacji wg grupy"
 	case "work_time":
 		return "Czas pracy"
 	case "print_audit":

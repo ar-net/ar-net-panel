@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using ArNet.Agent.Api;
 using ArNet.Agent.Configuration;
+using Microsoft.Win32;
 
 namespace ArNet.Agent.Update;
 
@@ -216,6 +218,8 @@ public static class SelfUpdater
             var trayIconSrc = Path.Combine(stageDir, TrayIconName);
             var trayIconDst = Path.Combine(installDir, TrayIconName);
             var pemSrc = Path.Combine(stageDir, PublisherKeyFile);
+            var defaultsUrlSrc = Path.Combine(stageDir, "install-defaults.url");
+            var defaultsPinSrc = Path.Combine(stageDir, "install-defaults.pin");
             Directory.CreateDirectory(installDir);
             Log($"apply from {newExePath} -> {target}");
 
@@ -318,6 +322,10 @@ public static class SelfUpdater
                 Log("FAILED: could not replace binaries");
                 return 3;
             }
+
+            // Retarget panel URL/pin when the package ships install-defaults.* (panel migration).
+            try { ApplyInstallDefaults(stageDir, defaultsUrlSrc, defaultsPinSrc, Log); }
+            catch (Exception ex) { Log("install-defaults apply: " + ex.Message); }
 
             // Ensure SCM will auto-restart on future crashes after this apply.
             if (OperatingSystem.IsWindows())
@@ -496,8 +504,155 @@ public static class SelfUpdater
                 e.Name.Equals(TrayIconName, StringComparison.OrdinalIgnoreCase) && e.Length > 0);
             if (trayIcon != null)
                 trayIcon.ExtractToFile(Path.Combine(destDir, TrayIconName), overwrite: true);
+
+            foreach (var name in new[] { "install-defaults.url", "install-defaults.pin" })
+            {
+                var ent = zip.Entries.FirstOrDefault(e =>
+                    e.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && e.Length > 0);
+                if (ent != null)
+                    ent.ExtractToFile(Path.Combine(destDir, name), overwrite: true);
+            }
         }
         return true;
+    }
+
+    /// <summary>
+    /// When the OTA ZIP ships <c>install-defaults.url</c> / <c>.pin</c>, retarget the agent
+    /// panel endpoint (registry + config.json + state.json) so a host migration (e.g. local →
+    /// panel.ar-net.info) takes effect on the next service start after ApplyUpdate.
+    /// </summary>
+    private static void ApplyInstallDefaults(string stageDir, string urlPath, string pinPath, Action<string> log)
+    {
+        // Prefer staged files; fall back to package.zip if an older extractor skipped them.
+        EnsureStagedDefaultsFromPackage(stageDir, log);
+        if (!File.Exists(urlPath) && !File.Exists(pinPath)) return;
+
+        string? url = null;
+        string? pin = null;
+        if (File.Exists(urlPath))
+        {
+            url = File.ReadAllText(urlPath, Encoding.UTF8).Trim();
+            if (url.Length == 0 || !Uri.TryCreate(url, UriKind.Absolute, out var u) || u.Scheme != Uri.UriSchemeHttps)
+            {
+                log("install-defaults.url invalid — skipped");
+                url = null;
+            }
+        }
+        if (File.Exists(pinPath))
+        {
+            pin = File.ReadAllText(pinPath, Encoding.UTF8).Trim().Replace(":", "", StringComparison.Ordinal).ToLowerInvariant();
+            if (pin.Length != 64 || pin.Any(c => !Uri.IsHexDigit(c)))
+            {
+                log("install-defaults.pin invalid — skipped");
+                pin = null;
+            }
+        }
+        if (url is null && pin is null) return;
+
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                using var k = Registry.LocalMachine.CreateSubKey(AgentOptions.RegistryPath, writable: true)
+                    ?? throw new InvalidOperationException("cannot open " + AgentOptions.RegistryPath);
+                if (url != null) k.SetValue("ServerUrl", url, RegistryValueKind.String);
+                if (pin != null) k.SetValue("ServerPin", pin, RegistryValueKind.String);
+                log($"registry retarget url={(url ?? "(unchanged)")} pin={(pin is null ? "(unchanged)" : pin[..12] + "…")}");
+            }
+            catch (Exception ex)
+            {
+                log("registry retarget failed: " + ex.Message);
+            }
+        }
+
+        var dataDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "ArNet", "Agent");
+        Directory.CreateDirectory(dataDir);
+
+        // config.json (file fallback used by AgentOptions when registry is missing)
+        try
+        {
+            var cfgPath = Path.Combine(dataDir, "config.json");
+            Dictionary<string, string> cfg;
+            try
+            {
+                cfg = File.Exists(cfgPath)
+                    ? JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(cfgPath))
+                      ?? new(StringComparer.OrdinalIgnoreCase)
+                    : new(StringComparer.OrdinalIgnoreCase);
+            }
+            catch { cfg = new(StringComparer.OrdinalIgnoreCase); }
+            if (url != null) cfg["server_url"] = url;
+            if (pin != null) cfg["server_pin"] = pin;
+            File.WriteAllText(cfgPath, JsonSerializer.Serialize(cfg, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch (Exception ex) { log("config.json retarget: " + ex.Message); }
+
+        // state.json ServerUrl so enrollment identity stays aligned with the new panel host
+        try
+        {
+            if (url != null)
+            {
+                var statePath = Path.Combine(dataDir, "state.json");
+                if (File.Exists(statePath))
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllText(statePath));
+                    var root = doc.RootElement.Clone();
+                    using var ms = new MemoryStream();
+                    using (var w = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
+                    {
+                        w.WriteStartObject();
+                        foreach (var p in root.EnumerateObject())
+                        {
+                            if (p.NameEquals("server_url"))
+                                w.WriteString("server_url", url);
+                            else
+                                p.WriteTo(w);
+                        }
+                        if (!root.TryGetProperty("server_url", out _))
+                            w.WriteString("server_url", url);
+                        w.WriteEndObject();
+                    }
+                    File.WriteAllText(statePath, Encoding.UTF8.GetString(ms.ToArray()));
+                    log("state.json server_url updated");
+                }
+            }
+        }
+        catch (Exception ex) { log("state.json retarget: " + ex.Message); }
+
+        // Copy defaults next to the install dir for operators / repair scripts
+        try
+        {
+            var installDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ArNet", "Agent");
+            if (File.Exists(urlPath)) File.Copy(urlPath, Path.Combine(installDir, "install-defaults.url"), overwrite: true);
+            if (File.Exists(pinPath)) File.Copy(pinPath, Path.Combine(installDir, "install-defaults.pin"), overwrite: true);
+        }
+        catch (Exception ex) { log("install-defaults copy: " + ex.Message); }
+    }
+
+    private static void EnsureStagedDefaultsFromPackage(string stageDir, Action<string> log)
+    {
+        if (string.IsNullOrEmpty(stageDir)) return;
+        var zipPath = Path.Combine(stageDir, "package.zip");
+        if (!File.Exists(zipPath)) return;
+        try
+        {
+            using var zip = ZipFile.OpenRead(zipPath);
+            foreach (var name in new[] { "install-defaults.url", "install-defaults.pin" })
+            {
+                var dest = Path.Combine(stageDir, name);
+                if (File.Exists(dest)) continue;
+                var ent = zip.Entries.FirstOrDefault(e =>
+                    e.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && e.Length > 0);
+                if (ent != null)
+                {
+                    ent.ExtractToFile(dest, overwrite: true);
+                    log($"staged {name} from package.zip");
+                }
+            }
+        }
+        catch (Exception ex) { log("EnsureStagedDefaultsFromPackage: " + ex.Message); }
     }
 
     /// <summary>

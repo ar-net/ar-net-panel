@@ -34,7 +34,7 @@ func TestAllowedKindsCatalog(t *testing.T) {
 		"winget_inventory", "dataguard_ntfs_paths",
 		"business_hours_config", "winget_upgrades_due", "smtp_server_status", "trap_oid_labeled",
 		// Wave 17 (Phase 2) kinds
-		"productivity_by_day", "work_time_by_day", "app_usage_top", "website_top",
+		"productivity_by_day", "work_time_by_day", "app_usage_top", "app_usage_by_group", "website_top",
 		"idle_time_summary", "print_by_user", "agents_by_version", "software_install_delta",
 		"hardware_summary", "patch_missing_by_kb", "license_overuse", "winget_source_summary",
 		"usb_events_by_day", "usb_file_ops_summary", "dataguard_acl_principals", "device_policy_principals",
