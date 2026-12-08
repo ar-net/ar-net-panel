@@ -1,12 +1,11 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"image/png"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -193,15 +192,13 @@ func (s *Server) handleMFAQR(w http.ResponseWriter, r *http.Request) {
 		s.internalErr(w, r, err)
 		return
 	}
-	code.Scale = 6
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, code.Image()); err != nil {
-		s.internalErr(w, r, err)
-		return
-	}
+	// rsc.io/qr Code.Image()/At ignores Scale — use PNG() which scales modules correctly.
+	code.Scale = 12
+	pngBytes := code.PNG()
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(buf.Bytes())
+	w.Header().Set("Content-Length", strconv.Itoa(len(pngBytes)))
+	_, _ = w.Write(pngBytes)
 }
 
 func (s *Server) handleMFAVerify(w http.ResponseWriter, r *http.Request) {

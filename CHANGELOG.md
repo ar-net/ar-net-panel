@@ -1,5 +1,10 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.32 — Readable TOTP QR code (2026-12-08)
+
+- MFA QR PNG now uses `rsc.io/qr` `PNG()` scaler (was tiny in corner via broken `Image()`).
+- Larger on-screen QR (≈288px) with proper padding; asset label QR PNG fixed the same way.
+
 ## 0.15.31 — Site workspace tabs (2026-12-08)
 
 - Site selection workspace: Mapa · Lista · Agenty · Sprzęt · Historia · Bezpieczeństwo (`#/siec/{id}/…`).

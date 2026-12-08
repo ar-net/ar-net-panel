@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"image/png"
 	"net/http"
 	"os"
 	"strings"
@@ -68,9 +67,10 @@ func (s *Server) handleAssetQR(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(svg))
 		return
 	}
+	code.Scale = 10
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "max-age=3600")
-	_ = png.Encode(w, code.Image())
+	_, _ = w.Write(code.PNG())
 }
 
 func qrMatrixSVG(code *qr.Code, name, tag string) string {

@@ -76,7 +76,20 @@ input:focus, select:focus { border-color: var(--accent); outline: none; }
 .brand { display: flex; align-items: center; gap: 10px; font: 700 18px var(--font-head); color: var(--text); }
 .brand img { width: 28px; height: 28px; }
 .brand small { font: 600 10px var(--font-body); color: var(--muted); letter-spacing: .14em; text-transform: uppercase; margin-left: 2px; }
-.qr { display: block; margin: 12px auto; width: 200px; height: 200px; border-radius: 12px; background: #fff; padding: 8px; image-rendering: pixelated; }
+.qr {
+  display: block;
+  margin: 16px auto;
+  width: min(288px, 78vw);
+  height: auto;
+  aspect-ratio: 1;
+  max-width: 100%;
+  border-radius: 12px;
+  background: #fff;
+  padding: 14px;
+  box-sizing: border-box;
+  image-rendering: pixelated;
+  object-fit: contain;
+}
 .secret { word-break: break-all; background: var(--surface); padding: 8px 10px; border-radius: 8px; border: 1px dashed var(--border); }
 .secret.mono { white-space: pre-wrap; word-break: break-word; font-size: 12.5px; line-height: 1.45; }
 .install-steps { margin: 0 0 8px 1.2em; padding: 0; color: var(--text); font-size: 13.5px; line-height: 1.55; }
