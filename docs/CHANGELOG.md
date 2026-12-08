@@ -1,5 +1,16 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.29 — Admin password reset for users/clients (2026-12-08)
+
+- `PATCH /users/{id}` with `reset_password: true` issues a one-time password, forces change on next login, kills sessions.
+- New OTP is e-mailed via server SMTP (same path as account invite); SPA shows **Reset hasła** on Users for all accounts except self.
+
+## 0.15.28 — Client account invite e-mail (2026-12-08)
+
+- Creating a client portal login (`POST /clients/users`) or any user (`POST /users`) sends login + one-time password via server SMTP to that address.
+- Response includes `email_sent` / `email_error`; SPA shows whether mail was delivered (OTP still shown as admin backup).
+- Audit `user.invite_email` on send success/failure.
+
 ## 0.15.27 — Atlas badges + smart maps agents/missing (2026-12-08)
 
 - Atlas health badges (up / warn / down) on sites list and maps hub tree.

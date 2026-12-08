@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -473,4 +474,109 @@ func (s *Server) resolveSMTPAccessToken(ctx context.Context, v serverSMTPView, s
 			WHERE id=1`, sealed, exp)
 	}
 	return access, nil
+}
+
+func (s *Server) panelLoginURL(r *http.Request) string {
+	if s.Cfg != nil {
+		if u := strings.TrimRight(strings.TrimSpace(s.Cfg.PublicURL), "/"); u != "" {
+			return u + "/"
+		}
+	}
+	host := strings.TrimSpace(r.Host)
+	if host == "" {
+		return "/"
+	}
+	scheme := "https"
+	if xf := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))); xf == "http" || xf == "https" {
+		scheme = xf
+	} else if r.TLS == nil {
+		scheme = "http"
+	}
+	return scheme + "://" + host + "/"
+}
+
+// sendAccountCredentialsEmail delivers login + one-time password via global server SMTP.
+// kind: "create" (default) or "reset". Returns (false, nil) when SMTP is off; (false, err) on send failure.
+func (s *Server) sendAccountCredentialsEmail(ctx context.Context, r *http.Request, toEmail, displayName, password, role, tenantHint, kind string) (bool, error) {
+	toEmail = strings.TrimSpace(strings.ToLower(toEmail))
+	if toEmail == "" || password == "" {
+		return false, errors.New("brak adresu e-mail lub hasła")
+	}
+	v, sec, err := s.loadServerSMTPFull(ctx)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !v.Enabled || strings.TrimSpace(v.Host) == "" || strings.TrimSpace(v.From) == "" {
+		return false, nil
+	}
+	passPlain := ""
+	if len(sec.PasswordEnc) > 0 {
+		p, e := s.Box.Open(sec.PasswordEnc, []byte("server_smtp"))
+		if e != nil {
+			return false, e
+		}
+		passPlain = string(p)
+	}
+	cfg := notify.EmailConfig{
+		Host: v.Host, Port: v.Port, Username: v.Username, Password: passPlain,
+		From: v.From, To: []string{toEmail}, TLS: v.TLS, AuthMode: v.AuthMode,
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	if strings.EqualFold(v.AuthMode, "oauth2") {
+		access, e := s.resolveSMTPAccessToken(sendCtx, v, sec)
+		if e != nil {
+			return false, e
+		}
+		cfg.AccessToken = access
+		cfg.AuthMode = "oauth2"
+	} else if passPlain == "" {
+		return false, nil
+	}
+
+	loginURL := s.panelLoginURL(r)
+	who := strings.TrimSpace(displayName)
+	if who == "" {
+		who = toEmail
+	}
+	rolePL := "użytkownika"
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "client":
+		rolePL = "klienta (portal)"
+	case "admin":
+		rolePL = "administratora"
+	case "operator":
+		rolePL = "operatora"
+	case "readonly", "viewer":
+		rolePL = "przeglądającego"
+	}
+	isReset := strings.EqualFold(strings.TrimSpace(kind), "reset")
+	subject := "Ar-Net — dane logowania do panelu"
+	if isReset {
+		subject = "Ar-Net — zresetowane hasło do panelu"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Witaj %s,\n\n", who)
+	if isReset {
+		fmt.Fprintf(&b, "Administrator zresetował hasło do Twojego konta %s w panelu Ar-Net.\n\n", rolePL)
+	} else {
+		fmt.Fprintf(&b, "Utworzono dla Ciebie konto %s w panelu Ar-Net.\n\n", rolePL)
+	}
+	if strings.TrimSpace(tenantHint) != "" {
+		fmt.Fprintf(&b, "Organizacja / kontekst: %s\n\n", strings.TrimSpace(tenantHint))
+	}
+	fmt.Fprintf(&b, "Adres panelu: %s\n", loginURL)
+	fmt.Fprintf(&b, "Login (e-mail): %s\n", toEmail)
+	fmt.Fprintf(&b, "Hasło jednorazowe: %s\n\n", password)
+	b.WriteString("Przy logowaniu system poprosi o zmianę hasła oraz (dla ról wymagających) konfigurację MFA.\n")
+	b.WriteString("Nie udostępniaj tego hasła osobom trzecim. Jeśli nie spodziewałeś/aś się tej wiadomości, skontaktuj się z administratorem.\n\n")
+	b.WriteString("— Ar-Net\n")
+
+	if err := notify.SendEmail(sendCtx, cfg, subject, b.String()); err != nil {
+		return false, err
+	}
+	return true, nil
 }

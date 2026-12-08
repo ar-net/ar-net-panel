@@ -245,7 +245,25 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		s.internalErr(w, r, err)
 		return
 	}
-	writeJSON(w, 201, map[string]string{"id": id, "email": email, "one_time_password": pw})
+	tenantHint := ""
+	if tenantID != "" {
+		tenantHint = tenantID
+		var tname string
+		if err := s.Store.DB.QueryRow(r.Context(), `SELECT name FROM tenants WHERE id=$1`, tenantID).Scan(&tname); err == nil && strings.TrimSpace(tname) != "" {
+			tenantHint = strings.TrimSpace(tname)
+		}
+	}
+	sent, mailErr := s.sendAccountCredentialsEmail(r.Context(), r, email, name, pw, req.Role, tenantHint, "create")
+	out := map[string]any{"id": id, "email": email, "one_time_password": pw, "email_sent": sent}
+	if mailErr != nil {
+		out["email_error"] = mailErr.Error()
+		s.audit(r, c.User.ID, "user.invite_email", "user", id, "error", map[string]any{"email": email, "error": mailErr.Error()})
+	} else if sent {
+		s.audit(r, c.User.ID, "user.invite_email", "user", id, "ok", map[string]any{"email": email})
+	} else if auth.IsClientRole(req.Role) {
+		out["email_error"] = "SMTP serwera wyłączony lub nieukonfigurowany — hasło pokazane tylko tutaj."
+	}
+	writeJSON(w, 201, out)
 }
 
 func (s *Server) handleUserPatch(w http.ResponseWriter, r *http.Request) {
@@ -254,6 +272,7 @@ func (s *Server) handleUserPatch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Disabled        *bool    `json:"disabled"`
 		ResetMFA        bool     `json:"reset_mfa"`
+		ResetPassword   bool     `json:"reset_password"`
 		WindowsAccounts []string `json:"windows_accounts"`
 		SetWindowsAccts bool     `json:"-"`
 		TOTPCode        string   `json:"totp_code"`
@@ -274,16 +293,19 @@ func (s *Server) handleUserPatch(w http.ResponseWriter, r *http.Request) {
 	if v, ok := raw["reset_mfa"]; ok {
 		_ = json.Unmarshal(v, &req.ResetMFA)
 	}
+	if v, ok := raw["reset_password"]; ok {
+		_ = json.Unmarshal(v, &req.ResetPassword)
+	}
 	if v, ok := raw["windows_accounts"]; ok {
 		req.SetWindowsAccts = true
 		_ = json.Unmarshal(v, &req.WindowsAccounts)
 	}
-	selfAccountsOnly := id == c.User.ID && req.SetWindowsAccts && req.Disabled == nil && !req.ResetMFA
+	selfAccountsOnly := id == c.User.ID && req.SetWindowsAccts && req.Disabled == nil && !req.ResetMFA && !req.ResetPassword
 	if id == c.User.ID && !selfAccountsOnly {
-		writeErr(w, 400, "self_change", "Nie możesz wyłączyć ani zresetować MFA własnego konta z panelu.")
+		writeErr(w, 400, "self_change", "Nie możesz wyłączyć, zresetować MFA ani hasła własnego konta z panelu.")
 		return
 	}
-	if req.Disabled == nil && !req.ResetMFA && !req.SetWindowsAccts {
+	if req.Disabled == nil && !req.ResetMFA && !req.ResetPassword && !req.SetWindowsAccts {
 		writeErr(w, 400, "bad_request", "Brak zmian.")
 		return
 	}
@@ -323,6 +345,10 @@ func (s *Server) handleUserPatch(w http.ResponseWriter, r *http.Request) {
 		}
 		req.WindowsAccounts = cleaned
 	}
+	var newPassword string
+	if req.ResetPassword {
+		newPassword = auth.GeneratePassword(20)
+	}
 	err = pgx.BeginFunc(r.Context(), s.Store.DB, func(tx pgx.Tx) error {
 		details := map[string]any{"email": target.Email}
 		if req.Disabled != nil {
@@ -337,20 +363,55 @@ func (s *Server) handleUserPatch(w http.ResponseWriter, r *http.Request) {
 			}
 			details["reset_mfa"] = true
 		}
+		if req.ResetPassword {
+			hash, err := auth.HashPassword(newPassword)
+			if err != nil {
+				return err
+			}
+			if err := store.SetPasswordTx(r.Context(), tx, id, hash, true); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(r.Context(), `DELETE FROM sessions WHERE user_id=$1`, id); err != nil {
+				return err
+			}
+			details["reset_password"] = true
+		}
 		if req.SetWindowsAccts {
 			if err := store.SetWindowsAccountsTx(r.Context(), tx, id, req.WindowsAccounts); err != nil {
 				return err
 			}
 			details["windows_accounts"] = req.WindowsAccounts
 		}
-		return audit.RecordTx(r.Context(), tx, audit.Entry{ActorType: "user", ActorID: c.User.ID, IP: clientIP(r), Action: "user.update",
+		action := "user.update"
+		if req.ResetPassword && req.Disabled == nil && !req.ResetMFA && !req.SetWindowsAccts {
+			action = "user.reset_password"
+		}
+		return audit.RecordTx(r.Context(), tx, audit.Entry{ActorType: "user", ActorID: c.User.ID, IP: clientIP(r), Action: action,
 			ObjectType: "user", ObjectID: id, Result: "ok", Details: details})
 	})
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
 	}
-	writeJSON(w, 200, map[string]bool{"ok": true})
+	out := map[string]any{"ok": true}
+	if req.ResetPassword {
+		tenantHint := strings.TrimSpace(target.TenantName)
+		if tenantHint == "" {
+			tenantHint = target.TenantID
+		}
+		sent, mailErr := s.sendAccountCredentialsEmail(r.Context(), r, target.Email, target.DisplayName, newPassword, target.Role, tenantHint, "reset")
+		out["one_time_password"] = newPassword
+		out["email_sent"] = sent
+		if mailErr != nil {
+			out["email_error"] = mailErr.Error()
+			s.audit(r, c.User.ID, "user.invite_email", "user", id, "error", map[string]any{"email": target.Email, "error": mailErr.Error(), "reason": "password_reset"})
+		} else if sent {
+			s.audit(r, c.User.ID, "user.invite_email", "user", id, "ok", map[string]any{"email": target.Email, "reason": "password_reset"})
+		} else {
+			out["email_error"] = "SMTP serwera wyłączony lub nieukonfigurowany — hasło pokazane tylko tutaj."
+		}
+	}
+	writeJSON(w, 200, out)
 }
 
 func validEmail(e string) bool {

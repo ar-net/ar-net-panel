@@ -8873,7 +8873,12 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         const res = await api("POST", "/clients/users", {
           tenant_id: a.tenant_id, branch_id: a.branch_id || "", email: a.email, display_name: a.display_name, totp_code: a.totp_code,
         });
-        info("Hasło jednorazowe klienta", h("p", {}, "Przekaż je klientowi bezpiecznym kanałem. Po zalogowaniu skonfiguruje TOTP i ustawi własne hasło. Widzi tylko dane swojego klienta."),
+        const mailNote = res.email_sent
+          ? "Login i hasło jednorazowe zostały wysłane e-mailem na adres klienta."
+          : ("E-mail z danymi nie został wysłany" + (res.email_error ? ": " + res.email_error : ". Skonfiguruj SMTP serwera w Ustawieniach.") + " Poniżej kopia hasła — przekaż ją bezpiecznym kanałem.");
+        info("Konto klienta utworzone",
+          h("p", {}, mailNote),
+          h("p", {}, "Po zalogowaniu klient ustawi własne hasło i (gdy wymagane) TOTP. Widzi tylko dane swojego klienta."),
           h("div", { class: "secret mono" }, res.one_time_password));
         refresh();
       } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
@@ -8973,7 +8978,15 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           branch_id: role.value === "client" ? branch.value : "",
           totp_code: a.totp_code,
         });
-        info("Hasło jednorazowe", h("p", {}, "Przekaż je użytkownikowi bezpiecznym kanałem. Przy pierwszym logowaniu skonfiguruje TOTP i ustawi własne hasło."), h("div", { class: "secret mono" }, res.one_time_password));
+        const mailNote = res.email_sent
+          ? "Login i hasło jednorazowe zostały wysłane e-mailem na adres użytkownika."
+          : (res.email_error
+            ? ("E-mail z danymi nie został wysłany: " + res.email_error)
+            : "Przekaż hasło użytkownikowi bezpiecznym kanałem (SMTP serwera nie wysłał wiadomości).");
+        info("Konto utworzone",
+          h("p", {}, mailNote),
+          h("p", {}, "Przy pierwszym logowaniu użytkownik skonfiguruje TOTP (gdy wymagane) i ustawi własne hasło."),
+          h("div", { class: "secret mono" }, res.one_time_password));
         tabUsers(body);
       } catch (e) { err.textContent = e.message; }
     } }, h("div", {}, h("label", { for: "u-role" }, "Rola"), role),
@@ -8985,6 +8998,25 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       const a = await ask(label, [{ text: u.email }, totpField]); if (!a) return;
       try { await api("PATCH", "/users/" + encodeURIComponent(u.id), Object.assign({ totp_code: a.totp_code }, payload)); tabUsers(body); }
       catch (e) { err.textContent = e.message; }
+    };
+    const resetPassword = (u) => async () => {
+      const a = await ask("Reset hasła", [
+        { text: u.email + " · " + (u.role || "") },
+        { text: "Wygeneruje nowe hasło jednorazowe, wyloguje aktywne sesje i (gdy SMTP jest włączone) wyśle login + hasło e-mailem." },
+        totpField,
+      ], "Resetuj hasło");
+      if (!a) return;
+      try {
+        const res = await api("PATCH", "/users/" + encodeURIComponent(u.id), { reset_password: true, totp_code: a.totp_code });
+        const mailNote = res.email_sent
+          ? "Nowe hasło zostało wysłane e-mailem na adres użytkownika."
+          : ("E-mail nie został wysłany" + (res.email_error ? ": " + res.email_error : ".") + " Poniżej kopia hasła — przekaż bezpiecznym kanałem.");
+        info("Hasło zresetowane",
+          h("p", {}, mailNote),
+          h("p", {}, "Przy następnym logowaniu użytkownik musi ustawić własne hasło."),
+          h("div", { class: "secret mono" }, res.one_time_password || "—"));
+        tabUsers(body);
+      } catch (e) { err.textContent = e.message; }
     };
     const items = r.items || [];
     const setWinAccts = (u) => async () => {
@@ -9011,6 +9043,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       h("td", {}, h("span", { class: "row-actions" },
         h("button", { class: "btn sm", onclick: setWinAccts(u) }, "Windows"),
         u.id === state.me.id ? h("span", { class: "muted" }, "to Ty") : h("span", {},
+          h("button", { class: "btn sm", onclick: resetPassword(u) }, "Reset hasła"), " ",
           h("button", { class: "btn sm", onclick: act(u, { disabled: !u.disabled }, u.disabled ? "Włącz konto" : "Wyłącz konto") }, u.disabled ? "Włącz" : "Wyłącz"), " ",
           h("button", { class: "btn sm danger", onclick: act(u, { reset_mfa: true }, "Reset TOTP") }, "Reset TOTP"))))));
     const byRole = (role) => items.filter((u) => u.role === role).length;

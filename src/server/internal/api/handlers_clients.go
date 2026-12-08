@@ -285,5 +285,20 @@ func (s *Server) handleClientUserCreate(w http.ResponseWriter, r *http.Request) 
 		s.internalErr(w, r, err)
 		return
 	}
-	writeJSON(w, 201, map[string]string{"id": id, "email": email, "one_time_password": pw, "role": auth.RoleClient})
+	tenantHint := req.TenantID
+	var tname string
+	if err := s.Store.DB.QueryRow(r.Context(), `SELECT name FROM tenants WHERE id=$1`, req.TenantID).Scan(&tname); err == nil && strings.TrimSpace(tname) != "" {
+		tenantHint = strings.TrimSpace(tname)
+	}
+	sent, mailErr := s.sendAccountCredentialsEmail(r.Context(), r, email, name, pw, auth.RoleClient, tenantHint, "create")
+	out := map[string]any{"id": id, "email": email, "one_time_password": pw, "role": auth.RoleClient, "email_sent": sent}
+	if mailErr != nil {
+		out["email_error"] = mailErr.Error()
+		s.audit(r, c.User.ID, "user.invite_email", "user", id, "error", map[string]any{"email": email, "error": mailErr.Error()})
+	} else if sent {
+		s.audit(r, c.User.ID, "user.invite_email", "user", id, "ok", map[string]any{"email": email})
+	} else {
+		out["email_error"] = "SMTP serwera wyłączony lub nieukonfigurowany — hasło pokazane tylko tutaj."
+	}
+	writeJSON(w, 201, out)
 }
