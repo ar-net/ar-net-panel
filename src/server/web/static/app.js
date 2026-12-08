@@ -12421,12 +12421,27 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     return loadInto(async () => {
       if (mapId) {
         const detail = await api("GET", "/network/maps/" + encodeURIComponent(mapId) + "?include=check_summary");
-        const isAgents = !!detail.include_agents || detail.source === "agents" || detail.source === "connected_agents";
-        const isMissing = !!detail.missing_agent || detail.source === "missing_agent" || detail.source === "no_agent";
+        const src = detail.source || "";
+        const isBitLocker = src === "bitlocker_off" || src === "bitlocker_on" || src === "bitlocker";
+        const isSoftware = src === "software" || src === "app_version";
+        const isAgents = !!detail.include_agents || src === "agents" || src === "connected_agents" || isBitLocker || isSoftware;
+        const isMissing = !!detail.missing_agent || src === "missing_agent" || src === "no_agent";
+        let smartNote = "Urządzenia pogrupowane według typu (Firewall / NAS / Switch / Printer / …). Latency i chipy usług z checków.";
+        if (isMissing) {
+          smartNote = "Urządzenia sieciowe bez powiązanego agenta (pogrupowane według typu). Klik → właściwości urządzenia.";
+        } else if (isBitLocker) {
+          smartNote = "Agenty wg stanu BitLocker z inventory (security.bitlocker). Klik → host.";
+        } else if (isSoftware) {
+          smartNote = "Agenty z zainstalowaną aplikacją „" + (detail.app_match || "…") + "”, grupowanie według wersji. Klik → host.";
+        } else if (isAgents) {
+          smartNote = "Węzły agentów pogrupowane według systemu operacyjnego (Windows 10 / 11 / Server…). Nazwa = hostname, pod spodem IP · latency z powiązanego checka.";
+        }
         shell(h("div", { class: "stack" },
           moduleBanner(detail.name || "Mapa",
             (detail.kind === "smart" ? "Smart map" : "Mapa użytkownika") +
-              (isAgents ? " · podłączone agenty" : "") +
+              (isBitLocker ? " · BitLocker" : "") +
+              (isSoftware ? " · aplikacja" : "") +
+              (isAgents && !isBitLocker && !isSoftware ? " · podłączone agenty" : "") +
               (isMissing ? " · brak agenta" : "") +
               " · grupowanie: " + (detail.group_by || "—"),
             [detail.kind || "map", detail.visibility || "private", String(detail.members || 0) + " węzłów"],
@@ -12435,12 +12450,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
              h("a", { class: "btn sm", href: "#/agenci" }, "Agenci")]),
           h("section", { class: "card" },
             h("h2", {}, "Mapa inteligentna"),
-            h("p", { class: "note" },
-              isMissing
-                ? "Urządzenia sieciowe bez powiązanego agenta (pogrupowane według typu). Klik → właściwości urządzenia."
-                : (isAgents
-                  ? "Węzły agentów pogrupowane według systemu operacyjnego (Windows 10 / 11 / Server…). Nazwa = hostname, pod spodem IP · latency z powiązanego checka."
-                  : "Urządzenia pogrupowane według typu (Firewall / NAS / Switch / Printer / …). Latency i chipy usług z checków.")),
+            h("p", { class: "note" }, smartNote),
             renderSmartMapCanvas(detail))));
         return;
       }
@@ -12457,8 +12467,12 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             ["", "—"],
             ["agents", "Podłączone agenty (grupuj OS)"],
             ["missing_agent", "Brak agenta (grupuj typ)"],
+            ["bitlocker_off", "BitLocker wyłączony"],
+            ["bitlocker_on", "BitLocker włączony"],
+            ["software", "Aplikacja (wersja)"],
             ["devices", "Urządzenia (grupuj typ)"],
           ] },
+          { name: "app_match", label: "Nazwa aplikacji (preset Aplikacja)", value: "7-Zip", placeholder: "7-Zip / ESET / …" },
           { name: "visibility", label: "Widoczność", options: [["private", "Prywatna"], ["public", "Publiczna"]] },
           { name: "description", label: "Opis", value: "" },
           totpField,
@@ -12466,7 +12480,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         if (!a) return;
         const filter = {};
         let defaultName = "Mapa";
-        if (a.preset === "agents" || (a.kind === "smart" && /podłącz|agent/i.test(a.name || "") && !/brak/i.test(a.name || ""))) {
+        if (a.preset === "agents" || (a.kind === "smart" && /podłącz|agent/i.test(a.name || "") && !/brak|bitlocker|7-?zip|eset/i.test(a.name || ""))) {
           filter.source = "connected_agents";
           filter.group_by = "os";
           filter.include_agents = true;
@@ -12475,6 +12489,19 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           filter.source = "missing_agent";
           filter.group_by = "device_type";
           defaultName = "Brak agenta";
+        } else if (a.preset === "bitlocker_off" || (a.kind === "smart" && /bitlocker.*wył|bitlocker\s*off/i.test(a.name || ""))) {
+          filter.source = "bitlocker_off";
+          filter.group_by = "bitlocker";
+          defaultName = "BitLocker wyłączony";
+        } else if (a.preset === "bitlocker_on" || (a.kind === "smart" && /bitlocker.*wł|bitlocker\s*on/i.test(a.name || ""))) {
+          filter.source = "bitlocker_on";
+          filter.group_by = "bitlocker";
+          defaultName = "BitLocker włączony";
+        } else if (a.preset === "software" || (a.kind === "smart" && /7-?zip|eset|aplikac/i.test(a.name || ""))) {
+          filter.source = "software";
+          filter.group_by = "version";
+          filter.app_match = (a.app_match || "7-Zip").trim();
+          defaultName = filter.app_match;
         } else if (a.preset === "devices" || a.kind === "smart") {
           filter.group_by = "device_type";
           defaultName = "Urządzenia wg typu";
@@ -12529,6 +12556,65 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           else render();
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Brak agenta") : null;
+      const bitlockerOffBtn = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+        const a = await ask("Mapa: BitLocker wyłączony", [
+          { text: "Agenty z co najmniej jednym wolumenem bez ochrony BitLocker (inventory ≥ 0.8.0)." },
+          { name: "name", label: "Nazwa", value: "BitLocker wyłączony" },
+          totpField,
+        ], "Utwórz");
+        if (!a) return;
+        try {
+          const created = await api("POST", "/network/maps", {
+            name: a.name || "BitLocker wyłączony", kind: "smart", visibility: "private",
+            description: "Hosty z BitLocker off (inventory)",
+            filter: { source: "bitlocker_off", group_by: "bitlocker" },
+            totp_code: a.totp_code || "",
+            tenant_id: state.contextTenant || undefined,
+          });
+          if (created && created.id) location.hash = "#/siec/mapy/" + created.id;
+          else render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "BitLocker off") : null;
+      const bitlockerOnBtn = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+        const a = await ask("Mapa: BitLocker włączony", [
+          { text: "Agenty z chronionym wolumenem BitLocker." },
+          { name: "name", label: "Nazwa", value: "BitLocker włączony" },
+          totpField,
+        ], "Utwórz");
+        if (!a) return;
+        try {
+          const created = await api("POST", "/network/maps", {
+            name: a.name || "BitLocker włączony", kind: "smart", visibility: "private",
+            description: "Hosty z BitLocker on (inventory)",
+            filter: { source: "bitlocker_on", group_by: "bitlocker" },
+            totp_code: a.totp_code || "",
+            tenant_id: state.contextTenant || undefined,
+          });
+          if (created && created.id) location.hash = "#/siec/mapy/" + created.id;
+          else render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "BitLocker on") : null;
+      const appMapBtn = can("operator") ? h("button", { class: "btn sm", type: "button", onclick: async () => {
+        const a = await ask("Mapa: wersja aplikacji", [
+          { text: "Agenty z pasującą pozycją w inventory.software — grupy = wersje." },
+          { name: "app_match", label: "Nazwa (fragment)", value: "7-Zip", placeholder: "7-Zip / ESET / Chrome…" },
+          { name: "name", label: "Nazwa mapy", value: "" },
+          totpField,
+        ], "Utwórz");
+        if (!a) return;
+        const match = (a.app_match || "7-Zip").trim();
+        try {
+          const created = await api("POST", "/network/maps", {
+            name: a.name || match, kind: "smart", visibility: "private",
+            description: "Wersje aplikacji: " + match,
+            filter: { source: "software", group_by: "version", app_match: match },
+            totp_code: a.totp_code || "",
+            tenant_id: state.contextTenant || undefined,
+          });
+          if (created && created.id) location.hash = "#/siec/mapy/" + created.id;
+          else render();
+        } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+      } }, "Aplikacja…") : null;
       const rows = (maps.maps || []).map((m) => h("tr", {},
         h("td", {}, h("a", { href: "#/siec/mapy/" + m.id }, m.name)),
         h("td", {}, m.kind),
@@ -12560,10 +12646,10 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
           } }, "Usuń") : null))));
       shell(h("div", { class: "stack" },
-        moduleBanner("Mapy sieci", "User / smart maps · prywatne / publiczne · agenty po OS · brak agenta", ["User", "Smart", "Agenty"],
-          [create, agentsMapBtn, missingAgentBtn, h("a", { class: "btn sm", href: "#/siec" }, "Sieć")].filter(Boolean)),
+        moduleBanner("Mapy sieci", "User / smart · agenty · brak agenta · BitLocker · wersje aplikacji", ["User", "Smart", "BitLocker", "Apps"],
+          [create, agentsMapBtn, missingAgentBtn, bitlockerOffBtn, bitlockerOnBtn, appMapBtn, h("a", { class: "btn sm", href: "#/siec" }, "Sieć")].filter(Boolean)),
         h("p", { class: "note" }, "Drzewo: prywatne " + ((tree.maps_private || []).length) + " · publiczne " + ((tree.maps_public || []).length) +
-          " · Smart „Podłączone agenty” = online wg OS · „Brak agenta” = urządzenia bez agenta."),
+          " · Smart: agenty / brak agenta / BitLocker on·off / aplikacja (grupuj wersję)."),
         (tree.sites || []).length ? h("section", { class: "card dense" },
           h("h3", {}, "Atlas lokalizacji"),
           h("div", { class: "atlas-tree" },

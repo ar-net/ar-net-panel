@@ -311,12 +311,21 @@ func (s *Server) handleNetworkMapGet(w http.ResponseWriter, r *http.Request) {
 	}
 	source, _ := filt["source"].(string)
 	source = strings.ToLower(strings.TrimSpace(source))
+	appMatch, _ := filt["app_match"].(string)
+	appMatch = strings.TrimSpace(appMatch)
+	if appMatch == "" {
+		if v, ok := filt["software"].(string); ok {
+			appMatch = strings.TrimSpace(v)
+		}
+	}
 	missingAgent := kind == "smart" && (source == "missing_agent" || source == "no_agent")
+	inventorySmart := kind == "smart" && (source == "bitlocker_off" || source == "bitlocker_on" || source == "bitlocker" ||
+		source == "software" || source == "app_version")
 	includeAgents := kind == "smart" && (source == "agents" || source == "connected_agents")
 	if v, ok := filt["include_agents"].(bool); ok && v {
 		includeAgents = true
 	}
-	if missingAgent {
+	if missingAgent || inventorySmart {
 		includeAgents = false
 	}
 	groupBy, _ := filt["group_by"].(string)
@@ -326,6 +335,10 @@ func (s *Server) handleNetworkMapGet(w http.ResponseWriter, r *http.Request) {
 			groupBy = "os"
 		case missingAgent:
 			groupBy = "device_type"
+		case source == "bitlocker_off" || source == "bitlocker_on" || source == "bitlocker":
+			groupBy = "bitlocker"
+		case source == "software" || source == "app_version":
+			groupBy = "version"
 		default:
 			groupBy = "device_type"
 		}
@@ -450,6 +463,117 @@ func (s *Server) handleNetworkMapGet(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if inventorySmart {
+		list, aerr := s.Store.ListAgents(r.Context(), owner, branch)
+		if aerr != nil {
+			s.internalErr(w, r, aerr)
+			return
+		}
+		invByAgent := map[string][]byte{}
+		if irows, ierr := s.Store.DB.Query(r.Context(), `
+			SELECT DISTINCT ON (ai.agent_id) ai.agent_id::text, COALESCE(ai.data, '{}'::jsonb)
+			FROM agent_inventory ai
+			JOIN agents a ON a.id = ai.agent_id
+			WHERE a.status <> 'revoked'
+			  AND ($1='' OR a.tenant_id=$1::uuid)
+			  AND ($2='' OR a.branch_id=$2::uuid)
+			ORDER BY ai.agent_id, ai.collected_at DESC`, owner, branch); ierr == nil {
+			defer irows.Close()
+			for irows.Next() {
+				var aid string
+				var raw []byte
+				if err := irows.Scan(&aid, &raw); err != nil {
+					continue
+				}
+				invByAgent[aid] = raw
+			}
+		}
+		for _, a := range list {
+			if a.Status == "revoked" {
+				continue
+			}
+			invRaw := invByAgent[a.ID]
+			if len(invRaw) == 0 {
+				invRaw = []byte("{}")
+			}
+			osGroup := classifyOSGroup(a.OS)
+			node := map[string]any{
+				"id": a.ID, "agent_id": a.ID, "hostname": a.Hostname, "display_name": preferDeviceName(a.Hostname, a.LastIP, ""),
+				"ip": a.LastIP, "last_ip": a.LastIP, "os": a.OS, "agent_os": a.OS, "os_group": osGroup,
+				"agent_version": a.AgentVersion, "status": a.Status, "online": a.Online,
+				"has_agent": true, "node_kind": "agent",
+				"icon_kind": deviceIconKind(osGroup, a.OS, "host", true),
+				"client": a.Client, "branch": a.Branch,
+			}
+			switch source {
+			case "bitlocker_off", "bitlocker_on", "bitlocker":
+				hasData, anyOn, anyOff := inventoryBitLockerFlags(invRaw)
+				if !hasData {
+					if source == "bitlocker" {
+						node["group"] = "Brak danych"
+						node["bitlocker"] = "unknown"
+						agents = append(agents, node)
+					}
+					continue
+				}
+				node["bitlocker_on"] = anyOn
+				node["bitlocker_off"] = anyOff
+				switch source {
+				case "bitlocker_off":
+					if !anyOff {
+						continue
+					}
+					node["group"] = "BitLocker wyłączony"
+					node["bitlocker"] = "off"
+				case "bitlocker_on":
+					if !anyOn {
+						continue
+					}
+					node["group"] = "BitLocker włączony"
+					node["bitlocker"] = "on"
+				default:
+					if anyOff {
+						node["group"] = "BitLocker wyłączony"
+						node["bitlocker"] = "off"
+					} else {
+						node["group"] = "BitLocker włączony"
+						node["bitlocker"] = "on"
+					}
+				}
+				if groupBy == "os" {
+					node["group"] = osGroup
+				}
+				agents = append(agents, node)
+			case "software", "app_version":
+				if appMatch == "" {
+					continue
+				}
+				found, ver, fullName := inventorySoftwareMatch(invRaw, appMatch)
+				if !found {
+					continue
+				}
+				if ver == "" {
+					ver = "bez wersji"
+				}
+				node["software_name"] = fullName
+				node["software_version"] = ver
+				node["app_match"] = appMatch
+				switch groupBy {
+				case "os":
+					node["group"] = osGroup
+				case "name":
+					if fullName == "" {
+						fullName = appMatch
+					}
+					node["group"] = fullName
+				default:
+					node["group"] = ver
+				}
+				agents = append(agents, node)
+			}
+		}
+		devices = []map[string]any{}
+	}
 	if agents == nil {
 		agents = []map[string]any{}
 	}
@@ -468,7 +592,12 @@ func (s *Server) handleNetworkMapGet(w http.ResponseWriter, r *http.Request) {
 		}
 		groups[g] = append(groups[g], node)
 	}
-	if includeAgents && (groupBy == "os" || source == "agents" || source == "connected_agents") {
+	if inventorySmart {
+		for _, a := range agents {
+			g, _ := a["group"].(string)
+			addToGroup(g, a)
+		}
+	} else if includeAgents && (groupBy == "os" || source == "agents" || source == "connected_agents") {
 		for _, a := range agents {
 			g, _ := a["group"].(string)
 			addToGroup(g, a)
@@ -503,16 +632,86 @@ func (s *Server) handleNetworkMapGet(w http.ResponseWriter, r *http.Request) {
 		groupList = []map[string]any{}
 	}
 
-	writeJSON(w, 200, map[string]any{
+	out := map[string]any{
 		"id": id, "tenant_id": owner, "name": name, "kind": kind, "visibility": vis,
 		"branch_id": branch, "description": desc,
 		"filter": json.RawMessage(filter), "layout": json.RawMessage(layout),
 		"created_at": created, "updated_at": updated,
 		"devices": devices, "agents": agents, "groups": groupList,
-		"group_by": groupBy, "include_agents": includeAgents,
+		"group_by": groupBy, "include_agents": includeAgents || inventorySmart,
 		"missing_agent": missingAgent, "source": source,
 		"members": len(devices) + len(agents),
-	})
+	}
+	if appMatch != "" {
+		out["app_match"] = appMatch
+	}
+	writeJSON(w, 200, out)
+}
+
+func inventoryBitLockerFlags(invRaw []byte) (hasData, anyOn, anyOff bool) {
+	var inv map[string]any
+	if err := json.Unmarshal(invRaw, &inv); err != nil || inv == nil {
+		return false, false, false
+	}
+	sec, _ := inv["security"].(map[string]any)
+	if sec == nil {
+		return false, false, false
+	}
+	vols, _ := sec["bitlocker"].([]any)
+	if len(vols) == 0 {
+		return false, false, false
+	}
+	hasData = true
+	for _, raw := range vols {
+		v, _ := raw.(map[string]any)
+		if v == nil {
+			continue
+		}
+		if protected, ok := v["protected"].(bool); ok {
+			if protected {
+				anyOn = true
+			} else {
+				anyOff = true
+			}
+			continue
+		}
+		prot := strings.TrimSpace(fmt.Sprint(v["protection"]))
+		switch strings.ToLower(prot) {
+		case "1", "on", "true", "enabled", "protected":
+			anyOn = true
+		case "0", "off", "false", "disabled", "unprotected":
+			anyOff = true
+		}
+	}
+	return hasData, anyOn, anyOff
+}
+
+func inventorySoftwareMatch(invRaw []byte, needle string) (found bool, version, fullName string) {
+	needle = strings.ToLower(strings.TrimSpace(needle))
+	if needle == "" {
+		return false, "", ""
+	}
+	var inv map[string]any
+	if err := json.Unmarshal(invRaw, &inv); err != nil || inv == nil {
+		return false, "", ""
+	}
+	apps, _ := inv["software"].([]any)
+	for _, raw := range apps {
+		a, _ := raw.(map[string]any)
+		if a == nil {
+			continue
+		}
+		name := strings.TrimSpace(fmt.Sprint(a["name"]))
+		if name == "" || !strings.Contains(strings.ToLower(name), needle) {
+			continue
+		}
+		ver := strings.TrimSpace(fmt.Sprint(a["version"]))
+		if ver == "<nil>" {
+			ver = ""
+		}
+		return true, ver, name
+	}
+	return false, "", ""
 }
 
 // handleMSIDistributionTasks aggregates deploy_msi (+ winget_upgrade with batch_id)

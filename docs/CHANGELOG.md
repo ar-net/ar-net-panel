@@ -1,5 +1,11 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.30 — Smart maps BitLocker + app versions (2026-12-08)
+
+- Smart map sources: `bitlocker_off` / `bitlocker_on` / `bitlocker` from inventory `security.bitlocker`.
+- Smart map `software` / `app_version` with `app_match` — agents grouped by installed version.
+- Maps hub presets/buttons: BitLocker off/on, Aplikacja… (e.g. 7-Zip / ESET).
+
 ## 0.15.29 — Admin password reset for users/clients (2026-12-08)
 
 - `PATCH /users/{id}` with `reset_password: true` issues a one-time password, forces change on next login, kills sessions.
