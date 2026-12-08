@@ -5545,9 +5545,9 @@ Get-Service ArNetAgent
         h("section", { class: "card" }, h("h2", {}, "Lokalizacje"),
           h("p", { class: "note" }, "Odkrywanie ciągłe: panel/agent skanuje cały CIDR (nie tylko znane IP), domyślnie co 5 min. Badge’e: niebieski=up · pomarańczowy=unknown · czerwony=down."),
           table(["Nazwa", "Oddział", "CIDR", "Up / wszystkie", "Alerty", "Sonda", "Ostatni skan", "Status", ""], siteRows, "Brak lokalizacji — dodaj pierwszą."),
-          (tree.sites || []).length ? h("div", { class: "atlas-tree mt" },
+          (netTree.sites || []).length ? h("div", { class: "atlas-tree mt" },
             h("h3", {}, "Atlas"),
-            (tree.sites || []).map((s) => h("a", {
+            (netTree.sites || []).map((s) => h("a", {
               class: "atlas-tree-row" + (s.id === selected ? " active" : ""),
               href: "#/siec/" + encodeURIComponent(s.id),
             },

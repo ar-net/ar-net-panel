@@ -1,5 +1,9 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.34 — Fix Sieć crash (`tree is not defined`) (2026-12-08)
+
+- Network site view used undefined `tree` after rename to `netTree` — broke `#/siec` for all roles including client admins.
+
 ## 0.15.33 — TOTP label: Ar-Net Panel + account (2026-12-08)
 
 - otpauth URI keeps literal `Issuer:Account` so Google Authenticator shows **Ar-Net Panel** and the login e-mail.
