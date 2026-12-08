@@ -74,14 +74,22 @@ func VerifyTOTP(secret, code string, now time.Time, lastStep int64) (int64, bool
 	return 0, false
 }
 
-// TOTPURI builds an otpauth:// URI for authenticator apps.
+// TOTPURI builds an otpauth:// URI for authenticator apps (Google Auth, Aegis, …).
+// Label must keep a literal colon between issuer and account; only each side is escaped
+// (PathEscape of the whole "issuer:account" turns ":" into %3A and apps show a bad name).
 func TOTPURI(issuer, account, secret string) string {
-	label := url.PathEscape(issuer + ":" + account)
+	issuer = strings.TrimSpace(issuer)
+	account = strings.TrimSpace(account)
+	if issuer == "" {
+		issuer = "Ar-Net Panel"
+	}
+	label := url.PathEscape(issuer) + ":" + url.PathEscape(account)
 	q := url.Values{}
 	q.Set("secret", secret)
 	q.Set("issuer", issuer)
 	q.Set("algorithm", "SHA1")
 	q.Set("digits", "6")
 	q.Set("period", "30")
-	return "otpauth://totp/" + label + "?" + q.Encode()
+	// Prefer %20 over + for spaces — Google Authenticator is picky about issuer encoding.
+	return "otpauth://totp/" + label + "?" + strings.ReplaceAll(q.Encode(), "+", "%20")
 }

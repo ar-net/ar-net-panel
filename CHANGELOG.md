@@ -1,5 +1,9 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.33 — TOTP label: Ar-Net Panel + account (2026-12-08)
+
+- otpauth URI keeps literal `Issuer:Account` so Google Authenticator shows **Ar-Net Panel** and the login e-mail.
+
 ## 0.15.32 — Readable TOTP QR code (2026-12-08)
 
 - MFA QR PNG now uses `rsc.io/qr` `PNG()` scaler (was tiny in corner via broken `Image()`).

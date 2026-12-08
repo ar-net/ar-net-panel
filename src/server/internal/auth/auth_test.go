@@ -113,8 +113,12 @@ func TestTOTPWindowAndReplay(t *testing.T) {
 	if _, ok := VerifyTOTP("!!!", "123456", now, 0); ok {
 		t.Fatal("bad secret accepted")
 	}
-	if !strings.HasPrefix(TOTPURI("Ar-Net", "a@b.pl", secret), "otpauth://totp/Ar-Net:a@b.pl?") {
-		t.Fatal("bad uri")
+	uri := TOTPURI("Ar-Net Panel", "a@b.pl", secret)
+	if !strings.HasPrefix(uri, "otpauth://totp/Ar-Net%20Panel:a@b.pl?") {
+		t.Fatalf("bad uri label: %s", uri)
+	}
+	if !strings.Contains(uri, "issuer=Ar-Net%20Panel") {
+		t.Fatalf("bad issuer query: %s", uri)
 	}
 }
 
