@@ -1,11 +1,16 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.43 — Fix duplicate goose migration 97 (2026-12-08)
+
+- Rename host-files migration to `00099_agent_host_files` (was colliding with HD KB/workflows `00097`).
+- Restores healthy server/worker boot after 0.15.42 image crash-loop.
+
 ## 0.15.42 — Host card: Pliki explorer + Logowania + Bezpieczeństwo (2026-12-08)
 
 - **Pliki** na karcie hosta: explorer dysków/katalogów (`file_list`) + **Pobierz** bez sesji RD (`file_get`, max 64 MiB) · agent ≥ **0.13.6**.
 - Zakładki **Logowania** (sesje + Security 4624/4625) i **Bezpieczeństwo** (BitLocker / AV / Firewall / USB).
 - Usługi Windows: Start / Stop / Restart (`service_control`) z UI.
-- Inventory: `security.antivirus` (SecurityCenter2). Migracja `00097_agent_host_files`.
+- Inventory: `security.antivirus` (SecurityCenter2). Migracja `00099_agent_host_files`.
 
 ## 0.15.41 — Application recognition (unclassified + inventory suggest) (2026-12-08)
 
