@@ -6,6 +6,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -480,6 +481,177 @@ func (s *Server) handleAssetRelationDelete(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// handleAssetRelationGraph returns CMDB nodes/edges for SPA visualization.
+// Query: root=<asset uuid> (optional neighborhood), depth=1..6 (default 2), limit=edges cap.
+func (s *Server) handleAssetRelationGraph(w http.ResponseWriter, r *http.Request) {
+	tid, _ := requestScope(r)
+	root := strings.TrimSpace(r.URL.Query().Get("root"))
+	if root != "" && !reUUID.MatchString(root) {
+		writeErr(w, 400, "bad_root", "Nieprawidłowy identyfikator zasobu źródłowego.")
+		return
+	}
+	depth := 2
+	if v := strings.TrimSpace(r.URL.Query().Get("depth")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 && n <= 6 {
+			depth = n
+		}
+	}
+	limit := 300
+	if v := strings.TrimSpace(r.URL.Query().Get("limit")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 10 && n <= 1000 {
+			limit = n
+		}
+	}
+
+	rows, err := s.Store.DB.Query(r.Context(), `
+		SELECT r.id::text, r.relation_type, COALESCE(r.label,''),
+		       r.from_asset_id::text,
+		       COALESCE(fa.name,''), COALESCE(fa.tag,''), COALESCE(fa.category,''),
+		       COALESCE(r.to_asset_id::text,''),
+		       COALESCE(ta.name,''), COALESCE(ta.tag,''), COALESCE(ta.category,''),
+		       COALESCE(r.to_user_id::text,''), COALESCE(u.email,''),
+		       COALESCE(r.to_license_id::text,''), COALESCE(l.name,'')
+		FROM asset_relations r
+		JOIN assets fa ON fa.id = r.from_asset_id
+		LEFT JOIN assets ta ON ta.id = r.to_asset_id
+		LEFT JOIN users u ON u.id = r.to_user_id
+		LEFT JOIN software_licenses l ON l.id = r.to_license_id
+		WHERE ($1='' OR fa.tenant_id=$1::uuid OR r.tenant_id=$1::uuid)
+		ORDER BY r.created_at DESC
+		LIMIT 2000`, tid)
+	if err != nil {
+		s.internalErr(w, r, err)
+		return
+	}
+	defer rows.Close()
+
+	type rawEdge struct {
+		id, rtype, label                                                   string
+		fromID, fromName, fromTag, fromCat                                 string
+		toAsset, toName, toTag, toCat, toUser, toEmail, toLic, toLicName string
+	}
+	var raw []rawEdge
+	for rows.Next() {
+		var e rawEdge
+		if err := rows.Scan(&e.id, &e.rtype, &e.label,
+			&e.fromID, &e.fromName, &e.fromTag, &e.fromCat,
+			&e.toAsset, &e.toName, &e.toTag, &e.toCat,
+			&e.toUser, &e.toEmail, &e.toLic, &e.toLicName); err != nil {
+			s.internalErr(w, r, err)
+			return
+		}
+		raw = append(raw, e)
+	}
+
+	nodeKey := func(kind, id string) string { return kind + ":" + id }
+	nodes := map[string]map[string]any{}
+	addNode := func(kind, id, label, tag, category string) string {
+		if id == "" {
+			return ""
+		}
+		k := nodeKey(kind, id)
+		if _, ok := nodes[k]; !ok {
+			nodes[k] = map[string]any{
+				"id": k, "kind": kind, "ref_id": id,
+				"label": label, "tag": tag, "category": category,
+			}
+		}
+		return k
+	}
+
+	type edgeOut struct {
+		ID, From, To, Type, Label string
+	}
+	var allEdges []edgeOut
+	adj := map[string][]string{}
+	for _, e := range raw {
+		from := addNode("asset", e.fromID, e.fromName, e.fromTag, e.fromCat)
+		var to string
+		switch {
+		case e.toAsset != "":
+			to = addNode("asset", e.toAsset, e.toName, e.toTag, e.toCat)
+		case e.toUser != "":
+			to = addNode("user", e.toUser, e.toEmail, "", "user")
+		case e.toLic != "":
+			to = addNode("license", e.toLic, e.toLicName, "", "license")
+		}
+		if from == "" || to == "" {
+			continue
+		}
+		allEdges = append(allEdges, edgeOut{ID: e.id, From: from, To: to, Type: e.rtype, Label: e.label})
+		adj[from] = append(adj[from], to)
+		adj[to] = append(adj[to], from)
+	}
+
+	keep := map[string]bool{}
+	if root != "" {
+		start := nodeKey("asset", root)
+		if _, ok := nodes[start]; !ok {
+			// Root may have no relations yet — still expose the asset as a single node.
+			var name, tag, cat string
+			_ = s.Store.DB.QueryRow(r.Context(), `
+				SELECT COALESCE(name,''), COALESCE(tag,''), COALESCE(category,'')
+				FROM assets WHERE id=$1::uuid AND ($2='' OR tenant_id=$2::uuid)`, root, tid).Scan(&name, &tag, &cat)
+			if name == "" && tag == "" && cat == "" {
+				writeErr(w, 404, "not_found", "Nie znaleziono zasobu źródłowego.")
+				return
+			}
+			addNode("asset", root, name, tag, cat)
+		}
+		type qitem struct {
+			id    string
+			depth int
+		}
+		q := []qitem{{start, 0}}
+		keep[start] = true
+		for len(q) > 0 {
+			cur := q[0]
+			q = q[1:]
+			if cur.depth >= depth {
+				continue
+			}
+			for _, n := range adj[cur.id] {
+				if keep[n] {
+					continue
+				}
+				keep[n] = true
+				q = append(q, qitem{n, cur.depth + 1})
+			}
+		}
+	} else {
+		for k := range nodes {
+			keep[k] = true
+		}
+	}
+
+	var outNodes []map[string]any
+	for k, n := range nodes {
+		if keep[k] {
+			outNodes = append(outNodes, n)
+		}
+	}
+	var outEdges []map[string]any
+	truncated := false
+	for _, e := range allEdges {
+		if !keep[e.From] || !keep[e.To] {
+			continue
+		}
+		if len(outEdges) >= limit {
+			truncated = true
+			break
+		}
+		outEdges = append(outEdges, map[string]any{
+			"id": e.ID, "from": e.From, "to": e.To,
+			"relation_type": e.Type, "label": e.Label,
+		})
+	}
+	writeJSON(w, 200, map[string]any{
+		"nodes": nz(outNodes), "edges": nz(outEdges),
+		"root": root, "depth": depth, "truncated": truncated,
+		"node_count": len(outNodes), "edge_count": len(outEdges),
+	})
 }
 
 // ---------- Whistleblower ----------

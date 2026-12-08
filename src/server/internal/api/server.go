@@ -329,6 +329,7 @@ func (s *Server) PanelHandler() http.Handler {
 					r.Get("/assets", s.handleAssetList)
 					r.Get("/assets/export.csv", s.handleAssetsCSVExport)
 					r.Get("/assets/software-patterns", s.handleSoftwarePatternList)
+					r.Get("/assets/relation-graph", s.handleAssetRelationGraph)
 					r.Get("/assets/{id}", s.handleAssetGet)
 					r.Get("/assets/{id}/relations", s.handleAssetRelationsList)
 					r.Get("/assets/{id}/attachments", s.handleAssetAttachmentList)

@@ -1,7 +1,7 @@
 # Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
 
-**Data:** 2026-12-08 · **Panel:** ≥ 0.15.18 · **Agent:** ≥ 0.13.5  
-**Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs).  
+**Data:** 2026-12-08 · **Panel:** ≥ 0.15.20 · **Agent:** ≥ 0.13.5  
+**Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision (manual.axence.net, axence.net list-of-changes, HelpDesk/DataGuard docs) + re-audit zakładek SPA (2026-12-08).  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.15.x).
 
 > W UI produktu **nie** używać brandu referencyjnego. Ten plik jest dokumentem analitycznym — wolno nazwać nVision jako punkt odniesienia.
@@ -12,24 +12,24 @@
 
 Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Inventory · Users · SmartTime · DataGuard · HelpDesk · Alarmowanie): większość pozycji z publicznej tabeli „Functionality of modules” jest **OK** albo świadomie **Out** z produktowym odpowiednikiem (PAC/proxy zamiast kernel MITM, LGPO zamiast GPO DC, UIA zamiast DPI, SMIv2 zamiast pełnego MIB, Relay dial-out, `agent-android/`).
 
-### Pokrycie per moduł (2026-12-08, po 0.15.16)
+### Pokrycie per moduł (2026-12-08, po 0.15.20)
 
 | Moduł | Checklist API | Głębokość SPA/ops | Uwagi |
 |---|---|---|---|
 | Network | ~95% | mocna | Out: MIB RFC compiler, netTools |
-| Inventory / CMDB | ~98% | mocna | WinGet fleet + dystrybucja depth **0.15.17** |
+| Inventory / CMDB | ~99% | mocna | WinGet + dystrybucja **0.15.17**; graf relacji **0.15.20** |
 | Users / SmartTime | ~90% | mocna | WWW block = PAC; MITM Out |
 | DataGuard | ~95% | mocna | policy/ACL PATCH SPA **0.15.16** |
-| HelpDesk | ~99% API | **mocna 0.15.16** | SLA business-hours + skrypt z ticketa |
+| HelpDesk | ~99% API | **mocna 0.15.18** | SLA BH · KB cats/ratings · approval templates |
 | Alarmowanie / Raporty | ~95% | mocna | ~130 kinds; speech/XML Out |
-| Platforma / Mobile | ~85% | dobra | Play listing Out |
+| Platforma / Mobile | ~85% | dobra | Play listing Out; lewe menu zawsze rozwinięte **0.15.19** |
 | Nakivo (extra) | n/a | read-only | restore później |
 
-**FEATURE-AUDIT (Missing: 0)** dotyczy **własnej** zadeklarowanej macierzy — nie oznacza „parytetu głębokości z nVision 17/18”. Po 0.15.16 realne luki to głównie:
+**FEATURE-AUDIT (Missing: 0)** dotyczy **własnej** zadeklarowanej macierzy — nie oznacza „parytetu głębokości z nVision 17/18”. Po 0.15.20 realne luki to głównie:
 
-1. **Out** — kernel MITM / MIB RFC compiler / netTools / Play listing (świadomie).  
+1. **Out** — kernel MITM / MIB RFC compiler / netTools / Play listing / speech / built-in SMTP / XML (świadomie).  
 2. **Nakivo (extra)** — read-only podgląd ostatnich kopii z API; restore/testy później.  
-3. **Ops polish residual** — CSAT/escalation, CMDB relation graph (P2); KB categories/ratings + approval workflow templates **done 0.15.18**.
+3. **Ops polish residual (P2, opcjonalne)** — CSAT / auto-escalation (MSP polish — **nie** jest natywną checklistą publiczną HelpDesk nVision).
 
 **Już nie proponować ponownie (wdrożone 0.12–0.14.x):** licencja AR-…, mapy user/smart, profile agentów, smart groups/merge, compliance/Regulacje, productivity per-user + account picker, installer MSI/ZIP per client, docs operatorskie, RD cursor 0.12.4 / soft-KVM, tray + ACK, report account select, usunięcie Axence z UI, IPFIX/sFlow, Cloud Relay dial-out, PAC/deny-default, RSoP/LGPO, UIA, mega patterns, SNMP v3 GET, itd.
 
@@ -74,7 +74,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | HW/SW/WU/SMART/shares/startup/tasks/keys/seats/patterns/MSI | OK | — | — | |
 | Assets CRUD + CSV + załączniki + QR/Code128/protokół | OK | — | — | 0.14.2 |
 | Typy assetów + własne atrybuty (schema) | OK | — | — | Wave 3 API + 0.15.8 SPA schema/edit |
-| Relacje asset↔asset / user / license (NIS2) | OK / partial | — | — | Wave 2: relations CRUD + report |
+| Relacje asset↔asset / user / license (NIS2) | OK | — | — | Wave 2 CRUD + report; graf SPA **0.15.20** |
 | Bulk create / duplicate assets | OK | — | — | Wave 2 single + Wave 5 `duplicate-bulk` |
 | Ticket ↔ asset linking | OK | — | — | Wave 2: `hd_ticket_assets` |
 | File scan media/zip | OK | — | — | Wave 4: mtime/sha256/ZIP/preview |
@@ -370,7 +370,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Alarmowanie / powiadomienia (sekcja 3.7) | **~97%** baseline MSP; OAuth2/szablony/delay/map-inherit = done (0.15.1) |
 | Świadome Out | Udokumentowane; nie liczyć jako dług |
 
-Po 0.15.16 głębokość MSP ≈ **~98–99%** checklisty (SLA BH + WinGet fleet + DG edit + ticket scripts). Świadome Out: MITM / MIB / netTools / Play listing / speech / built-in SMTP / XML. Nakivo = extra monitoring (read-only). Runner-upy P2: approval workflow templates, KB categories/ratings, CSAT/escalation, CMDB relation graph.
+Po 0.15.20 głębokość MSP ≈ **~99%+** checklisty publicznej (Out wyłączone). Świadome Out: MITM / MIB / netTools / Play listing / speech / built-in SMTP / XML. Nakivo = extra monitoring (read-only). Residual P2 opcjonalny: CSAT/auto-escalation (nie checklista publiczna HD).
 
 ### Fala 18 — Depth residual ops (0.15.16) — **done 2026-12-08**
 
@@ -391,6 +391,33 @@ Po 0.15.16 głębokość MSP ≈ **~98–99%** checklisty (SLA BH + WinGet fleet
 1. KB categories + public/SPA filter. → **done**.  
 2. Helpful ratings on public portal. → **done**.  
 3. Approval workflow templates + apply on ticket. → **done**.
+
+### Fala 21 — Nav UX (0.15.19) — **done 2026-12-08**
+
+1. Lewe menu zawsze w pełni rozwinięte (items + tree + more; bez „Więcej/Mniej”). → **done**.  
+2. Re-audit SPA: wszystkie pozycje `NAV_GROUPS_OPS` / client / admin mają handler w `render()` (brak martwych linków). → **done**.
+
+### Fala 22 — CMDB relation graph (0.15.20) — **done 2026-12-08**
+
+1. `GET /assets/relation-graph` (root/depth/limit, nodes+edges). → **done**.  
+2. SPA `#/assets/graf` — force layout SVG, filtry typów, korzeń z detalu zasobu. → **done**.  
+3. Nav Inventory + landing tile; dedupe Sygnalista w zawsze-rozwiniętym menu. → **done**.
+
+### Re-audit zakładek SPA (2026-12-08)
+
+| Grupa | Pozycje (ops) | Wired | Uwagi UX |
+|---|---|---|---|
+| AdminCenter | Przegląd | OK | |
+| Network | hub + 8 tree + 2 more | OK | MIB browser = SMIv2 subset |
+| Inventory | 7 + offline + winget + offline | OK | Dystrybucja depth 0.15.17 |
+| Users | hub + 7 more | OK | Redirect → `#/users/podsumowanie` |
+| DataGuard | hub + ACL + device-policy | OK | |
+| HelpDesk | hub + tickety/nowy + 3 tree + 9 more | OK | Sygnalista tylko tu (bez duplikatu w Platforma) |
+| Alarmowanie | hub + zdarzenia + powiadomienia + raporty | OK | |
+| Backup | Nakivo | OK | read-only; restore Out |
+| Platforma | agenci · skrypty · profile · regulacje · mobile · o-programie · produkt | OK | |
+| Administracja (admin) | klienci · loginy · audyt · IP | OK | |
+| Mobile hamburger | — | OK | `nav-open` zostaje; treść panelu zawsze expanded |
 
 ---
 

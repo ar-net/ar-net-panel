@@ -274,6 +274,7 @@
       ["inventory/winget", "WinGet fleet", "Upgrade dostępne · bulk"],
       ["aktualizacje", "Aktualizacje", "WU bulk · plany · OTA"],
       ["assets", "Zasoby (Assets)", "Rejestr zasobów IT"],
+      ["assets/graf", "Graf relacji CMDB", "Wizualizacja zależności asset↔asset"],
     ], more: [
       ["inventory/offline", "Skaner offline", "Import JSON bez sieci"],
     ]},
@@ -328,7 +329,6 @@
       ["skrypty", "Skrypty", "Biblioteka centralna · run"],
       ["platforma/profile-agentow", "Profile agentów", "Activity / DataGuard bindings"],
       ["regulacje", "Regulacje", "RODO · monitoring · ACK"],
-      ["sygnalista", "Sygnalista", "Whistleblower · polityka · zgłoszenia"],
       ["mobile", "Mobile", "Android / MDM light"],
       ["o-programie", "O programie", "Licencja · seats · wersja"],
       ["produkt", "O produkcie", "Zakres produktu"],
@@ -348,6 +348,7 @@
       ["inventory/dystrybucja", "Dystrybucja MSI", "Paczki · instalacja"],
       ["aktualizacje", "Aktualizacje", "KB / OTA"],
       ["assets", "Zasoby", "Ewidencja majątku"],
+      ["assets/graf", "Graf relacji CMDB", "Zależności zasobów"],
       ["moje-zasoby", "Moje zasoby", "Przypisane do konta"],
     ]},
     { title: "Users / SmartTime", items: [
@@ -399,6 +400,7 @@
     "inventory/winget": ["Inventory", "WinGet fleet"],
     aktualizacje: ["Inventory", "Aktualizacje"],
     assets: ["Inventory", "Zasoby"],
+    "assets/graf": ["Inventory", "Graf relacji CMDB"],
     "inventory/offline": ["Inventory", "Skaner offline"],
     "moja-aktywnosc": ["Users / SmartTime", "Moja aktywność"],
     users: ["Users / SmartTime", "Users"],
@@ -406,7 +408,12 @@
     "users/ad-connectors": ["Users / SmartTime", "Konektory AD"],
     "users/ad-tree": ["Users / SmartTime", "Drzewo AD"],
     "users/ad-rsop": ["Users / SmartTime", "RSoP / polityka lokalna"],
+    "users/wizytowki": ["Users / SmartTime", "Wizytówki AD"],
+    "users/smart-groups": ["Users / SmartTime", "Smart groups"],
+    "users/merge": ["Users / SmartTime", "Scal tożsamości"],
     "users/productywnosc-trend": ["Users / SmartTime", "Trend produktywności"],
+    "siec/mapy": ["Network", "Mapy użytkownika"],
+    "siec/duplikaty": ["Network", "Duplikaty"],
     dataguard: ["DataGuard", "DataGuard"],
     "dataguard/acls": ["DataGuard", "ACL"],
     "dataguard/device-policy": ["DataGuard", "Klasy urządzeń"],
@@ -415,6 +422,7 @@
     "helpdesk/nowy": ["HelpDesk", "Nowe zgłoszenie"],
     "helpdesk/sla": ["HelpDesk", "Polityki SLA"],
     "helpdesk/kb": ["HelpDesk", "Baza wiedzy"],
+    "helpdesk/sciezki-zatwierdzen": ["HelpDesk", "Ścieżki zatwierdzeń"],
     "helpdesk/chat": ["HelpDesk", "Chat"],
     "helpdesk/komunikaty": ["HelpDesk", "Komunikaty"],
     "helpdesk/poczta": ["HelpDesk", "Poczta"],
@@ -423,6 +431,7 @@
     "helpdesk/pola": ["HelpDesk", "Pola własne"],
     "helpdesk/zastepstwa": ["HelpDesk", "Zastępstwa"],
     "helpdesk/kpi": ["HelpDesk", "KPI"],
+    sygnalista: ["HelpDesk", "Sygnalista"],
     mobile: ["Platforma", "Mobile"],
     alarmowanie: ["Alarmowanie", "Przegląd"],
     zdarzenia: ["Alarmowanie", "Zdarzenia"],
@@ -432,6 +441,9 @@
     przywracanie: ["Backup", "Przywracanie (później)"],
     agenci: ["Platforma", "Agenci"],
     skrypty: ["Platforma", "Skrypty"],
+    "platforma/profile-agentow": ["Platforma", "Profile agentów"],
+    regulacje: ["Platforma", "Regulacje"],
+    "o-programie": ["Platforma", "O programie"],
     produkt: ["Platforma", "O produkcie"],
     klienci: ["Administracja", "Klienci"],
     uzytkownicy: ["Administracja", "Loginy panelu"],
@@ -846,6 +858,7 @@
     if (r === "moje-zasoby") { viewMyAssets(); return; }
     if (r === "moja-aktywnosc") { viewMyActivity(); return; }
     // Handle assets sub-routes.
+    if (r === "assets" && parts[1] === "graf") { viewAssetRelationGraph(); return; }
     if (r === "assets" && parts[1] && parts[1] !== "new") {
       viewAssetDetail(parts[1]); return;
     }
@@ -873,6 +886,7 @@
       network: viewNetworkLanding,
       alarmowanie: viewAlarmowanieLanding,
       assets: viewAssets,
+      "assets/graf": viewAssetRelationGraph,
       "moje-zasoby": viewMyAssets,
       "moja-aktywnosc": viewMyActivity,
       sygnalista: viewSygnalista,
@@ -8229,6 +8243,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           featureTile("#/licencje", "Licencje", "Seats vs instalacje, wzorce regex, compliance"),
           featureTile("#/inventory/dystrybucja", "Dystrybucja MSI", "Paczki operatorskie, katalog kiosk, bulk deploy"),
           featureTile("#/assets", "Zasoby (Assets)", "Ewidencja sprzętu, CSV, wzorce oprogramowania"),
+          featureTile("#/assets/graf", "Graf relacji CMDB", "Zależności asset↔asset / user / license"),
           featureTile("#/aktualizacje", "Aktualizacje", "Windows Update bulk, plany, OTA agentów"),
           featureTile("#/inventory/offline", "Skaner offline", "Import inwentaryzacji bez sieci"),
         ])));
@@ -9863,6 +9878,182 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
     });
   }
 
+  // ---------- CMDB relation graph ----------
+  function viewAssetRelationGraph() {
+    if (needsContextTenant()) {
+      return requireContextTenant("Graf relacji CMDB", "Graf zależności zasobów jest per klient — wybierz kontekst Atlas.", [
+        moduleBanner("Inventory · Graf CMDB", "Wizualizacja relacji asset↔asset / user / license.", ["CMDB"], []),
+      ]);
+    }
+    return loadInto(async () => {
+      const qs = new URLSearchParams(location.hash.split("?")[1] || "");
+      let root = qs.get("root") || "";
+      let depth = Number(qs.get("depth") || 2);
+      if (!(depth >= 0 && depth <= 6)) depth = 2;
+      const typeFilter = new Set((qs.get("types") || "").split(",").map((s) => s.trim()).filter(Boolean));
+
+      const setHash = (rootId, d, types) => {
+        const p = new URLSearchParams();
+        if (rootId) p.set("root", rootId);
+        if (d != null && d !== 2) p.set("depth", String(d));
+        if (types && types.length) p.set("types", types.join(","));
+        const s = p.toString();
+        location.hash = "#/assets/graf" + (s ? "?" + s : "");
+      };
+
+      const path = "/assets/relation-graph?depth=" + encodeURIComponent(String(depth))
+        + (root ? "&root=" + encodeURIComponent(root) : "")
+        + "&limit=400";
+      const data = await api("GET", path).catch(() => ({ nodes: [], edges: [], node_count: 0, edge_count: 0 }));
+      let nodes = data.nodes || [];
+      let edges = data.edges || [];
+      if (typeFilter.size) {
+        edges = edges.filter((e) => typeFilter.has(e.relation_type));
+        const used = new Set();
+        edges.forEach((e) => { used.add(e.from); used.add(e.to); });
+        if (root) used.add("asset:" + root);
+        nodes = nodes.filter((n) => used.has(n.id));
+      }
+
+      const W = 960, H = 560;
+      const pos = {};
+      const n = Math.max(nodes.length, 1);
+      nodes.forEach((node, i) => {
+        const a = (i / n) * Math.PI * 2;
+        const ring = 40 + (i % 3) * 70;
+        pos[node.id] = { x: W / 2 + Math.cos(a) * (180 + ring), y: H / 2 + Math.sin(a) * (120 + ring * 0.7), vx: 0, vy: 0 };
+      });
+      // Lightweight force layout (repulsion + edge spring + center pull).
+      for (let iter = 0; iter < 90; iter++) {
+        for (let i = 0; i < nodes.length; i++) {
+          for (let j = i + 1; j < nodes.length; j++) {
+            const a = pos[nodes[i].id], b = pos[nodes[j].id];
+            let dx = a.x - b.x, dy = a.y - b.y;
+            let dist = Math.sqrt(dx * dx + dy * dy) || 1;
+            const f = 2200 / (dist * dist);
+            dx = (dx / dist) * f; dy = (dy / dist) * f;
+            a.vx += dx; a.vy += dy; b.vx -= dx; b.vy -= dy;
+          }
+        }
+        edges.forEach((e) => {
+          const a = pos[e.from], b = pos[e.to];
+          if (!a || !b) return;
+          let dx = b.x - a.x, dy = b.y - a.y;
+          const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+          const f = (dist - 140) * 0.02;
+          dx = (dx / dist) * f; dy = (dy / dist) * f;
+          a.vx += dx; a.vy += dy; b.vx -= dx; b.vy -= dy;
+        });
+        nodes.forEach((node) => {
+          const p = pos[node.id];
+          p.vx += (W / 2 - p.x) * 0.01;
+          p.vy += (H / 2 - p.y) * 0.01;
+          p.x += p.vx * 0.55; p.y += p.vy * 0.55;
+          p.vx *= 0.6; p.vy *= 0.6;
+          p.x = Math.max(48, Math.min(W - 48, p.x));
+          p.y = Math.max(36, Math.min(H - 36, p.y));
+        });
+      }
+
+      const typeColor = {
+        depends_on: "#5b8def", contains: "#3bc7ff", connected_to: "#7dd87d",
+        backed_up_by: "#c9a227", licensed_by: "#c77dff", owned_by_user: "#f0a36b",
+        located_in: "#9aa4bf", other: "#6b7390",
+      };
+      const kindFill = { asset: "#1a2440", user: "#2a1f3d", license: "#1f2f28" };
+
+      const edgeEls = edges.map((e) => {
+        const a = pos[e.from], b = pos[e.to];
+        if (!a || !b) return null;
+        const midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
+        const col = typeColor[e.relation_type] || typeColor.other;
+        const tip = (e.relation_type || "") + (e.label ? " · " + e.label : "");
+        return h("svg:g", {},
+          h("svg:line", {
+            x1: a.x, y1: a.y, x2: b.x, y2: b.y,
+            stroke: col, "stroke-width": 1.6, "stroke-opacity": 0.75,
+          }),
+          h("svg:title", {}, tip),
+          h("svg:text", {
+            x: midX, y: midY - 4, class: "cmdb-edge-label", fill: col,
+            "text-anchor": "middle",
+          }, e.relation_type));
+      }).filter(Boolean);
+
+      const nodeEls = nodes.map((node) => {
+        const p = pos[node.id];
+        const isRoot = root && node.id === "asset:" + root;
+        const label = (node.tag ? node.tag + " · " : "") + (node.label || node.ref_id || node.id);
+        const short = label.length > 28 ? label.slice(0, 26) + "…" : label;
+        const fill = kindFill[node.kind] || kindFill.asset;
+        const stroke = isRoot ? "#3bc7ff" : (node.kind === "asset" ? "#5b8def" : "#9aa4bf");
+        const r = node.kind === "asset" ? (isRoot ? 18 : 14) : 11;
+        const attrs = {
+          class: "cmdb-node " + (node.kind || "asset") + (isRoot ? " root" : ""),
+          transform: "translate(" + p.x + "," + p.y + ")",
+        };
+        if (node.kind === "asset") {
+          attrs.style = "cursor:pointer";
+          attrs.onclick = () => { location.hash = "#/assets/" + encodeURIComponent(node.ref_id); };
+          attrs.oncontextmenu = (ev) => {
+            ev.preventDefault();
+            setHash(node.ref_id, depth, [...typeFilter]);
+          };
+        }
+        return h("svg:g", attrs,
+          h("svg:circle", { r, fill, stroke, "stroke-width": isRoot ? 2.5 : 1.5 }),
+          h("svg:title", {}, label + " (" + node.kind + ")"),
+          h("svg:text", { y: r + 12, class: "cmdb-node-label", "text-anchor": "middle" }, short));
+      });
+
+      const allTypes = ["depends_on", "contains", "connected_to", "backed_up_by", "licensed_by", "owned_by_user", "located_in", "other"];
+      const typeRow = h("div", { class: "cmdb-type-filters" },
+        ...allTypes.map((t) => {
+          const on = !typeFilter.size || typeFilter.has(t);
+          return h("label", { class: "cmdb-type-chip", style: "border-color:" + (typeColor[t] || "#666") },
+            h("input", {
+              type: "checkbox", checked: on,
+              onchange: (ev) => {
+                const next = new Set(typeFilter.size ? typeFilter : allTypes);
+                if (ev.target.checked) next.add(t); else next.delete(t);
+                const arr = [...next];
+                setHash(root, depth, arr.length === allTypes.length ? [] : arr);
+              },
+            }),
+            t);
+        }));
+
+      const depthSel = h("select", {
+        onchange: (ev) => setHash(root, Number(ev.target.value) || 2, typeFilter.size ? [...typeFilter] : []),
+      }, ...[0, 1, 2, 3, 4, 5, 6].map((d) => h("option", { value: String(d), selected: d === depth }, "Głębokość " + d)));
+
+      const clearRoot = root ? h("button", { class: "btn sm", type: "button", onclick: () => setHash("", depth, typeFilter.size ? [...typeFilter] : []) }, "Cały tenant") : null;
+      const note = h("p", { class: "note" },
+        "LPM na zasób → detal. PPM → ustaw jako korzeń sąsiedztwa. ",
+        data.truncated ? "Wynik obcięty limitem krawędzi. " : "",
+        "Węzły: ", String(data.node_count || nodes.length), " · krawędzie: ", String(edges.length), ".");
+
+      shell(h("div", { class: "stack" },
+        moduleBanner("Inventory · Graf relacji CMDB",
+          "Wizualizacja zależności zasobów (asset ↔ asset / user / license).",
+          ["CMDB", "Relacje"],
+          [h("a", { class: "btn sm", href: "#/assets" }, "← Zasoby")]),
+        pageHead("Graf relacji CMDB",
+          root ? ("Korzeń: " + root.slice(0, 8) + "…") : "Cały kontekst Atlas",
+          h("span", { class: "row-actions" }, depthSel, clearRoot)),
+        typeRow,
+        note,
+        h("section", { class: "card cmdb-graph-card" },
+          nodes.length
+            ? h("svg:svg", { class: "cmdb-graph", viewBox: "0 0 " + W + " " + H, width: "100%", height: String(Math.min(H, 560)) },
+              h("svg:defs", {},
+                h("svg:marker", { id: "cmdb-arrow", markerWidth: 8, markerHeight: 8, refX: 6, refY: 3, orient: "auto" },
+                  h("svg:path", { d: "M0,0 L6,3 L0,6 Z", fill: "#6b7390" }))),
+              ...edgeEls, ...nodeEls)
+            : h("p", { class: "muted" }, "Brak relacji w kontekście. Dodaj je w detalu zasobu („+ Relacja”)."))));
+    });
+  }
+
   // ---------- Assets with Attachments ----------
   function viewAssetDetail(assetId) {
     return loadInto(async () => {
@@ -9916,6 +10107,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           viewAssetDetail(assetId);
         } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
       } }, "Przypisz do mnie") : null;
+      const graphBtn = h("a", { class: "btn sm", href: "#/assets/graf?root=" + encodeURIComponent(assetId) }, "Graf CMDB");
       const addRelBtn = can("operator") ? h("button", { class: "btn sm primary", onclick: async () => {
         const typeOpts = (relRes.types || ["depends_on", "contains", "connected_to", "backed_up_by", "licensed_by", "owned_by_user", "located_in", "other"]).map((t) => [t, t]);
         const all = await api("GET", "/assets").catch(() => ({ assets: [] }));
@@ -9997,7 +10189,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       shell(h("div", { class: "stack" },
         h("div", { class: "row-actions" }, h("a", { class: "btn sm", href: "#/assets" }, "← Zasoby")),
         pageHead(asset.name, `Tag: ${asset.tag || "—"} · Kat: ${asset.category || "—"}`,
-          h("span", { class: "row-actions" }, uploadBtn, dupBtn, claimBtn, qrBtn, barcodeBtn, protoBtn, printLabels)),
+          h("span", { class: "row-actions" }, uploadBtn, dupBtn, claimBtn, graphBtn, qrBtn, barcodeBtn, protoBtn, printLabels)),
         h("section", { class: "card" },
           h("dl", { class: "dl-grid" },
             h("dt", {}, "Seryjny"), h("dd", { class: "mono" }, asset.serial || "—"),
@@ -10019,7 +10211,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               ? "Ten typ nie ma jeszcze schematu atrybutów — dodaj je w Rejestrze zasobów → Typy CMDB."
               : "Przypisz typ CMDB („Edytuj atrybuty”), potem uzupełnij wartości.")),
         h("section", { class: "card" },
-          h("h2", {}, "Relacje (CMDB)", addRelBtn),
+          h("h2", {}, "Relacje (CMDB)", h("span", { class: "row-actions" }, graphBtn, addRelBtn)),
           table(["Typ", "Cel", "Etykieta", ""], relations.map((r) => h("tr", {},
             h("td", { class: "mono" }, r.relation_type),
             h("td", {}, r.to_asset_id

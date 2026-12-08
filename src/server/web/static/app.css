@@ -750,3 +750,17 @@ body.console-mode .card.dense table th { padding: 4px 8px; font-size: 12.5px; }
   .rp-prod-row { grid-template-columns: 1fr 56px; }
   .rp-prod-name { grid-column: 1 / -1; }
 }
+
+/* CMDB relation graph */
+.cmdb-graph-card { padding: 8px; overflow: auto; }
+.cmdb-graph { display: block; min-height: 420px; background: rgba(5, 8, 16, .45); border-radius: 10px; }
+.cmdb-node-label { fill: var(--text); font-size: 10px; pointer-events: none; }
+.cmdb-edge-label { font-size: 9px; opacity: .85; pointer-events: none; }
+.cmdb-node:hover circle { filter: brightness(1.15); }
+.cmdb-type-filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
+.cmdb-type-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; color: var(--muted); padding: 2px 8px;
+  border: 1px solid var(--line); border-radius: 999px; cursor: pointer; user-select: none;
+}
+.cmdb-type-chip input { margin: 0; }
