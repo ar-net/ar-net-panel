@@ -264,9 +264,9 @@ public sealed class ActivityService : IDisposable
         {
             if (_policy.UiaActiveTabEnabled)
                 MergeUiaSample(UiaActiveTabSampler.TrySample(), now);
-            // DNS Event Log is machine-wide; only attribute when we know who is logged on.
-            // Blocked hosts are violations, not "visited websites".
-            SampleDns(now);
+            // DNS Event Log is machine-wide (prefetch, OS, other users) — never count as visits.
+            // WWW visits come from Chromium/Firefox history + UIA active tab only.
+            SampleDnsForBlocks(now);
             if (now - _lastBrowserHistory >= TimeSpan.FromMinutes(5))
             {
                 SampleBrowserHistory(now);
@@ -321,6 +321,8 @@ public sealed class ActivityService : IDisposable
         _activeUrl = sample.Url;
         _activeHost = sample.Host;
         if (string.IsNullOrWhiteSpace(_activeHost)) return;
+        // Blocked tab still updates active title/url for context, but must not count as a visit.
+        if (_matcher.IsBlocked(_activeHost)) return;
 
         var acct = string.IsNullOrWhiteSpace(_account) ? "" : _account;
         var sk = SiteKey(acct, _activeHost);
@@ -447,35 +449,11 @@ public sealed class ActivityService : IDisposable
         catch { return false; }
     }
 
-    private void SampleDns(DateTimeOffset now)
-    {
-        foreach (var host in DnsHostsFromEventLog())
-        {
-            if (string.IsNullOrWhiteSpace(host) || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase)) continue;
-            if (host.EndsWith(".arpa", StringComparison.OrdinalIgnoreCase)) continue;
-            var h = host.Trim('.').ToLowerInvariant();
-            if (h.Length < 3 || h.Length > 253) continue;
-            if (_matcher.IsBlocked(h))
-            {
-                // Reactive TCP block + violation log — do NOT inflate "visited websites".
-                BlockTcpFilter.ObserveBlockedHost(h, _matcher, _log);
-                continue;
-            }
-            var acct = string.IsNullOrWhiteSpace(_account) ? "" : _account;
-            if (acct.Length == 0) continue; // no interactive user → Chromium history owns WWW attribution
-            var key = now.ToString("yyyy-MM-dd") + "|" + h;
-            if (!_seenDnsKeys.Add(key + "|" + now.Minute)) { /* allow multiple visits */ }
-            var sk = SiteKey(acct, h);
-            if (!_sites.TryGetValue(sk, out var cur)) cur = (acct, 0, 0, now);
-            cur.visits += 1;
-            cur.activeSec += 5;
-            cur.last = now;
-            cur.account = acct;
-            _sites[sk] = cur;
-        }
-        CapSites();
-        if (_seenDnsKeys.Count > 5000) _seenDnsKeys.Clear();
-    }
+    /// <summary>
+    /// Legacy DNS→visits path kept for reference; WWW visits use browser history + UIA only.
+    /// Call <see cref="SampleDnsForBlocks"/> for sinkhole/TCP observation.
+    /// </summary>
+    private void SampleDns(DateTimeOffset now) => SampleDnsForBlocks(now);
 
     private static string SiteKey(string account, string host) =>
         (account ?? "").Trim() + "|" + (host ?? "").Trim().ToLowerInvariant();
@@ -492,9 +470,13 @@ public sealed class ActivityService : IDisposable
             foreach (var hit in browserHits)
             {
                 var h = hit.Host;
+                if (string.IsNullOrWhiteSpace(h)) continue;
+                // History/bookmarks of blocked hosts must not inflate "visited websites".
+                if (_matcher.IsBlocked(h)) continue;
                 var acct = !string.IsNullOrWhiteSpace(hit.WindowsUser)
                     ? hit.WindowsUser.Trim()
                     : (string.IsNullOrWhiteSpace(_account) ? "" : _account);
+                if (string.IsNullOrWhiteSpace(acct)) continue;
                 var dedupe = "bh|" + now.ToString("yyyy-MM-dd-HH") + "|" + acct + "|" + h + "|" + hit.Url;
                 if (!_seenDnsKeys.Add(dedupe)) continue;
                 var sk = SiteKey(acct, h);

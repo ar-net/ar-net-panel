@@ -1,5 +1,11 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.71 / Agent 0.13.31 — WWW visits from browser only (2026-12-09)
+
+- Root cause of “sites the user never opened”: DNS Event Log is machine-wide (prefetch, OS, other processes) and was still counted as visits once an interactive account was known.
+- Agent: WWW visits only from Chromium/Firefox history + UIA active tab; DNS used solely for block/TCP observation.
+- Skip blocked hosts in browser-history and UIA visit paths; require Windows account on history rows.
+
 ## 0.15.70 / Agent 0.13.30 — Activity account attribution (2026-12-09)
 
 - Root cause of `(nieznane)` apps/WWW: DNS Event Log is machine-wide and blocked sinkhole lookups were counted as “visited sites” with empty account; WTS only read the console session (RDP users missed).
