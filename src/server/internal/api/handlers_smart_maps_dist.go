@@ -58,18 +58,34 @@ func classifyDeviceGroup(deviceType, hostname, vendor, sysdescr string) string {
 	blob := strings.ToLower(strings.Join([]string{deviceType, hostname, vendor, sysdescr}, " "))
 	switch {
 	case strings.Contains(blob, "firewall") || strings.Contains(blob, "forti") ||
-		strings.Contains(blob, "pfsense") || strings.Contains(blob, "opnsense"):
+		strings.Contains(blob, "pfsense") || strings.Contains(blob, "opnsense") ||
+		strings.Contains(blob, "palo alto"):
 		return "Firewall"
-	case deviceType == "router" || strings.Contains(blob, "router") || strings.Contains(blob, "gateway"):
-		return "Firewall"
+	case deviceType == "router" || strings.Contains(blob, "router") ||
+		(strings.Contains(blob, "gateway") && !strings.Contains(blob, "windows")):
+		return "Router"
 	case strings.Contains(blob, "nas") || strings.Contains(blob, "synology") ||
-		strings.Contains(blob, "qnap") || strings.Contains(blob, "true nas") || strings.Contains(blob, "storage"):
+		strings.Contains(blob, "qnap") || strings.Contains(blob, "true nas") ||
+		strings.Contains(blob, "netapp") || strings.Contains(blob, "storage"):
 		return "NAS"
-	case deviceType == "switch" || strings.Contains(blob, "switch") || strings.Contains(blob, "catalyst"):
+	case deviceType == "switch" || strings.Contains(blob, "switch") || strings.Contains(blob, "catalyst") ||
+		strings.Contains(blob, "procurve") || strings.Contains(blob, "nx-os"):
 		return "Switch"
 	case deviceType == "printer" || strings.Contains(blob, "printer") || strings.Contains(blob, "mfp") ||
-		strings.Contains(blob, "laserjet") || strings.Contains(blob, "kyocera") || strings.Contains(blob, "xerox"):
+		strings.Contains(blob, "laserjet") || strings.Contains(blob, "officejet") || strings.Contains(blob, "jetdirect") ||
+		strings.Contains(blob, "kyocera") || strings.Contains(blob, "xerox") || strings.Contains(blob, "ricoh") ||
+		strings.Contains(blob, "brother") || strings.Contains(blob, "lexmark") || strings.Contains(blob, "canon") ||
+		strings.Contains(blob, "epson"):
 		return "Printer"
+	case deviceType == "ap" || strings.Contains(blob, "access point") || strings.Contains(blob, "aironet") ||
+		strings.Contains(blob, "unifi") || strings.Contains(blob, "wifi ap") || strings.Contains(blob, "wireless ap"):
+		return "AP"
+	case deviceType == "camera" || strings.Contains(blob, "ip camera") || strings.Contains(blob, "hikvision") ||
+		strings.Contains(blob, "dahua") || strings.Contains(blob, "onvif") || strings.Contains(blob, "axis"):
+		return "Camera"
+	case deviceType == "ups" || strings.Contains(blob, "smart-ups") ||
+		(strings.Contains(blob, "ups") && !strings.Contains(blob, "windows")):
+		return "UPS"
 	case strings.Contains(blob, "server") || deviceType == "server":
 		return "Server"
 	default:
@@ -87,17 +103,26 @@ func classifyOSGroup(os string) string {
 		return "Windows 11"
 	case strings.Contains(s, "windows 10"):
 		return "Windows 10"
+	case strings.Contains(s, "windows 8"):
+		return "Windows 8"
+	case strings.Contains(s, "windows 7") || strings.Contains(s, "nt 6.1"):
+		return "Windows 7"
 	case strings.Contains(s, "windows server 2025"):
 		return "Windows Server 2025"
 	case strings.Contains(s, "windows server 2022"):
 		return "Windows Server 2022"
 	case strings.Contains(s, "windows server 2019"):
 		return "Windows Server 2019"
+	case strings.Contains(s, "windows server 2016"):
+		return "Windows Server 2016"
+	case strings.Contains(s, "windows server 2012"):
+		return "Windows Server 2012"
 	case strings.Contains(s, "windows server"):
 		return "Windows Server"
 	case strings.Contains(s, "windows"):
 		return "Windows"
-	case strings.Contains(s, "linux") || strings.Contains(s, "ubuntu") || strings.Contains(s, "debian"):
+	case strings.Contains(s, "linux") || strings.Contains(s, "ubuntu") || strings.Contains(s, "debian") ||
+		strings.Contains(s, "centos") || strings.Contains(s, "rhel"):
 		return "Linux"
 	case strings.TrimSpace(os) == "":
 		return "Nieznany OS"
@@ -152,21 +177,65 @@ func (s *Server) attachDeviceLatencies(r *http.Request, devices []map[string]any
 	}
 }
 
+func windowsIconKindFromOS(os string) string {
+	s := strings.ToLower(os)
+	switch {
+	case strings.Contains(s, "windows server 2025"):
+		return "winserver2025"
+	case strings.Contains(s, "windows server 2022"):
+		return "winserver2022"
+	case strings.Contains(s, "windows server 2019"):
+		return "winserver2019"
+	case strings.Contains(s, "windows server 2016"):
+		return "winserver2016"
+	case strings.Contains(s, "windows server 2012"):
+		return "winserver2012"
+	case strings.Contains(s, "windows server"):
+		return "winserver"
+	case strings.Contains(s, "windows 11"):
+		return "win11"
+	case strings.Contains(s, "windows 10"):
+		return "win10"
+	case strings.Contains(s, "windows 8"):
+		return "win8"
+	case strings.Contains(s, "windows 7") || strings.Contains(s, "nt 6.1"):
+		return "win7"
+	case strings.Contains(s, "windows"):
+		return "windows"
+	default:
+		return ""
+	}
+}
+
 func deviceIconKind(group, agentOS, deviceType string, hasAgent bool) string {
 	os := strings.ToLower(agentOS)
 	g := strings.ToLower(group)
 	t := strings.ToLower(deviceType)
+	if kind := windowsIconKindFromOS(os); kind != "" {
+		return kind
+	}
+	if kind := windowsIconKindFromOS(g); kind != "" {
+		return kind
+	}
 	switch {
-	case strings.Contains(os, "windows") || strings.HasPrefix(g, "windows"):
-		return "windows"
-	case g == "firewall" || t == "router" || t == "firewall":
+	case g == "firewall" || t == "firewall":
 		return "firewall"
+	case g == "router" || t == "router":
+		return "router"
 	case g == "nas" || t == "nas":
 		return "nas"
 	case g == "switch" || t == "switch":
 		return "switch"
 	case g == "printer" || t == "printer":
 		return "printer"
+	case g == "ap" || t == "ap":
+		return "ap"
+	case g == "camera" || t == "camera":
+		return "camera"
+	case g == "ups" || t == "ups":
+		return "ups"
+	case g == "linux" || strings.Contains(os, "linux") || strings.Contains(os, "ubuntu") || strings.Contains(os, "debian"):
+		return "linux"
 	case g == "server" || t == "server":
 		return "server"
 	case hasAgent:

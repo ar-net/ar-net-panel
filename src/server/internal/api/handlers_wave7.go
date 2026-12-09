@@ -103,6 +103,7 @@ func (s *Server) handleSNMPOidProfileApply(w http.ResponseWriter, r *http.Reques
 	}
 
 	var created []string
+	var skipped int
 	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
 		for _, e := range entries {
 			params, _ := json.Marshal(map[string]any{
@@ -117,6 +118,23 @@ func (s *Server) handleSNMPOidProfileApply(w http.ResponseWriter, r *http.Reques
 				checkName = e.OID
 			}
 			checkName = cleanText(name+" · "+checkName, 120)
+			var existing string
+			_ = tx.QueryRow(r.Context(), `
+				SELECT id::text FROM network_checks
+				WHERE device_id=$1::uuid AND kind='snmp_oid' AND params->>'oid'=$2
+				ORDER BY created_at LIMIT 1`, deviceID, e.OID).Scan(&existing)
+			if existing != "" {
+				_, err := tx.Exec(r.Context(), `
+					UPDATE network_checks SET name=$2, params=$3::jsonb, enabled=true,
+						interval_sec=CASE WHEN interval_sec < 15 THEN $4 ELSE interval_sec END
+					WHERE id=$1::uuid`, existing, checkName, params, interval)
+				if err != nil {
+					return audit.Entry{}, err
+				}
+				skipped++
+				created = append(created, existing)
+				continue
+			}
 			var cid string
 			if err := tx.QueryRow(r.Context(), `
 				INSERT INTO network_checks (device_id, kind, name, params, interval_sec, enabled, fail_threshold)
@@ -130,7 +148,7 @@ func (s *Server) handleSNMPOidProfileApply(w http.ResponseWriter, r *http.Reques
 			Action: "network.snmp_profile_apply", ObjectType: "network_device", ObjectID: deviceID,
 			Details: map[string]any{
 				"profile_id": profileID, "profile": name, "device_class": class,
-				"checks": len(created), "community": community,
+				"checks": len(created), "skipped": skipped, "community": community,
 			},
 		}, nil
 	})
@@ -140,7 +158,7 @@ func (s *Server) handleSNMPOidProfileApply(w http.ResponseWriter, r *http.Reques
 	}
 	writeJSON(w, 201, map[string]any{
 		"ok": true, "profile": name, "device_class": class,
-		"created": len(created), "check_ids": created,
+		"created": len(created) - skipped, "updated": skipped, "check_ids": created,
 	})
 }
 

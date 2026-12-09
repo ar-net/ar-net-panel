@@ -817,12 +817,74 @@
 
   function svcChip(key, status) {
     const st = status || "na";
-    return h("span", { class: "svc-chip " + st, title: key.toUpperCase() + ": " + st }, key.toUpperCase());
+    const cls = "svc-chip " + st + (key === "agent" ? " agent-chip" : "");
+    return h("span", { class: cls, title: key.toUpperCase() + ": " + st }, key.toUpperCase());
   }
-  function svcChipRow(services) {
+  function svcChipRow(services, opts) {
     const s = services || {};
-    return h("span", { class: "svc-chip-row" },
-      ["ping", "dns", "http", "snmp", "rdp", "ssh", "smb", "print"].map((k) => svcChip(k, s[k])));
+    const chips = ["ping", "dns", "http", "snmp", "rdp", "ssh", "smb", "print"].map((k) => svcChip(k, s[k]));
+    if (opts && opts.hasAgent != null) {
+      chips.unshift(svcChip("agent", opts.hasAgent ? "ok" : "fail"));
+    }
+    return h("span", { class: "svc-chip-row" }, ...chips);
+  }
+  /** Build toner slots from snmp_oid checks (Printer-MIB pack). */
+  function parseTonerSlots(checks) {
+    const bySlot = {};
+    (checks || []).forEach((c) => {
+      const oid = String((c.params && c.params.oid) || "");
+      const name = String(c.name || "").toLowerCase();
+      const m = oid.match(/1\.3\.6\.1\.2\.1\.43\.11\.1\.1\.([689])\.1\.(\d+)$/)
+        || name.match(/toner(\d+)_(descr|level|max)/);
+      if (!m) return;
+      let slot, kind;
+      if (m[1] && m[2] && oid.includes("43.11")) {
+        slot = m[2];
+        kind = { "6": "descr", "9": "level", "8": "max" }[m[1]];
+      } else {
+        slot = m[1];
+        kind = m[2];
+      }
+      if (!kind || !slot) return;
+      if (!bySlot[slot]) bySlot[slot] = { slot: Number(slot) };
+      const raw = String(c.last_message || "").trim();
+      const num = parseFloat(raw);
+      if (kind === "descr") bySlot[slot].name = raw || ("Toner " + slot);
+      if (kind === "level" && Number.isFinite(num)) bySlot[slot].level = num;
+      if (kind === "max" && Number.isFinite(num)) bySlot[slot].max = num;
+    });
+    return Object.keys(bySlot).map((k) => bySlot[k]).filter((t) => t.level != null || t.name).sort((a, b) => a.slot - b.slot).map((t) => {
+      let pct = null;
+      if (t.level != null && t.max != null && t.max > 0 && t.level >= 0) pct = (100 * t.level) / t.max;
+      else if (t.level != null && t.level >= 0 && t.level <= 100) pct = t.level;
+      return { name: t.name || ("Toner " + t.slot), level: t.level, max: t.max, pct };
+    });
+  }
+  async function ensureGlobalSnmpPack(opts) {
+    const a = await ask("Pakiet SNMP globalnie", [
+      { text: "Dla drukarek: tonery Printer-MIB (CMYK). Dla switchy/firewalli: IF-MIB + polling portów. Idempotentne." },
+      { name: "community", label: "Community", value: "public" },
+      { name: "interval", label: "Interwał OID (s)", value: "300" },
+      totpField,
+    ], "Wdróż");
+    if (!a) return null;
+    try {
+      const body = {
+        community: (a.community || "public").trim() || "public",
+        interval_sec: Math.max(60, parseInt(a.interval || "300", 10) || 300),
+        totp_code: a.totp_code || "",
+      };
+      if (opts && opts.siteId) body.site_id = opts.siteId;
+      const r = await api("POST", "/network/snmp-packs/ensure", body);
+      info("Pakiet SNMP",
+        h("p", {}, "Urządzenia: " + (r.devices || 0) + " · zastosowano: " + (r.applied || 0) +
+          " · pominięto: " + (r.skipped || 0) + " · nowe checki: " + (r.created_checks || 0)),
+        h("p", { class: "muted" }, "Typ ustawiany automatycznie (printer/switch/firewall) gdy był host/unknown."));
+      return r;
+    } catch (e) {
+      info("Błąd", h("p", { class: "err" }, e.message));
+      return null;
+    }
   }
   /** nVision-style atlas health pills: blue=up, orange=warn, red=down */
   function atlasStatusBadges(counts) {
@@ -882,39 +944,78 @@
     if (Number.isNaN(n)) return null;
     return n + " ms";
   }
+  function windowsIconKind(osBlob) {
+    const s = String(osBlob || "").toLowerCase();
+    if (!s) return null;
+    if (s.includes("windows server") || /\bserver\s*20(08|12|16|19|22|25)\b/.test(s) || s.includes("windows server")) {
+      if (s.includes("2025")) return "winserver2025";
+      if (s.includes("2022")) return "winserver2022";
+      if (s.includes("2019")) return "winserver2019";
+      if (s.includes("2016")) return "winserver2016";
+      if (s.includes("2012")) return "winserver2012";
+      return "winserver";
+    }
+    if (s.includes("windows 11") || /\bwin\s*11\b/.test(s) || s.includes("windows11")) return "win11";
+    if (s.includes("windows 10") || /\bwin\s*10\b/.test(s) || s.includes("windows10")) return "win10";
+    if (s.includes("windows 8") || s.includes("windows8") || /\bwin\s*8\b/.test(s)) return "win8";
+    if (s.includes("windows 7") || s.includes("windows7") || /\bwin\s*7\b/.test(s) || s.includes("nt 6.1")) return "win7";
+    if (s.includes("windows")) return "windows";
+    return null;
+  }
   function deviceIconKind(d) {
     if (!d) return "host";
-    if (d.icon_kind) return String(d.icon_kind);
-    const os = String(d.agent_os || d.os || "").toLowerCase();
+    // Prefer freshly resolved OS/type over stale server icon_kind when OS string is richer.
+    const os = String(d.agent_os || d.os || d.inventory_os || "").toLowerCase();
     const g = String(d.group || "").toLowerCase();
     const t = String(d.device_type || "").toLowerCase();
-    if (os.includes("windows") || g.startsWith("windows")) return "windows";
-    if (g === "firewall" || t === "router" || t === "firewall") return "firewall";
-    if (g === "nas" || t === "nas") return "nas";
-    if (g === "switch" || t === "switch") return "switch";
-    if (g === "printer" || t === "printer") return "printer";
-    if (g === "server" || t === "server") return "server";
+    const snmp = String(d.snmp_sysdescr || "").toLowerCase();
+    const vendor = String(d.vendor || "").toLowerCase();
+    const svc = d.services || {};
+    const blob = [os, g, t, snmp, vendor, d.hostname || "", d.display_name || ""].join(" ");
+    const win = windowsIconKind(os) || windowsIconKind(g) || windowsIconKind(snmp);
+    if (win) return win;
+    if (g === "firewall" || t === "firewall" || /firewall|forti|pfsense|opnsense|palo\s*alto/.test(blob)) return "firewall";
+    if (t === "router" || g === "router" || (/\brouter\b|\bgateway\b/.test(blob) && !/windows|linux/.test(os))) return "router";
+    if (g === "nas" || t === "nas" || /synology|qnap|true\s*nas|\bnas\b|netapp/.test(blob)) return "nas";
+    if (g === "switch" || t === "switch" || /\bswitch\b|catalyst|procurve|nx-os/.test(blob)) return "switch";
+    if (g === "printer" || t === "printer" || svc.print === "ok" ||
+      /printer|mfp|laserjet|officejet|jetdirect|kyocera|xerox|ricoh|brother|lexmark/.test(blob)) return "printer";
+    if (t === "ap" || g === "ap" || /access\s*point|\bwap\b|unifi|aironet|wifi\s*ap/.test(blob)) return "ap";
+    if (t === "camera" || g === "camera" || /ip\s*camera|axis|hikvision|dahua|onvif/.test(blob)) return "camera";
+    if (t === "ups" || g === "ups" || /\bups\b|smart-ups|\bapc\b/.test(blob)) return "ups";
+    if (g === "server" || t === "server" || (/\bserver\b/.test(blob) && !win)) return "server";
+    if (/linux|ubuntu|debian|centos|rhel|redhat/.test(os) || g === "linux") return "linux";
+    if (d.icon_kind) {
+      const ik = String(d.icon_kind).toLowerCase();
+      if (ik && ik !== "windows" && ik !== "pc") return ik;
+      if (ik === "windows" || ik === "pc") {
+        const w2 = windowsIconKind(os) || windowsIconKind(g);
+        if (w2) return w2;
+        return ik;
+      }
+    }
     if (d.has_agent || d.node_kind === "agent" || d.agent_id) return "pc";
     return "host";
   }
   function deviceIconEl(d, opts) {
+    opts = opts || {};
     const kind = deviceIconKind(d);
     const online = d && (d.status === "up" || d.online || d.agent_online);
     const down = d && (d.status === "down" || (d.online === false && d.has_agent) || d.agent_online === false);
+    const mapMode = !!opts.map;
     const snmp = d && d.services && d.services.snmp;
-    const snmpBadge = (snmp === "ok" || snmp === "fail")
-      ? h("span", { class: "dev-icon-badge snmp " + snmp }, "SNMP")
-      : null;
-    const osBadge = (kind === "windows" || kind === "pc")
-      ? h("span", { class: "dev-icon-badge os" }, osGroupLabel(d.agent_os || d.os || d.group).replace(/Windows\s*/i, "W").slice(0, 6))
-      : null;
-    const downBadge = down
-      ? h("span", { class: "dev-icon-badge down" }, "OFF")
-      : null;
+    // Map: no badge clutter — status via outline. List/detail: at most one badge (priority: down > SNMP).
+    let badge = null;
+    if (!mapMode) {
+      if (down) badge = h("span", { class: "dev-icon-badge down" }, "OFF");
+      else if (snmp === "ok" || snmp === "fail") badge = h("span", { class: "dev-icon-badge snmp " + snmp }, "SNMP");
+    }
+    const label = (d && (d.group || d.device_type || kind)) || kind;
     return h("div", {
-      class: "dev-icon kind-" + kind + (online ? " online" : "") + (down ? " down" : "") + ((opts && opts.class) ? (" " + opts.class) : ""),
-      title: (d && (d.group || d.device_type || kind)) || kind,
-    }, snmpBadge, osBadge, downBadge);
+      class: "dev-icon kind-" + kind + (online ? " online" : "") + (down ? " down" : "") + (opts.class ? (" " + opts.class) : ""),
+      title: label,
+      "data-kind": kind,
+    }, badge);
   }
   function openNetworkDevice(d) {
     if (!d) return;
@@ -925,18 +1026,26 @@
     const id = d.id || d.device_id;
     if (id) location.hash = "#/siec/urzadzenie/" + encodeURIComponent(id);
   }
-  function mapNodeMeta(d) {
-    const lat = latencyLabel(d);
-    const chips = d && d.services ? svcChipRow(d.services) : null;
-    const active = chips || lat
-      ? h("div", { class: "net-node-meta" },
-          lat ? h("span", { class: "net-latency" }, lat) : null,
-          chips)
-      : null;
+  function mapNodeMeta(d, opts) {
+    opts = opts || {};
+    const compact = !!opts.compact;
+    const name = deviceDisplayName(d);
+    const shortName = name.length > (compact ? 14 : 22) ? (name.slice(0, compact ? 12 : 20) + "…") : name;
     const ip = deviceSecondaryIP(d);
+    const lat = latencyLabel(d);
+    // Compact/minimap: icon + short label only (IP/latency/AGENT stay in title tooltip).
+    if (compact) {
+      return [h("div", { class: "net-label" }, shortName)];
+    }
+    const agentMark = d && d.has_agent
+      ? h("span", { class: "net-agent-dot", title: "Agent zainstalowany" }, "")
+      : null;
+    const metaBits = [];
+    if (lat) metaBits.push(h("span", { class: "net-latency" }, lat));
+    if (agentMark) metaBits.push(agentMark);
     return [
-      active,
-      h("div", { class: "net-label" }, deviceDisplayName(d)),
+      metaBits.length ? h("div", { class: "net-node-meta" }, ...metaBits) : null,
+      h("div", { class: "net-label" }, shortName),
       ip ? h("div", { class: "net-ip mono" }, ip) : null,
     ].filter(Boolean);
   }
@@ -944,10 +1053,15 @@
     const s = String(os || "").toLowerCase();
     if (s.includes("windows 11")) return "Windows 11";
     if (s.includes("windows 10")) return "Windows 10";
+    if (s.includes("windows 8")) return "Windows 8";
+    if (s.includes("windows 7")) return "Windows 7";
+    if (s.includes("windows server 2025")) return "Windows Server 2025";
     if (s.includes("windows server 2022")) return "Windows Server 2022";
     if (s.includes("windows server 2019")) return "Windows Server 2019";
+    if (s.includes("windows server 2016")) return "Windows Server 2016";
     if (s.includes("windows server")) return "Windows Server";
     if (s.includes("windows")) return "Windows";
+    if (s.includes("linux") || s.includes("ubuntu") || s.includes("debian")) return "Linux";
     if (!s) return "Nieznany OS";
     return String(os).slice(0, 40);
   }
@@ -1552,6 +1666,17 @@
     else if (st === "failed") title = a.update_error || (a.target_version ? "→ " + a.target_version : "self_update failed");
     else if (st === "outdated" && a.min_version) title = "min. " + a.min_version + (a.target_version ? " · cel " + a.target_version : "");
     return h("span", { class: "badge " + cls, title: title || undefined }, label);
+  }
+
+  function isScanServerAgent(a) {
+    const m = (a && a.modules_status) || {};
+    const role = String(m.role || m.AgentRole || "").toLowerCase();
+    return role === "scan_server";
+  }
+
+  function agentRoleBadge(a) {
+    if (!isScanServerAgent(a)) return null;
+    return h("span", { class: "badge info sm-gap", title: "Scan Server — sonda LAN (discovery/SNMP)" }, "Skaner");
   }
 
   function hostsTable(hosts) {
@@ -3772,6 +3897,17 @@
     return h("span", { class: "row-actions" }, setPw, reveal);
   }
 
+  // Soft-hide revoked stubs when a live agent already exists for the same client+hostname.
+  // API also filters by machine_guid; this is a UI safety net for default lists.
+  function isSupersededStub(a, all) {
+    if (!a || a.status !== "revoked") return false;
+    const host = String(a.hostname || "").toLowerCase();
+    if (!host) return false;
+    return (all || []).some((b) => b && b.id !== a.id && b.status !== "revoked" &&
+      String(b.client || "") === String(a.client || "") &&
+      String(b.hostname || "").toLowerCase() === host);
+  }
+
   // ---------- Computers (inventory) ----------
   function viewComputers() {
     return loadInto(async () => {
@@ -3794,9 +3930,12 @@
       const paired = (a) => !!a.enrolled_at;
       const draw = () => {
         const term = q.value.toLowerCase(), f = st.value;
-        const list = (r.agents || []).filter((a) => {
+        const all = r.agents || [];
+        const list = all.filter((a) => {
           // Computers = only hosts that enrolled; unpaired revoked stay off this list (delete on Agenci).
           if (!paired(a)) return false;
+          // Default / non-revoked filters: hide superseded stubs (live twin exists).
+          if (f !== "revoked" && isSupersededStub(a, all)) return false;
           const primary = primaryBy[a.id] || "";
           if (term && !(a.hostname + " " + a.client + " " + (a.branch || "") + " " + (a.last_ip || "") + " " + primary).toLowerCase().includes(term)) return false;
           if (f === "online") return a.online;
@@ -3856,7 +3995,7 @@
           list.length ? null : "Brak komputerów spełniających kryteria."));
       };
       q.oninput = draw; st.onchange = draw; draw();
-      const inventory = (r.agents || []).filter((a) => paired(a));
+      const inventory = (r.agents || []).filter((a) => paired(a) && !isSupersededStub(a, r.agents || []));
       const live = inventory.filter((a) => a.status !== "revoked");
       const revokedN = inventory.filter((a) => a.status === "revoked").length;
       const on = live.filter((a) => a.online).length;
@@ -3869,7 +4008,7 @@
           [h("a", { class: "btn sm", href: "#/agenci" }, "Agenci / OTA"),
            h("a", { class: "btn sm", href: "#/licencje" }, "Licencje"),
            h("a", { class: "btn sm", href: "#/aktualizacje" }, "Aktualizacje WU")]),
-        h("p", { class: "note" }, "Inwentaryzacja komputerów: odwołane hosty zostają na liście. Wpis bez rejestracji usuwasz w Agenci."),
+        h("p", { class: "note" }, "Inwentaryzacja komputerów: odwołane hosty zostają na liście (zastąpione po OTA/re-enroll są ukryte). Wpis bez rejestracji usuwasz w Agenci."),
         h("div", { class: "toolbar filters" }, q, st),
         h("section", { class: "card" }, box)));
     });
@@ -3879,11 +4018,13 @@
   function viewAgents() {
     return loadInto(async () => {
       // Parallel: /agents must not wait on /agent-packages (was sequential after list).
+      // Default API soft-hides superseded revoked stubs; "Odwołane" can reload with include_superseded=1.
       const [r, dlCard] = await Promise.all([
         api("GET", "/agents"),
         can("admin") ? agentDownloadCard() : Promise.resolve(null),
       ]);
-      const agents = r.agents || [];
+      let agents = r.agents || [];
+      let agentsAll = agents;
       const q = inp({ placeholder: "Szukaj hosta / klienta / IP / oddział / wersja…", type: "search" });
       const st = sel([
         ["", "Wszystkie statusy"],
@@ -3897,9 +4038,12 @@
         ["patches", "Z brakującymi KB"],
       ], "");
       const box = h("div");
+      let revokedLoaded = false;
       const draw = () => {
         const term = q.value.toLowerCase(), f = st.value;
-        const list = agents.filter((a) => {
+        const source = f === "revoked" ? agentsAll : agents;
+        const list = source.filter((a) => {
+          if (f !== "revoked" && isSupersededStub(a, source)) return false;
           const hay = [a.hostname, a.client, a.branch, a.last_ip, a.agent_version, a.os].filter(Boolean).join(" ").toLowerCase();
           if (term && !hay.includes(term)) return false;
           if (!f) return true;
@@ -3915,16 +4059,21 @@
           style: "cursor:pointer",
           onclick: () => { location.hash = "#/agenci/" + encodeURIComponent(a.id); },
         },
-          h("td", {}, a.client), h("td", {}, a.branch || "—"), h("td", { class: "mono" }, h("a", { href: "#/agenci/" + encodeURIComponent(a.id), title: "Szczegóły", onclick: (ev) => ev.stopPropagation() }, a.hostname)), h("td", {}, a.os || "—"),
+          h("td", {}, a.client), h("td", {}, a.branch || "—"), h("td", { class: "mono" },
+            h("a", { href: "#/agenci/" + encodeURIComponent(a.id), title: "Szczegóły", onclick: (ev) => ev.stopPropagation() }, a.hostname),
+            agentRoleBadge(a)), h("td", {}, a.os || "—"),
           h("td", { class: "mono" }, a.agent_version || "—"),
           h("td", {}, updateStatusBadge(a)),
           h("td", {}, ago(a.last_heartbeat)), h("td", { class: "mono" }, a.last_ip || "—"), h("td", {}, String(a.missing_kb ?? 0)), h("td", {}, statusBadge(a.status, a.online)),
           h("td", { onclick: (ev) => ev.stopPropagation() }, (() => {
             const actions = [];
+            const isScan = isScanServerAgent(a);
             if (a.status !== "revoked" && can("operator")) {
-              actions.push(
-                h("button", { class: "btn sm primary", title: "Pulpit zdalny (sterowanie)", onclick: () => openRemoteDesktop(a.id, a.hostname, false) }, "Pulpit"),
-                h("button", { class: "btn sm", title: "Tylko podgląd", onclick: () => openRemoteDesktop(a.id, a.hostname, true) }, "Podgląd"));
+              if (!isScan) {
+                actions.push(
+                  h("button", { class: "btn sm primary", title: "Pulpit zdalny (sterowanie)", onclick: () => openRemoteDesktop(a.id, a.hostname, false) }, "Pulpit"),
+                  h("button", { class: "btn sm", title: "Tylko podgląd", onclick: () => openRemoteDesktop(a.id, a.hostname, true) }, "Podgląd"));
+              }
               if (can("admin")) {
                 actions.push(h("button", { class: "btn sm", title: "Przypisz oddział", onclick: async () => {
                   let clients = { branches: [] };
@@ -3989,8 +4138,20 @@
           })()))),
           "Brak agentów spełniających kryteria.", true));
       };
-      q.addEventListener("input", draw); st.addEventListener("change", draw); draw();
-      const counts = { all: agents.length, on: agents.filter((a) => a.online).length, out: agents.filter((a) => a.outdated).length };
+      q.addEventListener("input", draw);
+      st.addEventListener("change", async () => {
+        if (st.value === "revoked" && !revokedLoaded) {
+          try {
+            const full = await api("GET", "/agents?include_superseded=1");
+            agentsAll = full.agents || agents;
+            revokedLoaded = true;
+          } catch (_) { /* keep soft-hidden list */ }
+        }
+        draw();
+      });
+      draw();
+      const visibleAgents = agents.filter((a) => !isSupersededStub(a, agents));
+      const counts = { all: visibleAgents.length, on: visibleAgents.filter((a) => a.online).length, out: visibleAgents.filter((a) => a.outdated).length };
       const updateOutdated = can("admin") && counts.out ? h("button", { class: "btn primary", onclick: () => withTotp("Aktualizuj wymagających",
         `Zleć self_update dla ${counts.out} agent(ów) poniżej paczki ${r.latest_package || "—"}. Hosty < 0.4.3 zostaną pominięte (ręczna migracja MSI).`,
         async (code) => {
@@ -4143,7 +4304,8 @@
           (latestScanMsi || b.scan_server_available) ? h("div", { class: "secret mono" }, b.scan_msi_command ||
 `msiexec /i "ArNetScanServer-…-${b.tenant_slug || "klient"}-x64.msi" /qn`) : null,
           (latestScanMsi || b.scan_server_available) ? h("p", { class: "muted" },
-            "Usługa ", h("code", {}, "ArNetScanServer"), " · katalog ", h("code", {}, "C:\\Program Files\\ArNet\\ScanServer"),
+            "Tylko spersonalizowany MSI klienta (server_url + LICENSE_KEY). Po instalacji host pojawia się na liście Agenci z etykietą „Skaner”. Usługa ",
+            h("code", {}, "ArNetScanServer"), " · katalog ", h("code", {}, "C:\\Program Files\\ArNet\\ScanServer"),
             " · rola discovery/SNMP (bez Activity/WWW).") : null,
           h("h3", {}, "3. ZIP / PowerShell"),
           h("p", { class: "muted" }, "Rozpakuj ZIP i uruchom Install-Client.cmd (czyta install-config.json)."),
@@ -6083,7 +6245,8 @@ Get-Service ArNetAgent
           { name: "hostname", label: "Hostname / DNS", placeholder: "gw-biuro" },
           { name: "device_type", label: "Typ", options: [
             ["unknown", "unknown"], ["host", "host"], ["server", "server"], ["router", "router"],
-            ["firewall", "firewall"], ["switch", "switch"], ["printer", "printer"], ["nas", "nas"], ["ap", "ap"],
+            ["firewall", "firewall"], ["switch", "switch"], ["printer", "printer"], ["nas", "nas"],
+            ["ap", "ap"], ["camera", "camera"], ["ups", "ups"],
           ], value: "host" },
           { name: "importance", label: "Ważność", options: [
             ["critical", "Krytyczna"], ["important", "Ważna"], ["normal", "Normalna"], ["low", "Niska"],
@@ -6213,25 +6376,82 @@ Get-Service ArNetAgent
         return pa.length === 4 && pb.length === 4 && pa[0] === pb[0] && pa[1] === pb[1] && pa[2] === pb[2];
       };
       const gateways = mapDevs.filter(isGateway);
+      const mapCompactDefault = mapDevs.length >= 10;
+      let mapCompact = mapCompactDefault;
+      let mapZoom = mapDevs.length >= 18 ? 0.85 : (mapDevs.length >= 12 ? 0.92 : 1);
       const layoutOnGrid = (devs) => {
         const gws = devs.filter(isGateway);
         const hosts = devs.filter((d) => !isGateway(d));
         const out = {};
-        const cols = 6;
+        const n = hosts.length;
+        // Adaptive grid: fewer columns + taller rows → less label collision.
+        const cols = Math.max(3, Math.min(7, Math.ceil(Math.sqrt(Math.max(1, n) * 1.1))));
+        const rows = Math.max(1, Math.ceil(n / cols));
         gws.forEach((d, i) => {
-          const n = gws.length;
-          const x = n === 1 ? 50 : snap(15 + (i * 70) / Math.max(1, n - 1), 10, 90);
+          const gn = gws.length;
+          const x = gn === 1 ? 50 : snap(20 + (i * 60) / Math.max(1, gn - 1), 12, 88);
           out[d.id] = { x, y: 12 };
         });
         hosts.forEach((d, i) => {
-          out[d.id] = {
-            x: snap(10 + (i % cols) * 14, 5, 95),
-            y: snap(28 + Math.floor(i / cols) * 16, 20, 90),
-          };
+          const col = i % cols;
+          const row = Math.floor(i / cols);
+          const x = cols <= 1 ? 50 : snap(10 + (col / (cols - 1)) * 80, 6, 94);
+          const y = rows <= 1 ? 55 : snap(28 + (row / Math.max(1, rows - 1)) * 60, 22, 92);
+          out[d.id] = { x, y };
         });
         return out;
       };
-      const autoGrid = layoutOnGrid(mapDevs);
+      const layoutRadial = (devs) => {
+        const gws = devs.filter(isGateway);
+        const hosts = devs.filter((d) => !isGateway(d));
+        const out = {};
+        const gwCenter = { x: 50, y: 18 };
+        gws.forEach((d, i) => {
+          const gn = gws.length;
+          out[d.id] = gn === 1
+            ? { ...gwCenter }
+            : { x: snap(28 + (i * 44) / Math.max(1, gn - 1), 14, 86), y: 14 };
+        });
+        const n = hosts.length;
+        if (!n) return out;
+        // Cluster rings around gateway: infra (switch/nas/printer) inner, hosts outer.
+        const infra = [];
+        const rest = [];
+        hosts.forEach((d) => {
+          const t = String(d.device_type || d.group || "").toLowerCase();
+          if (/switch|nas|printer|firewall|router|ap|ups|camera|server/.test(t)) infra.push(d);
+          else rest.push(d);
+        });
+        const placeRing = (list, radiusPct, yBias) => {
+          const m = list.length;
+          if (!m) return;
+          list.forEach((d, i) => {
+            const angle = (-Math.PI * 0.85) + (Math.PI * 1.7) * (m === 1 ? 0.5 : (i / (m - 1)));
+            const x = snap(50 + Math.cos(angle) * radiusPct, 6, 94);
+            const y = snap(yBias + Math.sin(angle) * (radiusPct * 0.72), 20, 94);
+            out[d.id] = { x, y };
+          });
+        };
+        placeRing(infra, Math.min(28, 14 + infra.length), 42);
+        placeRing(rest, Math.min(42, 26 + Math.ceil(rest.length / 4) * 2), 58);
+        return out;
+      };
+      const layoutTooDense = (nodes, ids) => {
+        if (ids.length < 6) return false;
+        let close = 0;
+        for (let i = 0; i < ids.length; i++) {
+          const a = nodes[ids[i]];
+          if (!a) continue;
+          for (let j = i + 1; j < ids.length; j++) {
+            const b = nodes[ids[j]];
+            if (!b) continue;
+            const dx = a.x - b.x, dy = a.y - b.y;
+            if ((dx * dx + dy * dy) < 8 * 8) close++;
+          }
+        }
+        return close > ids.length * 0.35;
+      };
+      const autoGrid = mapDevs.length >= 8 ? layoutRadial(mapDevs) : layoutOnGrid(mapDevs);
       const hasSaved = mapDevs.some((d) => layout[d.id] && layout[d.id].x != null && layout[d.id].y != null);
       mapDevs.forEach((d) => {
         const saved = layout[d.id] || {};
@@ -6243,20 +6463,28 @@ Get-Service ArNetAgent
           mapNodes[d.id] = { x: 50, y: 50 };
         }
       });
+      // Saved layouts that pack nodes on top of each other → fall back to fresh auto layout.
+      if (hasSaved && layoutTooDense(mapNodes, mapDevs.map((d) => d.id))) {
+        Object.keys(autoGrid).forEach((id) => { mapNodes[id] = autoGrid[id]; });
+      }
       const linkPairs = (() => {
         const pairs = [];
         const seen = new Set();
+        // Sparse links: only gateway→host (no host–host). Cap spokes when very dense.
+        const maxSpokes = mapDevs.length > 24 ? 24 : 999;
+        let spoke = 0;
         mapDevs.forEach((d) => {
           if (isGateway(d)) return;
+          if (spoke >= maxSpokes) return;
           let gw = gateways.find((g) => sameSubnet24(g.ip, d.ip));
           if (!gw && gateways.length) gw = gateways[0];
           if (!gw) return;
           const key = gw.id < d.id ? gw.id + "|" + d.id : d.id + "|" + gw.id;
           if (seen.has(key)) return;
           seen.add(key);
+          spoke++;
           pairs.push({ from: gw.id, to: d.id, down: d.status === "down" || gw.status === "down", agent: !!(d.has_agent || gw.has_agent) });
         });
-        // Link gateways to each other when multiple subnets exist.
         for (let i = 0; i < gateways.length; i++) {
           for (let j = i + 1; j < gateways.length; j++) {
             pairs.push({ from: gateways[i].id, to: gateways[j].id, down: false, agent: false });
@@ -6295,9 +6523,16 @@ Get-Service ArNetAgent
         el.style.top = pos.y + "%";
       };
       const nodeEls = {};
-      const mapBox = h("div", { class: "net-map" + (canEditMap ? "" : " readonly") });
+      const mapBox = h("div", {
+        class: "net-map" + (canEditMap ? "" : " readonly") + (mapCompact ? " compact" : ""),
+        style: "--map-zoom:" + mapZoom,
+      });
       let mapTools = { tools: [] };
       try { mapTools = await api("GET", "/network/map-tools"); } catch (_) { /* ignore */ }
+      const applyMapChrome = () => {
+        mapBox.classList.toggle("compact", mapCompact);
+        mapBox.style.setProperty("--map-zoom", String(mapZoom));
+      };
       const runMapTool = async (tool, device) => {
         const ip = device.ip || "";
         const host = deviceDisplayName(device) || ip;
@@ -6344,23 +6579,38 @@ Get-Service ArNetAgent
               onclick: () => runMapTool(t, device),
             }, t.name || t.tool_kind))));
       };
+      const rebuildNodeContent = (node, d) => {
+        while (node.firstChild) node.removeChild(node.firstChild);
+        node.appendChild(deviceIconEl(d, { map: true, class: mapCompact ? "map-sm" : "" }));
+        mapNodeMeta(d, { compact: mapCompact }).forEach((el) => node.appendChild(el));
+      };
       if (mapDevs.length) {
         mapBox.appendChild(linksEl);
         mapDevs.forEach((d) => {
           const pos = mapNodes[d.id];
           const gw = isGateway(d);
           const down = d.status === "down";
-          const titleBits = [deviceDisplayName(d), d.ip && d.ip !== deviceDisplayName(d) ? d.ip : "", d.group || "", gw ? "gateway" : "", d.has_agent ? "agent" : "bez agenta", "klik = właściwości", canEditMap ? "przeciągnij" : "", "PPM = narzędzia"].filter(Boolean);
+          const lat = latencyLabel(d);
+          const titleBits = [
+            deviceDisplayName(d),
+            d.ip && d.ip !== deviceDisplayName(d) ? d.ip : "",
+            d.group || d.device_type || "",
+            lat || "",
+            gw ? "gateway" : "",
+            d.has_agent ? "agent" : "bez agenta",
+            "klik = właściwości",
+            canEditMap ? "przeciągnij" : "",
+            "PPM = narzędzia",
+          ].filter(Boolean);
           const node = h("div", {
-            class: "net-node" + (d.has_agent ? " has-agent" : "") + (gw ? " gateway" : "") + (down ? " down" : "") + (canEditMap ? "" : " locked"),
+            class: "net-node" + (d.has_agent ? " has-agent" : "") + (gw ? " gateway" : "") + (down ? " down" : "") + (canEditMap ? "" : " locked") + (mapCompact ? " mini" : ""),
             "data-id": d.id,
             title: titleBits.join(" · "),
             style: `left:${pos.x}%;top:${pos.y}%`,
             oncontextmenu: (ev) => showMapToolMenu(ev, d),
             ondblclick: (ev) => { ev.preventDefault(); openNetworkDevice(d); },
-          },
-            deviceIconEl(d),
-            ...mapNodeMeta(d));
+          });
+          rebuildNodeContent(node, d);
           nodeEls[d.id] = node;
           mapBox.appendChild(node);
         });
@@ -6439,6 +6689,11 @@ Get-Service ArNetAgent
         Object.keys(next).forEach((id) => { mapNodes[id] = next[id]; });
         refreshMapPositions();
       } }, "Siatka") : null;
+      const radialLayoutBtn = canEditMap && mapDevs.length ? h("button", { class: "btn sm", type: "button", title: "Klaster radialny wokół gateway (infra bliżej)", onclick: () => {
+        const next = layoutRadial(mapDevs);
+        Object.keys(next).forEach((id) => { mapNodes[id] = next[id]; });
+        refreshMapPositions();
+      } }, "Radial") : null;
       const alignHBtn = canEditMap && mapDevs.length ? h("button", { class: "btn sm", type: "button", title: "Wyrównaj węzły w poziomie (średnia Y)", onclick: () => {
         const ys = Object.values(mapNodes).map((p) => p.y);
         if (!ys.length) return;
@@ -6468,16 +6723,40 @@ Get-Service ArNetAgent
         });
         refreshMapPositions();
       } }, "Wyśrodkuj") : null;
-      const compactMapBtn = canEditMap && mapDevs.length ? h("button", { class: "btn sm", type: "button", title: "Zbliż węzły do środka (compact)", onclick: () => {
+      const compactMapBtn = canEditMap && mapDevs.length ? h("button", { class: "btn sm", type: "button", title: "Rozłóż węzły (więcej odstępu)", onclick: () => {
         Object.keys(mapNodes).forEach((id) => {
           const p = mapNodes[id];
           mapNodes[id] = {
-            x: snap(50 + (p.x - 50) * 0.72, 5, 95),
-            y: snap(50 + (p.y - 50) * 0.72, 5, 95),
+            x: snap(50 + (p.x - 50) * 1.28, 5, 95),
+            y: snap(50 + (p.y - 50) * 1.28, 5, 95),
           };
         });
         refreshMapPositions();
-      } }, "Zagęść") : null;
+      } }, "Rozłóż") : null;
+      const miniNodesBtn = mapDevs.length ? h("button", {
+        class: "btn sm" + (mapCompact ? " primary" : ""),
+        type: "button",
+        title: "Miniatury: tylko ikona + krótka nazwa (IP/latency w podpowiedzi)",
+        onclick: () => {
+          mapCompact = !mapCompact;
+          mapDevs.forEach((d) => {
+            const el = nodeEls[d.id];
+            if (!el) return;
+            el.classList.toggle("mini", mapCompact);
+            rebuildNodeContent(el, d);
+          });
+          applyMapChrome();
+          miniNodesBtn.classList.toggle("primary", mapCompact);
+        },
+      }, mapCompact ? "Mini ON" : "Mini") : null;
+      const zoomOutBtn = mapDevs.length ? h("button", { class: "btn sm", type: "button", title: "Pomniejsz mapę", onclick: () => {
+        mapZoom = Math.max(0.65, Math.round((mapZoom - 0.08) * 100) / 100);
+        applyMapChrome();
+      } }, "−") : null;
+      const zoomInBtn = mapDevs.length ? h("button", { class: "btn sm", type: "button", title: "Powiększ mapę", onclick: () => {
+        mapZoom = Math.min(1.25, Math.round((mapZoom + 0.08) * 100) / 100);
+        applyMapChrome();
+      } }, "+") : null;
       const discAgents = discovery.agents_with_agent || [];
       const discMissing = (discovery.hosts_without_agent || []).filter((d) => !selected || d.site_id === selected);
       const host = location.hostname.includes(":") ? "[" + location.hostname + "]" : location.hostname;
@@ -6617,10 +6896,10 @@ Get-Service ArNetAgent
               "aria-selected": siteTab === id ? "true" : "false",
             }, label))) : null,
         atlasMode === "urzadzenia" && siteTab === "mapa" ? h("section", { class: "card mt" }, h("h2", {}, "Mapa", h("span", { class: "net-map-toolbar" },
-          gridLayoutBtn, alignHBtn, alignVBtn, centerMapBtn, compactMapBtn, saveMap)), mapBox,
+          gridLayoutBtn, radialLayoutBtn, alignHBtn, alignVBtn, centerMapBtn, compactMapBtn, miniNodesBtn, zoomOutBtn, zoomInBtn, saveMap)), mapBox,
           h("p", { class: "note" }, canEditMap
-            ? "Linie = gateway → host (/24). Drag ze snap 5%. Toolbar: Siatka · Wyrównaj · Wyśrodkuj · Zagęść · Zapisz układ."
-            : "Podgląd mapy (tylko odczyt). Linie łączą gateway z hostami. Zielona obwódka = host z agentem.")) : null,
+            ? "Linie = gateway → host. Mini = kompaktowe węzły. Toolbar: Siatka · Radial · Rozłóż · Mini · ± zoom · Zapisz."
+            : "Podgląd mapy (tylko odczyt). Miniatury i zoom dostępne bez edycji. Zielona obwódka = agent.")) : null,
         atlasMode === "urzadzenia" && siteTab === "mapa" ? h("section", { class: "card mt" }, h("h2", {}, "Discovery — agenci vs hosty bez agenta"),
           h("p", { class: "muted" }, "Porównanie agentów zapisanych w panelu z hostami odkrytymi w lokalizacjach (sonda / ręczne IP). Na hostach bez agenta zainstaluj MSI z zakładki Agenci."),
           h("div", { class: "cols" },
@@ -6644,7 +6923,11 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
           h("h2", {}, "Urządzenia",
             h("a", { class: "btn sm", href: "#/siec/mapy" }, "Mapy"),
             h("a", { class: "btn sm", href: "#/siec/duplikaty" }, "Duplikaty"),
-            (can("operator") && selected) ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+            can("operator") ? h("button", { class: "btn sm primary", type: "button", title: "Drukarki (tonery) + switche/porty IF-MIB", onclick: async () => {
+              const r = await ensureGlobalSnmpPack({ siteId: selected || undefined });
+              if (r) render();
+            } }, "Pakiet SNMP") : null,
+            (can("operator") && selected) ? h("button", { class: "btn sm", type: "button", onclick: async () => {
               const site = (sites.sites || []).find((s) => s.id === selected);
               const ids = (devices.devices || []).filter((d) => d.site_id === selected).map((d) => d.id);
               if (!ids.length) { info("Brak urządzeń", h("p", {}, "Najpierw dodaj / odkryj urządzenia w lokalizacji.")); return; }
@@ -6683,14 +6966,15 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
               h("span", { class: "muted" }, "Drzewo: " + ((netTree.sites || []).length) + " lokalizacji · " +
                 ((netTree.maps_private || []).length + (netTree.maps_public || []).length) + " map"));
           })(),
-          table(["", "Nazwa", "IP", "Typ", "Latency", "Usługi", "Agent", "Status", "Ostatnio", ""], (devices.devices || []).filter((d) => !selected || d.site_id === selected).map((d) => h("tr", {},
+          table(["", "Nazwa", "IP", "Typ", "Latency", "Usługi", "Status", "Ostatnio", ""], (devices.devices || []).filter((d) => !selected || d.site_id === selected).map((d) => h("tr", {},
             h("td", {}, deviceIconEl(d, { class: "sm" })),
-            h("td", {}, h("a", { href: "#/siec/urzadzenie/" + encodeURIComponent(d.id) }, deviceDisplayName(d))),
+            h("td", {},
+              h("a", { href: "#/siec/urzadzenie/" + encodeURIComponent(d.id) }, deviceDisplayName(d)),
+              deviceSecondaryIP(d) ? h("div", { class: "mono muted tiny" }, deviceSecondaryIP(d)) : null),
             h("td", { class: "mono" }, d.ip || "—"),
             h("td", {}, d.group || d.device_type || "—"),
             h("td", { class: "mono muted" }, latencyLabel(d) || "—"),
-            h("td", {}, svcChipRow(d.services)),
-            h("td", {}, d.has_agent ? h("span", { class: "badge ok" }, "tak") : h("span", { class: "badge warn" }, "nie")),
+            h("td", {}, svcChipRow(d.services, { hasAgent: !!d.has_agent })),
             h("td", {}, h("span", { class: "badge " + (d.status === "up" ? "ok" : d.status === "down" ? "hot" : "warn") }, d.status)),
             h("td", {}, fmtDate(d.last_seen_at)),
             h("td", {}, h("span", { class: "row-actions" },
@@ -6879,7 +7163,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                   metricCard("Dysk", disk != null ? disk + "%" : "—", "System", disk),
                   metricCard("Uptime", uptime, agentOnline ? "online" : "offline", null))
               : h("p", { class: "muted" }, "Brak powiązanego agenta — metryki hosta niedostępne."),
-            h("div", { class: "mt" }, h("span", { class: "muted" }, "Usługi: "), svcChipRow(d.services))),
+            h("div", { class: "mt" }, h("span", { class: "muted" }, "Usługi: "), svcChipRow(d.services, { hasAgent: !!d.has_agent }))),
           h("section", { class: "card" },
             h("h2", {}, "Podstawowe informacje"),
             h("table", { class: "kv" },
@@ -6897,7 +7181,8 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
                 { name: "hostname", label: "Nazwa / hostname", value: d.hostname || "" },
                 { name: "device_type", label: "Typ", options: [
                   ["unknown", "unknown"], ["host", "host"], ["server", "server"], ["router", "router"],
-                  ["firewall", "firewall"], ["switch", "switch"], ["printer", "printer"], ["nas", "nas"], ["ap", "ap"],
+                  ["firewall", "firewall"], ["switch", "switch"], ["printer", "printer"], ["nas", "nas"],
+                  ["ap", "ap"], ["camera", "camera"], ["ups", "ups"],
                 ], value: d.device_type || "unknown" },
                 { name: "vendor", label: "Vendor", value: d.vendor || "" },
                 { name: "importance", label: "Ważność", options: [
@@ -6981,28 +7266,64 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
       } else if (tab === "snmp") {
         let ifaces = [];
         let note = "";
+        let tonerSlots = [];
         try {
           const r = await api("GET", "/network/devices/" + encodeURIComponent(deviceId) + "/snmp-interfaces?hours=24");
           ifaces = r.interfaces || [];
           note = r.note || "";
         } catch (e) { note = e.message; }
+        try {
+          const chk = await api("GET", "/network/devices/" + encodeURIComponent(deviceId) + "/checks");
+          tonerSlots = parseTonerSlots(chk.checks || []);
+        } catch (_) { /* ignore */ }
         const fmtBps = (v) => v == null ? "—" : v >= 1e9 ? (v / 1e9).toFixed(1) + " Gbps" : v >= 1e6 ? (v / 1e6).toFixed(1) + " Mbps" : v >= 1e3 ? (v / 1e3).toFixed(1) + " kbps" : Math.round(v) + " bps";
+        const operLabel = (n) => ({ 1: "up", 2: "down", 3: "testing", 4: "unknown", 5: "dormant", 6: "notPresent", 7: "lowerLayerDown" }[n] || (n ? String(n) : "—"));
         body = h("div", { class: "stack" },
+          tonerSlots.length ? h("section", { class: "card" },
+            h("h2", {}, "Tonery / materiały"),
+            h("div", { class: "toner-grid" }, ...tonerSlots.map((t) => {
+              const pct = t.pct;
+              const cls = pct == null ? "" : pct <= 15 ? "crit" : pct <= 30 ? "warn" : "ok";
+              return h("div", { class: "toner-card " + cls },
+                h("div", { class: "toner-name" }, t.name),
+                h("div", { class: "toner-bar" }, h("div", { class: "toner-fill", style: "width:" + (pct != null ? Math.max(0, Math.min(100, pct)) : 0) + "%" })),
+                h("div", { class: "toner-meta mono" },
+                  pct != null ? (Math.round(pct) + "%") : "—",
+                  t.level != null && t.max != null ? " · " + t.level + "/" + t.max : (t.level != null ? " · " + t.level : "")));
+            }))) : null,
           h("section", { class: "card" },
-            h("h2", {}, "SNMP — interfejsy"),
-            h("p", { class: "muted" }, d.snmp_sysdescr || note || "Interfejsy z sondy SNMP (ifIn/ifOut)."),
-            table(["#", "Interfejs", "Prędkość", "IN", "OUT", "Kiedy"], ifaces.map((ifc) => {
+            h("h2", {}, "SNMP — interfejsy / porty"),
+            h("p", { class: "muted" }, d.snmp_sysdescr || note || "Interfejsy z sondy SNMP (ifIn/ifOut + ifOperStatus)."),
+            table(["#", "Interfejs", "Status", "Prędkość", "IN", "OUT", "Kiedy"], ifaces.map((ifc) => {
               const pts = ifc.points || [];
               const last = pts.length ? pts[pts.length - 1] : null;
+              const st = ifc.if_oper_status;
               return h("tr", {},
                 h("td", { class: "mono" }, String(ifc.if_index)),
                 h("td", {}, ifc.if_name || ifc.if_descr || "—"),
+                h("td", {}, h("span", { class: "badge " + (st === 1 ? "ok" : st === 2 ? "hot" : "warn") }, operLabel(st))),
                 h("td", {}, ifc.if_speed ? fmtBps(ifc.if_speed) : "—"),
                 h("td", {}, last ? fmtBps(last.in_bps) : "—"),
                 h("td", {}, last ? fmtBps(last.out_bps) : "—"),
                 h("td", { class: "muted" }, last ? ago(last.t) : "—"));
-            }), "Brak danych SNMP — dodaj check SNMP / uruchom sondę.")),
+            }), "Brak danych SNMP — wdróż pakiet SNMP / uruchom sondę.")),
           h("div", { class: "row-actions" },
+            can("operator") ? h("button", { class: "btn sm primary", type: "button", onclick: async () => {
+              const a = await ask("Pakiet SNMP — " + deviceDisplayName(d), [
+                { text: "Wykryje klasę (drukarka/switch/firewall/UPS) i doda OID tonera lub IF-MIB." },
+                { name: "community", label: "Community", value: "public" },
+                totpField,
+              ], "Wdróż");
+              if (!a) return;
+              try {
+                const r = await api("POST", "/network/snmp-packs/ensure", {
+                  device_id: d.id, community: (a.community || "public").trim() || "public",
+                  totp_code: a.totp_code || "",
+                });
+                info("Pakiet SNMP", h("p", {}, "Zastosowano: " + (r.applied || 0) + " · nowe checki: " + (r.created_checks || 0)));
+                render();
+              } catch (e) { info("Błąd", h("p", { class: "err" }, e.message)); }
+            } }, "Pakiet SNMP") : null,
             h("button", { class: "btn sm", type: "button", onclick: () => showDeviceChecks(d) }, "Zarządzaj checkami SNMP")));
       } else if (tab === "checki") {
         body = h("div", { class: "stack" },
@@ -7366,46 +7687,81 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         kpi("Inne statusy", String(fail), "wymaga sprawdzenia w Directorze", fail ? "hot" : "ok")),
       h("section", { class: "card" },
         h("h2", {}, "Ostatnie kopie"),
-        h("p", { class: "note" }, "Tylko odczyt — panel nie zmienia jobów ani ustawień w Nakivo. Dane z GET/sync API Directora."),
+        h("p", { class: "note" }, "Tylko odczyt — panel nie zmienia jobów w Nakivo. Dane przychodzą ze skanera LAN (komenda nakivo_sync), nie z bezpośredniego połączenia MDR→Director."),
         table(["Job", "Typ", "Ostatnie uruchomienie", "Ostatni sukces", "Status", "RPO (info)"], rows,
-          "Brak jobów. Admin: zakładka Połączenie API → zapisz Director i Synchronizuj (odczyt).")));
+          "Brak jobów. Admin: Połączenie API → wybierz skaner LAN → Zapisz → Synchronizuj przez skaner.")));
   }
   async function nakivoConnectionPane(conn) {
     const c = conn || {};
     let clients = { clients: [] };
+    let cands = [];
     try { clients = await api("GET", "/clients"); } catch (_) { /* ignore */ }
+    try {
+      const nk = await api("GET", "/settings/nakivo" + (state.contextTenant ? ("?tenant_id=" + encodeURIComponent(state.contextTenant)) : ""));
+      cands = nk.probe_candidates || [];
+      if (nk.connection) Object.assign(c, nk.connection);
+    } catch (_) { /* ignore */ }
     const tenantSel = h("select", { id: "nk-tenant" },
       h("option", { value: "" }, "— domyślny tenant —"),
       ...(clients.clients || []).map((cl) => h("option", { value: cl.id, selected: state.contextTenant === cl.id ? true : null }, cl.name)));
-    const status = h("p", { class: "note" }, conn
-      ? ("Połączenie: " + fmtDate(c.updated_at) + " · secret: " + (c.secret_set ? "ustawiony" : "brak") + (c.last_error ? (" · " + c.last_error) : ""))
-      : "Brak połączenia — potrzebne wyłącznie do odczytu listy jobów z API.");
+    const pending = c.pending_command_id
+      ? (" · sync w toku" + (c.probe_hostname ? (" przez " + c.probe_hostname) : ""))
+      : "";
+    const status = h("p", { class: "note" }, conn || c.base_url
+      ? ("Połączenie: " + fmtDate(c.updated_at) + " · secret: " + (c.secret_set ? "ustawiony" : "brak")
+        + (c.probe_hostname ? (" · skaner: " + c.probe_hostname + (c.probe_online ? " (online)" : " (offline)")) : "")
+        + pending + (c.last_error ? (" · " + c.last_error) : ""))
+      : "Brak połączenia — potrzebne wyłącznie do odczytu listy jobów z API (przez skaner LAN).");
+    const lanNote = h("p", { class: "note" },
+      "Panel MDR nie łączy się bezpośrednio z Directorem w LAN klienta (np. 192.168.x.x:4443). ",
+      "Synchronizacja idzie przez Scan Server / sondę w LAN: skaner loguje się do API Nakivo (read-only), pobiera statusy jobów i odsyła je do panelu.");
     if (!can("admin")) {
-      return h("section", { class: "card" }, h("h2", {}, "Połączenie API (Director)"), status,
-        conn ? h("p", { class: "mono" }, (c.base_url || "") + " · " + (c.username || "")) : h("p", { class: "muted" }, "Skontaktuj się z adminem MSP."));
+      return h("section", { class: "card" }, h("h2", {}, "Połączenie API (Director)"), lanNote, status,
+        conn || c.base_url ? h("p", { class: "mono" }, (c.base_url || "") + " · " + (c.username || "")) : h("p", { class: "muted" }, "Skontaktuj się z adminem MSP."));
     }
-    const url = inp({ placeholder: "https://nakivo.firma.local:4443", value: c.base_url || "" });
+    const url = inp({ placeholder: "https://192.168.2.82:4443", value: c.base_url || "" });
     const user = inp({ placeholder: "konto serwisowe (read)", value: c.username || "", autocomplete: "off" });
     const pass = inp({ type: "password", placeholder: c.secret_set ? "•••••• (puste = bez zmian)" : "hasło", autocomplete: "new-password" });
     const fp = inp({ placeholder: "AA:BB:… (opcjonalny pin TLS)", value: c.tls_fingerprint || "" });
+    const probeSel = h("select", { id: "nk-probe" },
+      h("option", { value: "" }, "— auto (preferuj Scan Server online) —"),
+      ...cands.map((a) => h("option", {
+        value: a.id,
+        selected: c.probe_agent_id === a.id ? true : null,
+      }, (a.is_scan_server ? "Skaner · " : "Sonda · ") + (a.hostname || a.id.slice(0, 8))
+        + (a.online ? " · online" : "")
+        + (a.last_ip ? (" · " + a.last_ip) : "")
+        + (a.client ? (" · " + a.client) : ""))));
     const form = h("form", { class: "grid2", onsubmit: async (e) => {
       e.preventDefault();
       const tid = tenantSel.value || state.contextTenant || "";
-      const ok = await withTotp("Połączenie API Nakivo (odczyt)", "Zapisujemy tylko dane dostępu do API — nie zmieniamy konfiguracji jobów w Directorze.",
+      const ok = await withTotp("Połączenie API Nakivo (odczyt)", "Zapisujemy dane dostępu i skaner LAN — panel nie łączy się z Directorem po internecie.",
         (code) => api("PUT", "/settings/nakivo", {
           tenant_id: tid, base_url: url.value.trim(), username: user.value.trim(), password: pass.value,
-          tls_fingerprint: fp.value.trim(), totp_code: code,
+          tls_fingerprint: fp.value.trim(), probe_agent_id: probeSel.value || "", totp_code: code,
         }), "Zapisz");
       if (ok) render();
     } }, field("nk-tenant", "Klient (tenant)", tenantSel),
-      field("nk-url", "Adres Director (HTTPS)", url), field("nk-user", "Konto API", user),
+      field("nk-url", "Adres Director (HTTPS, LAN)", url), field("nk-user", "Konto API", user),
       field("nk-pass", "Hasło (write-only w panelu)", pass), field("nk-fp", "Odcisk TLS", fp),
+      field("nk-probe", "Skaner / sonda LAN", probeSel),
       h("div", {}, h("button", { class: "btn primary", type: "submit" }, "Zapisz połączenie")));
-    const sync = conn && c.secret_set ? h("button", { class: "btn", onclick: () => withTotp("Synchronizacja odczytu Nakivo", "Pobiera listę jobów / statusów z API (bez zmian w Directorze).",
-      (code) => api("POST", "/settings/nakivo/sync", { totp_code: code, tenant_id: tenantSel.value || state.contextTenant || "" }), "Synchronizuj").then((ok) => ok && render()) }, "Synchronizuj (odczyt)") : null;
-    return h("section", { class: "card" }, h("h2", {}, "Połączenie API Directora"), status, form,
+    const sync = (conn || c.base_url) && c.secret_set ? h("button", { class: "btn", onclick: async () => {
+      const ok = await withTotp("Synchronizacja przez skaner LAN",
+        "Kolejkuje podpisaną komendę nakivo_sync do skanera — on odczyta API Directora i prześle statusy do panelu (bez PATCH/restore).",
+        (code) => api("POST", "/settings/nakivo/sync", {
+          totp_code: code,
+          tenant_id: tenantSel.value || state.contextTenant || "",
+          probe_agent_id: probeSel.value || "",
+        }), "Synchronizuj");
+      if (ok) {
+        info("Sync w kolejce", h("p", {}, "Komenda poszła do skanera LAN. Odśwież zakładkę „Ostatnie kopie” za chwilę."));
+        render();
+      }
+    } }, c.pending_command_id ? "Sync w toku…" : "Synchronizuj przez skaner") : null;
+    return h("section", { class: "card" }, h("h2", {}, "Połączenie API Directora"), lanNote, status, form,
       h("div", { class: "row-actions mt" }, sync),
-      h("p", { class: "note" }, "Sync = import statusów do panelu. Żadnych PATCH jobów / restore z tej konsoli."));
+      h("p", { class: "note" }, "Sync = import statusów do panelu przez skaner. Żadnych PATCH jobów / restore z tej konsoli."));
   }
   function nakivoReportPane() {
     return h("section", { class: "card" }, h("h2", {}, "Raport statusu kopii"),

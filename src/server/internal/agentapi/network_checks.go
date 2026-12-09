@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -120,11 +121,88 @@ func applyNetworkCheckResultsTx(ctx context.Context, tx pgx.Tx, results []map[st
 				_, _ = tx.Exec(ctx, `UPDATE network_devices SET last_seen_at=now() WHERE id=$1::uuid AND status <> 'down'`, deviceID)
 			}
 			if sys, _ := m["sysdescr"].(string); sys != "" {
-				_, _ = tx.Exec(ctx, `UPDATE network_devices SET snmp_sysdescr=$2 WHERE id=$1::uuid AND $2 <> ''`, deviceID, cleanText(sys, 500))
+				sys = cleanText(sys, 500)
+				_, _ = tx.Exec(ctx, `UPDATE network_devices SET snmp_sysdescr=$2 WHERE id=$1::uuid AND $2 <> ''`, deviceID, sys)
+				// Auto-type host/unknown from sysDescr heuristics (printer / switch / firewall).
+				if inferred := inferDeviceTypeFromSysDescr(sys); inferred != "" {
+					_, _ = tx.Exec(ctx, `
+						UPDATE network_devices SET device_type=$2
+						WHERE id=$1::uuid AND device_type IN ('','host','unknown')`, deviceID, inferred)
+				}
 			}
+			maybeTonerLowAlert(ctx, tx, siteID, deviceID, checkID, name, msg, det)
 		}
 	}
 	return nil
+}
+
+func inferDeviceTypeFromSysDescr(sys string) string {
+	b := strings.ToLower(sys)
+	switch {
+	case strings.Contains(b, "printer") || strings.Contains(b, "laserjet") || strings.Contains(b, "officejet") ||
+		strings.Contains(b, "mfp") || strings.Contains(b, "jetdirect") || strings.Contains(b, "kyocera") ||
+		strings.Contains(b, "xerox") || strings.Contains(b, "ricoh") || strings.Contains(b, "brother") ||
+		strings.Contains(b, "lexmark") || strings.Contains(b, "canon") || strings.Contains(b, "epson"):
+		return "printer"
+	case strings.Contains(b, "firewall") || strings.Contains(b, "fortigate") || strings.Contains(b, "pfsense") ||
+		strings.Contains(b, "opnsense") || strings.Contains(b, "palo alto"):
+		return "firewall"
+	case strings.Contains(b, "access point") || strings.Contains(b, "aironet") || strings.Contains(b, "unifi") ||
+		strings.Contains(b, "wireless ap") || strings.Contains(b, "wifi ap"):
+		return "ap"
+	case strings.Contains(b, "ip camera") || strings.Contains(b, "hikvision") || strings.Contains(b, "dahua") ||
+		strings.Contains(b, "onvif") || (strings.Contains(b, "axis") && strings.Contains(b, "cam")):
+		return "camera"
+	case strings.Contains(b, "synology") || strings.Contains(b, "qnap") || strings.Contains(b, "true nas") ||
+		strings.Contains(b, "netapp") || (strings.Contains(b, "nas") && !strings.Contains(b, "windows")):
+		return "nas"
+	case strings.Contains(b, "router") || (strings.Contains(b, "gateway") && !strings.Contains(b, "windows")):
+		return "router"
+	case strings.Contains(b, "switch") || strings.Contains(b, "catalyst") || strings.Contains(b, "procurve") ||
+		strings.Contains(b, "aruba") || strings.Contains(b, "nx-os") || strings.Contains(b, "cisco ios"):
+		return "switch"
+	case strings.Contains(b, "ups") || strings.Contains(b, "smart-ups") || strings.Contains(b, "apc"):
+		return "ups"
+	default:
+		return ""
+	}
+}
+
+// maybeTonerLowAlert opens a network alert when Printer-MIB supply level is critically low.
+func maybeTonerLowAlert(ctx context.Context, tx pgx.Tx, siteID, deviceID, checkID, name, msg string, det []byte) {
+	ln := strings.ToLower(name)
+	if !strings.Contains(ln, "toner") || !strings.Contains(ln, "level") {
+		return
+	}
+	msg = strings.TrimSpace(msg)
+	var level float64
+	if _, err := fmt.Sscanf(msg, "%f", &level); err != nil {
+		return
+	}
+	// Printer-MIB specials: -1 other, -2 unknown, -3 unlimited — ignore.
+	if level < 0 {
+		return
+	}
+	// Absolute units without max: treat very low absolute as warning when ≤ 5 and message looks like remaining.
+	// Percentage-style (0–100): alert below 15%.
+	low := false
+	if level <= 100 {
+		low = level <= 15
+	} else {
+		low = level <= 5
+	}
+	if !low {
+		_, _ = tx.Exec(ctx, `UPDATE network_alerts SET status='closed', closed_at=now()
+			WHERE check_id=$1::uuid AND status='open' AND title LIKE 'Toner niski:%'`, checkID)
+		return
+	}
+	title := "Toner niski: " + cleanText(name, 80)
+	_, _ = tx.Exec(ctx, `
+		INSERT INTO network_alerts (site_id, device_id, check_id, severity, title, details)
+		SELECT $1::uuid, $2::uuid, $3::uuid, 'warning', $4, $5::jsonb
+		WHERE NOT EXISTS (
+			SELECT 1 FROM network_alerts WHERE check_id=$3::uuid AND status='open' AND title=$4
+		)`, siteID, deviceID, checkID, title, det)
 }
 
 func checkAlertTitle(name, kind, ip string) string {

@@ -1232,13 +1232,13 @@ func (s *Server) handleSnmpInterfaces(w http.ResponseWriter, r *http.Request) {
 
 	// Retrieve raw counter samples; compute per-interval rates in Go.
 	rows, err := s.Store.DB.Query(r.Context(), `
-		SELECT if_index, if_name, if_descr, if_speed, in_octets, out_octets, in_errors, out_errors, sampled_at
+		SELECT if_index, if_name, if_descr, if_speed, COALESCE(if_oper_status,0), in_octets, out_octets, in_errors, out_errors, sampled_at
 		FROM snmp_interface_counters
 		WHERE device_id=$1::uuid AND sampled_at > now() - ($2::int * interval '1 hour')
 		ORDER BY if_index, sampled_at ASC
 		LIMIT 10000`, deviceID, hours)
 	if err != nil {
-		// Pre-migrate: return empty.
+		// Pre-migrate / missing column: return empty.
 		writeJSON(w, 200, map[string]any{"interfaces": []any{}, "hours": hours, "note": "Wymaga agenta sondy ≥ 0.10.16 (snmp_poll_interfaces)."})
 		return
 	}
@@ -1247,10 +1247,12 @@ func (s *Server) handleSnmpInterfaces(w http.ResponseWriter, r *http.Request) {
 	type sample struct {
 		at                             time.Time
 		inOct, outOct, inErr, outErr   int64
+		oper                           int
 	}
 	type ifData struct {
 		name, descr    string
 		speed          *int64
+		operStatus     int
 		samples        []sample
 	}
 	byIface := map[int]*ifData{}
@@ -1260,16 +1262,19 @@ func (s *Server) handleSnmpInterfaces(w http.ResponseWriter, r *http.Request) {
 		var idx int
 		var name, descr string
 		var speed *int64
+		var oper int
 		var inOct, outOct, inErr, outErr int64
 		var at time.Time
-		if err := rows.Scan(&idx, &name, &descr, &speed, &inOct, &outOct, &inErr, &outErr, &at); err != nil {
+		if err := rows.Scan(&idx, &name, &descr, &speed, &oper, &inOct, &outOct, &inErr, &outErr, &at); err != nil {
 			continue
 		}
 		if _, ok := byIface[idx]; !ok {
-			byIface[idx] = &ifData{name: name, descr: descr, speed: speed}
+			byIface[idx] = &ifData{name: name, descr: descr, speed: speed, operStatus: oper}
 			ifOrder = append(ifOrder, idx)
+		} else if oper > 0 {
+			byIface[idx].operStatus = oper
 		}
-		byIface[idx].samples = append(byIface[idx].samples, sample{at: at, inOct: inOct, outOct: outOct, inErr: inErr, outErr: outErr})
+		byIface[idx].samples = append(byIface[idx].samples, sample{at: at, inOct: inOct, outOct: outOct, inErr: inErr, outErr: outErr, oper: oper})
 	}
 
 	// Calculate per-interval rates (bps = octets_delta * 8 / seconds_delta).
@@ -1279,11 +1284,12 @@ func (s *Server) handleSnmpInterfaces(w http.ResponseWriter, r *http.Request) {
 		OutBps float64   `json:"out_bps"`
 	}
 	type ifaceResult struct {
-		Index  int         `json:"if_index"`
-		Name   string      `json:"if_name"`
-		Descr  string      `json:"if_descr"`
-		Speed  *int64      `json:"if_speed,omitempty"`
-		Points []ratePoint `json:"points"`
+		Index      int         `json:"if_index"`
+		Name       string      `json:"if_name"`
+		Descr      string      `json:"if_descr"`
+		Speed      *int64      `json:"if_speed,omitempty"`
+		OperStatus int         `json:"if_oper_status,omitempty"`
+		Points     []ratePoint `json:"points"`
 	}
 
 	var result []ifaceResult
@@ -1296,14 +1302,22 @@ func (s *Server) handleSnmpInterfaces(w http.ResponseWriter, r *http.Request) {
 			if secs <= 0 {
 				continue
 			}
-			// Handle 32-bit counter wrap (mod 2^32).
+			// Prefer 64-bit (ifHC*) — wrap only when delta is absurd for interval (legacy 32-bit).
 			inDelta := cur.inOct - prev.inOct
 			if inDelta < 0 {
-				inDelta += 1 << 32
+				if prev.inOct <= (1<<32) && cur.inOct <= (1<<32) {
+					inDelta += 1 << 32
+				} else {
+					continue
+				}
 			}
 			outDelta := cur.outOct - prev.outOct
 			if outDelta < 0 {
-				outDelta += 1 << 32
+				if prev.outOct <= (1<<32) && cur.outOct <= (1<<32) {
+					outDelta += 1 << 32
+				} else {
+					continue
+				}
 			}
 			pts = append(pts, ratePoint{
 				T:      cur.at,
@@ -1315,7 +1329,8 @@ func (s *Server) handleSnmpInterfaces(w http.ResponseWriter, r *http.Request) {
 			pts = []ratePoint{}
 		}
 		result = append(result, ifaceResult{
-			Index: idx, Name: d.name, Descr: d.descr, Speed: d.speed, Points: pts,
+			Index: idx, Name: d.name, Descr: d.descr, Speed: d.speed,
+			OperStatus: d.operStatus, Points: pts,
 		})
 	}
 	if result == nil {

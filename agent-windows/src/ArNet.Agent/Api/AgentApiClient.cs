@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
@@ -221,17 +222,150 @@ public sealed class AgentApiClient : IDisposable
         return true;
     }
 
-    /// <summary>Streams a package (or any mTLS GET) to a local file.</summary>
+    /// <summary>
+    /// Streams a package (or any mTLS GET) to a local file with Range resume, retries, and
+    /// idle-stall detection. Shared <see cref="HttpClient.Timeout"/> (60s) does not apply —
+    /// large OTA ZIPs over WAN must not abort mid-transfer.
+    /// </summary>
     public async Task DownloadToFileAsync(string relativePath, string destPath, CancellationToken ct)
     {
-        using var resp = await _http.GetAsync(relativePath, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-        await EnsureOk(resp, ct).ConfigureAwait(false);
+        const int maxAttempts = 12;
+        var idleStall = TimeSpan.FromMinutes(3);
+        var attemptCeiling = TimeSpan.FromMinutes(45);
         var tmp = destPath + ".partial";
-        await using (var fs = File.Create(tmp))
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(destPath))!);
+
+        HttpClient? owned = null;
+        var http = _http;
+        if (_handler != null)
         {
-            await resp.Content.CopyToAsync(fs, ct).ConfigureAwait(false);
+            owned = new HttpClient(_handler, disposeHandler: false)
+            {
+                BaseAddress = _http.BaseAddress,
+                Timeout = Timeout.InfiniteTimeSpan,
+            };
+            owned.DefaultRequestHeaders.UserAgent.ParseAdd($"ArNetAgent/{AgentInfo.Version}");
+            http = owned;
         }
-        File.Move(tmp, destPath, overwrite: true);
+
+        using (owned)
+        {
+            Exception? last = null;
+            for (var attempt = 1; attempt <= maxAttempts; attempt++)
+            {
+                ct.ThrowIfCancellationRequested();
+                long offset = 0;
+                try
+                {
+                    if (File.Exists(tmp))
+                        offset = new FileInfo(tmp).Length;
+                    else if (File.Exists(destPath))
+                    {
+                        // Prefer a clean partial; do not append onto a finished dest.
+                        try { File.Delete(destPath); } catch (IOException) { /* retry path below */ }
+                    }
+
+                    using var req = new HttpRequestMessage(HttpMethod.Get, relativePath);
+                    if (offset > 0)
+                        req.Headers.Range = new RangeHeaderValue(offset, null);
+
+                    using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    attemptCts.CancelAfter(attemptCeiling);
+
+                    using var resp = await http
+                        .SendAsync(req, HttpCompletionOption.ResponseHeadersRead, attemptCts.Token)
+                        .ConfigureAwait(false);
+
+                    // Server ignored Range → restart from byte 0.
+                    if (offset > 0 && resp.StatusCode == HttpStatusCode.OK)
+                    {
+                        offset = 0;
+                        try { File.Delete(tmp); } catch (IOException) { /* recreate below */ }
+                    }
+                    else if (offset > 0 && resp.StatusCode != HttpStatusCode.PartialContent)
+                    {
+                        await EnsureOk(resp, attemptCts.Token).ConfigureAwait(false);
+                        throw new AgentApiException((int)resp.StatusCode, "download_range_unsupported",
+                            $"serwer nie obsłużył Range (HTTP {(int)resp.StatusCode})");
+                    }
+                    else if (offset == 0)
+                    {
+                        await EnsureOk(resp, attemptCts.Token).ConfigureAwait(false);
+                    }
+
+                    var expectedTotal = ResolveExpectedTotal(resp, offset);
+
+                    var mode = offset > 0 && resp.StatusCode == HttpStatusCode.PartialContent
+                        ? FileMode.Append
+                        : FileMode.Create;
+                    await using (var fs = new FileStream(tmp, mode, FileAccess.Write, FileShare.None, 64 * 1024,
+                                     FileOptions.Asynchronous | FileOptions.SequentialScan))
+                    {
+                        await CopyWithIdleTimeoutAsync(resp.Content, fs, idleStall, attemptCts.Token)
+                            .ConfigureAwait(false);
+                    }
+
+                    var got = new FileInfo(tmp).Length;
+                    if (expectedTotal is long exp && got < exp)
+                    {
+                        last = new IOException($"pobrano {got}/{exp} B — wznawiam (próba {attempt}/{maxAttempts})");
+                        await Task.Delay(Backoff(attempt), ct).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    File.Move(tmp, destPath, overwrite: true);
+                    return;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                {
+                    last = ex;
+                    if (ct.IsCancellationRequested) throw;
+                    if (attempt >= maxAttempts) break;
+                    await Task.Delay(Backoff(attempt), ct).ConfigureAwait(false);
+                }
+            }
+
+            throw last ?? new IOException($"nie udało się pobrać {relativePath} po {maxAttempts} próbach");
+        }
+    }
+
+    private static long? ResolveExpectedTotal(HttpResponseMessage resp, long requestOffset)
+    {
+        if (resp.Content.Headers.ContentRange?.Length is long total && total > 0)
+            return total;
+        if (resp.Content.Headers.ContentLength is long len && len >= 0)
+        {
+            if (resp.StatusCode == HttpStatusCode.PartialContent)
+                return requestOffset + len;
+            return len;
+        }
+        return null;
+    }
+
+    private static TimeSpan Backoff(int attempt) =>
+        TimeSpan.FromSeconds(Math.Min(60, Math.Pow(2, Math.Min(attempt, 5))));
+
+    private static async Task CopyWithIdleTimeoutAsync(HttpContent content, Stream dest, TimeSpan idle, CancellationToken ct)
+    {
+        await using var src = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        var buffer = new byte[64 * 1024];
+        while (true)
+        {
+            using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            idleCts.CancelAfter(idle);
+            int read;
+            try
+            {
+                read = await src.ReadAsync(buffer.AsMemory(0, buffer.Length), idleCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new IOException($"pobieranie zatrzymało się na {idle.TotalSeconds:0}s bez danych — wznawiam");
+            }
+            if (read == 0) break;
+            await dest.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+        }
+        await dest.FlushAsync(ct).ConfigureAwait(false);
     }
 
     /// <summary>Uploads a local file stream via mTLS POST (remote file transfer).</summary>

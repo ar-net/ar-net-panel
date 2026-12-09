@@ -443,25 +443,87 @@ func (h *Handler) handleEnroll(w http.ResponseWriter, r *http.Request) {
 			}
 			tokID = &id
 		}
-		// Re-installation on the same machine: the previous registration is retired.
+		// Re-install / OTA re-enroll on the same machine: reuse the existing agent row
+		// (same machine_guid) so history, branch and commands stay attached. Extra
+		// duplicate rows for the same GUID are retired as superseded stubs.
+		// Fallback: inherit Oddział from a previous same-hostname row.
+		var inheritBranch *string
+		reused := false
 		if req.MachineGUID != "" {
-			rows, err := tx.Query(r.Context(), `UPDATE agents SET status='revoked', revoked_at=now(), revoke_reason='superseded by re-enrollment'
-				WHERE tenant_id=$1 AND machine_guid=$2 AND status<>'revoked' AND enrolled_at IS NOT NULL RETURNING id::text`, tenantID, req.MachineGUID)
-			if err != nil {
+			var existingID string
+			var existingBranch *string
+			err := tx.QueryRow(r.Context(), `
+				SELECT id::text, branch_id::text FROM agents
+				WHERE tenant_id=$1::uuid AND machine_guid=$2 AND enrolled_at IS NOT NULL
+				ORDER BY CASE WHEN status<>'revoked' THEN 0 ELSE 1 END, enrolled_at DESC NULLS LAST
+				LIMIT 1`, tenantID, req.MachineGUID).Scan(&existingID, &existingBranch)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
-			if superseded, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-				return err
-			}
-			if len(superseded) > 0 {
-				if _, err := tx.Exec(r.Context(), `UPDATE agent_certs SET revoked_at=now(), reason='superseded' WHERE agent_id = ANY($1::uuid[]) AND revoked_at IS NULL`, superseded); err != nil {
+			if existingID != "" {
+				agentID = existingID
+				reused = true
+				if existingBranch != nil && *existingBranch != "" {
+					v := *existingBranch
+					inheritBranch = &v
+				}
+				rows, qerr := tx.Query(r.Context(), `
+					UPDATE agents SET status='revoked', revoked_at=now(), revoke_reason='superseded by re-enrollment'
+					WHERE tenant_id=$1::uuid AND machine_guid=$2 AND id<>$3::uuid AND status<>'revoked' AND enrolled_at IS NOT NULL
+					RETURNING id::text`, tenantID, req.MachineGUID, agentID)
+				if qerr != nil {
+					return qerr
+				}
+				for rows.Next() {
+					var id string
+					if err := rows.Scan(&id); err != nil {
+						rows.Close()
+						return err
+					}
+					superseded = append(superseded, id)
+				}
+				err = rows.Err()
+				rows.Close()
+				if err != nil {
 					return err
 				}
 			}
 		}
-		if err := tx.QueryRow(r.Context(), `INSERT INTO agents (tenant_id, hostname, machine_guid, os_version, agent_version, status, enrolled_at, last_ip, enrollment_token_id, license_id)
-			VALUES ($1,$2,$3,$4,$5,'active',now(),$6,$7::uuid,$8::uuid) RETURNING id::text`,
-			tenantID, req.Hostname, req.MachineGUID, osv, req.AgentVersion, nullIP(ip), tokID, licenseID).Scan(&agentID); err != nil {
+		if inheritBranch == nil {
+			var bid *string
+			err := tx.QueryRow(r.Context(), `
+				SELECT branch_id::text FROM agents
+				WHERE tenant_id=$1::uuid AND lower(hostname)=lower($2) AND branch_id IS NOT NULL
+				ORDER BY CASE WHEN status<>'revoked' THEN 0 ELSE 1 END, enrolled_at DESC NULLS LAST
+				LIMIT 1`, tenantID, req.Hostname).Scan(&bid)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if bid != nil && *bid != "" {
+				inheritBranch = bid
+			}
+		}
+		if reused {
+			if _, err := tx.Exec(r.Context(), `
+				UPDATE agents SET hostname=$2, os_version=$3, agent_version=$4, status='active',
+					revoked_at=NULL, revoke_reason=NULL, enrolled_at=COALESCE(enrolled_at, now()),
+					last_ip=$5, branch_id=COALESCE($6::uuid, branch_id),
+					enrollment_token_id=COALESCE($7::uuid, enrollment_token_id),
+					license_id=COALESCE($8::uuid, license_id)
+				WHERE id=$1::uuid`,
+				agentID, req.Hostname, osv, req.AgentVersion, nullIP(ip), inheritBranch, tokID, licenseID); err != nil {
+				return err
+			}
+		} else {
+			if err := tx.QueryRow(r.Context(), `INSERT INTO agents (tenant_id, branch_id, hostname, machine_guid, os_version, agent_version, status, enrolled_at, last_ip, enrollment_token_id, license_id)
+				VALUES ($1,$2::uuid,$3,$4,$5,$6,'active',now(),$7,$8::uuid,$9::uuid) RETURNING id::text`,
+				tenantID, inheritBranch, req.Hostname, req.MachineGUID, osv, req.AgentVersion, nullIP(ip), tokID, licenseID).Scan(&agentID); err != nil {
+				return err
+			}
+		}
+		// Retire prior certs for this agent (and any extra GUID stubs) before issuing a fresh one.
+		certTargets := append([]string{agentID}, superseded...)
+		if _, err := tx.Exec(r.Context(), `UPDATE agent_certs SET revoked_at=now(), reason='superseded' WHERE agent_id = ANY($1::uuid[]) AND revoked_at IS NULL`, certTargets); err != nil {
 			return err
 		}
 		if iss, err = h.CA.SignAgentCSR(csr, agentID, h.CertValidity); err != nil {
@@ -479,7 +541,11 @@ func (h *Handler) handleEnroll(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		details := map[string]any{"hostname": req.Hostname, "tenant_id": tenantID, "cert_serial": iss.Serial, "cert_not_after": iss.NotAfter.Format(time.RFC3339), "agent_version": req.AgentVersion, "superseded": strings.Join(superseded, ",")}
+		details := map[string]any{"hostname": req.Hostname, "tenant_id": tenantID, "cert_serial": iss.Serial, "cert_not_after": iss.NotAfter.Format(time.RFC3339), "agent_version": req.AgentVersion, "superseded": strings.Join(superseded, ","), "reused": reused}
+		if inheritBranch != nil {
+			details["branch_id"] = *inheritBranch
+			details["branch_inherited"] = true
+		}
 		if licenseID != nil {
 			details["license_id"] = *licenseID
 			details["via"] = "license_key"
@@ -665,7 +731,7 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		if err := tx.QueryRow(r.Context(), `SELECT count(*) FROM commands WHERE agent_id=$1 AND status='queued' AND expires_at>now()`, a.ID).Scan(&pending); err != nil {
+		if err := tx.QueryRow(r.Context(), `SELECT count(*) FROM commands WHERE agent_id=$1 AND status='queued' AND expires_at>now() AND signature IS NOT NULL`, a.ID).Scan(&pending); err != nil {
 			return err
 		}
 		return tx.QueryRow(r.Context(), `SELECT COALESCE((SELECT min_agent_version FROM tenant_agent_policy WHERE tenant_id=$1::uuid),'0.0.0')`, nullStr(a.TenantID)).Scan(&minVer)
@@ -936,7 +1002,7 @@ func (h *Handler) handleCommands(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		rows, err := tx.Query(r.Context(), `UPDATE commands SET status='delivered', delivered_at=now()
-			WHERE id IN (SELECT id FROM commands WHERE agent_id=$1 AND status='queued' AND not_before<=now() AND expires_at>now() ORDER BY created_at LIMIT 20 FOR UPDATE SKIP LOCKED)
+			WHERE id IN (SELECT id FROM commands WHERE agent_id=$1 AND status='queued' AND signature IS NOT NULL AND not_before<=now() AND expires_at>now() ORDER BY created_at LIMIT 20 FOR UPDATE SKIP LOCKED)
 			RETURNING id::text, type, payload, nonce, not_before, expires_at, signature`, a.ID)
 		if err != nil {
 			return err
@@ -1065,7 +1131,14 @@ func (h *Handler) handleCommandResult(w http.ResponseWriter, r *http.Request) {
 				if err := applyWingetInventoryResult(r.Context(), tx, a.ID, a.TenantID, req.Details); err != nil {
 					slog.Warn("collect_winget persist", "agent", a.ID, "err", err)
 				}
+			case "nakivo_sync":
+				if err := applyNakivoSyncResult(r.Context(), tx, a.ID, payload, req.Details); err != nil {
+					slog.Warn("nakivo_sync persist", "agent", a.ID, "err", err)
+					return err
+				}
 			}
+		} else if req.Status == "failed" && typ == "nakivo_sync" {
+			_ = markNakivoSyncFailed(r.Context(), tx, payload, cleanText(req.LogTail, 500))
 		} else if req.Status == "failed" && (typ == "wu_install" || typ == "wu_scan") {
 			_, _ = tx.Exec(r.Context(), `INSERT INTO alerts (tenant_id, agent_id, kind, severity, title, details)
 				SELECT NULLIF($2,'')::uuid, $1::uuid, 'wu_failed', 'warning',
@@ -1084,21 +1157,23 @@ func (h *Handler) handleCommandResult(w http.ResponseWriter, r *http.Request) {
 			_, _ = tx.Exec(r.Context(), `UPDATE remote_sessions SET status='failed', ended_at=now(), error=$2
 				WHERE command_id=$1::uuid AND status IN ('pending','active')`, id, cleanText(req.LogTail, 500))
 		}
-		if typ == "set_local_password" {
-			var account string
-			var pl map[string]any
-			_ = json.Unmarshal(payload, &pl)
-			if pl != nil {
-				if v, ok := pl["account"].(string); ok {
-					account = v
-				} else if v, ok := pl["username"].(string); ok {
-					account = v
+		if typ == "set_local_password" || typ == "nakivo_sync" {
+			if typ == "set_local_password" {
+				var account string
+				var pl map[string]any
+				_ = json.Unmarshal(payload, &pl)
+				if pl != nil {
+					if v, ok := pl["account"].(string); ok {
+						account = v
+					} else if v, ok := pl["username"].(string); ok {
+						account = v
+					}
 				}
-			}
-			if account != "" {
-				st := map[bool]string{true: "succeeded", false: "failed"}[req.Status == "succeeded"]
-				_, _ = tx.Exec(r.Context(), `UPDATE host_credentials SET last_pushed_at=now(), last_push_status=$3
-					WHERE agent_id=$1::uuid AND account=lower($2)`, a.ID, account, st)
+				if account != "" {
+					st := map[bool]string{true: "succeeded", false: "failed"}[req.Status == "succeeded"]
+					_, _ = tx.Exec(r.Context(), `UPDATE host_credentials SET last_pushed_at=now(), last_push_status=$3
+						WHERE agent_id=$1::uuid AND account=lower($2)`, a.ID, account, st)
+				}
 			}
 			// Never keep plaintext passwords in the commands table after the agent acknowledges the result.
 			_, _ = tx.Exec(r.Context(), `UPDATE commands SET payload = payload - 'password' WHERE id=$1::uuid`, id)
@@ -1134,6 +1209,104 @@ func cleanTextKeepNL(s string, max int) string {
 	return s
 }
 
+func applyNakivoSyncResult(ctx context.Context, tx pgx.Tx, agentID string, payload json.RawMessage, details map[string]any) error {
+	var meta struct {
+		TenantID string `json:"tenant_id"`
+	}
+	_ = json.Unmarshal(payload, &meta)
+	tid := strings.TrimSpace(meta.TenantID)
+	if tid == "" {
+		if details != nil {
+			if v, ok := details["tenant_id"].(string); ok {
+				tid = strings.TrimSpace(v)
+			}
+		}
+	}
+	if tid == "" {
+		_ = tx.QueryRow(ctx, `SELECT tenant_id::text FROM nakivo_connections WHERE probe_agent_id=$1::uuid LIMIT 1`, agentID).Scan(&tid)
+	}
+	if tid == "" {
+		return fmt.Errorf("nakivo_sync: missing tenant_id")
+	}
+	rawJobs, _ := details["jobs"].([]any)
+	var connID string
+	if err := tx.QueryRow(ctx, `SELECT id::text FROM nakivo_connections WHERE tenant_id=$1::uuid`, tid).Scan(&connID); err != nil {
+		return err
+	}
+	for _, item := range rawJobs {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		extID := stringifyAny(m["id"])
+		if extID == "" {
+			continue
+		}
+		name := stringifyAny(m["name"])
+		typ := stringifyAny(m["type"])
+		status := stringifyAny(m["last_status"])
+		lastRun := parseOptionalTime(m["last_run_at"])
+		lastOK := parseOptionalTime(m["last_success_at"])
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO backup_jobs (connection_id, tenant_id, external_id, name, type, last_run_at, last_success_at, last_status)
+			VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8)
+			ON CONFLICT (connection_id, external_id) WHERE connection_id IS NOT NULL DO UPDATE SET
+				name=EXCLUDED.name, type=EXCLUDED.type, last_run_at=EXCLUDED.last_run_at,
+				last_success_at=EXCLUDED.last_success_at, last_status=EXCLUDED.last_status,
+				tenant_id=EXCLUDED.tenant_id`,
+			connID, tid, extID, name, typ, lastRun, lastOK, status); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(ctx, `UPDATE nakivo_connections SET last_error='', last_poll_at=now(), probe_agent_id=COALESCE(probe_agent_id,$2::uuid) WHERE id=$1::uuid`, connID, agentID)
+	return err
+}
+
+func markNakivoSyncFailed(ctx context.Context, tx pgx.Tx, payload json.RawMessage, logTail string) error {
+	var meta struct {
+		TenantID string `json:"tenant_id"`
+	}
+	_ = json.Unmarshal(payload, &meta)
+	tid := strings.TrimSpace(meta.TenantID)
+	if tid == "" {
+		return nil
+	}
+	msg := strings.TrimSpace(logTail)
+	if msg == "" {
+		msg = "nakivo_sync failed"
+	}
+	_, err := tx.Exec(ctx, `UPDATE nakivo_connections SET last_error=$1, last_poll_at=now() WHERE tenant_id=$2::uuid`, msg, tid)
+	return err
+}
+
+func stringifyAny(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return strings.TrimSpace(x)
+	case float64:
+		return strconv.FormatInt(int64(x), 10)
+	case json.Number:
+		return x.String()
+	default:
+		return strings.TrimSpace(fmt.Sprint(x))
+	}
+}
+
+func parseOptionalTime(v any) *time.Time {
+	s := stringifyAny(v)
+	if s == "" {
+		return nil
+	}
+	for _, layout := range []string{time.RFC3339, time.RFC3339Nano, "2006-01-02 15:04:05", "2006-01-02T15:04:05"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return &t
+		}
+	}
+	return nil
+}
+
 // ApplyNetworkProbeResult persists probe results (from an agent or the panel host itself).
 func ApplyNetworkProbeResult(ctx context.Context, tx pgx.Tx, agentID string, payload json.RawMessage, details map[string]any) error {
 	return applyNetworkProbeResult(ctx, tx, agentID, payload, details)
@@ -1155,8 +1328,10 @@ func applyNetworkProbeResult(ctx context.Context, tx pgx.Tx, agentID string, pay
 	raw, _ := details["results"].([]any)
 	// Collapse multiple checks per host — any success means the host is up.
 	type hostAgg struct {
-		ok   bool
-		best map[string]any
+		ok       bool
+		best     map[string]any
+		hostname string
+		sysdescr string
 	}
 	byHost := map[string]*hostAgg{}
 	for _, item := range raw {
@@ -1180,6 +1355,15 @@ func applyNetworkProbeResult(ctx context.Context, tx pgx.Tx, agentID string, pay
 		} else if !agg.ok && agg.best == nil {
 			agg.best = m
 		}
+		if hn, _ := m["hostname"].(string); hn != "" {
+			hn = strings.TrimSpace(strings.TrimSuffix(hn, "."))
+			if hn != "" && !strings.EqualFold(hn, host) && net.ParseIP(hn) == nil {
+				agg.hostname = hn
+			}
+		}
+		if sys, _ := m["sysdescr"].(string); strings.TrimSpace(sys) != "" {
+			agg.sysdescr = strings.TrimSpace(sys)
+		}
 	}
 	for host, agg := range byHost {
 		m := agg.best
@@ -1188,8 +1372,20 @@ func applyNetworkProbeResult(ctx context.Context, tx pgx.Tx, agentID string, pay
 		}
 		okProbe := agg.ok
 		msg, _ := m["message"].(string)
-		sys, _ := m["sysdescr"].(string)
+		sys := agg.sysdescr
+		if sys == "" {
+			sys, _ = m["sysdescr"].(string)
+		}
 		kind, _ := m["kind"].(string)
+		resolvedHost := agg.hostname
+		if resolvedHost == "" {
+			if hn, _ := m["hostname"].(string); hn != "" {
+				hn = strings.TrimSpace(strings.TrimSuffix(hn, "."))
+				if hn != "" && !strings.EqualFold(hn, host) && net.ParseIP(hn) == nil {
+					resolvedHost = hn
+				}
+			}
+		}
 		var deviceID string
 		if okProbe {
 			if err := tx.QueryRow(ctx, `
@@ -1198,9 +1394,13 @@ func applyNetworkProbeResult(ctx context.Context, tx pgx.Tx, agentID string, pay
 				ON CONFLICT (site_id, ip) DO UPDATE SET
 					status='up',
 					last_seen_at=now(),
-					hostname=CASE WHEN EXCLUDED.hostname='' THEN network_devices.hostname ELSE EXCLUDED.hostname END,
+					hostname=CASE
+						WHEN EXCLUDED.hostname='' THEN network_devices.hostname
+						WHEN EXCLUDED.hostname = host(EXCLUDED.ip)::text THEN network_devices.hostname
+						ELSE EXCLUDED.hostname
+					END,
 					snmp_sysdescr=CASE WHEN EXCLUDED.snmp_sysdescr='' THEN network_devices.snmp_sysdescr ELSE EXCLUDED.snmp_sysdescr END
-				RETURNING id::text`, siteID, host, host, sys).Scan(&deviceID); err != nil {
+				RETURNING id::text`, siteID, host, resolvedHost, sys).Scan(&deviceID); err != nil {
 				return err
 			}
 			_, _ = tx.Exec(ctx, `UPDATE network_alerts SET status='closed', closed_at=now()
@@ -1531,8 +1731,21 @@ func (h *Handler) distDir() string {
 	return "/opt/arnet/downloads"
 }
 
+func (h *Handler) agentOTARole(r *http.Request) string {
+	a := current(r)
+	var role string
+	_ = h.DB.QueryRow(r.Context(), `
+		SELECT lower(COALESCE(modules_status->>'role',''))
+		FROM agents WHERE id=$1::uuid`, a.ID).Scan(&role)
+	if role == "" {
+		role = strings.TrimSpace(strings.ToLower(r.URL.Query().Get("role")))
+	}
+	return role
+}
+
 func (h *Handler) handlePackageMeta(w http.ResponseWriter, r *http.Request) {
-	pkg, err := agentpkg.Latest(h.distDir())
+	role := h.agentOTARole(r)
+	pkg, err := agentpkg.LatestForRole(h.distDir(), role)
 	if err != nil {
 		internalErr(w, r, err)
 		return
@@ -1550,14 +1763,40 @@ func (h *Handler) handlePackageMeta(w http.ResponseWriter, r *http.Request) {
 		"version":       pkg.Version,
 		"size":          pkg.Size,
 		"sha256":        pkg.SHA256,
-		"download_path": "/agent/v1/package/download",
+		"kind":          pkg.Kind,
+		"agent_role":    role,
+		"download_path": "/agent/v1/package/download?name=" + pkg.Name,
 	})
 }
 
 func (h *Handler) handlePackageDownload(w http.ResponseWriter, r *http.Request) {
 	a := current(r)
-	// Optional ?name= for operator-deployed MSI/EXE from downloads (deploy_msi).
+	// Optional ?name= for OTA ZIP (agent/scan) or operator-deployed MSI/EXE (deploy_msi).
 	if name := filepath.Base(strings.TrimSpace(r.URL.Query().Get("name"))); name != "" && name != "." && name != ".." {
+		if pkg, err := agentpkg.Resolve(h.distDir(), name); err == nil && pkg != nil {
+			_ = pgx.BeginFunc(r.Context(), h.DB, func(tx pgx.Tx) error {
+				return audit.RecordTx(r.Context(), tx, audit.Entry{
+					ActorType: "agent", ActorID: a.ID, IP: clientIP(r),
+					Action: "agent.package_download", ObjectType: "agent_package", ObjectID: pkg.Name, Result: "ok",
+					Details: map[string]any{"version": pkg.Version, "sha256": pkg.SHA256, "size": pkg.Size, "kind": pkg.Kind},
+				})
+			})
+			ctype := "application/octet-stream"
+			if pkg.Kind == agentpkg.KindZip || pkg.Kind == agentpkg.KindScanZip {
+				ctype = "application/zip"
+			}
+			w.Header().Set("Content-Type", ctype)
+			w.Header().Set("Content-Disposition", `attachment; filename="`+pkg.Name+`"`)
+			if pkg.SHA256 != "" {
+				w.Header().Set("X-ArNet-Package-SHA256", pkg.SHA256)
+			}
+			w.Header().Set("X-ArNet-Package-Version", pkg.Version)
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Accept-Ranges", "bytes")
+			http.ServeFile(w, r, pkg.Path)
+			return
+		}
 		low := strings.ToLower(name)
 		if (strings.HasSuffix(low, ".msi") || strings.HasSuffix(low, ".exe")) && !strings.HasPrefix(low, "arnetagent") {
 			path := filepath.Join(h.distDir(), name)
@@ -1578,7 +1817,8 @@ func (h *Handler) handlePackageDownload(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 	}
-	pkg, err := agentpkg.Latest(h.distDir())
+	role := h.agentOTARole(r)
+	pkg, err := agentpkg.LatestForRole(h.distDir(), role)
 	if err != nil {
 		internalErr(w, r, err)
 		return
@@ -1595,7 +1835,7 @@ func (h *Handler) handlePackageDownload(w http.ResponseWriter, r *http.Request) 
 		return audit.RecordTx(r.Context(), tx, audit.Entry{
 			ActorType: "agent", ActorID: a.ID, IP: clientIP(r),
 			Action: "agent.package_download", ObjectType: "agent_package", ObjectID: pkg.Name, Result: "ok",
-			Details: map[string]any{"version": pkg.Version, "sha256": pkg.SHA256, "size": pkg.Size},
+			Details: map[string]any{"version": pkg.Version, "sha256": pkg.SHA256, "size": pkg.Size, "kind": pkg.Kind, "agent_role": role},
 		})
 	})
 	w.Header().Set("Content-Type", "application/zip")
@@ -1604,12 +1844,14 @@ func (h *Handler) handlePackageDownload(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("X-ArNet-Package-Version", pkg.Version)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Accept-Ranges", "bytes")
 	http.ServeFile(w, r, pkg.Path)
 }
 
 func (h *Handler) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	cur := strings.TrimSpace(r.URL.Query().Get("version"))
-	pkg, err := agentpkg.Latest(h.distDir())
+	role := h.agentOTARole(r)
+	pkg, err := agentpkg.LatestForRole(h.distDir(), role)
 	if err != nil {
 		internalErr(w, r, err)
 		return
@@ -1629,7 +1871,9 @@ func (h *Handler) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		"name":             pkg.Name,
 		"size":             pkg.Size,
 		"sha256":           pkg.SHA256,
-		"download_path":    "/agent/v1/package/download",
+		"kind":             pkg.Kind,
+		"agent_role":       role,
+		"download_path":    "/agent/v1/package/download?name=" + pkg.Name,
 	})
 }
 
@@ -2020,10 +2264,17 @@ func applySnmpInterfaceResult(ctx context.Context, tx pgx.Tx, payload json.RawMe
 			s := toInt64("if_speed")
 			speed = &s
 		}
+		var oper *int
+		if _, ok := m["if_oper_status"]; ok {
+			o := int(toInt64("if_oper_status"))
+			if o > 0 {
+				oper = &o
+			}
+		}
 		_, _ = tx.Exec(ctx, `
-			INSERT INTO snmp_interface_counters (device_id, if_index, if_name, if_descr, if_speed, in_octets, out_octets, in_errors, out_errors)
-			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9)`,
-			pl.DeviceID, idx, name, descr, speed, inOct, outOct, inErr, outErr)
+			INSERT INTO snmp_interface_counters (device_id, if_index, if_name, if_descr, if_speed, if_oper_status, in_octets, out_octets, in_errors, out_errors)
+			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			pl.DeviceID, idx, name, descr, speed, oper, inOct, outOct, inErr, outErr)
 	}
 	// Housekeeping: drop samples older than 7 days (soft purge, non-blocking).
 	_, _ = tx.Exec(ctx, `DELETE FROM snmp_interface_counters WHERE sampled_at < now() - interval '7 days' AND device_id=$1::uuid`, pl.DeviceID)

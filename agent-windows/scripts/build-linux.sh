@@ -13,7 +13,10 @@ if [[ -f /opt/arnet/build/dotnet-windowsdesktop.env ]]; then
 fi
 
 PANEL_URL="${ARNET_PANEL_URL:-https://panel.kolbaskowo.local:9443}"
-PANEL_PIN="${ARNET_SERVER_PIN:-}"
+# PIN POLICY: SHA-256 SPKI of the Caddy *local ROOT* (caddy-local-root.crt) — stable for years.
+# NEVER pin the leaf on :9443 (Caddy "tls internal" rotates leaf keys ~every 12h).
+# NEVER auto-probe live :9443 for the pin. Source: env → install-defaults.pin → compute from CA file.
+PANEL_PIN="${ARNET_SERVER_PIN:-${ARNET_AGENT_SERVER_PIN:-}}"
 SKIP_MSI="${SKIP_MSI:-0}"
 SKIP_TESTS="${SKIP_TESTS:-0}"
 CADDY_CRT="${ARNET_CADDY_ROOT_CRT:-}"
@@ -117,12 +120,26 @@ fi
 
 printf '%s' "$PANEL_URL" > "$out/install-defaults.url"
 if [[ -z "$PANEL_PIN" ]]; then
-  for pinFile in server-pin.txt dist/server-pin.txt "$out/server-pin.txt"; do
-    if [[ -f "$pinFile" ]]; then PANEL_PIN="$(tr -d '\r\n' < "$pinFile")"; break; fi
+  for pinFile in server-pin.txt dist/server-pin.txt "$out/server-pin.txt" \
+      "${ARNET_DOWNLOADS_DIR:-}/install-defaults.pin" /opt/arnet/downloads/install-defaults.pin; do
+    if [[ -n "$pinFile" && -f "$pinFile" ]]; then PANEL_PIN="$(tr -d '\r\n' < "$pinFile")"; break; fi
   done
+fi
+if [[ -z "$PANEL_PIN" && -n "$ca" && -f "$ca" ]]; then
+  PANEL_PIN="$(ARNET_CA_FILE="$ca" python3 - <<'PY'
+import hashlib, os
+from cryptography import x509
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+c = x509.load_pem_x509_certificate(open(os.environ["ARNET_CA_FILE"], "rb").read())
+print(hashlib.sha256(c.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).hexdigest())
+PY
+)"
+  echo "PANEL_PIN derived from CA root SPKI ($ca)"
 fi
 if [[ -n "$PANEL_PIN" ]]; then
   printf '%s' "$PANEL_PIN" > "$out/install-defaults.pin"
+else
+  echo "WARN: no PANEL_PIN (set ARNET_SERVER_PIN to Caddy local ROOT SPKI)" >&2
 fi
 
 zip_path="dist/ArNetAgent-${ver}-win-x64.zip"
@@ -141,6 +158,30 @@ with zipfile.ZipFile("$zip_path", "w", compression=zipfile.ZIP_DEFLATED) as z:
 PY
 fi
 echo "ZIP: $zip_path ($(stat -c%s "$zip_path") bytes)"
+
+# Lean Scan Server OTA ZIP (same ArNetAgent.exe; no tray/remote helper).
+scan_zip_dir="$(mktemp -d /tmp/arnet-scan-zip-XXXXXX)"
+scan_zip_path="dist/ArNetScanServer-${ver}-win-x64.zip"
+cp -f "$out/ArNetAgent.exe" "$scan_zip_dir/ArNetAgent.exe"
+[[ -f "$out/update-format.txt" ]] && cp -f "$out/update-format.txt" "$scan_zip_dir/update-format.txt"
+[[ -f "$out/update-publisher.pem" ]] && cp -f "$out/update-publisher.pem" "$scan_zip_dir/update-publisher.pem"
+[[ -f "$out/caddy-local-root.crt" ]] && cp -f "$out/caddy-local-root.crt" "$scan_zip_dir/caddy-local-root.crt"
+[[ -f "$out/install-defaults.url" ]] && cp -f "$out/install-defaults.url" "$scan_zip_dir/install-defaults.url"
+[[ -f "$out/install-defaults.pin" ]] && cp -f "$out/install-defaults.pin" "$scan_zip_dir/install-defaults.pin"
+printf '%s' "scan_server" > "$scan_zip_dir/agent-role.txt"
+rm -f "$scan_zip_path"
+python3 - <<PY
+import zipfile, pathlib
+root = pathlib.Path("$scan_zip_dir")
+outp = pathlib.Path("$scan_zip_path")
+outp.parent.mkdir(parents=True, exist_ok=True)
+with zipfile.ZipFile(outp, "w", compression=zipfile.ZIP_DEFLATED) as z:
+    for p in sorted(root.rglob("*")):
+        if p.is_file():
+            z.write(p, p.relative_to(root).as_posix())
+PY
+rm -rf "$scan_zip_dir"
+echo "Scan ZIP: $scan_zip_path ($(stat -c%s "$scan_zip_path") bytes)"
 
 if [[ "$SKIP_MSI" != "1" ]]; then
   # WiX 5 CLI is Windows-only; on Linux build via Wine Docker image (jkroepke/wixtoolset).
@@ -299,7 +340,7 @@ cp -f "$ARNET_WIX_OUT" "$ARNET_WIX_DEST"
 fi
 
 echo "==> SHA256"
-sha256sum "$out"/ArNetAgent.exe "$zip_path" dist/ArNetAgent-${ver}-x64.msi dist/ArNetScanServer-${ver}-x64.msi 2>/dev/null || true
+sha256sum "$out"/ArNetAgent.exe "$zip_path" "$scan_zip_path" dist/ArNetAgent-${ver}-x64.msi dist/ArNetScanServer-${ver}-x64.msi 2>/dev/null || true
 
 # Optional: install into panel downloads and refresh stable/latest names.
 # Example: ARNET_DOWNLOADS_DIR=/opt/arnet/downloads ARNET_UPDATE_PUBLISHER_KEY=... ./scripts/build-linux.sh
@@ -308,6 +349,10 @@ if [[ -n "$DOWNLOADS_DIR" && -d "$DOWNLOADS_DIR" ]]; then
   echo "==> Install into ${DOWNLOADS_DIR}"
   install -m 0644 "$zip_path" "${DOWNLOADS_DIR}/ArNetAgent-${ver}-win-x64.zip"
   install -m 0644 "$zip_path" "${DOWNLOADS_DIR}/ArNetAgent-win-x64.zip"
+  if [[ -f "$scan_zip_path" ]]; then
+    install -m 0644 "$scan_zip_path" "${DOWNLOADS_DIR}/ArNetScanServer-${ver}-win-x64.zip"
+    ln -sfn "ArNetScanServer-${ver}-win-x64.zip" "${DOWNLOADS_DIR}/ArNetScanServer-latest-win-x64.zip"
+  fi
   if [[ -f "dist/ArNetAgent-${ver}-x64.msi" ]]; then
     install -m 0644 "dist/ArNetAgent-${ver}-x64.msi" "${DOWNLOADS_DIR}/ArNetAgent-${ver}-x64.msi"
     install -m 0644 "dist/ArNetAgent-${ver}-x64.msi" "${DOWNLOADS_DIR}/ArNetAgent-x64.msi"
@@ -327,6 +372,11 @@ if [[ -n "$DOWNLOADS_DIR" && -d "$DOWNLOADS_DIR" ]]; then
     install -m 0644 "${DOWNLOADS_DIR}/ArNetAgent-${ver}-win-x64.zip.sig" \
       "${DOWNLOADS_DIR}/ArNetAgent-win-x64.zip.sig"
     ln -sfn "ArNetAgent-${ver}-win-x64.zip.sig" "${DOWNLOADS_DIR}/ArNetAgent-latest-win-x64.zip.sig"
+    if [[ -f "${DOWNLOADS_DIR}/ArNetScanServer-${ver}-win-x64.zip" ]]; then
+      openssl dgst -sha256 -sign "$PUB_KEY" -out "${DOWNLOADS_DIR}/ArNetScanServer-${ver}-win-x64.zip.sig" \
+        "${DOWNLOADS_DIR}/ArNetScanServer-${ver}-win-x64.zip"
+      ln -sfn "ArNetScanServer-${ver}-win-x64.zip.sig" "${DOWNLOADS_DIR}/ArNetScanServer-latest-win-x64.zip.sig"
+    fi
   fi
   ln -sfn "ArNetAgent-${ver}-win-x64.zip" "${DOWNLOADS_DIR}/ArNetAgent-latest-win-x64.zip"
   touch "${DOWNLOADS_DIR}/ArNetAgent-${ver}-win-x64.zip" \

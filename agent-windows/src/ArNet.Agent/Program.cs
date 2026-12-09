@@ -16,6 +16,10 @@ if (args.Length >= 2 && args[0] == SelfUpdater.ApplyArg)
     return SelfUpdater.ApplyUpdate(args[1]);
 
 var builder = Host.CreateApplicationBuilder(args);
+// Load options before Windows Service registration so Scan Server binds to ArNetScanServer
+// (MSI service name), not ArNetAgent — otherwise SCM start fails and the host never enrolls.
+var options = AgentOptions.Load(builder.Configuration);
+AgentInfo.ConfigureFromOptions(options);
 builder.Services.AddWindowsService(o => o.ServiceName = AgentInfo.ServiceName);
 if (OperatingSystem.IsWindows())
 {
@@ -23,7 +27,6 @@ if (OperatingSystem.IsWindows())
     AgentInfo.RefreshWindowsServiceDescription();
 }
 
-var options = AgentOptions.Load(builder.Configuration);
 builder.Services.AddSingleton(options);
 builder.Services.AddSingleton<StateStore>();
 builder.Services.AddSingleton<IClientCertificateStore>(sp =>
@@ -50,6 +53,29 @@ return 0;
 static void AddEventLog(ILoggingBuilder logging)
 {
 #pragma warning disable CA1416 // lambda runs only on Windows (guarded by caller)
-    logging.AddEventLog(s => { s.SourceName = AgentInfo.ServiceName; s.LogName = "Application"; });
+    // Scan Server uses a new SCM/Event source name (ArNetScanServer). If the source is missing,
+    // the first LogInformation can throw and the worker dies before enroll — host stays "Running"
+    // with no panel registration. Create the source up front; fall back to ArNetAgent if needed.
+    var source = AgentInfo.ServiceName;
+    try
+    {
+        if (!System.Diagnostics.EventLog.SourceExists(source))
+            System.Diagnostics.EventLog.CreateEventSource(source, "Application");
+    }
+    catch
+    {
+        source = AgentInfo.EndpointServiceName;
+        try
+        {
+            if (!System.Diagnostics.EventLog.SourceExists(source))
+                System.Diagnostics.EventLog.CreateEventSource(source, "Application");
+        }
+        catch
+        {
+            // Last resort: skip Event Log (console / debug providers still work when interactive).
+            return;
+        }
+    }
+    logging.AddEventLog(s => { s.SourceName = source; s.LogName = "Application"; });
 #pragma warning restore CA1416
 }

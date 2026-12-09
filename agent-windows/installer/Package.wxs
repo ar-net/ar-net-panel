@@ -61,6 +61,15 @@
       </Directory>
     </StandardDirectory>
 
+    <!-- Tray holds locks on ArNetAgentTray.exe — close it before ServiceControl stops the service / file replace. -->
+    <util:CloseApplication Id="CloseArNetAgentTray"
+                           Target="ArNetAgentTray.exe"
+                           CloseMessage="yes"
+                           RebootPrompt="no"
+                           TerminateProcess="5000"
+                           Timeout="15"
+                           EndSessionMessage="yes" />
+
     <Feature Id="Main" Title="Ar-Net Agent" Level="1">
       <Component Id="AgentExe" Directory="INSTALLFOLDER" Bitness="always64">
         <File Id="ArNetAgentExe" Source="$(var.PublishDir)ArNetAgent.exe" KeyPath="yes" />

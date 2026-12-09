@@ -92,8 +92,22 @@ type AgentRow struct {
 	SelfUpdateLogTail      string `json:"-"`
 }
 
+// ListAgentsOpts controls ListAgents filtering.
+type ListAgentsOpts struct {
+	// IncludeSuperseded keeps revoked stubs that have a live duplicate
+	// (same tenant + machine_guid or hostname). Default false soft-hides them
+	// so Agenci/Computers stay clean after OTA re-enrollment.
+	IncludeSuperseded bool
+}
+
 // ListAgents returns agents with derived fields, optionally scoped to tenant/branch.
+// Superseded revoked stubs are soft-hidden by default.
 func (s *Store) ListAgents(ctx context.Context, tenantID, branchID string) ([]AgentRow, error) {
+	return s.ListAgentsOpts(ctx, tenantID, branchID, ListAgentsOpts{})
+}
+
+// ListAgentsOpts returns agents with the given list options.
+func (s *Store) ListAgentsOpts(ctx context.Context, tenantID, branchID string, opts ListAgentsOpts) ([]AgentRow, error) {
 	// Aggregate missing patches once (LEFT JOIN) instead of a correlated subquery per agent.
 	// Active + latest self_update via LATERAL for OTA status (variant B).
 	q := `SELECT g.id::text, COALESCE(g.tenant_id::text,''), COALESCE(g.branch_id::text,''), COALESCE(t.name,'—'), COALESCE(b.name,''),
@@ -138,6 +152,23 @@ func (s *Store) ListAgents(ctx context.Context, tenantID, branchID string) ([]Ag
 	if branchID != "" {
 		args = append(args, branchID)
 		q += fmt.Sprintf(` AND g.branch_id=$%d::uuid`, len(args))
+	}
+	if !opts.IncludeSuperseded {
+		// Hide revoked stubs superseded by a live agent on the same machine or hostname.
+		q += ` AND NOT (
+			g.status = 'revoked'
+			AND EXISTS (
+				SELECT 1 FROM agents live
+				WHERE live.tenant_id IS NOT DISTINCT FROM g.tenant_id
+				  AND live.status <> 'revoked'
+				  AND live.enrolled_at IS NOT NULL
+				  AND live.id <> g.id
+				  AND (
+					(NULLIF(g.machine_guid,'') IS NOT NULL AND live.machine_guid = g.machine_guid)
+					OR lower(live.hostname) = lower(g.hostname)
+				  )
+			)
+		)`
 	}
 	q += ` ORDER BY t.name, b.name, g.hostname`
 	rows, err := s.DB.Query(ctx, q, args...)
@@ -669,13 +700,18 @@ func (s *Store) ListBackupJobs(ctx context.Context, tenantID string) ([]BackupJo
 
 // NakivoConn is the connection config (secret never returned).
 type NakivoConn struct {
-	BaseURL        string     `json:"base_url"`
-	Username       string     `json:"username"`
-	SecretSet      bool       `json:"secret_set"`
-	TLSFingerprint string     `json:"tls_fingerprint"`
-	LastPollAt     *time.Time `json:"last_poll_at"`
-	LastError      string     `json:"last_error"`
-	UpdatedAt      *time.Time `json:"updated_at"`
+	BaseURL          string     `json:"base_url"`
+	Username         string     `json:"username"`
+	SecretSet        bool       `json:"secret_set"`
+	TLSFingerprint   string     `json:"tls_fingerprint"`
+	ProbeAgentID     string     `json:"probe_agent_id,omitempty"`
+	ProbeHostname    string     `json:"probe_hostname,omitempty"`
+	ProbeOnline      bool       `json:"probe_online,omitempty"`
+	ProbeAgentRole   string     `json:"probe_agent_role,omitempty"`
+	LastPollAt       *time.Time `json:"last_poll_at"`
+	LastError        string     `json:"last_error"`
+	UpdatedAt        *time.Time `json:"updated_at"`
+	PendingCommandID string     `json:"pending_command_id,omitempty"`
 }
 
 // ResolveNakivoTenant returns tenant UUID: explicit id, else slug 'default'.
@@ -697,23 +733,103 @@ func (s *Store) GetNakivo(ctx context.Context, tenantID string) (*NakivoConn, er
 		return nil, err
 	}
 	var c NakivoConn
-	err = s.DB.QueryRow(ctx, `SELECT base_url, username, secret_enc IS NOT NULL, tls_fingerprint, last_poll_at, last_error, updated_at
-		FROM nakivo_connections WHERE tenant_id=$1::uuid`, tid).
-		Scan(&c.BaseURL, &c.Username, &c.SecretSet, &c.TLSFingerprint, &c.LastPollAt, &c.LastError, &c.UpdatedAt)
+	var probeID, probeHost, probeRole *string
+	var probeOnline bool
+	err = s.DB.QueryRow(ctx, `
+		SELECT nc.base_url, nc.username, nc.secret_enc IS NOT NULL, nc.tls_fingerprint,
+			nc.probe_agent_id::text, a.hostname,
+			COALESCE(a.status='active' AND a.last_heartbeat_at > now() - interval '3 minutes', false),
+			lower(COALESCE(a.modules_status->>'role','')),
+			nc.last_poll_at, nc.last_error, nc.updated_at
+		FROM nakivo_connections nc
+		LEFT JOIN agents a ON a.id = nc.probe_agent_id
+		WHERE nc.tenant_id=$1::uuid`, tid).
+		Scan(&c.BaseURL, &c.Username, &c.SecretSet, &c.TLSFingerprint,
+			&probeID, &probeHost, &probeOnline, &probeRole,
+			&c.LastPollAt, &c.LastError, &c.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
-	return &c, err
+	if err != nil {
+		return nil, err
+	}
+	if probeID != nil {
+		c.ProbeAgentID = *probeID
+	}
+	if probeHost != nil {
+		c.ProbeHostname = *probeHost
+	}
+	c.ProbeOnline = probeOnline
+	if probeRole != nil {
+		c.ProbeAgentRole = *probeRole
+	}
+	_ = s.DB.QueryRow(ctx, `
+		SELECT c.id::text FROM commands c
+		JOIN nakivo_connections nc ON nc.probe_agent_id = c.agent_id
+		WHERE nc.tenant_id=$1::uuid AND c.type='nakivo_sync'
+		  AND c.status IN ('queued','delivered','running')
+		ORDER BY c.created_at DESC LIMIT 1`, tid).Scan(&c.PendingCommandID)
+	return &c, nil
 }
 
 // UpsertNakivoTx stores connection for tenantID; secretEnc nil keeps the existing secret.
-func UpsertNakivoTx(ctx context.Context, tx pgx.Tx, tenantID, baseURL, user, fp string, secretEnc []byte, by string) error {
-	_, err := tx.Exec(ctx, `INSERT INTO nakivo_connections (tenant_id, base_url, username, tls_fingerprint, secret_enc, updated_by)
-		VALUES ($1::uuid, $2, $3, $4, $5, $6)
+// probeAgent empty clears the binding; probeOmit keeps the existing probe_agent_id.
+func UpsertNakivoTx(ctx context.Context, tx pgx.Tx, tenantID, baseURL, user, fp string, secretEnc []byte, by string, probeAgent string, probeOmit bool) error {
+	var probe any
+	if !probeOmit {
+		if strings.TrimSpace(probeAgent) == "" {
+			probe = nil
+		} else {
+			probe = strings.TrimSpace(probeAgent)
+		}
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO nakivo_connections (tenant_id, base_url, username, tls_fingerprint, secret_enc, probe_agent_id, updated_by)
+		VALUES ($1::uuid, $2, $3, $4, $5, $6::uuid, $7)
 		ON CONFLICT (tenant_id) DO UPDATE SET base_url=EXCLUDED.base_url, username=EXCLUDED.username, tls_fingerprint=EXCLUDED.tls_fingerprint,
-		secret_enc=COALESCE(EXCLUDED.secret_enc, nakivo_connections.secret_enc), updated_by=EXCLUDED.updated_by, updated_at=now(),
-		last_error=''`, tenantID, baseURL, user, fp, secretEnc, by)
+		secret_enc=COALESCE(EXCLUDED.secret_enc, nakivo_connections.secret_enc),
+		probe_agent_id=CASE WHEN $8::boolean THEN nakivo_connections.probe_agent_id ELSE EXCLUDED.probe_agent_id END,
+		updated_by=EXCLUDED.updated_by, updated_at=now(),
+		last_error=''`, tenantID, baseURL, user, fp, secretEnc, probe, by, probeOmit)
 	return err
+}
+
+// ListNakivoProbeCandidates returns online agents preferred for LAN Director sync (scan_server first).
+func (s *Store) ListNakivoProbeCandidates(ctx context.Context, tenantID string) ([]map[string]any, error) {
+	rows, err := s.DB.Query(ctx, `
+		SELECT g.id::text, g.hostname, COALESCE(t.name,'—'),
+			COALESCE(g.status='active' AND g.last_heartbeat_at > now() - interval '3 minutes', false),
+			lower(COALESCE(g.modules_status->>'role','')),
+			COALESCE(host(g.last_ip),''), g.agent_version
+		FROM agents g
+		LEFT JOIN tenants t ON t.id=g.tenant_id
+		WHERE g.status <> 'revoked'
+		  AND ($1 = '' OR g.tenant_id = $1::uuid)
+		ORDER BY
+			CASE WHEN lower(COALESCE(g.modules_status->>'role','')) = 'scan_server' THEN 0 ELSE 1 END,
+			CASE WHEN g.status='active' AND g.last_heartbeat_at > now() - interval '3 minutes' THEN 0 ELSE 1 END,
+			g.hostname
+		LIMIT 200`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []map[string]any
+	for rows.Next() {
+		var id, host, client, role, ip, ver string
+		var online bool
+		if err := rows.Scan(&id, &host, &client, &online, &role, &ip, &ver); err != nil {
+			return nil, err
+		}
+		out = append(out, map[string]any{
+			"id": id, "hostname": host, "client": client, "online": online,
+			"role": role, "last_ip": ip, "agent_version": ver,
+			"is_scan_server": role == "scan_server",
+		})
+	}
+	if out == nil {
+		out = []map[string]any{}
+	}
+	return out, nil
 }
 
 // Patch row.

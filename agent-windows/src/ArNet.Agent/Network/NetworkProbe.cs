@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net;
 using System.Net.Http;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -8,7 +10,8 @@ using Lextm.SharpSnmpLib.Messaging;
 namespace ArNet.Agent.Network;
 
 /// <summary>
-/// Site network probe: ICMP ping, TCP port checks, lightweight SNMP GET (sysDescr).
+/// Site network probe: ICMP ping, TCP port checks, lightweight SNMP GET (sysDescr),
+/// and reverse-DNS hostname resolution for discovered hosts.
 /// Targets come from the signed command payload (CIDR sweep from the panel).
 /// </summary>
 public static class NetworkProbe
@@ -22,6 +25,7 @@ public static class NetworkProbe
 
         var list = targets.EnumerateArray().ToList();
         var results = new Dictionary<string, object?>[list.Count];
+        var hostnames = new ConcurrentDictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         using var gate = new SemaphoreSlim(MaxParallel, MaxParallel);
         var tasks = new List<Task>(list.Count);
         for (var i = 0; i < list.Count; i++)
@@ -53,6 +57,12 @@ public static class NetworkProbe
                     row["kind"] = kind;
                     if (t.TryGetProperty("check_id", out var cid) && cid.ValueKind == JsonValueKind.String)
                         row["check_id"] = cid.GetString();
+                    if (row.TryGetValue("ok", out var okObj) && okObj is true)
+                    {
+                        var resolved = await ResolveHostnameCachedAsync(host, hostnames, ct).ConfigureAwait(false);
+                        if (!string.IsNullOrEmpty(resolved))
+                            row["hostname"] = resolved;
+                    }
                     results[idx] = row;
                 }
                 finally
@@ -65,7 +75,38 @@ public static class NetworkProbe
 
         var final = results.Where(r => r is not null).Cast<Dictionary<string, object?>>().ToList();
         var up = final.Count(r => r.TryGetValue("ok", out var o) && o is true);
-        return (true, $"sprawdzono {final.Count}, up={up}", new Dictionary<string, object?> { ["results"] = final, ["up"] = up, ["total"] = final.Count });
+        var named = final.Count(r => r.TryGetValue("hostname", out var hn) && hn is string s && !string.IsNullOrWhiteSpace(s));
+        return (true, $"sprawdzono {final.Count}, up={up}, hostnames={named}", new Dictionary<string, object?> { ["results"] = final, ["up"] = up, ["total"] = final.Count, ["hostnames"] = named });
+    }
+
+    /// <summary>PTR / reverse DNS once per IP (shared across parallel checks).</summary>
+    private static async Task<string?> ResolveHostnameCachedAsync(string host, ConcurrentDictionary<string, string?> cache, CancellationToken ct)
+    {
+        if (cache.TryGetValue(host, out var cached))
+            return cached;
+        var resolved = await TryResolveHostnameAsync(host, ct).ConfigureAwait(false);
+        cache.TryAdd(host, resolved);
+        return resolved;
+    }
+
+    private static async Task<string?> TryResolveHostnameAsync(string host, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return null;
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromMilliseconds(900));
+            var entry = await Dns.GetHostEntryAsync(host, cts.Token).ConfigureAwait(false);
+            var name = (entry.HostName ?? "").Trim().TrimEnd('.');
+            if (string.IsNullOrEmpty(name)) return null;
+            if (IPAddress.TryParse(name, out _)) return null;
+            if (string.Equals(name, host, StringComparison.OrdinalIgnoreCase)) return null;
+            return name;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static async Task<Dictionary<string, object?>> PingAsync(string host, CancellationToken ct)
@@ -512,11 +553,11 @@ public static class NetworkProbe
                 cts2.CancelAfter(2000);
                 var resp = await udp.ReceiveAsync(cts2.Token).ConfigureAwait(false);
                 var n = TryExtractNumber(resp.Buffer);
-                if (!int.TryParse(n, out ifCount) || ifCount < 1 || ifCount > 64) ifCount = 0;
+                if (!int.TryParse(n, out ifCount) || ifCount < 1 || ifCount > 128) ifCount = 0;
             }
             if (ifCount == 0) return (false, result);
 
-            // 2. For each interface: GET ifDescr, ifInOctets, ifOutOctets, ifSpeed
+            // 2. For each interface: descr, operStatus, speed, HC64 octets (fallback 32-bit), errors
             for (int idx = 1; idx <= ifCount; idx++)
             {
                 async Task<long?> GetCounter(int[] oid)
@@ -548,18 +589,24 @@ public static class NetworkProbe
                 }
 
                 var descr   = await GetString(new[] { 1, 3, 6, 1, 2, 1, 2, 2, 1, 2, idx }).ConfigureAwait(false);
+                var oper    = await GetCounter(new[] { 1, 3, 6, 1, 2, 1, 2, 2, 1, 8, idx }).ConfigureAwait(false);
                 var speed   = await GetCounter(new[] { 1, 3, 6, 1, 2, 1, 2, 2, 1, 5, idx }).ConfigureAwait(false);
-                var inOct   = await GetCounter(new[] { 1, 3, 6, 1, 2, 1, 2, 2, 1, 10, idx }).ConfigureAwait(false);
-                var outOct  = await GetCounter(new[] { 1, 3, 6, 1, 2, 1, 2, 2, 1, 16, idx }).ConfigureAwait(false);
+                // Prefer ifXTable 64-bit counters when available.
+                var inOct   = await GetCounter(new[] { 1, 3, 6, 1, 2, 1, 31, 1, 1, 1, 6, idx }).ConfigureAwait(false)
+                              ?? await GetCounter(new[] { 1, 3, 6, 1, 2, 1, 2, 2, 1, 10, idx }).ConfigureAwait(false);
+                var outOct  = await GetCounter(new[] { 1, 3, 6, 1, 2, 1, 31, 1, 1, 1, 10, idx }).ConfigureAwait(false)
+                              ?? await GetCounter(new[] { 1, 3, 6, 1, 2, 1, 2, 2, 1, 16, idx }).ConfigureAwait(false);
                 var inErr   = await GetCounter(new[] { 1, 3, 6, 1, 2, 1, 2, 2, 1, 14, idx }).ConfigureAwait(false);
                 var outErr  = await GetCounter(new[] { 1, 3, 6, 1, 2, 1, 2, 2, 1, 20, idx }).ConfigureAwait(false);
 
-                if (inOct == null && outOct == null) continue; // skip empty/non-responding
+                // Keep down/admin ports that answer operStatus even without counters.
+                if (inOct == null && outOct == null && oper == null) continue;
                 result.Add(new Dictionary<string, object?>
                 {
                     ["if_index"]  = idx,
                     ["if_descr"]  = descr ?? "",
                     ["if_speed"]  = speed,
+                    ["if_oper_status"] = oper,
                     ["in_octets"] = inOct  ?? 0L,
                     ["out_octets"]= outOct ?? 0L,
                     ["in_errors"] = inErr  ?? 0L,

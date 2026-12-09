@@ -19,7 +19,6 @@ import (
 	"github.com/ar-net/ar-net-panel/server/internal/agentpkg"
 	"github.com/ar-net/ar-net-panel/server/internal/audit"
 	"github.com/ar-net/ar-net-panel/server/internal/auth"
-	"github.com/ar-net/ar-net-panel/server/internal/nakivo"
 	"github.com/ar-net/ar-net-panel/server/internal/store"
 )
 
@@ -126,7 +125,9 @@ func (e userErr) Error() string { return e.msg }
 func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 	c := current(r)
 	tid, bid := requestScope(r)
-	agents, err := s.Store.ListAgents(r.Context(), tid, bid)
+	includeSuperseded := r.URL.Query().Get("include_superseded") == "1" ||
+		r.URL.Query().Get("include_superseded") == "true"
+	agents, err := s.Store.ListAgentsOpts(r.Context(), tid, bid, store.ListAgentsOpts{IncludeSuperseded: includeSuperseded})
 	if err != nil {
 		s.internalErr(w, r, err)
 		return
@@ -512,13 +513,21 @@ type selfUpdateQueued struct {
 	Online        bool   `json:"online"`
 }
 
-// loadLatestSignedPackage returns the newest ZIP under AgentDistDir with a valid .sig.
+// loadLatestSignedPackage returns the newest endpoint agent ZIP under AgentDistDir with a valid .sig.
 func (s *Server) loadLatestSignedPackage() (*agentpkg.Info, string, error) {
-	pkg, err := agentpkg.Latest(s.agentDistDir())
+	return s.loadLatestSignedPackageForRole("")
+}
+
+// loadLatestSignedPackageForRole picks ArNetAgent-*-win-x64.zip or ArNetScanServer-*-win-x64.zip.
+func (s *Server) loadLatestSignedPackageForRole(role string) (*agentpkg.Info, string, error) {
+	pkg, err := agentpkg.LatestForRole(s.agentDistDir(), role)
 	if err != nil {
 		return nil, "", err
 	}
 	if pkg == nil {
+		if strings.EqualFold(role, "scan_server") {
+			return nil, "", userErr{404, "no_package", "Brak paczki Scan Server OTA — wgraj ArNetScanServer-*-win-x64.zip (+ .sig)."}
+		}
 		return nil, "", userErr{404, "no_package", "Brak paczki agenta w /opt/arnet/downloads — najpierw wgraj ArNetAgent-*-win-x64.zip."}
 	}
 	if !agentpkg.SupportsSignedUpdates(pkg.Version) {
@@ -532,6 +541,14 @@ func (s *Server) loadLatestSignedPackage() (*agentpkg.Info, string, error) {
 		return nil, "", userErr{409, "missing_package_signature", "Brak poprawnego pliku podpisu ZIP.sig obok paczki."}
 	}
 	return pkg, sig, nil
+}
+
+func (s *Server) agentRole(ctx context.Context, agentID string) string {
+	var role string
+	_ = s.Store.DB.QueryRow(ctx, `
+		SELECT lower(COALESCE(modules_status->>'role',''))
+		FROM agents WHERE id=$1::uuid`, agentID).Scan(&role)
+	return role
 }
 
 // annotateOutdatedFromPackage marks agents older than the on-disk ZIP as outdated
@@ -559,11 +576,12 @@ func (s *Server) annotateOutdatedFromPackage(agents []store.AgentRow) string {
 
 func (s *Server) queueAgentSelfUpdate(r *http.Request, agentID string, force bool, pkg *agentpkg.Info, signature string) (selfUpdateQueued, error) {
 	var out selfUpdateQueued
-	var host, ver, status string
+	var host, ver, status, role string
 	var online bool
 	err := s.Store.DB.QueryRow(r.Context(), `SELECT hostname, COALESCE(agent_version,''), status::text,
-		(last_heartbeat_at IS NOT NULL AND last_heartbeat_at > now() - interval '3 minutes')
-		FROM agents WHERE id=$1`, agentID).Scan(&host, &ver, &status, &online)
+		(last_heartbeat_at IS NOT NULL AND last_heartbeat_at > now() - interval '3 minutes'),
+		lower(COALESCE(modules_status->>'role',''))
+		FROM agents WHERE id=$1`, agentID).Scan(&host, &ver, &status, &online, &role)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, userErr{404, "not_found", "Nie znaleziono agenta."}
 	}
@@ -576,16 +594,29 @@ func (s *Server) queueAgentSelfUpdate(r *http.Request, agentID string, force boo
 	if !agentpkg.SupportsSignedUpdates(ver) {
 		return out, userErr{409, "manual_migration_required", "Agent wymaga ręcznej migracji z zaufanego źródła do wersji co najmniej 0.4.3."}
 	}
+	// When caller passed a generic endpoint ZIP, re-resolve for scan_server hosts.
+	if role == "scan_server" && (pkg == nil || pkg.Kind == agentpkg.KindZip) {
+		spkg, ssig, serr := s.loadLatestSignedPackageForRole("scan_server")
+		if serr != nil {
+			return out, serr
+		}
+		pkg, signature = spkg, ssig
+	}
 	if !force && store.CompareVersions(ver, pkg.Version) >= 0 {
 		return out, userErr{409, "already_current", "Agent ma już wersję " + ver + " (≥ " + pkg.Version + "). Użyj force, aby wymusić ponowną instalację."}
 	}
+	if role == "" {
+		role = "endpoint"
+	}
+	downloadPath := "/agent/v1/package/download?name=" + url.QueryEscape(pkg.Name)
 	payload := map[string]any{
 		"target_version":    pkg.Version,
 		"package_name":      pkg.Name,
 		"sha256":            pkg.SHA256,
 		"package_signature": signature,
 		"size":              pkg.Size,
-		"download_path":     "/agent/v1/package/download",
+		"download_path":     downloadPath,
+		"agent_role":        role,
 		"force":             force,
 	}
 	uid := current(r).User.ID
@@ -599,7 +630,7 @@ func (s *Server) queueAgentSelfUpdate(r *http.Request, agentID string, force boo
 		cmdID, err = store.EnqueueCommand(r.Context(), tx, s.CmdSigner, agentID, "self_update", payload, 2*time.Hour, &uid, &uid)
 		return audit.Entry{
 			Action: "agent.self_update", ObjectType: "agent", ObjectID: agentID,
-			Details: map[string]any{"hostname": host, "from": ver, "to": pkg.Version, "command_id": cmdID, "sha256": pkg.SHA256, "force": force},
+			Details: map[string]any{"hostname": host, "from": ver, "to": pkg.Version, "command_id": cmdID, "sha256": pkg.SHA256, "force": force, "agent_role": role, "package": pkg.Name},
 		}, err
 	})
 	if err != nil {
@@ -896,7 +927,8 @@ func (s *Server) handleAgentSelfUpdate(w http.ResponseWriter, r *http.Request) {
 	if !s.reauth(w, r, req.TOTPCode) {
 		return
 	}
-	pkg, sig, err := s.loadLatestSignedPackage()
+	role := s.agentRole(r.Context(), id)
+	pkg, sig, err := s.loadLatestSignedPackageForRole(role)
 	if err != nil {
 		s.txErr(w, r, err)
 		return
@@ -909,7 +941,7 @@ func (s *Server) handleAgentSelfUpdate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"ok": true, "command_id": res.CommandID, "hostname": res.Hostname,
 		"from_version": res.FromVersion, "target_version": res.TargetVersion,
-		"package": res.Package, "online": res.Online,
+		"package": res.Package, "online": res.Online, "agent_role": role,
 		"note": "Komenda self_update w kolejce — agent pobierze paczkę po mTLS przy następnym cyklu (≤ ~60 s gdy online).",
 	})
 }
@@ -924,11 +956,6 @@ func (s *Server) handleAgentsUpdateOutdated(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if !s.reauth(w, r, req.TOTPCode) {
-		return
-	}
-	pkg, sig, err := s.loadLatestSignedPackage()
-	if err != nil {
-		s.txErr(w, r, err)
 		return
 	}
 	tid, bid := requestScope(r)
@@ -946,12 +973,26 @@ func (s *Server) handleAgentsUpdateOutdated(w http.ResponseWriter, r *http.Reque
 	}
 	var queued []selfUpdateQueued
 	var skipped []map[string]any
+	var targetVer, targetPkg string
 	for _, a := range agents {
 		if a.Status == "revoked" || !a.Outdated {
 			continue
 		}
 		if len(want) > 0 && !want[a.ID] {
 			continue
+		}
+		role := s.agentRole(r.Context(), a.ID)
+		pkg, sig, err := s.loadLatestSignedPackageForRole(role)
+		if err != nil {
+			reason := err.Error()
+			if ue, ok := err.(userErr); ok {
+				reason = ue.msg
+			}
+			skipped = append(skipped, map[string]any{"id": a.ID, "hostname": a.Hostname, "reason": reason})
+			continue
+		}
+		if targetVer == "" {
+			targetVer, targetPkg = pkg.Version, pkg.Name
 		}
 		res, err := s.queueAgentSelfUpdate(r, a.ID, false, pkg, sig)
 		if err != nil {
@@ -971,9 +1012,9 @@ func (s *Server) handleAgentsUpdateOutdated(w http.ResponseWriter, r *http.Reque
 		skipped = []map[string]any{}
 	}
 	writeJSON(w, 200, map[string]any{
-		"ok": true, "target_version": pkg.Version, "package": pkg.Name,
+		"ok": true, "target_version": targetVer, "package": targetPkg,
 		"queued": queued, "skipped": skipped,
-		"note": "Zlecono self_update dla agentów poniżej wersji paczki. Hosty < 0.4.3 wymagają ręcznej migracji (MSI/ZIP).",
+		"note": "Zlecono self_update (agent ZIP lub Scan Server ZIP wg roli). Hosty < 0.4.3 wymagają ręcznej migracji (MSI/ZIP).",
 	})
 }
 
@@ -1138,15 +1179,29 @@ func (s *Server) handleBackupJobs(w http.ResponseWriter, r *http.Request) {
 			in++
 		}
 	}
-	status := "Konektor Nakivo: skonfiguruj Director i uruchom synchronizację."
+	status := "Konektor Nakivo: skonfiguruj Director i skaner LAN, potem Synchronizuj."
 	if conn != nil {
-		if conn.LastError != "" {
+		if conn.PendingCommandID != "" {
+			host := conn.ProbeHostname
+			if host == "" {
+				host = "skaner LAN"
+			}
+			status = "Nakivo: sync w toku przez " + host
+		} else if conn.LastError != "" {
 			status = "Nakivo: " + conn.LastError
 		} else if conn.LastPollAt != nil {
-			status = "Nakivo: ostatnia synchronizacja " + conn.LastPollAt.Format(time.RFC3339)
+			via := ""
+			if conn.ProbeHostname != "" {
+				via = " (przez " + conn.ProbeHostname + ")"
+			}
+			status = "Nakivo: ostatnia synchronizacja " + conn.LastPollAt.Format(time.RFC3339) + via
 		}
 	}
-	writeJSON(w, 200, map[string]any{"jobs": nz(jobs), "in_rpo": in, "total": len(jobs), "nakivo": conn, "connector_status": status})
+	cands, _ := s.Store.ListNakivoProbeCandidates(r.Context(), tid)
+	if cands == nil {
+		cands = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"jobs": nz(jobs), "in_rpo": in, "total": len(jobs), "nakivo": conn, "connector_status": status, "probe_candidates": cands})
 }
 
 func (s *Server) handleNakivoGet(w http.ResponseWriter, r *http.Request) {
@@ -1160,19 +1215,24 @@ func (s *Server) handleNakivoGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resolved, _ := s.Store.ResolveNakivoTenant(r.Context(), tid)
-	writeJSON(w, 200, map[string]any{"connection": conn, "tenant_id": resolved})
+	cands, _ := s.Store.ListNakivoProbeCandidates(r.Context(), resolved)
+	if cands == nil {
+		cands = []map[string]any{}
+	}
+	writeJSON(w, 200, map[string]any{"connection": conn, "tenant_id": resolved, "probe_candidates": cands})
 }
 
 var reFingerprint = regexp.MustCompile(`^([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$`)
 
 func (s *Server) handleNakivoPut(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TenantID       string `json:"tenant_id"`
-		BaseURL        string `json:"base_url"`
-		Username       string `json:"username"`
-		Password       string `json:"password"`
-		TLSFingerprint string `json:"tls_fingerprint"`
-		TOTPCode       string `json:"totp_code"`
+		TenantID       string  `json:"tenant_id"`
+		BaseURL        string  `json:"base_url"`
+		Username       string  `json:"username"`
+		Password       string  `json:"password"`
+		TLSFingerprint string  `json:"tls_fingerprint"`
+		ProbeAgentID   *string `json:"probe_agent_id"`
+		TOTPCode       string  `json:"totp_code"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -1208,6 +1268,27 @@ func (s *Server) handleNakivoPut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad_tenant", "Nieznany klient (tenant).")
 		return
 	}
+	probeOmit := req.ProbeAgentID == nil
+	probeID := ""
+	if !probeOmit {
+		probeID = strings.TrimSpace(*req.ProbeAgentID)
+		if probeID != "" {
+			if !reUUID.MatchString(probeID) {
+				writeErr(w, 400, "bad_probe", "Nieprawidłowy skaner / sonda.")
+				return
+			}
+			var ok bool
+			err = s.Store.DB.QueryRow(r.Context(), `
+				SELECT EXISTS(
+					SELECT 1 FROM agents WHERE id=$1::uuid AND status<>'revoked'
+					  AND ($2 = '' OR tenant_id IS NULL OR tenant_id=$2::uuid)
+				)`, probeID, tid).Scan(&ok)
+			if err != nil || !ok {
+				writeErr(w, 400, "bad_probe", "Wybrany skaner/sonda nie należy do tego klienta lub jest odwołany.")
+				return
+			}
+		}
+	}
 	aad := []byte("nakivo:" + tid)
 	var enc []byte
 	if req.Password != "" {
@@ -1217,9 +1298,10 @@ func (s *Server) handleNakivoPut(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	err = s.txAudit(r, func(tx pgx.Tx) (audit.Entry, error) {
-		err := store.UpsertNakivoTx(r.Context(), tx, tid, u.String(), user, fp, enc, current(r).User.ID)
+		err := store.UpsertNakivoTx(r.Context(), tx, tid, u.String(), user, fp, enc, current(r).User.ID, probeID, probeOmit)
 		return audit.Entry{Action: "nakivo.connection_update", ObjectType: "nakivo_connection", ObjectID: tid,
-			Details: map[string]any{"tenant_id": tid, "base_url": u.String(), "username": user, "secret_changed": enc != nil, "tls_fingerprint_set": fp != ""}}, err
+			Details: map[string]any{"tenant_id": tid, "base_url": u.String(), "username": user, "secret_changed": enc != nil,
+				"tls_fingerprint_set": fp != "", "probe_agent_id": probeID, "probe_updated": !probeOmit}}, err
 	})
 	if err != nil {
 		s.txErr(w, r, err)
@@ -1239,8 +1321,9 @@ func (s *Server) openNakivoSecret(enc []byte, tenantID string) ([]byte, error) {
 
 func (s *Server) handleNakivoSync(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TenantID string `json:"tenant_id"`
-		TOTPCode string `json:"totp_code"`
+		TenantID     string `json:"tenant_id"`
+		ProbeAgentID string `json:"probe_agent_id"`
+		TOTPCode     string `json:"totp_code"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -1257,20 +1340,32 @@ func (s *Server) handleNakivoSync(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad_tenant", "Nieznany klient (tenant).")
 		return
 	}
-	n, err := s.syncNakivoTenant(r.Context(), tid)
+	uid := current(r).User.ID
+	cmdID, agentID, host, err := s.enqueueNakivoSync(r.Context(), tid, strings.TrimSpace(req.ProbeAgentID), &uid)
 	if err != nil {
-		if strings.Contains(err.Error(), "not configured") {
-			writeErr(w, 409, "nakivo_not_configured", err.Error())
-			return
+		msg := err.Error()
+		switch {
+		case strings.Contains(msg, "not configured"):
+			writeErr(w, 409, "nakivo_not_configured", "Skonfiguruj adres Director, konto API i hasło.")
+		case strings.Contains(msg, "no probe"):
+			writeErr(w, 409, "nakivo_no_probe", "Brak skanera/sondy w LAN dla tego klienta. Wybierz Scan Server (lub probe agent) i zapisz połączenie.")
+		case strings.Contains(msg, "already queued"):
+			writeErr(w, 409, "nakivo_sync_pending", "Synchronizacja już jest w kolejce skanera — poczekaj na wynik.")
+		default:
+			writeErr(w, 502, "nakivo_sync_failed", msg)
 		}
-		writeErr(w, 502, "nakivo_sync_failed", err.Error())
 		return
 	}
-	_ = s.Audit.Record(r.Context(), audit.Entry{ActorType: "user", ActorID: current(r).User.ID, Action: "nakivo.sync", ObjectType: "nakivo_connection", ObjectID: tid, Result: "ok", Details: map[string]any{"jobs": n, "tenant_id": tid}})
-	writeJSON(w, 200, map[string]any{"ok": true, "jobs": n, "tenant_id": tid})
+	_ = s.Audit.Record(r.Context(), audit.Entry{ActorType: "user", ActorID: uid, Action: "nakivo.sync_enqueue", ObjectType: "nakivo_connection", ObjectID: tid, Result: "ok",
+		Details: map[string]any{"tenant_id": tid, "command_id": cmdID, "probe_agent_id": agentID, "hostname": host}})
+	writeJSON(w, 200, map[string]any{
+		"ok": true, "queued": true, "command_id": cmdID, "tenant_id": tid,
+		"probe_agent_id": agentID, "hostname": host,
+		"message": "Sync przez skaner LAN: " + host + " — wynik pojawi się po odczycie API Directora.",
+	})
 }
 
-// SyncNakivoJobs polls all configured Directors (background ticker).
+// SyncNakivoJobs enqueues LAN probe sync for all configured tenants (background ticker).
 func (s *Server) SyncNakivoJobs(ctx context.Context) (int, error) {
 	rows, err := s.Store.DB.Query(ctx, `
 		SELECT tenant_id::text FROM nakivo_connections
@@ -1285,69 +1380,123 @@ func (s *Server) SyncNakivoJobs(ctx context.Context) (int, error) {
 		if rows.Scan(&tid) != nil {
 			continue
 		}
-		n, err := s.syncNakivoTenant(ctx, tid)
-		if err != nil {
-			slog.Warn("nakivo auto-sync", "tenant", tid, "err", err)
+		if _, _, _, err := s.enqueueNakivoSync(ctx, tid, "", nil); err != nil {
+			if strings.Contains(err.Error(), "already queued") {
+				continue
+			}
+			slog.Warn("nakivo auto-sync enqueue", "tenant", tid, "err", err)
 			continue
 		}
-		total += n
+		total++
 	}
 	return total, nil
 }
 
-func (s *Server) syncNakivoTenant(ctx context.Context, tid string) (int, error) {
+func (s *Server) resolveNakivoProbeAgent(ctx context.Context, tid, preferred string) (agentID, hostname string, err error) {
+	if preferred != "" {
+		if !reUUID.MatchString(preferred) {
+			return "", "", fmt.Errorf("no probe: bad id")
+		}
+		err = s.Store.DB.QueryRow(ctx, `
+			SELECT id::text, hostname FROM agents
+			WHERE id=$1::uuid AND status<>'revoked'
+			  AND ($2 = '' OR tenant_id IS NULL OR tenant_id=$2::uuid)`, preferred, tid).Scan(&agentID, &hostname)
+		if err != nil {
+			return "", "", fmt.Errorf("no probe: agent not found")
+		}
+		return agentID, hostname, nil
+	}
+	_ = s.Store.DB.QueryRow(ctx, `SELECT probe_agent_id::text FROM nakivo_connections WHERE tenant_id=$1::uuid`, tid).Scan(&preferred)
+	if preferred != "" {
+		return s.resolveNakivoProbeAgent(ctx, tid, preferred)
+	}
+	// Prefer online scan_server for tenant, else any online agent, else site probe_agent.
+	err = s.Store.DB.QueryRow(ctx, `
+		SELECT id::text, hostname FROM agents
+		WHERE status='active' AND revoked_at IS NULL
+		  AND last_heartbeat_at > now() - interval '5 minutes'
+		  AND ($1 = '' OR tenant_id=$1::uuid)
+		ORDER BY
+			CASE WHEN lower(COALESCE(modules_status->>'role',''))='scan_server' THEN 0 ELSE 1 END,
+			last_heartbeat_at DESC NULLS LAST
+		LIMIT 1`, tid).Scan(&agentID, &hostname)
+	if err == nil {
+		return agentID, hostname, nil
+	}
+	err = s.Store.DB.QueryRow(ctx, `
+		SELECT a.id::text, a.hostname
+		FROM network_sites s
+		JOIN agents a ON a.id = s.probe_agent_id
+		WHERE s.enabled AND a.status<>'revoked'
+		  AND ($1 = '' OR s.tenant_id=$1::uuid)
+		ORDER BY CASE WHEN a.last_heartbeat_at > now() - interval '5 minutes' THEN 0 ELSE 1 END,
+			a.last_heartbeat_at DESC NULLS LAST
+		LIMIT 1`, tid).Scan(&agentID, &hostname)
+	if err != nil {
+		return "", "", fmt.Errorf("no probe agent online for tenant")
+	}
+	return agentID, hostname, nil
+}
+
+func (s *Server) enqueueNakivoSync(ctx context.Context, tid, preferredProbe string, requestedBy *string) (cmdID, agentID, hostname string, err error) {
 	var baseURL, user, fp string
 	var secretEnc []byte
-	err := s.Store.DB.QueryRow(ctx, `SELECT base_url, username, tls_fingerprint, secret_enc
-		FROM nakivo_connections WHERE tenant_id=$1::uuid`, tid).Scan(&baseURL, &user, &fp, &secretEnc)
-	if errors.Is(err, pgx.ErrNoRows) || len(secretEnc) == 0 {
-		return 0, fmt.Errorf("nakivo not configured")
+	var storedProbe *string
+	err = s.Store.DB.QueryRow(ctx, `
+		SELECT base_url, username, tls_fingerprint, secret_enc, probe_agent_id::text
+		FROM nakivo_connections WHERE tenant_id=$1::uuid`, tid).
+		Scan(&baseURL, &user, &fp, &secretEnc, &storedProbe)
+	if errors.Is(err, pgx.ErrNoRows) || len(secretEnc) == 0 || strings.TrimSpace(baseURL) == "" {
+		return "", "", "", fmt.Errorf("nakivo not configured")
 	}
 	if err != nil {
-		return 0, err
+		return "", "", "", err
 	}
 	plain, err := s.openNakivoSecret(secretEnc, tid)
 	if err != nil {
-		return 0, err
+		return "", "", "", err
 	}
-	fpHex := strings.ReplaceAll(strings.ToLower(fp), ":", "")
-	client := nakivo.NewHTTP(baseURL, user, string(plain), fpHex)
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
-	if err := client.Login(ctx); err != nil {
-		_, _ = s.Store.DB.Exec(ctx, `UPDATE nakivo_connections SET last_error=$1, last_poll_at=now() WHERE tenant_id=$2::uuid`, err.Error(), tid)
-		return 0, err
+	if preferredProbe == "" && storedProbe != nil {
+		preferredProbe = *storedProbe
 	}
-	jobs, err := client.ListJobs(ctx)
+	agentID, hostname, err = s.resolveNakivoProbeAgent(ctx, tid, preferredProbe)
 	if err != nil {
-		_, _ = s.Store.DB.Exec(ctx, `UPDATE nakivo_connections SET last_error=$1, last_poll_at=now() WHERE tenant_id=$2::uuid`, err.Error(), tid)
-		return 0, err
+		return "", "", "", err
+	}
+	var pending string
+	_ = s.Store.DB.QueryRow(ctx, `
+		SELECT id::text FROM commands
+		WHERE agent_id=$1::uuid AND type='nakivo_sync' AND status IN ('queued','delivered','running')
+		  AND created_at > now() - interval '15 minutes'
+		ORDER BY created_at DESC LIMIT 1`, agentID).Scan(&pending)
+	if pending != "" {
+		return pending, agentID, hostname, fmt.Errorf("already queued")
+	}
+	payload := map[string]any{
+		"tenant_id":        tid,
+		"base_url":         strings.TrimRight(baseURL, "/"),
+		"username":         user,
+		"password":         string(plain),
+		"tls_fingerprint":  fp,
+		"read_only":        true,
 	}
 	err = pgx.BeginFunc(ctx, s.Store.DB, func(tx pgx.Tx) error {
-		var connID string
-		if err := tx.QueryRow(ctx, `SELECT id::text FROM nakivo_connections WHERE tenant_id=$1::uuid`, tid).Scan(&connID); err != nil {
-			return err
+		var e error
+		cmdID, e = store.EnqueueCommand(ctx, tx, s.CmdSigner, agentID, "nakivo_sync", payload, 30*time.Minute, requestedBy, requestedBy)
+		if e != nil {
+			return e
 		}
-		for _, j := range jobs {
-			_, err := tx.Exec(ctx, `
-				INSERT INTO backup_jobs (connection_id, tenant_id, external_id, name, type, last_run_at, last_success_at, last_status)
-				VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8)
-				ON CONFLICT (connection_id, external_id) WHERE connection_id IS NOT NULL DO UPDATE SET
-					name=EXCLUDED.name, type=EXCLUDED.type, last_run_at=EXCLUDED.last_run_at,
-					last_success_at=EXCLUDED.last_success_at, last_status=EXCLUDED.last_status,
-					tenant_id=EXCLUDED.tenant_id`,
-				connID, tid, j.ID, j.Name, j.Type, j.LastRunAt, j.LastSuccessAt, j.LastStatus)
-			if err != nil {
-				return err
-			}
+		if preferredProbe != "" && (storedProbe == nil || *storedProbe != preferredProbe) {
+			_, _ = tx.Exec(ctx, `UPDATE nakivo_connections SET probe_agent_id=$2::uuid, updated_at=now() WHERE tenant_id=$1::uuid`, tid, preferredProbe)
+		} else if storedProbe == nil {
+			_, _ = tx.Exec(ctx, `UPDATE nakivo_connections SET probe_agent_id=$2::uuid, updated_at=now() WHERE tenant_id=$1::uuid`, tid, agentID)
 		}
-		_, err := tx.Exec(ctx, `UPDATE nakivo_connections SET last_error='', last_poll_at=now() WHERE id=$1::uuid`, connID)
-		return err
+		return nil
 	})
 	if err != nil {
-		return 0, err
+		return "", "", "", err
 	}
-	return len(jobs), nil
+	return cmdID, agentID, hostname, nil
 }
 
 func (s *Server) handleBackupJobRPO(w http.ResponseWriter, r *http.Request) {

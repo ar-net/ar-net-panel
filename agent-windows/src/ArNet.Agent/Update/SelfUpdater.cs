@@ -39,9 +39,18 @@ public static class SelfUpdater
         if (!force && !string.IsNullOrEmpty(target) && CompareVersion(AgentInfo.Version, target) >= 0)
             return (true, $"już na {AgentInfo.Version} (≥ {target}) — pominięto");
 
+        var role = payload.TryGetProperty("agent_role", out var ar) && ar.ValueKind == JsonValueKind.String
+            ? (ar.GetString() ?? "")
+            : "";
+        if (string.IsNullOrWhiteSpace(role))
+            role = options.IsScanServer ? AgentOptions.RoleScanServer : AgentOptions.RoleEndpoint;
+        var isScan = string.Equals(role, AgentOptions.RoleScanServer, StringComparison.OrdinalIgnoreCase)
+                     || options.IsScanServer
+                     || string.Equals(AgentInfo.ServiceName, AgentInfo.ScanServerServiceName, StringComparison.OrdinalIgnoreCase);
+
         // Staging may fall back to DataDir when Program Files is not writable, but the
         // publisher trust anchor is resolved independently (Program Files, DataDir, exe dir).
-        var trustDir = ResolveTrustDir(options.DataDir);
+        var trustDir = ResolveTrustDir(options.DataDir, isScan);
         var updateDir = Path.Combine(trustDir, "update");
         Directory.CreateDirectory(updateDir);
         var zipPath = Path.Combine(updateDir, "package.zip");
@@ -52,14 +61,32 @@ public static class SelfUpdater
         if (publisherKeyPath is null)
             return (false, $"brak lokalnego klucza wydawcy ({PublisherKeyFile}) — zainstaluj klucz (Install-ArNetAgent / Set-UpdatePublisherKey / MSI) lub ponów OTA po deploy_msi");
 
-        log.LogInformation("Pobieram paczkę aktualizacji ({Target})…", target);
-        await client.DownloadToFileAsync("agent/v1/package/download", zipPath, ct).ConfigureAwait(false);
+        var downloadRel = "agent/v1/package/download";
+        if (payload.TryGetProperty("download_path", out var dp) && dp.ValueKind == JsonValueKind.String)
+        {
+            var p = (dp.GetString() ?? "").Trim().TrimStart('/');
+            if (p.StartsWith("agent/v1/package/download", StringComparison.OrdinalIgnoreCase))
+                downloadRel = p;
+        }
+        else if (payload.TryGetProperty("package_name", out var pn) && pn.ValueKind == JsonValueKind.String)
+        {
+            var name = Path.GetFileName(pn.GetString() ?? "");
+            if (!string.IsNullOrWhiteSpace(name))
+                downloadRel = $"agent/v1/package/download?name={Uri.EscapeDataString(name)}";
+        }
+        else if (isScan)
+        {
+            downloadRel = "agent/v1/package/download?role=scan_server";
+        }
+
+        log.LogInformation("Pobieram paczkę aktualizacji ({Target}, role={Role}) z {Path}…", target, role, downloadRel);
+        await client.DownloadToFileAsync(downloadRel, zipPath, ct).ConfigureAwait(false);
 
         var shaActual = await Sha256FileAsync(zipPath, ct).ConfigureAwait(false);
         if (!string.Equals(shaActual, shaExpect, StringComparison.OrdinalIgnoreCase))
             return (false, $"SHA-256 niezgodne: oczekiwano {shaExpect}, otrzymano {shaActual}");
 
-        var (verified, error) = VerifyAndExtract(zipPath, publisherKeyPath, signature, newExe, newHelper);
+        var (verified, error) = VerifyAndExtract(zipPath, publisherKeyPath, signature, newExe, isScan ? null : newHelper);
         if (!verified) return (false, error);
 
         // After a verified package, refresh the trust anchor into both install roots so
@@ -207,10 +234,13 @@ public static class SelfUpdater
                 Log("Brak pliku: " + newExePath);
                 return 2;
             }
-            var installDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ArNet", "Agent");
+            var stageDir = Path.GetDirectoryName(newExePath) ?? "";
+            var isScan = ResolveIsScanServer(stageDir, newExePath);
+            if (isScan)
+                AgentInfo.ConfigureFromOptions(new AgentOptions { AgentRole = AgentOptions.RoleScanServer });
+            var installDir = ResolveInstallDir(isScan);
             var target = Path.Combine(installDir, AgentExeName);
             var backup = Path.Combine(installDir, AgentExeName + ".prev");
-            var stageDir = Path.GetDirectoryName(newExePath) ?? "";
             var helperSrc = Path.Combine(stageDir, RemoteHelperExeName);
             var helperDst = Path.Combine(installDir, RemoteHelperExeName);
             var traySrc = Path.Combine(stageDir, TrayExeName);
@@ -221,16 +251,22 @@ public static class SelfUpdater
             var defaultsUrlSrc = Path.Combine(stageDir, "install-defaults.url");
             var defaultsPinSrc = Path.Combine(stageDir, "install-defaults.pin");
             Directory.CreateDirectory(installDir);
-            Log($"apply from {newExePath} -> {target}");
+            Log($"apply from {newExePath} -> {target} (role={(isScan ? "scan_server" : "endpoint")}, svc={AgentInfo.ServiceName})");
 
             if (OperatingSystem.IsWindows())
             {
-                // Unlock tray + remote helper before replace (interactive-session processes hold files).
-                TryKillTray();
-                TryKillRemoteHelper();
-                RunSc("stop", AgentInfo.ServiceName);
-                if (!WaitUntilNotRunning(AgentInfo.ServiceName, 90))
-                    Log("WARNING: service still RUNNING after stop — will retry replace");
+                // Endpoint: tray first then service. Scan Server has no tray — service only.
+                if (isScan)
+                {
+                    Log("update shutdown: scan_server — stop ArNetScanServer only");
+                    RunSc("stop", AgentInfo.ScanServerServiceName);
+                    if (!WaitUntilNotRunning(AgentInfo.ScanServerServiceName, 90))
+                        Log("WARNING: ArNetScanServer still RUNNING after stop — will retry replace");
+                }
+                else
+                {
+                    StopTrayThenServiceForUpdate(Log);
+                }
             }
 
             if (File.Exists(target))
@@ -260,31 +296,31 @@ public static class SelfUpdater
                     {
                         File.Move(tmp, target);
                     }
-                    if (File.Exists(helperSrc))
-                        File.Copy(helperSrc, helperDst, overwrite: true);
-                    // Tray is optional in older ZIPs; when present it must land next to the service exe
-                    // so TrayLauncher can start ArNetAgentTray in the interactive user session.
-                    // First OTA onto a tray-capable build may be extracted by an older agent that
-                    // only staged ArNetAgent.exe — recover tray/icon from package.zip in that case.
-                    EnsureStagedTrayFromPackage(stageDir, Log);
-                    if (File.Exists(traySrc))
+                    // Tray / remote helper: endpoint agent only. Scan Server MSI has neither.
+                    if (!isScan)
                     {
-                        try { File.Copy(traySrc, trayDst, overwrite: true); }
-                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        if (File.Exists(helperSrc))
+                            File.Copy(helperSrc, helperDst, overwrite: true);
+                        EnsureStagedTrayFromPackage(stageDir, Log);
+                        if (File.Exists(traySrc))
                         {
-                            Log("tray copy: " + ex.Message);
-                            TryKillTray();
-                            File.Copy(traySrc, trayDst, overwrite: true);
+                            try { File.Copy(traySrc, trayDst, overwrite: true); }
+                            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                            {
+                                Log("tray copy: " + ex.Message);
+                                StopTrayProcesses(Log);
+                                File.Copy(traySrc, trayDst, overwrite: true);
+                            }
                         }
-                    }
-                    else
-                    {
-                        Log("tray missing in staging (package had no ArNetAgentTray.exe)");
-                    }
-                    if (File.Exists(trayIconSrc))
-                    {
-                        try { File.Copy(trayIconSrc, trayIconDst, overwrite: true); }
-                        catch (Exception ex) { Log("tray icon copy: " + ex.Message); }
+                        else
+                        {
+                            Log("tray missing in staging (package had no ArNetAgentTray.exe)");
+                        }
+                        if (File.Exists(trayIconSrc))
+                        {
+                            try { File.Copy(trayIconSrc, trayIconDst, overwrite: true); }
+                            catch (Exception ex) { Log("tray icon copy: " + ex.Message); }
+                        }
                     }
                     // Publisher key refresh is best-effort: locked Program Files ACLs must not
                     // abort binary replace / service restart (that left hosts offline after OTA).
@@ -302,7 +338,7 @@ public static class SelfUpdater
                         {
                             var dataDir = Path.Combine(
                                 Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-                                "ArNet", "Agent");
+                                "ArNet", isScan ? "ScanServer" : "Agent");
                             Directory.CreateDirectory(dataDir);
                             File.Copy(pemSrc, Path.Combine(dataDir, PublisherKeyFile), overwrite: true);
                         }
@@ -381,9 +417,10 @@ public static class SelfUpdater
             try { if (File.Exists(helperSrc)) File.Delete(helperSrc); } catch (Exception) { }
             try { if (File.Exists(traySrc)) File.Delete(traySrc); } catch (Exception) { }
             try { if (File.Exists(trayIconSrc)) File.Delete(trayIconSrc); } catch (Exception) { }
-            // Service start recreates the logon task; nudge tray into the active interactive session.
-            if (OperatingSystem.IsWindows() && File.Exists(trayDst))
+            // Service start recreates the logon task; re-enable (we /DISABLE during shutdown) and nudge tray.
+            if (OperatingSystem.IsWindows() && !isScan && File.Exists(trayDst))
             {
+                RunTool("schtasks.exe", "/Change /TN \"ArNetAgentTray\" /ENABLE", 15_000);
                 try
                 {
                     using var p = Process.Start(new ProcessStartInfo
@@ -624,7 +661,7 @@ public static class SelfUpdater
         // Copy defaults next to the install dir for operators / repair scripts
         try
         {
-            var installDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ArNet", "Agent");
+            var installDir = ResolveInstallDir(ResolveIsScanServer(stageDir, Path.Combine(stageDir, AgentExeName)));
             if (File.Exists(urlPath)) File.Copy(urlPath, Path.Combine(installDir, "install-defaults.url"), overwrite: true);
             if (File.Exists(pinPath)) File.Copy(pinPath, Path.Combine(installDir, "install-defaults.pin"), overwrite: true);
         }
@@ -697,14 +734,53 @@ public static class SelfUpdater
         }
     }
 
-    private static void TryKillTray()
+    /// <summary>
+    /// Update shutdown order (required): interactive tray first, then Windows service,
+    /// only then binary replace. Tray locks <c>ArNetAgentTray.exe</c> / icon and talks to
+    /// the service over the named pipe — stopping the service first leaves the tray running
+    /// and file replace fails or the tray respawns against a half-updated tree.
+    /// </summary>
+    private static void StopTrayThenServiceForUpdate(Action<string> log)
+    {
+        log("update shutdown: 1) tray → 2) service → 3) replace");
+        StopTrayProcesses(log);
+
+        TryKillImage(RemoteHelperExeName);
+        WaitUntilProcessGone("ArNetRemoteHelper", 15, log);
+
+        RunSc("stop", AgentInfo.ServiceName);
+        if (!WaitUntilNotRunning(AgentInfo.ServiceName, 90))
+            log("WARNING: service still RUNNING after stop — will retry replace");
+
+        // Service stop can race a late tray reconnect; clear tray again before file replace.
+        StopTrayProcesses(log);
+    }
+
+    private static void StopTrayProcesses(Action<string> log)
+    {
+        // End + disable logon task so schtasks cannot relaunch tray while we stop the service.
+        RunTool("schtasks.exe", "/End /TN \"ArNetAgentTray\"", 15_000);
+        RunTool("schtasks.exe", "/Change /TN \"ArNetAgentTray\" /DISABLE", 15_000);
+        TryKillImage(TrayExeName);
+        if (!WaitUntilProcessGone("ArNetAgentTray", 30, log))
+        {
+            TryKillImage(TrayExeName);
+            WaitUntilProcessGone("ArNetAgentTray", 15, log);
+        }
+    }
+
+    private static void TryKillTray() => TryKillImage(TrayExeName);
+
+    private static void TryKillRemoteHelper() => TryKillImage(RemoteHelperExeName);
+
+    private static void TryKillImage(string imageName)
     {
         try
         {
             using var p = Process.Start(new ProcessStartInfo
             {
                 FileName = "taskkill.exe",
-                Arguments = $"/IM {TrayExeName} /F",
+                Arguments = $"/IM {imageName} /F",
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
@@ -715,20 +791,45 @@ public static class SelfUpdater
         catch { /* best-effort */ }
     }
 
-    private static void TryKillRemoteHelper()
+    private static bool WaitUntilProcessGone(string processName, int timeoutSec, Action<string> log)
+    {
+        for (var i = 0; i < timeoutSec; i++)
+        {
+            try
+            {
+                if (Process.GetProcessesByName(processName).Length == 0)
+                    return true;
+            }
+            catch { return true; }
+            Thread.Sleep(1000);
+        }
+        try
+        {
+            var n = Process.GetProcessesByName(processName).Length;
+            if (n > 0)
+            {
+                log($"WARNING: {processName} still running ({n}) after {timeoutSec}s");
+                return false;
+            }
+        }
+        catch { /* ignore */ }
+        return true;
+    }
+
+    private static void RunTool(string fileName, string arguments, int waitMs)
     {
         try
         {
             using var p = Process.Start(new ProcessStartInfo
             {
-                FileName = "taskkill.exe",
-                Arguments = $"/IM {RemoteHelperExeName} /F",
+                FileName = fileName,
+                Arguments = arguments,
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             });
-            p?.WaitForExit(10_000);
+            p?.WaitForExit(waitMs);
         }
         catch { /* best-effort */ }
     }
@@ -767,14 +868,84 @@ public static class SelfUpdater
         {
             var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
             if (!string.IsNullOrEmpty(pf))
+            {
                 yield return Path.Combine(pf, "ArNet", "Agent");
+                yield return Path.Combine(pf, "ArNet", "ScanServer");
+            }
             var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
             if (!string.IsNullOrEmpty(pf86))
+            {
                 yield return Path.Combine(pf86, "ArNet", "Agent");
+                yield return Path.Combine(pf86, "ArNet", "ScanServer");
+            }
         }
         var exeDir = Path.GetDirectoryName(Environment.ProcessPath);
         if (!string.IsNullOrEmpty(exeDir))
             yield return exeDir;
+    }
+
+    /// <summary>True when this host is a Scan Server (path, registry, or agent-role.txt in package).</summary>
+    private static bool ResolveIsScanServer(string stageDir, string stagedExe)
+    {
+        if (string.Equals(AgentInfo.ServiceName, AgentInfo.ScanServerServiceName, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (AgentInfo.ResolveServiceName() == AgentInfo.ScanServerServiceName)
+            return true;
+        try
+        {
+            var roleFile = Path.Combine(stageDir ?? "", "agent-role.txt");
+            if (File.Exists(roleFile)
+                && File.ReadAllText(roleFile).Trim().Equals(AgentOptions.RoleScanServer, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        catch { /* ignore */ }
+        try
+        {
+            var zipPath = Path.Combine(stageDir ?? "", "package.zip");
+            if (File.Exists(zipPath))
+            {
+                using var zip = ZipFile.OpenRead(zipPath);
+                var ent = zip.Entries.FirstOrDefault(e =>
+                    e.Name.Equals("agent-role.txt", StringComparison.OrdinalIgnoreCase) && e.Length > 0);
+                if (ent != null)
+                {
+                    using var sr = new StreamReader(ent.Open());
+                    if (sr.ReadToEnd().Trim().Equals(AgentOptions.RoleScanServer, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+        }
+        catch { /* ignore */ }
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                using var k = Registry.LocalMachine.OpenSubKey(AgentOptions.ScanServerRegistryPath);
+                var role = k?.GetValue("AgentRole") as string;
+                if (string.Equals(role, AgentOptions.RoleScanServer, StringComparison.OrdinalIgnoreCase))
+                {
+                    var scanExe = Path.Combine(ResolveInstallDir(true), AgentExeName);
+                    var agentExe = Path.Combine(ResolveInstallDir(false), AgentExeName);
+                    // Prefer scan when ScanServer is the live install (Agent exe missing or only a stray staging tree).
+                    if (File.Exists(scanExe) && !File.Exists(agentExe))
+                        return true;
+                    if (File.Exists(scanExe) && stagedExe != null
+                        && stagedExe.Contains($"{Path.DirectorySeparatorChar}ScanServer{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                    if (File.Exists(scanExe) && !ServiceRunning(AgentInfo.EndpointServiceName)
+                        && (ServiceRunning(AgentInfo.ScanServerServiceName) || QueryService(AgentInfo.ScanServerServiceName).Length > 0))
+                        return true;
+                }
+            }
+            catch { /* ignore */ }
+        }
+        return false;
+    }
+
+    private static string ResolveInstallDir(bool scanServer)
+    {
+        var leaf = scanServer ? "ScanServer" : "Agent";
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ArNet", leaf);
     }
 
     /// <summary>Copy publisher key from a verified ZIP into Program Files and ProgramData.</summary>
@@ -809,10 +980,10 @@ public static class SelfUpdater
     }
 
     /// <summary>OTA staging dir on Windows (SYSTEM/service); falls back to <paramref name="dataDir"/> when not writable (tests/dev).</summary>
-    private static string ResolveTrustDir(string dataDir)
+    private static string ResolveTrustDir(string dataDir, bool scanServer = false)
     {
         if (!OperatingSystem.IsWindows()) return dataDir;
-        var install = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ArNet", "Agent");
+        var install = ResolveInstallDir(scanServer);
         try
         {
             Directory.CreateDirectory(Path.Combine(install, "update"));

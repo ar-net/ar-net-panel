@@ -54,7 +54,8 @@ public sealed class AgentWorker : BackgroundService
         if (errs.Count > 0)
         {
             foreach (var e in errs) _log.LogError("Błąd konfiguracji: {Err}", e);
-            _log.LogError("Agent nie wystartuje bez poprawnej konfiguracji (agent.json / rejestr HKLM\\{Path}).", AgentOptions.RegistryPath);
+            var regPath = _o.IsScanServer ? AgentOptions.ScanServerRegistryPath : AgentOptions.RegistryPath;
+            _log.LogError("Agent nie wystartuje bez poprawnej konfiguracji (agent.json / rejestr HKLM\\{Path}).", regPath);
             return;
         }
         _state = _states.Load();
@@ -333,6 +334,11 @@ public sealed class AgentWorker : BackgroundService
                     await _client.AckAsync(c.Id, ct);
                     var (instOk, instMsg, instDet) = await WindowsUpdate.WuExecutor.InstallAsync(c.Payload, ct);
                     await _client.ResultAsync(c.Id, new CommandResult(instOk ? "succeeded" : "failed", instOk ? 0 : 1, instMsg, instDet), ct);
+                    break;
+                case "nakivo_sync":
+                    await _client.AckAsync(c.Id, ct);
+                    var (nkOk, nkMsg, nkDet) = await Commands.NakivoSync.RunAsync(c.Payload, ct);
+                    await _client.ResultAsync(c.Id, new CommandResult(nkOk ? "succeeded" : "failed", nkOk ? 0 : 1, nkMsg, nkDet), ct);
                     break;
                 case "network_probe":
                     await _client.AckAsync(c.Id, ct);

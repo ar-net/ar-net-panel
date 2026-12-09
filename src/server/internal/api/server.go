@@ -538,6 +538,7 @@ func (s *Server) PanelHandler() http.Handler {
 						r.Post("/agents/{id}/exe-registry/collect", s.handleAgentExeRegistryCollect)
 						r.Post("/agents/{id}/file-distribute", s.handleAgentFileDistribute)
 						r.Post("/network/snmp-oid-profiles/{id}/apply", s.handleSNMPOidProfileApply)
+						r.Post("/network/snmp-packs/ensure", s.handleNetworkSNMPPackEnsure)
 						r.Post("/network/devices/{id}/counters", s.handleDeviceCounterCreate)
 						r.Post("/agents/{id}/uninstall-msi", s.handleAgentUninstallMSI)
 						r.Post("/agents/{id}/rsop/collect", s.handleAgentRsopCollect)

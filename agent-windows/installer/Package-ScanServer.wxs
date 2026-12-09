@@ -2,8 +2,10 @@
 <!--
   Ar-Net Scan Server — MSI for Windows Server in the client LAN (Axence-like probe host).
   Install: C:\Program Files\ArNet\ScanServer; data: %ProgramData%\ArNet\ScanServer.
+  Service name MUST stay ArNetScanServer (agent binary resolves SCM name from this path).
   Same SERVER_URL / LICENSE_KEY placeholders as the endpoint agent for panel personalization.
-  Silent: msiexec /i ArNetScanServer-…-x64.msi /qn
+  Use the per-client MSI from the panel so enroll happens and the host appears under Agenci (badge Skaner).
+  Silent: msiexec /i ArNetScanServer-…-<slug>-x64.msi /qn
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"

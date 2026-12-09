@@ -1,5 +1,77 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.65 / Agent 0.13.23 — Nakivo sync via LAN Scan Server (2026-12-09)
+
+- Panel no longer dials Nakivo Director over the internet (fixes `network is unreachable` to private `192.168.x.x:4443`).
+- Sync enqueues signed `nakivo_sync` to the tenant Scan Server / probe agent; agent HTTPS-login to Director (read-only), returns jobs; panel imports statuses as before.
+- UI: clear LAN-via-scanner note, probe/scan agent picker, Synchronizuj queues to scanner.
+- Migration `00103_nakivo_lan_sync`: `nakivo_connections.probe_agent_id` + command type.
+
+## 0.15.64 — Readable map + Axence-like device icons (2026-12-09)
+
+- Map: default radial/cluster around gateway for denser sites, Mini nodes (icon + short name), ± zoom, thinner sparse links, taller canvas; no badge clutter on map nodes.
+- Device icons (map + list + detail): Win7/8/10/11, Windows Server (+2012–2025), router, switch, NAS, printer, firewall, AP, camera, UPS, Linux, host/PC.
+- Classification: OS from agent/inventory, `device_type` + SNMP sysDescr + services; router separated from firewall; AP/camera/NAS/UPS heuristics extended.
+
+## 0.15.63 — Hide superseded agents after OTA re-enroll (2026-12-09)
+
+- Re-enroll with the same `machine_guid` **reuses** the existing agent row (keeps id/branch/history) instead of leaving a revoked stub + new row.
+- `GET /agents` soft-hides revoked stubs that have a live twin (same tenant + `machine_guid` or hostname); `?include_superseded=1` shows them (Agenci filter „Odwołane”).
+- Agenci / Computers UI no longer lists superseded duplicates by default.
+
+## 0.15.62 / Agent 0.13.22 — SNMP packs: printers/toners + switch ports (2026-12-09)
+
+- Global **Pakiet SNMP**: auto-classifies printers/switches/firewalls/UPS and seeds Printer-MIB toners (CMYK slots) or IF-MIB overview; idempotent `POST /network/snmp-packs/ensure`.
+- Device SNMP tab: toner level cards + ifOperStatus on port table; UI button on Urządzenia.
+- Agent `snmp_poll_interfaces`: ifOperStatus + ifHC* 64-bit counters (fallback ifTable), up to 128 ports.
+- Auto `device_type` from sysDescr; toner-low network alerts when supply level ≤15%.
+
+## 0.15.61 / Agent 0.13.21 — Devices AGENT chip, readable map, hostname scan (2026-12-09)
+
+- Devices list: **AGENT** chip in Usługi (yes/no); removed separate Agent column; hostname shown with IP under Nazwa.
+- Map: taller canvas, adaptive grid spacing, auto-relayout when saved nodes overlap, hide service chip clutter (AGENT + latency only), **Rozłóż** instead of Zagęść.
+- Scan Server / agent probe: reverse-DNS (`Dns.GetHostEntry`) on successful checks; panel stores resolved hostname (never overwrites with bare IP).
+
+## 0.15.60 / Agent 0.13.20 — OTA distinguishes agent vs Scan Server (2026-12-09)
+
+- Separate OTA ZIP: `ArNetScanServer-*-win-x64.zip` (lean, signed) vs endpoint `ArNetAgent-*-win-x64.zip`.
+- Panel queues `self_update` with the matching package from `modules_status.role`; download/`update-check` select by role or `?name=`.
+- Agent `ApplyUpdate` installs to `Program Files\ArNet\ScanServer` for skaner (no tray), `…\Agent` for endpoint.
+
+## Agent 0.13.19 — Update order: tray → service → replace (2026-12-09)
+
+- OTA `ApplyUpdate` and `deploy_msi` stop **tray first** (schtasks End/Disable + kill + wait), then the Windows service, then binary replace; re-enable/run tray after start.
+- MSI: `util:CloseApplication` for `ArNetAgentTray.exe` before service stop / file replace.
+
+## 0.15.59 — Re-enroll keeps Oddział (branch) (2026-12-09)
+
+- On agent re-enrollment (MSI reinstall / same `machine_guid` or hostname), inherit `branch_id` from the superseded or previous row so Oddział stays assigned after update.
+
+## Agent 0.13.18 — Resumable OTA package download (2026-12-08)
+
+- `DownloadToFileAsync`: HTTP Range resume, up to 12 retries with backoff, 3‑minute idle-stall abort+resume, no 60s `HttpClient` cutoff on large transfers (separate download client with infinite timeout).
+- Fixes incomplete ~150 MB ZIP downloads over WAN (UG MAPY/STRAŻ) that left `self_update` stuck and agents offline.
+
+## Agent 0.13.17 — Pin = Caddy local ROOT SPKI only (2026-12-08)
+
+- Root cause of pin churn: Caddy `tls internal` leaf on `:9443` rotates ~every 12h (new key → new SPKI). Packages briefly pinned the leaf; agents broke after rotation.
+- **Policy:** `ARNET_AGENT_SERVER_PIN` / `install-defaults.pin` = SPKI of `caddy-local-root.crt` (stable root, currently `7a953e…`). Never auto-probe live leaf; never overwrite `.env` pin from leaf.
+- `build-linux.sh` documents this and can derive pin from the CA file when env is empty.
+
+## Agent 0.13.16 — Packages rebuilt with live panel SPKI pin (2026-12-08)
+
+- Rebuild ZIP/MSI/ScanServer on MDR with then-current `:9443` **leaf** SPKI (superseded by 0.13.17 root policy).
+- Includes 0.13.15 Event Log source fix for `ArNetScanServer`.
+
+## Agent 0.13.15 — Scan Server Event Log source (2026-12-08)
+
+- Create `ArNetScanServer` Application event source on start (fallback `ArNetAgent`) so the worker does not die on first log before enroll.
+
+## 0.15.58 — Scan Server MSI enrolls into panel (2026-12-08)
+
+- Agent **0.13.14**: Windows Service host binds to `ArNetScanServer` when installed under `Program Files\ArNet\ScanServer` (was hard-coded `ArNetAgent` → SCM start failed, no enroll, host missing from Agenci).
+- Agenci list shows badge **Skaner** for `modules_status.role=scan_server`; hides remote desktop actions for that role.
+
 ## 0.15.57 — Nav icons + Scan Server package (2026-12-08)
 
 - Left nav / ribbon / module hubs use SVG icons (Axence-like).
@@ -16,6 +88,10 @@
 
 - `#/agenci` lists **all** tenants with labeled MSI/ZIP downloads and install instructions (Atlas only highlights the row).
 - Product-license table exposes direct MSI/ZIP links per client.
+
+## Agent 0.13.14 — Scan Server SCM service name (2026-12-08)
+
+- `AddWindowsService` / recovery / apply-update use `ArNetScanServer` when the binary runs from the Scan Server install tree so the MSI service can start and enroll.
 
 ## Agent 0.13.13 — Scan Server role (2026-12-08)
 
