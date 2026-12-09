@@ -506,7 +506,7 @@ func (h *Handler) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		if reused {
 			if _, err := tx.Exec(r.Context(), `
 				UPDATE agents SET hostname=$2, os_version=$3, agent_version=$4, status='active',
-					revoked_at=NULL, revoke_reason=NULL, enrolled_at=COALESCE(enrolled_at, now()),
+					revoked_at=NULL, revoke_reason='', enrolled_at=COALESCE(enrolled_at, now()),
 					last_ip=$5, branch_id=COALESCE($6::uuid, branch_id),
 					enrollment_token_id=COALESCE($7::uuid, enrollment_token_id),
 					license_id=COALESCE($8::uuid, license_id)

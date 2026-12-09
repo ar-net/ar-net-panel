@@ -33,6 +33,7 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 		} `json:"sessions"`
 		Apps []struct {
 			Day         string `json:"day"`
+			Account     string `json:"account"`
 			ExeName     string `json:"exe_name"`
 			DisplayName string `json:"display_name"`
 			ActiveMs    int64  `json:"active_ms"`
@@ -156,6 +157,13 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 			if day == "" || app.ExeName == "" {
 				continue
 			}
+			appAcct := cleanWindowsAccount(app.Account, 120)
+			if appAcct == "" {
+				appAcct = account
+			}
+			if appAcct == "" {
+				continue // refuse unattributed app rows (shows as "(nieznane)" in SPA)
+			}
 			if _, err := tx.Exec(r.Context(), `
 				INSERT INTO activity_app_usage (agent_id, tenant_id, day, account, exe_name, display_name, active_ms, running_ms, elevated)
 				VALUES ($1::uuid, NULLIF($2,'')::uuid, $3::date, $4, $5, $6, $7, $8, $9)
@@ -164,7 +172,7 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 					active_ms=activity_app_usage.active_ms + EXCLUDED.active_ms,
 					running_ms=activity_app_usage.running_ms + EXCLUDED.running_ms,
 					elevated=activity_app_usage.elevated OR EXCLUDED.elevated`,
-				a.ID, tid, day, account, cleanText(app.ExeName, 180), cleanText(app.DisplayName, 180),
+				a.ID, tid, day, appAcct, cleanText(app.ExeName, 180), cleanText(app.DisplayName, 180),
 				max0(app.ActiveMs), max0(app.RunningMs), app.Elevated); err != nil {
 				return err
 			}
@@ -178,6 +186,9 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 			siteAcct := cleanWindowsAccount(site.Account, 120)
 			if siteAcct == "" {
 				siteAcct = account
+			}
+			if siteAcct == "" {
+				continue // no "(nieznane)" WWW from machine-wide DNS
 			}
 			last, _ := parseTime(site.LastSeenAt)
 			if last.IsZero() {
@@ -231,6 +242,9 @@ func (h *Handler) handleActivity(w http.ResponseWriter, r *http.Request) {
 			pageAcct := cleanWindowsAccount(page.Account, 120)
 			if pageAcct == "" {
 				pageAcct = account
+			}
+			if pageAcct == "" {
+				continue
 			}
 			last, _ := parseTime(page.LastSeenAt)
 			if last.IsZero() {

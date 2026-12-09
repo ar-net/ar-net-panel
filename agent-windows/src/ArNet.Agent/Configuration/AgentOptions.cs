@@ -56,10 +56,20 @@ public sealed class AgentOptions
 
         var regScan = OperatingSystem.IsWindows() ? ReadRegistry(ScanServerRegistryPath) : new Dictionary<string, string>();
         var regAgent = OperatingSystem.IsWindows() ? ReadRegistry(RegistryPath) : new Dictionary<string, string>();
-        var preferScan = regScan.ContainsKey("ServerUrl")
-            || string.Equals(env("ARNET_AGENT_ROLE"), RoleScanServer, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(regScan.GetValueOrDefault("AgentRole"), RoleScanServer, StringComparison.OrdinalIgnoreCase);
+        // Prefer ScanServer hive only for a real scan install — never just because ServerUrl was
+        // also written under SOFTWARE\ArNet\ScanServer (dual-write repair scripts used to do that
+        // and then endpoint agents lost LicenseKey from the Agent hive).
+        var installedAsScan = string.Equals(
+            global::ArNet.Agent.AgentInfo.ResolveServiceName(),
+            global::ArNet.Agent.AgentInfo.ScanServerServiceName,
+            StringComparison.OrdinalIgnoreCase);
+        var roleHint = env("ARNET_AGENT_ROLE")
+            ?? NonEmpty(regScan, "AgentRole")
+            ?? NonEmpty(regAgent, "AgentRole");
+        var preferScan = installedAsScan
+            || string.Equals(roleHint, RoleScanServer, StringComparison.OrdinalIgnoreCase);
         var reg = preferScan && regScan.Count > 0 ? regScan : regAgent;
+        var regFallback = preferScan ? regAgent : regScan;
         if (preferScan)
         {
             o.AgentRole = RoleScanServer;
@@ -73,11 +83,17 @@ public sealed class AgentOptions
         var file = FileConfig.Read(o.ConfigFile);
 
         string? pick(string envName, string regName, string fileName) =>
-            env(envName) ?? (reg.TryGetValue(regName, out var r) && r.Length > 0 ? r.Trim() : null) ?? (file.TryGetValue(fileName, out var f) && f.Length > 0 ? f.Trim() : null);
+            env(envName)
+            ?? NonEmpty(reg, regName)
+            ?? NonEmpty(regFallback, regName)
+            ?? (file.TryGetValue(fileName, out var f) && f.Length > 0 ? f.Trim() : null);
 
         var role = pick("ARNET_AGENT_ROLE", "AgentRole", "agent_role");
         if (!string.IsNullOrWhiteSpace(role))
             o.AgentRole = string.Equals(role, RoleScanServer, StringComparison.OrdinalIgnoreCase) ? RoleScanServer : RoleEndpoint;
+        // Install directory wins over a stale AgentRole in the wrong hive (endpoint exe under …\Agent).
+        if (!installedAsScan && o.IsScanServer && NonEmpty(regAgent, "LicenseKey") != null)
+            o.AgentRole = RoleEndpoint;
         if (o.IsScanServer && (string.IsNullOrWhiteSpace(o.DataDir) || o.DataDir == DefaultDataDir()))
             o.DataDir = DefaultScanServerDataDir();
 
@@ -161,6 +177,9 @@ public sealed class AgentOptions
             catch (Exception) { /* best effort */ }
         }
     }
+
+    private static string? NonEmpty(Dictionary<string, string> reg, string name) =>
+        reg.TryGetValue(name, out var v) && v.Length > 0 ? v.Trim() : null;
 
     private static Dictionary<string, string> ReadRegistry(string path)
     {

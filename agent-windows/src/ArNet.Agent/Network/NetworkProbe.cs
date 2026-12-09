@@ -39,18 +39,20 @@ public static class NetworkProbe
                 {
                     ct.ThrowIfCancellationRequested();
                     var host = t.TryGetProperty("host", out var h) ? h.GetString() ?? "" : "";
-                    var kind = t.TryGetProperty("kind", out var k) ? k.GetString() ?? "icmp" : "icmp";
+                    var kind = (t.TryGetProperty("kind", out var k) ? k.GetString() ?? "icmp" : "icmp").Trim().ToLowerInvariant();
                     if (string.IsNullOrWhiteSpace(host))
                     {
                         results[idx] = new Dictionary<string, object?> { ["host"] = host, ["kind"] = kind, ["ok"] = false, ["message"] = "empty host" };
                         return;
                     }
+                    // value_kind/gauge/string from OID profiles must never be treated as check kind.
+                    if (kind is "gauge" or "string" or "counter" or "enum")
+                        kind = t.TryGetProperty("oid", out _) ? "snmp_oid" : "icmp";
                     Dictionary<string, object?> row = kind switch
                     {
                         "tcp_port" => await TcpCheckAsync(host, t.TryGetProperty("port", out var p) ? p.GetInt32() : 0, ct).ConfigureAwait(false),
                         "http" => await HttpCheckAsync(host, t, ct).ConfigureAwait(false),
-                        "snmp" => await SnmpGetAsync(host, t, ct).ConfigureAwait(false),
-                        "snmp_oid" => await SnmpGetAsync(host, t, ct).ConfigureAwait(false),
+                        "snmp" or "snmp_oid" => await SnmpGetAsync(host, t, ct).ConfigureAwait(false),
                         _ => await PingAsync(host, ct).ConfigureAwait(false),
                     };
                     row["host"] = host;
@@ -261,7 +263,8 @@ public static class NetworkProbe
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 cts.CancelAfter(2000);
                 var resp = await udp.ReceiveAsync(cts.Token).ConfigureAwait(false);
-                var text = TryExtractOctetString(resp.Buffer) ?? TryExtractNumber(resp.Buffer) ?? "";
+                // Prefer varbind value (skip community OctetString at start of SNMPv2c packet).
+                var text = TryExtractSnmpValue(resp.Buffer, community) ?? "";
                 var key = string.Join(".", oidList[oi]);
                 values[key] = text;
                 if (oi == 0 && descr is null) descr = text;
@@ -269,14 +272,24 @@ public static class NetworkProbe
                 if (key is "1.3.6.1.2.1.1.3.0") uptime = text;
                 if (key is "1.3.6.1.2.1.2.1.0") ifNumber = text;
             }
-            var ok = values.Values.Any(v => !string.IsNullOrEmpty(v));
-            var msg = descr;
-            if (string.IsNullOrEmpty(msg) && values.Count > 0)
-                msg = string.Join("; ", values.Select(kv => kv.Key + "=" + kv.Value).Take(4));
+            var ok = values.Values.Any(v => !string.IsNullOrEmpty(v) && !string.Equals(v, community, StringComparison.Ordinal));
+            // For single-OID snmp_oid checks, message must be the OID value (toner level etc.).
+            string? msg = null;
+            if (oidList.Count == 1 && values.Count > 0)
+                msg = values.Values.FirstOrDefault();
+            if (string.IsNullOrEmpty(msg) || string.Equals(msg, community, StringComparison.Ordinal))
+                msg = descr;
+            if (string.IsNullOrEmpty(msg) || string.Equals(msg, community, StringComparison.Ordinal))
+                msg = values.Count > 0
+                    ? string.Join("; ", values.Where(kv => !string.Equals(kv.Value, community, StringComparison.Ordinal))
+                        .Select(kv => kv.Key + "=" + kv.Value).Take(4))
+                    : null;
+            if (string.Equals(descr, community, StringComparison.Ordinal))
+                descr = null;
             return new Dictionary<string, object?>
             {
                 ["ok"] = ok,
-                ["message"] = msg ?? (ok ? "sysUpTime=" + uptime : "brak odpowiedzi SNMP"),
+                ["message"] = string.IsNullOrEmpty(msg) ? (ok ? "sysUpTime=" + uptime : "brak odpowiedzi SNMP") : msg,
                 ["sysdescr"] = descr ?? "",
                 ["sysuptime"] = uptime ?? "",
                 ["if_number"] = ifNumber ?? "",
@@ -499,33 +512,97 @@ public static class NetworkProbe
         return buf;
     }
 
-    private static string? TryExtractOctetString(byte[] buf)
+    /// <summary>
+    /// Extract SNMP GET response varbind value (after OID), not community / request-id.
+    /// </summary>
+    private static string? TryExtractSnmpValue(byte[] buf, string? community = null)
     {
-        for (int i = 0; i < buf.Length - 2; i++)
-        {
-            if (buf[i] != 0x04) continue;
-            int len = buf[i + 1];
-            if (len >= 128 || i + 2 + len > buf.Length) continue;
-            var s = System.Text.Encoding.UTF8.GetString(buf, i + 2, len);
-            if (s.Length > 0 && s.All(ch => !char.IsControl(ch) || ch is '\r' or '\n' or '\t'))
-                return s.Trim();
-        }
-        return null;
+        var afterOid = IndexAfterFirstOid(buf);
+        if (afterOid < 0) afterOid = 0;
+        var num = TryExtractNumberAt(buf, afterOid);
+        if (!string.IsNullOrEmpty(num)) return num;
+        var text = TryExtractOctetStringAt(buf, afterOid, community);
+        if (!string.IsNullOrEmpty(text)) return text;
+        // Fallback: last numeric / octet in packet (single-varbind responses).
+        return TryExtractNumberAt(buf, 0, preferLast: true)
+            ?? TryExtractOctetStringAt(buf, 0, community, preferLast: true);
     }
 
-    private static string? TryExtractNumber(byte[] buf)
+    private static int IndexAfterFirstOid(byte[] buf)
     {
         for (int i = 0; i < buf.Length - 2; i++)
         {
-            // Integer (0x02), TimeTicks (0x43), Counter32 (0x41), Gauge32 (0x42), Counter64 (0x46)
-            if (buf[i] is not (0x02 or 0x41 or 0x42 or 0x43 or 0x46)) continue;
-            int len = buf[i + 1];
-            if (len is < 1 or > 8 || i + 2 + len > buf.Length) continue;
-            long v = 0;
-            for (int j = 0; j < len; j++) v = (v << 8) | buf[i + 2 + j];
-            return v.ToString();
+            if (buf[i] != 0x06) continue; // OBJECT IDENTIFIER
+            if (!TryReadAsnLength(buf, i + 1, out var len, out var lenSize)) continue;
+            var contentStart = i + 1 + lenSize;
+            if (len < 1 || contentStart + len > buf.Length) continue;
+            return contentStart + len;
         }
-        return null;
+        return -1;
+    }
+
+    private static bool TryReadAsnLength(byte[] buf, int idx, out int len, out int size)
+    {
+        len = 0; size = 0;
+        if (idx >= buf.Length) return false;
+        var b = buf[idx];
+        if (b < 0x80) { len = b; size = 1; return true; }
+        var n = b & 0x7f;
+        if (n is < 1 or > 3 || idx + 1 + n > buf.Length) return false;
+        for (var i = 0; i < n; i++) len = (len << 8) | buf[idx + 1 + i];
+        size = 1 + n;
+        return true;
+    }
+
+    private static string? TryExtractOctetString(byte[] buf) =>
+        TryExtractOctetStringAt(buf, 0, null, preferLast: true);
+
+    private static string? TryExtractOctetStringAt(byte[] buf, int start, string? community, bool preferLast = false)
+    {
+        var found = new List<string>();
+        for (int i = Math.Max(0, start); i < buf.Length - 2; i++)
+        {
+            if (buf[i] != 0x04) continue;
+            if (!TryReadAsnLength(buf, i + 1, out var len, out var lenSize)) continue;
+            var contentStart = i + 1 + lenSize;
+            if (len < 1 || contentStart + len > buf.Length) continue;
+            var s = System.Text.Encoding.UTF8.GetString(buf, contentStart, len);
+            if (s.Length == 0 || !s.All(ch => !char.IsControl(ch) || ch is '\r' or '\n' or '\t')) continue;
+            s = s.Trim();
+            if (!string.IsNullOrEmpty(community) && string.Equals(s, community, StringComparison.Ordinal))
+                continue;
+            found.Add(s);
+            if (!preferLast) return s;
+        }
+        return found.Count > 0 ? found[^1] : null;
+    }
+
+    private static string? TryExtractNumber(byte[] buf) => TryExtractNumberAt(buf, 0, preferLast: true);
+
+    private static string? TryExtractNumberAt(byte[] buf, int start, bool preferLast = false)
+    {
+        string? last = null;
+        for (int i = Math.Max(0, start); i < buf.Length - 2; i++)
+        {
+            // Integer (0x02), Counter32 (0x41), Gauge32 (0x42), TimeTicks (0x43), Counter64 (0x46)
+            if (buf[i] is not (0x02 or 0x41 or 0x42 or 0x43 or 0x46)) continue;
+            if (!TryReadAsnLength(buf, i + 1, out var len, out var lenSize)) continue;
+            var contentStart = i + 1 + lenSize;
+            if (len is < 1 or > 8 || contentStart + len > buf.Length) continue;
+            long v = 0;
+            if (buf[i] == 0x02 && (buf[contentStart] & 0x80) != 0)
+            {
+                v = -1;
+                for (int j = 0; j < len; j++) v = (v << 8) | buf[contentStart + j];
+            }
+            else
+            {
+                for (int j = 0; j < len; j++) v = (v << 8) | buf[contentStart + j];
+            }
+            last = v.ToString();
+            if (!preferLast) return last;
+        }
+        return last;
     }
 
     // ---- SNMP interface counter polling (ifIn/ifOut trends for Ar-Net parity) ----

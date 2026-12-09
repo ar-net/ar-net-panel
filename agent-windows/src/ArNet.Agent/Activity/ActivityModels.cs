@@ -77,6 +77,7 @@ public sealed class ActivitySessionDto
 public sealed class ActivityAppDto
 {
     public string Day { get; set; } = "";
+    public string Account { get; set; } = "";
     public string ExeName { get; set; } = "";
     public string DisplayName { get; set; } = "";
     public long ActiveMs { get; set; }

@@ -97,13 +97,23 @@ func activityAccounts(r *http.Request) []string {
 
 // sqlAccountMatch is a SQL predicate fragment: account matches any of the given Windows accounts
 // (exact or DOMAIN\sam / sam suffix). Placeholder $N is the text[] param.
+// Special value "(nieznane)" matches empty / whitespace-only account columns
+// (DNS Activity without an interactive Windows session).
 func sqlAccountMatch(col string, paramIdx int) string {
 	p := strconv.Itoa(paramIdx)
 	return `(` + col + ` = ANY($` + p + `::text[])
 		OR EXISTS (
 			SELECT 1 FROM unnest($` + p + `::text[]) AS wa(a)
-			WHERE lower(` + col + `) = lower(wa.a)
-			   OR lower(` + col + `) LIKE '%\\' || lower(wa.a)
+			WHERE lower(wa.a) IN ('(nieznane)', 'nieznane')
+			  AND NULLIF(trim(` + col + `), '') IS NULL
+		)
+		OR EXISTS (
+			SELECT 1 FROM unnest($` + p + `::text[]) AS wa(a)
+			WHERE lower(wa.a) NOT IN ('(nieznane)', 'nieznane')
+			  AND (
+				lower(` + col + `) = lower(wa.a)
+				OR lower(` + col + `) LIKE '%\\' || lower(wa.a)
+			  )
 		))`
 }
 

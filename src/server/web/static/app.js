@@ -830,6 +830,13 @@
   }
   /** Build toner slots from snmp_oid checks (Printer-MIB pack). */
   function parseTonerSlots(checks) {
+    const junkMsg = (s) => {
+      const t = String(s || "").trim();
+      if (!t) return true;
+      if (/^avg\s+\d/i.test(t) || /loss\s+\d/i.test(t)) return true; // ICMP wrongly stored on OID checks
+      if (/^public$/i.test(t) || /snmp skipped/i.test(t)) return true;
+      return false;
+    };
     const bySlot = {};
     (checks || []).forEach((c) => {
       const oid = String((c.params && c.params.oid) || "");
@@ -848,8 +855,9 @@
       if (!kind || !slot) return;
       if (!bySlot[slot]) bySlot[slot] = { slot: Number(slot) };
       const raw = String(c.last_message || "").trim();
-      const num = parseFloat(raw);
-      if (kind === "descr") bySlot[slot].name = raw || ("Toner " + slot);
+      const usable = !junkMsg(raw);
+      const num = usable ? parseFloat(raw) : NaN;
+      if (kind === "descr") bySlot[slot].name = usable && raw ? raw : ("Toner " + slot);
       if (kind === "level" && Number.isFinite(num)) bySlot[slot].level = num;
       if (kind === "max" && Number.isFinite(num)) bySlot[slot].max = num;
     });
@@ -2227,7 +2235,8 @@
     });
   }
 
-  function activityBanner(tabs, extra) {
+  function activityBanner(tabs, extra, opts) {
+    const showGuide = !!(opts && opts.guide);
     return h("div", { class: "stack" },
       moduleBanner("Users · Activity",
         "Users / SmartTime: czas pracy, aplikacje, WWW (DNS), wydruki, łącze, screenshoty, e-mail, blokady. WWW od agenta ≥ 0.9.0 · SmartTime extras ≥ 0.10.3.",
@@ -2236,8 +2245,13 @@
          h("a", { class: "btn sm", href: "#/users/polityka" }, "Polityka"),
          h("a", { class: "btn sm", href: "#/raporty" }, "Raporty"),
          ...(extra || [])]),
-      nextSteps("Co dalej",
-        "Podsumowanie KPI → Produktywność (reguły) → Trend; raporty Activity z hubu Raporty."),
+      showGuide
+        ? h("div", { class: "row-actions" },
+            h("span", { class: "muted" }, "Szybko:"),
+            h("a", { class: "btn sm", href: "#/users/produktywnosc" }, "Produktywność"),
+            h("a", { class: "btn sm", href: "#/users/productywnosc-trend" }, "Trend"),
+            h("a", { class: "btn sm", href: "#/raporty" }, "Raporty Activity"))
+        : null,
       tabs);
   }
 
@@ -2292,17 +2306,38 @@
     try {
       const def = activityDateDefaults();
       const r = await api("GET", "/activity/accounts" + activityQS(def.from, def.to, { account: "" }));
+      const seen = new Set([""]);
       (r.accounts || []).forEach((a) => {
-        const v = a.account || "";
-        if (!v || lookGarbledAccount(v)) return;
+        const v = String(a.account || "").trim() || "(nieznane)";
+        if (seen.has(v) || lookGarbledAccount(v)) return;
+        seen.add(v);
         sel.appendChild(h("option", { value: v, selected: v === cur ? true : null }, fmtAccountLabel(v)));
       });
-      if (cur && ![...sel.options].some((o) => o.value === cur)) {
+      if (cur && !seen.has(cur)) {
         sel.appendChild(h("option", { value: cur, selected: true }, fmtAccountLabel(cur)));
       }
     } catch (_) { /* ignore */ }
     if (cur) sel.value = cur;
     return sel;
+  }
+  function activityUserChips(users, selected, onPick) {
+    const chips = [
+      h("button", {
+        type: "button",
+        class: "chip" + (!selected ? " active" : ""),
+        onclick: () => onPick(""),
+      }, h("b", {}, "Wszyscy")),
+    ];
+    (users || []).forEach((u) => {
+      const acct = String(u.account || "").trim() || "(nieznane)";
+      chips.push(h("button", {
+        type: "button",
+        class: "chip" + (selected === acct ? " active" : ""),
+        onclick: () => onPick(acct),
+      }, h("b", {}, fmtAccountLabel(acct)),
+        " · " + fmtSec(u.active_seconds)));
+    });
+    return h("div", { class: "chips" }, ...chips);
   }
   function activityRangeBar(fromEl, toEl, onApply, collectBtn, accountSel) {
     return h("div", { class: "row-actions mt" },
@@ -2369,7 +2404,7 @@
         downloadReport("app_usage", "csv");
       } }, "CSV") : null;
       shell(h("div", { class: "stack" },
-        activityBanner(tabs, [csvBtn, collect].filter(Boolean)),
+        activityBanner(tabs, [csvBtn, collect].filter(Boolean), { guide: true }),
         pageHead("Podsumowanie aktywności", "Per konto Windows · zakres dat · klient Atlas"),
         activityRangeBar(fromEl, toEl, () => load(), null, acctSel),
         body));
@@ -2406,13 +2441,17 @@
               cls: hrs >= 6 ? "ok" : (hrs >= 3 ? "" : "warn"),
             };
           });
+          const pickUser = (account) => {
+            activitySetAccountParam(account || "");
+            if (acctSel) acctSel.value = account || "";
+            load();
+          };
           body.replaceChildren(
             h("p", { class: "note" },
               (aid ? ("Host " + aid.slice(0, 8) + "… · ") : "") +
-              (acct ? ("Użytkownik " + fmtAccountLabel(acct) + " · ") : "") +
+              (acct ? ("Użytkownik " + fmtAccountLabel(acct) + " · ") : "Wszyscy użytkownicy · ") +
               ("Zakres " + fromEl.value + " → " + toEl.value)),
-            nextSteps("Co dalej",
-              "Sprawdź Produktywność (score + reguły), Czas pracy (sesje) albo wygeneruj raport CSV z hubu Raporty."),
+            activityUserChips(users, acct, pickUser),
             h("div", { class: "kpis" },
               kpi("Użytkownicy", String(users.length), "konta w okresie", "ok hero"),
               kpi("Czas aktywny", fmtSec(w.active_seconds), "łącznie", "ok hero"),
@@ -2420,33 +2459,43 @@
               kpi("Wydruki", String((r.prints && r.prints.jobs) || 0),
                 ((r.prints && r.prints.pages) || 0) + " stron" +
                 (r.prints && r.prints.est_cost != null ? " · ~" + Number(r.prints.est_cost).toFixed(2) + " zł" : ""), "ok")),
+            garbled ? h("p", { class: "note" },
+              garbled + " rekord(y) z błędnym kodowaniem nazwy ukryte — agent ≥ 0.10.9 naprawia WTS UTF-16.") : null,
+            h("section", { class: "card" },
+              h("h2", {}, acct ? ("Konto · " + fmtAccountLabel(acct)) : "Per użytkownik"),
+              table(["Konto", "Host", "Aktywny", "Przerwy", "Aplikacje", "Wydruki", "Koszt ~", ""],
+                users.map((u) => {
+                  const uAcct = String(u.account || "").trim() || "(nieznane)";
+                  return h("tr", {},
+                    h("td", { class: "mono" },
+                      h("a", { href: userPropsHref(uAcct) }, fmtAccountLabel(uAcct))),
+                    h("td", { class: "mono" }, (u.hostnames && u.hostnames.length)
+                      ? (u.hostnames.length === 1
+                        ? (u.agent_id
+                          ? h("a", { href: "#/users/czas?agent_id=" + encodeURIComponent(u.agent_id) }, u.hostnames[0])
+                          : u.hostnames[0])
+                        : u.hostnames.slice(0, 3).join(", ") + (u.hostnames.length > 3 ? "…" : ""))
+                      : (u.hostname || "—")),
+                    h("td", {}, fmtSec(u.active_seconds)),
+                    h("td", {}, fmtSec(u.idle_seconds)),
+                    h("td", {}, fmtMs(u.app_active_ms)),
+                    h("td", {}, String(u.print_jobs || 0) + " / " + String(u.print_pages || 0) + " str."),
+                    h("td", {}, u.est_print_cost != null ? Number(u.est_print_cost).toFixed(2) + " zł" : "—"),
+                    h("td", {},
+                      h("div", { class: "row-actions" },
+                        h("button", {
+                          class: "btn sm primary", type: "button",
+                          onclick: () => pickUser(uAcct),
+                        }, acct === uAcct ? "Wybrane" : "Pokaż"),
+                        h("a", { class: "btn sm", href: userPropsHref(uAcct) }, "Właściwości"))));
+                }),
+                "Brak sesji Activity — wybierz zakres dat albo kliknij „Zbierz teraz”.")),
             h("section", { class: "card" },
               h("h2", {}, "Produktywność (stacked)"),
               prodBar(bl, { fmt: (ms) => fmtMs(ms) })),
             h("section", { class: "card" },
               h("h2", {}, "Aktywność wg dnia"),
               dayGrid(dayCells)),
-            garbled ? h("p", { class: "note" },
-              garbled + " rekord(y) z błędnym kodowaniem nazwy ukryte — agent ≥ 0.10.9 naprawia WTS UTF-16.") : null,
-            h("section", { class: "card" }, h("h2", {}, "Per konto użytkownika"),
-              table(["Konto", "Host", "Aktywny", "Przerwy", "Aplikacje", "Wydruki", "Koszt ~", ""],
-                users.map((u) => h("tr", {},
-                  h("td", { class: "mono" },
-                    h("a", { href: userPropsHref(u.account) }, fmtAccountLabel(u.account))),
-                  h("td", { class: "mono" }, (u.hostnames && u.hostnames.length)
-                    ? (u.hostnames.length === 1
-                      ? (u.agent_id
-                        ? h("a", { href: "#/users/czas?agent_id=" + encodeURIComponent(u.agent_id) }, u.hostnames[0])
-                        : u.hostnames[0])
-                      : u.hostnames.slice(0, 3).join(", ") + (u.hostnames.length > 3 ? "…" : ""))
-                    : (u.hostname || "—")),
-                  h("td", {}, fmtSec(u.active_seconds)),
-                  h("td", {}, fmtSec(u.idle_seconds)),
-                  h("td", {}, fmtMs(u.app_active_ms)),
-                  h("td", {}, String(u.print_jobs || 0) + " / " + String(u.print_pages || 0) + " str."),
-                  h("td", {}, u.est_print_cost != null ? Number(u.est_print_cost).toFixed(2) + " zł" : "—"),
-                  h("td", {}, h("a", { class: "btn sm", href: userPropsHref(u.account) }, "Właściwości")))),
-                "Brak sesji Activity.")),
             h("div", { class: "cols" },
               h("section", { class: "card" }, h("h2", {}, "Top aplikacje"),
                 table(["Aplikacja", "Aktywny"], (r.top_apps || []).map((a) => h("tr", {},

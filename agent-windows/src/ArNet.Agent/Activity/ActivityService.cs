@@ -250,19 +250,24 @@ public sealed class ActivityService : IDisposable
         var elapsed = _lastSample == DateTimeOffset.MinValue ? 60.0 : Math.Clamp((now - _lastSample).TotalSeconds, 1, 180);
         _lastSample = now;
 
-        var (sessionId, user) = WtsHelper.ActiveConsoleUser();
+        var (sessionId, user) = WtsHelper.BestInteractiveUser();
         if (!string.IsNullOrEmpty(user)) _account = user;
+        else if (sessionId < 0) _account = ""; // no interactive session — clear stale
+        BlockViolationLog.SetHintAccount(_account);
 
         if (_policy.WorkTime)
             SampleWork(sessionId, elapsed, now);
-        if (_policy.Apps && sessionId >= 0)
+        // Apps only with a real Windows user — avoids SYSTEM/session noise as "(nieznane)".
+        if (_policy.Apps && sessionId >= 0 && !string.IsNullOrWhiteSpace(_account))
             SampleApps(sessionId, elapsed);
         if (_policy.Websites)
         {
             if (_policy.UiaActiveTabEnabled)
                 MergeUiaSample(UiaActiveTabSampler.TrySample(), now);
+            // DNS Event Log is machine-wide; only attribute when we know who is logged on.
+            // Blocked hosts are violations, not "visited websites".
             SampleDns(now);
-            if (now - _lastBrowserHistory >= TimeSpan.FromMinutes(10))
+            if (now - _lastBrowserHistory >= TimeSpan.FromMinutes(5))
             {
                 SampleBrowserHistory(now);
                 _lastBrowserHistory = now;
@@ -451,15 +456,21 @@ public sealed class ActivityService : IDisposable
             var h = host.Trim('.').ToLowerInvariant();
             if (h.Length < 3 || h.Length > 253) continue;
             if (_matcher.IsBlocked(h))
+            {
+                // Reactive TCP block + violation log — do NOT inflate "visited websites".
                 BlockTcpFilter.ObserveBlockedHost(h, _matcher, _log);
+                continue;
+            }
+            var acct = string.IsNullOrWhiteSpace(_account) ? "" : _account;
+            if (acct.Length == 0) continue; // no interactive user → Chromium history owns WWW attribution
             var key = now.ToString("yyyy-MM-dd") + "|" + h;
             if (!_seenDnsKeys.Add(key + "|" + now.Minute)) { /* allow multiple visits */ }
-            var acct = string.IsNullOrWhiteSpace(_account) ? "" : _account;
             var sk = SiteKey(acct, h);
             if (!_sites.TryGetValue(sk, out var cur)) cur = (acct, 0, 0, now);
             cur.visits += 1;
             cur.activeSec += 5;
             cur.last = now;
+            cur.account = acct;
             _sites[sk] = cur;
         }
         CapSites();
@@ -790,13 +801,14 @@ public sealed class ActivityService : IDisposable
                 IdleSeconds = _slotIdleSec,
             });
         }
-        if (_policy.Apps)
+        if (_policy.Apps && !string.IsNullOrWhiteSpace(_account))
         {
             foreach (var (exe, v) in _apps)
             {
                 batch.Apps.Add(new ActivityAppDto
                 {
-                    Day = day, ExeName = Trunc(exe, 180), DisplayName = Trunc(v.display, 180),
+                    Day = day, Account = Trunc(_account, 120),
+                    ExeName = Trunc(exe, 180), DisplayName = Trunc(v.display, 180),
                     ActiveMs = v.activeMs, RunningMs = v.runningMs, Elevated = v.elevated,
                 });
             }
@@ -805,14 +817,17 @@ public sealed class ActivityService : IDisposable
         {
             foreach (var (sk, v) in _sites)
             {
+                var acct = Trunc(string.IsNullOrWhiteSpace(v.account) ? _account : v.account, 120);
+                if (string.IsNullOrWhiteSpace(acct)) continue; // never upload unattributed WWW
                 _siteMeta.TryGetValue(sk, out var meta);
                 var host = sk.Contains('|') ? sk[(sk.IndexOf('|') + 1)..] : sk;
+                if (_matcher.IsBlocked(host)) continue;
                 var isActiveHost = !string.IsNullOrWhiteSpace(_activeHost)
                     && string.Equals(host, _activeHost, StringComparison.OrdinalIgnoreCase);
                 batch.Websites.Add(new ActivityWebsiteDto
                 {
                     Day = day,
-                    Account = Trunc(string.IsNullOrWhiteSpace(v.account) ? _account : v.account, 120),
+                    Account = acct,
                     Host = Trunc(host, 253), Visits = v.visits,
                     ActiveSeconds = v.activeSec, LastSeenAt = v.last.ToString("o"),
                     LastTitle = Trunc(meta.title ?? "", 180),
@@ -823,13 +838,16 @@ public sealed class ActivityService : IDisposable
             }
             foreach (var (uk, v) in _pages)
             {
+                var acct = Trunc(string.IsNullOrWhiteSpace(v.account) ? _account : v.account, 120);
+                if (string.IsNullOrWhiteSpace(acct)) continue;
                 var url = uk.Contains('|') ? uk[(uk.IndexOf('|') + 1)..] : uk;
+                if (_matcher.IsBlocked(v.host)) continue;
                 var isActivePage = !string.IsNullOrWhiteSpace(_activeUrl)
                     && string.Equals(url, _activeUrl, StringComparison.OrdinalIgnoreCase);
                 batch.WebsitePages.Add(new ActivityWebsitePageDto
                 {
                     Day = day,
-                    Account = Trunc(string.IsNullOrWhiteSpace(v.account) ? _account : v.account, 120),
+                    Account = acct,
                     Host = Trunc(v.host, 253), Url = Trunc(url, 500),
                     Title = Trunc(v.title ?? "", 180), Visits = v.visits,
                     ActiveSeconds = v.activeSec, LastSeenAt = v.last.ToString("o"),
@@ -893,9 +911,11 @@ public sealed class ActivityService : IDisposable
         "Widgets.exe", "WidgetService.exe", "LockApp.exe", "SystemSettings.exe",
         "SystemSettingsBroker.exe", "CrossDeviceService.exe", "PhoneExperienceHost.exe",
         "GameBar.exe", "GameBarFTServer.exe", "audiodg.exe", "spoolsv.exe", "WUDFHost.exe",
-        "ArNetAgent.exe", "ArNetAgentTray.exe", "ArNetRemoteHelper.exe",
+        "ArNetAgent.exe", "ArNetAgentTray.exe", "ArNetRemoteHelper.exe", "ArNetScanServer.exe",
         "nVisionA_Session.exe", "nVision.exe", "Memory Compression", "Secure System",
         "Identity_Helper.exe", "CrashHelper.exe", "StoreDesktopExtension.exe",
+        "vm3dservice.exe", "vmtoolsd.exe", "VGAuthService.exe", "vmacthlp.exe",
+        "NVDisplay.Container.exe", "nvidia-smi.exe", "dwm.exe", "fontdrvhost.exe",
     };
 
     private static bool IsNoise(string name)
@@ -919,12 +939,65 @@ public sealed class ActivityService : IDisposable
 [SupportedOSPlatform("windows")]
 internal static class WtsHelper
 {
-    public static (int sessionId, string user) ActiveConsoleUser()
+    public static (int sessionId, string user) ActiveConsoleUser() => BestInteractiveUser();
+
+    /// <summary>
+    /// Prefer console session with a username; else any Active/Connected interactive RDP/console
+    /// session (MAPY/STRAŻ often have the user on RDP while console is empty).
+    /// </summary>
+    public static (int sessionId, string user) BestInteractiveUser()
     {
-        var sid = WTSGetActiveConsoleSessionId();
-        if (sid == 0xFFFFFFFF) return (-1, "");
-        if (!TryQueryAccount(sid, out var user)) user = "";
-        return ((int)sid, user);
+        var consoleSid = WTSGetActiveConsoleSessionId();
+        if (consoleSid != 0xFFFFFFFF && TryQueryAccount(consoleSid, out var consoleUser) && consoleUser.Length > 0)
+            return ((int)consoleSid, consoleUser);
+
+        var bestSid = -1;
+        var bestUser = "";
+        var bestRank = -1;
+        foreach (var (sid, state) in EnumerateSessions())
+        {
+            if (sid == 0) continue; // services
+            if (!TryQueryAccount((uint)sid, out var user) || user.Length == 0) continue;
+            // WTSActive=0, WTSConnected=1, WTSDisconnected=4 — prefer active, then connected, then disconnected.
+            var rank = state switch
+            {
+                0 => 300, // Active
+                1 => 200, // Connected
+                4 => 100, // Disconnected (still a real user)
+                _ => 10,
+            };
+            if (consoleSid != 0xFFFFFFFF && sid == (int)consoleSid) rank += 50;
+            if (rank > bestRank)
+            {
+                bestRank = rank;
+                bestSid = sid;
+                bestUser = user;
+            }
+        }
+        if (bestSid >= 0 && bestUser.Length > 0)
+            return (bestSid, bestUser);
+
+        if (consoleSid != 0xFFFFFFFF)
+            return ((int)consoleSid, "");
+        return (-1, "");
+    }
+
+    private static List<(int SessionId, int State)> EnumerateSessions()
+    {
+        var list = new List<(int, int)>();
+        if (!WTSEnumerateSessionsW(IntPtr.Zero, 0, 1, out var ptr, out var count) || ptr == IntPtr.Zero || count <= 0)
+            return list;
+        try
+        {
+            var stride = Marshal.SizeOf<WTS_SESSION_INFO>();
+            for (var i = 0; i < count; i++)
+            {
+                var info = Marshal.PtrToStructure<WTS_SESSION_INFO>(ptr + i * stride);
+                list.Add((info.SessionId, info.State));
+            }
+        }
+        finally { WTSFreeMemory(ptr); }
+        return list;
     }
 
     public static double SecondsSinceLastInput(int sessionId)
@@ -1044,6 +1117,14 @@ internal static class WtsHelper
         WTSSessionInfo = 24,
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WTS_SESSION_INFO
+    {
+        public int SessionId;
+        public IntPtr pWinStationName;
+        public int State;
+    }
+
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct WTSINFO
     {
@@ -1064,6 +1145,8 @@ internal static class WtsHelper
     }
 
     [DllImport("kernel32.dll")] private static extern uint WTSGetActiveConsoleSessionId();
+    [DllImport("wtsapi32.dll", EntryPoint = "WTSEnumerateSessionsW", ExactSpelling = true, SetLastError = true)]
+    private static extern bool WTSEnumerateSessionsW(IntPtr hServer, int reserved, int version, out IntPtr ppSessionInfo, out int pCount);
     [DllImport("wtsapi32.dll", EntryPoint = "WTSQuerySessionInformationW", ExactSpelling = true, SetLastError = true)]
     private static extern bool WTSQuerySessionInformationW(IntPtr hServer, int sessionId, WTS_INFO_CLASS wtsInfoClass, out IntPtr ppBuffer, out int pBytesReturned);
     // Keep WTSINFO path on the W entrypoint too (LastInputTime).

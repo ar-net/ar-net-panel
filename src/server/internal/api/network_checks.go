@@ -156,8 +156,16 @@ func (s *Server) checkToTarget(ctx context.Context, c dueCheck) map[string]any {
 	var params map[string]any
 	_ = json.Unmarshal(c.Params, &params)
 	for k, v := range params {
+		// snmp_oid profile entries use params.kind = gauge|string|counter — must not
+		// overwrite the check kind (snmp_oid), or the agent falls through to ICMP ping.
+		if strings.EqualFold(k, "kind") {
+			m["value_kind"] = v
+			continue
+		}
 		m[k] = v
 	}
+	// Always restore the network_checks.kind after flattening params.
+	m["kind"] = c.Kind
 	if c.SNMPV3CredID != "" {
 		m["snmp_v3_cred_id"] = c.SNMPV3CredID
 	}

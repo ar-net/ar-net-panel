@@ -15,8 +15,12 @@ namespace ArNet.Agent.Activity;
 internal sealed class BlockDnsSinkhole : IDisposable
 {
     private const string NrptDisplayPrefix = "ArNet-Block-";
+    private const string NrptComment = "Ar-Net WWW wildcard block";
+    private const string DnsPolicyConfigPath =
+        @"HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig";
     private static readonly object Gate = new();
     private static BlockDnsSinkhole? Instance;
+    private static readonly Mutex NrptMutex = CreateNrptMutex();
 
     private readonly ILogger _log;
     private readonly object _state = new();
@@ -295,32 +299,64 @@ internal sealed class BlockDnsSinkhole : IDisposable
 
     private static void InstallNrptRules(string[] suffixes, ILogger log)
     {
+        // Apex + www are already pinned in the hosts file by BlockEnforcer.
+        // Only install a single leading-dot suffix NRPT rule per domain (subdomains).
+        // Triple Add-DnsClientNrptRule (suffix/apex/www) previously left 12 corrupt
+        // DnsPolicyConfig keys on MAPY (Event 1023 / 0x57) after OTA re-enroll.
         var sb = new StringBuilder();
-        sb.AppendLine(ClearNrptScript());
+        sb.AppendLine(ClearNrptRegistryScript());
+        sb.AppendLine("$ErrorActionPreference = 'Stop'");
+        sb.AppendLine($"$root = '{DnsPolicyConfigPath}'");
+        sb.AppendLine("if (-not (Test-Path $root)) { New-Item -Path $root -Force | Out-Null }");
         foreach (var s in suffixes)
         {
-            // Leading-dot suffix: subdomains (www.s, a.b.s). Some Windows builds do NOT
-            // match the bare apex with ".s" alone — add an explicit FQDN rule for apex.
-            // www gets its own FQDN rule so AAAA cannot bypass IPv4-only hosts entries.
-            var display = s.Replace('.', '-');
-            AddNrptLine(sb, "." + s, NrptDisplayPrefix + display);
-            AddNrptLine(sb, s, NrptDisplayPrefix + display + "-apex");
-            AddNrptLine(sb, "www." + s, NrptDisplayPrefix + display + "-www");
+            var display = NrptDisplayPrefix + s.Replace('.', '-');
+            var ns = "." + s;
+            sb.AppendLine("$guid = [guid]::NewGuid().ToString('B').ToUpperInvariant()");
+            sb.AppendLine("$path = Join-Path $root $guid");
+            sb.AppendLine("New-Item -Path $path -Force | Out-Null");
+            sb.AppendLine("New-ItemProperty -Path $path -Name Version -PropertyType DWord -Value 2 -Force | Out-Null");
+            // ConfigOptions 0x8 = GenericDNSServers only (no DA/IPsec).
+            sb.AppendLine("New-ItemProperty -Path $path -Name ConfigOptions -PropertyType DWord -Value 8 -Force | Out-Null");
+            sb.AppendLine($"New-ItemProperty -Path $path -Name Name -PropertyType MultiString -Value @('{EscapePs(ns)}') -Force | Out-Null");
+            sb.AppendLine("New-ItemProperty -Path $path -Name GenericDNSServers -PropertyType String -Value '127.0.0.1' -Force | Out-Null");
+            sb.AppendLine($"New-ItemProperty -Path $path -Name DisplayName -PropertyType String -Value '{EscapePs(display)}' -Force | Out-Null");
+            sb.AppendLine($"New-ItemProperty -Path $path -Name Comment -PropertyType String -Value '{EscapePs(NrptComment)}' -Force | Out-Null");
         }
+        sb.AppendLine(VerifyOrWipeScript());
         RunPsFile(sb.ToString(), log);
     }
 
-    private static void AddNrptLine(StringBuilder sb, string ns, string displayName) =>
-        sb.AppendLine(
-            $"Add-DnsClientNrptRule -Namespace '{EscapePs(ns)}' -NameServers @('127.0.0.1') " +
-            $"-DisplayName '{EscapePs(displayName)}' -Comment 'Ar-Net WWW wildcard block' -ErrorAction SilentlyContinue");
+    private static void ClearNrptRules(ILogger log) => RunPsFile(ClearNrptRegistryScript(), log);
 
-    private static void ClearNrptRules(ILogger log) => RunPsFile(ClearNrptScript(), log);
+    /// <summary>
+    /// Registry clear is required when Get-DnsClientNrptRule already fails (Event 1023 / 0x57):
+    /// the PowerShell remove pipeline cannot read corrupt keys. Orphan keys without a readable
+    /// DisplayName used to survive an ArNet-only filter and kept DNS broken — wipe the whole
+    /// DnsPolicyConfig tree (WWW sinkhole hosts must not share NRPT with DirectAccess).
+    /// </summary>
+    private static string ClearNrptRegistryScript() =>
+        "$ErrorActionPreference = 'Continue'\n" +
+        $"$root = '{DnsPolicyConfigPath}'\n" +
+        "if (Test-Path $root) {\n" +
+        "  Get-ChildItem $root -ErrorAction SilentlyContinue | ForEach-Object {\n" +
+        "    Remove-Item $_.PSPath -Recurse -Force -ErrorAction SilentlyContinue\n" +
+        "  }\n" +
+        "}\n" +
+        "try {\n" +
+        "  Get-DnsClientNrptRule -ErrorAction Stop |\n" +
+        "    Where-Object { $_.DisplayName -like 'ArNet-Block-*' -or $_.Comment -eq 'Ar-Net WWW wildcard block' } |\n" +
+        "    Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue\n" +
+        "} catch { }\n";
 
-    private static string ClearNrptScript() =>
-        "Get-DnsClientNrptRule -ErrorAction SilentlyContinue | " +
-        "Where-Object { $_.DisplayName -like 'ArNet-Block-*' -or $_.Comment -eq 'Ar-Net WWW wildcard block' } | " +
-        "Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue";
+    private static string VerifyOrWipeScript() =>
+        "try {\n" +
+        "  $null = Get-DnsClientNrptRule -ErrorAction Stop\n" +
+        "} catch {\n" +
+        "  # Unreadable table (Event 1023) → full wipe rather than leave DNS broken.\n" +
+        ClearNrptRegistryScript() +
+        "  ipconfig /flushdns | Out-Null\n" +
+        "}\n";
 
     private static void FlushDnsCache()
     {
@@ -342,39 +378,68 @@ internal sealed class BlockDnsSinkhole : IDisposable
 
     private static void RunPsFile(string script, ILogger log)
     {
-        var tmp = Path.Combine(Path.GetTempPath(), "arnet-nrpt-" + Guid.NewGuid().ToString("N") + ".ps1");
+        var owned = false;
         try
         {
-            File.WriteAllText(tmp, script, Encoding.UTF8);
-            using var p = Process.Start(new ProcessStartInfo
+            try { owned = NrptMutex.WaitOne(30_000); }
+            catch (AbandonedMutexException) { owned = true; }
+            if (!owned)
             {
-                FileName = "powershell.exe",
-                Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + tmp + "\"",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            });
-            if (p is null) return;
-            p.WaitForExit(20000);
-            if (p.ExitCode != 0)
-            {
-                var err = "";
-                try { err = p.StandardError.ReadToEnd(); } catch { /* ignore */ }
-                log.LogDebug("BlockDnsSinkhole PS exit {Code}: {Err}", p.ExitCode, err);
+                log.LogWarning("BlockDnsSinkhole: NRPT mutex timeout — skipping this apply");
+                return;
             }
-        }
-        catch (Exception ex)
-        {
-            log.LogDebug(ex, "BlockDnsSinkhole PS");
+
+            var tmp = Path.Combine(Path.GetTempPath(), "arnet-nrpt-" + Guid.NewGuid().ToString("N") + ".ps1");
+            try
+            {
+                // UTF-8 without BOM: BOM can corrupt the first token and leave DnsPolicyConfig half-written.
+                File.WriteAllText(tmp, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                using var p = Process.Start(new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + tmp + "\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                });
+                if (p is null) return;
+                p.WaitForExit(30_000);
+                if (p.ExitCode != 0)
+                {
+                    var err = "";
+                    try { err = p.StandardError.ReadToEnd(); } catch { /* ignore */ }
+                    log.LogWarning("BlockDnsSinkhole PS exit {Code}: {Err}", p.ExitCode, Trunc(err, 400));
+                }
+            }
+            catch (Exception ex)
+            {
+                log.LogWarning(ex, "BlockDnsSinkhole PS");
+            }
+            finally
+            {
+                try { File.Delete(tmp); } catch { /* ignore */ }
+            }
         }
         finally
         {
-            try { File.Delete(tmp); } catch { /* ignore */ }
+            if (owned)
+            {
+                try { NrptMutex.ReleaseMutex(); } catch { /* ignore */ }
+            }
         }
     }
 
+    private static Mutex CreateNrptMutex()
+    {
+        try { return new Mutex(false, @"Global\ArNetAgent-NRPT"); }
+        catch { return new Mutex(false); }
+    }
+
     private static string EscapePs(string s) => s.Replace("'", "''");
+
+    private static string Trunc(string s, int n) =>
+        string.IsNullOrEmpty(s) ? "" : (s.Length <= n ? s : s[..n]);
 
     private static bool TryReadQuestion(byte[] req, out string name, out ushort qtype, out ushort qclass, out int qEnd)
     {

@@ -969,7 +969,7 @@ func (s *Server) handleActivityAccountsList(w http.ResponseWriter, r *http.Reque
 	from, to := activityRange(r)
 	where := `($1='' OR x.tenant_id=$1::uuid)
 		AND ($2='' OR EXISTS (SELECT 1 FROM agents ag WHERE ag.id=x.agent_id AND ag.branch_id=$2::uuid))
-		AND x.day >= $3::date AND x.day <= $4::date AND NULLIF(trim(x.account),'') IS NOT NULL`
+		AND x.day >= $3::date AND x.day <= $4::date`
 	args := []any{tid, bid, from, to}
 	if accts := activityAccounts(r); len(accts) > 0 {
 		args = append(args, accts)
@@ -978,7 +978,8 @@ func (s *Server) handleActivityAccountsList(w http.ResponseWriter, r *http.Reque
 	ag, args := withAgent(r, "x.agent_id", args)
 	where += ag
 	rows, err := s.Store.DB.Query(r.Context(), `
-		SELECT account, SUM(active_ms)::bigint AS ms FROM (
+		SELECT COALESCE(NULLIF(trim(account),''), '(nieznane)') AS account,
+			SUM(active_ms)::bigint AS ms FROM (
 			SELECT u.account, u.agent_id, u.tenant_id, u.day, u.active_ms
 			FROM activity_app_usage u
 			UNION ALL
@@ -990,7 +991,7 @@ func (s *Server) handleActivityAccountsList(w http.ResponseWriter, r *http.Reque
 			FROM activity_sessions s
 		) x
 		WHERE `+where+`
-		GROUP BY account
+		GROUP BY 1
 		ORDER BY ms DESC
 		LIMIT 500`, args...)
 	if err != nil {

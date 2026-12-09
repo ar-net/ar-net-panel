@@ -54,4 +54,7 @@ func TestSQLAccountMatchPlaceholder(t *testing.T) {
 	if !strings.Contains(got, "$5::text[]") || !strings.Contains(got, `LIKE '%\\' || lower(wa.a)`) {
 		t.Fatalf("unexpected SQL: %s", got)
 	}
+	if !strings.Contains(got, "(nieznane)") || !strings.Contains(got, "NULLIF(trim(s.account), '') IS NULL") {
+		t.Fatalf("expected (nieznane) empty-account match: %s", got)
+	}
 }

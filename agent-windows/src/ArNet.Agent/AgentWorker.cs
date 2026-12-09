@@ -65,7 +65,8 @@ public sealed class AgentWorker : BackgroundService
         {
             try
             {
-                if (!await EnsureEnrolledAsync(ct)) { await Task.Delay(TimeSpan.FromMinutes(15), ct); continue; }
+                // Missing license used to wait 15m — too long after MSI/repair. Retry sooner.
+                if (!await EnsureEnrolledAsync(ct)) { await Task.Delay(TimeSpan.FromMinutes(2), ct); continue; }
                 _client ??= CreateClient();
 
                 var (cpuPct, memPct, diskPct, netBps) = LiveMetrics.Sample();
@@ -205,7 +206,12 @@ public sealed class AgentWorker : BackgroundService
         if (!hasLicense && !hasToken)
         {
             if (_state.Revoked) _log.LogWarning("Agent odwołany — zainstaluj ponownie z LICENSE_KEY klienta.");
-            else _log.LogError("Agent nie jest zarejestrowany — ustaw LICENSE_KEY (AR-…) lub legacy ENROLL_TOKEN.");
+            else
+                _log.LogError(
+                    "Agent nie jest zarejestrowany — ustaw LICENSE_KEY (AR-…) w HKLM\\{Reg} (rola={Role}, data={Data}).",
+                    _o.IsScanServer ? AgentOptions.ScanServerRegistryPath : AgentOptions.RegistryPath,
+                    _o.AgentRole,
+                    _o.DataDir);
             return false;
         }
         var host = InventoryCollector.Hostname();

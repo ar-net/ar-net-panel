@@ -1,5 +1,62 @@
 # Changelog — Ar-Net Control Panel
 
+## 0.15.70 / Agent 0.13.30 — Activity account attribution (2026-12-09)
+
+- Root cause of `(nieznane)` apps/WWW: DNS Event Log is machine-wide and blocked sinkhole lookups were counted as “visited sites” with empty account; WTS only read the console session (RDP users missed).
+- Agent: `BestInteractiveUser` (console + Active/Connected/Disconnected RDP); skip DNS WWW without a user; never count blocked hosts as visits; apps require a logged-on account; Chromium history every 5 min.
+- Panel: refuse empty-account app/website rows on upload.
+- Noise: vmtools / NVDisplay excluded from apps.
+
+## Agent 0.13.29 — SNMP varbind value parse (2026-12-09)
+
+- SNMP GET parser no longer returns request-id `1` / community; reads the value after the OID in the varbind (real toner levels / sysDescr).
+
+## 0.15.69 / Agent 0.13.28 — Printer toner SNMP values (2026-12-09)
+
+- Root cause: OID profile `params.kind` (gauge/string) overwrote check `kind=snmp_oid` in probe payload → agent ran ICMP and stored `avg 0ms · loss 0%` as toner “values”.
+- Panel `checkToTarget` keeps check kind; maps profile kind to `value_kind`.
+- Agent: treat gauge/string as snmp_oid when OID present; parse SNMP value after community (no more `public` as sysDescr/toner).
+- UI: ignore ping/community junk in toner cards.
+
+## 0.15.68 — Activity banner: actionable shortcuts (2026-12-09)
+
+- Removed the repeated plain-text „Co dalej” tip from every Activity tab.
+- Podsumowanie only: quick links to Produktywność, Trend, Raporty.
+
+## Agent 0.13.27 — Block violations: Windows account + URL (2026-12-09)
+
+- TCP/IP / proxy / block-page violations no longer upload with empty `account` → panel showed `(nieznane)`.
+- Record path uses Activity console-user hint, then WTS active session; website rows get `https://host/` when path is unknown (ALE block has no HTTP URL).
+
+## 0.15.67 — Activity summary per user (2026-12-09)
+
+- Podsumowanie: chips + tabela „Per użytkownik” na górze; przycisk „Pokaż” filtruje cały widok po koncie Windows.
+- Lista kont w filtrze obejmuje też `(nieznane)` (puste konto z DNS bez sesji interaktywnej).
+- Filtr `?account=(nieznane)` dopasowuje puste kolumny `account` w Activity.
+
+## Agent 0.13.26 — NRPT full wipe on corrupt DnsPolicyConfig (2026-12-09)
+
+- Event 1023 / 0x57: ClearNrpt only removed keys with `ArNet-Block-*` DisplayName; orphan/corrupt GUID keys (empty name) stayed and kept DNS failing.
+- Clear/verify now removes **all** `DnsPolicyConfig` children before reinstalling sinkhole rules (UG hosts: Ar-Net-owned NRPT only).
+
+## Agent 0.13.25 — Registry hive selection + license fallback (2026-12-09)
+
+- Do **not** prefer `HKLM\SOFTWARE\ArNet\ScanServer` merely because `ServerUrl` exists there (dual-write repair scripts broke endpoint enroll by hiding `LicenseKey` under Agent).
+- Prefer ScanServer only when installed under `…\ScanServer` or `AgentRole=scan_server`; fall back LicenseKey/Pin/Url across both hives.
+- Clearer missing-license log (hive/role/data); retry enroll every 2 minutes instead of 15.
+- `Fix-ArNetAgentPanelRetarget.ps1`: Agent hive only, preserve LicenseKey, clear stale ScanServer keys on endpoint hosts.
+
+## 0.15.66 — Fix re-enroll 500 (revoke_reason NOT NULL) (2026-12-09)
+
+- Re-enroll reuse path set `revoke_reason=NULL`, which violates `agents.revoke_reason NOT NULL` and returned HTTP 500 (`SQLSTATE 23502`).
+- Clear with empty string on reactivation so MAPY/STRAŻ (and any MSI reinstall) can enroll again.
+
+## Agent 0.13.24 — Harden NRPT WWW sinkhole (2026-12-09)
+
+- Root cause of MAPY DNS Event 1023 (0x57): `BlockDnsSinkhole` wrote 3 NRPT rules per `*.suffix` via `Add-DnsClientNrptRule` (UTF-8 BOM scripts, silent failures); after OTA re-enroll the DnsPolicyConfig table had 12 unreadable keys.
+- Fix: registry-based clear/install (ConfigOptions=8, Version=2), one leading-dot rule per suffix (apex/www stay in hosts), UTF-8 no BOM, Global mutex, verify-or-wipe if `Get-DnsClientNrptRule` fails.
+- STRAŻ SCM 7031 during OTA 0.13.22: service recovered and re-enrolled; no Application/.NET crash payload in telemetry — treat as OTA restart churn (failure actions), not a separate runtime bug.
+
 ## 0.15.65 / Agent 0.13.23 — Nakivo sync via LAN Scan Server (2026-12-09)
 
 - Panel no longer dials Nakivo Director over the internet (fixes `network is unreachable` to private `192.168.x.x:4443`).
