@@ -12,7 +12,7 @@ Bilingual product + open-source pages for [ar-net/ar-net-panel](https://github.c
 | `pl/opensource.html` | PL | Open source / licencja |
 | `style.css` / `app.js` / `favicon.svg` | — | Shared theme |
 
-Live: [EN](https://ar-net.github.io/ar-net-panel/) · [PL](https://ar-net.github.io/ar-net-panel/pl/)
+Live: [EN](https://ar-net.github.io/) · [PL](https://ar-net.github.io/pl/)
 
 ```bash
 cd site

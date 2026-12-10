@@ -12,7 +12,7 @@
 | **EN** | **Free to use** under the [MIT License](LICENSE). Optional paid support is separate and not required. |
 | **PL** | **Bezpłatne użycie** na [licencji MIT](LICENSE). Opcjonalne płatne wsparcie jest osobne i niewymagane. |
 
-Product site (EN / PL): [site/](site/) · [EN](https://ar-net.github.io/ar-net-panel/) · [PL](https://ar-net.github.io/ar-net-panel/pl/)  
+Product site (EN / PL): [site/](site/) · [EN](https://ar-net.github.io/) · [PL](https://ar-net.github.io/pl/)  
 Legal: [NOTICE.md](NOTICE.md) · [docs/LEGAL.md](docs/LEGAL.md)
 
 > **EN:** Ar-Net is **independent** software. It is **not** affiliated with or derived from Axence / nVision. Feature design was informed by publicly documented capabilities of commercial tools in the same class — without copying proprietary code or materials.  

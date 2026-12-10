@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Ar-Net">
+  <defs>
+    <radialGradient id="glow" cx="50%" cy="48%" r="42%">
+      <stop offset="0%" stop-color="#3bc7ff" stop-opacity="0.22"/>
+      <stop offset="55%" stop-color="#1e30f3" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#05060d" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="96" fill="#07091a"/>
+  <circle cx="256" cy="248" r="190" fill="url(#glow)"/>
+  <path d="M256 118 L398 372 H114 Z"
+        fill="none"
+        stroke="#3bc7ff"
+        stroke-width="22"
+        stroke-linejoin="round"
+        stroke-linecap="round"/>
+  <circle cx="256" cy="292" r="28" fill="#e21e80"/>
+</svg>
