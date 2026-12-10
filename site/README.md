@@ -14,6 +14,9 @@ Bilingual product + open-source pages for [ar-net/ar-net-panel](https://github.c
 
 Live: [EN](https://ar-net.github.io/) · [PL](https://ar-net.github.io/pl/)
 
+Published from the organization Pages repo: [ar-net/ar-net.github.io](https://github.com/ar-net/ar-net.github.io).  
+After editing files here, sync/copy them into that repo (site root) so https://ar-net.github.io/ updates.
+
 ```bash
 cd site
 python3 -m http.server 8765

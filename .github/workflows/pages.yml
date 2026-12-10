@@ -1,38 +1,12 @@
-name: Deploy GitHub Pages
+# Organization site is published from ar-net/ar-net.github.io → https://ar-net.github.io/
+# This workflow is intentionally disabled to avoid a duplicate project Pages URL.
+name: Deploy GitHub Pages (disabled)
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "site/**"
-      - ".github/workflows/pages.yml"
   workflow_dispatch:
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: pages
-  cancel-in-progress: false
-
 jobs:
-  build:
+  noop:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: site
-
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
+      - run: echo "Publish site changes to https://github.com/ar-net/ar-net.github.io (root https://ar-net.github.io/)."
