@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Features — Ar-Net Control Panel</title>
+  <meta name="description" content="Feature overview for Ar-Net Control Panel: Network, Inventory, Users, SmartTime, DataGuard, HelpDesk, alerts." />
+  <meta name="theme-color" content="#05060d" />
+  <link rel="canonical" href="https://ar-net.github.io/ar-net-panel/features.html" />
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <style>:root { --font-body: "IBM Plex Sans", system-ui, sans-serif; }</style>
+  <script>document.documentElement.classList.add("js");</script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <div class="fx" aria-hidden="true">
+    <canvas class="chamber" id="chamber"></canvas>
+    <div class="field"><div class="grid"><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
+    <div class="core"></div>
+  </div>
+
+  <header class="top app-bar">
+    <a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true"></span>Ar-Net<small>Control Panel</small></a>
+    <button type="button" class="nav-toggle" id="navToggle" aria-label="Open menu" aria-controls="nav" aria-expanded="false">☰</button>
+    <nav class="nav" id="nav" aria-label="Primary">
+      <a href="index.html#product">Product</a>
+      <a href="features.html" aria-current="page">Features</a>
+      <a href="opensource.html">Open source</a>
+      <a href="https://github.com/ar-net/ar-net-panel" class="btn btn-sm">GitHub</a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="hero hero-compact" id="top">
+      <div class="hero-copy">
+        <p class="brand-hero" data-arrive>Product card</p>
+        <h1 data-arrive>Capabilities by <span class="accent">module</span></h1>
+        <p class="lead" data-arrive>A concise map of what operators get out of the box. Deeper operator docs live in the repository under <code>docs/</code>.</p>
+      </div>
+    </section>
+
+    <section id="mapa" class="section" data-reveal>
+      <h2>Module <span class="accent">map</span></h2>
+      <div class="table-wrap">
+        <table class="feat-matrix">
+          <thead>
+            <tr>
+              <th>Capability</th>
+              <th>Network</th>
+              <th>Inventory</th>
+              <th>Users</th>
+              <th>SmartTime</th>
+              <th>DataGuard</th>
+              <th>HelpDesk</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>Discovery, maps, SNMP, Syslog, flow export</td><td>●</td><td></td><td></td><td></td><td></td><td></td></tr>
+            <tr><td>HW/SW, WU, licenses, MSI, remote</td><td></td><td>●</td><td></td><td></td><td></td><td></td></tr>
+            <tr><td>Time, apps, web, blocks, print, email signals</td><td></td><td></td><td>●</td><td>○</td><td></td><td></td></tr>
+            <tr><td>Productivity scoring, digests, trends</td><td></td><td></td><td>○</td><td>●</td><td></td><td></td></tr>
+            <tr><td>USB / media ACL &amp; file audit</td><td></td><td></td><td></td><td></td><td>●</td><td></td></tr>
+            <tr><td>Tickets, KB, chat, broadcast, SLA</td><td></td><td></td><td></td><td></td><td></td><td>●</td></tr>
+            <tr><td>Event → action alerts</td><td>●</td><td>●</td><td>●</td><td>●</td><td>●</td><td>●</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="fineprint">● primary module · ○ shared data / complementary view</p>
+    </section>
+
+    <section id="network" class="section module-block" data-reveal>
+      <p class="mod-kicker">Network</p>
+      <h2>Network monitoring &amp; <span class="accent">maps</span></h2>
+      <ul class="feat-list">
+        <li><strong>Discovery / CIDR</strong> — find hosts and services from the panel or agent probes.</li>
+        <li><strong>Interactive maps</strong> — branch locations, status chips, drag-and-drop layout.</li>
+        <li><strong>Checks</strong> — PING, TCP, HTTP, SNMP v1/v2c/v3, common service banners.</li>
+        <li><strong>Telemetry</strong> — Syslog, SNMP traps, NetFlow v5, IPFIX, sFlow.</li>
+      </ul>
+    </section>
+
+    <section id="inventory" class="section module-block" data-reveal>
+      <p class="mod-kicker">Inventory</p>
+      <h2>Endpoint <span class="accent">inventory</span></h2>
+      <ul class="feat-list">
+        <li><strong>Hardware &amp; software</strong> — refresh via Windows agent; services, SMART, certificates.</li>
+        <li><strong>Patch &amp; deploy</strong> — Windows Update views, MSI/EXE distribution tasks.</li>
+        <li><strong>Assets</strong> — labels, QR / barcodes, protocol PDFs.</li>
+        <li><strong>Remote</strong> — HTML5 soft-KVM with optional Cloud Relay dial-out.</li>
+      </ul>
+    </section>
+
+    <section id="users" class="section module-block" data-reveal>
+      <p class="mod-kicker">Users · SmartTime</p>
+      <h2>Activity &amp; <span class="accent">productivity</span></h2>
+      <ul class="feat-list">
+        <li><strong>Users</strong> — work time, applications, browser history attribution, blocks, prints.</li>
+        <li><strong>SmartTime</strong> — categories, scoring, digests and trends for managers / MSP operators.</li>
+        <li><strong>Policy helpers</strong> — PAC/proxy patterns, LGPO/RSoP style hardening (no DC GPO writer).</li>
+      </ul>
+    </section>
+
+    <section id="dataguard" class="section module-block" data-reveal>
+      <p class="mod-kicker">DataGuard</p>
+      <h2>Removable media <span class="accent">control</span></h2>
+      <ul class="feat-list">
+        <li>USB audit and block policies per client / branch / AD group.</li>
+        <li>File operation audit trails and device class rules.</li>
+        <li>Complements BitLocker / firewall inventory signals from the agent.</li>
+      </ul>
+    </section>
+
+    <section id="helpdesk" class="section module-block" data-reveal>
+      <p class="mod-kicker">HelpDesk · Alerts</p>
+      <h2>Support &amp; <span class="accent">response</span></h2>
+      <ul class="feat-list">
+        <li>Tickets with SLA/KPI, knowledge base, operator chat.</li>
+        <li>Broadcast messages with read acknowledgement on the agent tray.</li>
+        <li>Alerting: event → email / webhook / SMS / tray actions.</li>
+      </ul>
+    </section>
+
+    <section id="honesty" class="section" data-reveal>
+      <h2>Honest <span class="accent">boundaries</span></h2>
+      <p class="section-lead">Intentionally out of scope: kernel MITM / DPI sniffer, full RFC MIB compiler parity, writing GPO on a domain controller, Google Play listing. Product substitutes exist where it matters (PAC/proxy, SMIv2 import subset, LGPO, Android companion API).</p>
+      <a class="btn ghost" href="opensource.html">Open-source &amp; trademark notice</a>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p><strong>Ar-Net Control Panel</strong> · feature overview</p>
+    <p class="faint">© <span id="y"></span>  · MIT · <a href="index.html">Product home</a></p>
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>

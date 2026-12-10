@@ -1,11 +1,12 @@
-# Strony marketingowe (osobne produkty)
+# Marketing sites (separate from panel runtime)
 
-Katalogi tutaj **nie należą do Ar-Net Control Panel** (runtime).
+These directories are **not** served by `arnet-server`.
 
-| Katalog | Produkt | Docelowy host |
-|---------|---------|----------------|
-| [`arnet/`](arnet/) | Oferta Ar-Net Control Panel + MSP | [ar-net.info](https://ar-net.info/) |
+| Path | Product | Host |
+|------|---------|------|
+| [`arnet/`](arnet/) | Polish commercial offer (MSP packages) | [ar-net.info](https://ar-net.info/) |
+| [`../site/`](../site/) | English product + open-source pages | GitHub Pages (`ar-net/ar-net-panel`) |
 
-- Osobny hosting i pipeline — **nigdy** nie serwować z kontenera `arnet-server`
-- Motyw: linia PDC Chat (ai.privacydatacoin.com), skopiowana lokalnie w CSS/JS
-- Opis funkcji produktu: [`docs/FUNKCJE.md`](../docs/FUNKCJE.md)
+- Separate hosting — **never** serve from the panel container
+- Theme aligned with PDC Chat (ai.privacydatacoin.com)
+- Feature source: [`docs/FUNKCJE.md`](../docs/FUNKCJE.md) · legal: [`../NOTICE.md`](../NOTICE.md)

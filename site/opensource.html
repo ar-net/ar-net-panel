@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Open source — Ar-Net Control Panel</title>
+  <meta name="description" content="Ar-Net Control Panel is free open-source software under MIT. Independent of Axence nVision. No proprietary Axence code." />
+  <meta name="theme-color" content="#05060d" />
+  <link rel="canonical" href="https://ar-net.github.io/ar-net-panel/opensource.html" />
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <style>:root { --font-body: "IBM Plex Sans", system-ui, sans-serif; }</style>
+  <script>document.documentElement.classList.add("js");</script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <div class="fx" aria-hidden="true">
+    <canvas class="chamber" id="chamber"></canvas>
+    <div class="field"><div class="grid"><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
+    <div class="core"></div>
+  </div>
+
+  <header class="top app-bar">
+    <a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true"></span>Ar-Net<small>Control Panel</small></a>
+    <button type="button" class="nav-toggle" id="navToggle" aria-label="Open menu" aria-controls="nav" aria-expanded="false">☰</button>
+    <nav class="nav" id="nav" aria-label="Primary">
+      <a href="index.html#product">Product</a>
+      <a href="features.html">Features</a>
+      <a href="opensource.html" aria-current="page">Open source</a>
+      <a href="https://github.com/ar-net/ar-net-panel" class="btn btn-sm">GitHub</a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="hero hero-compact" id="top">
+      <div class="hero-copy">
+        <p class="brand-hero" data-arrive>Open source</p>
+        <h1 data-arrive>Free to use. <span class="accent">MIT licensed.</span></h1>
+        <p class="lead" data-arrive>Ar-Net Control Panel is published as open source so MSPs and IT teams can run, audit, and extend it without a product license fee.</p>
+      </div>
+    </section>
+
+    <section class="section" data-reveal>
+      <h2>What “free” <span class="accent">means</span></h2>
+      <div class="cards modules">
+        <article class="card prompt" data-tone="cyan">
+          <h3>No license fee</h3>
+          <p>Use the panel and Windows agent under the MIT License at no charge for yourself or your customers’ environments.</p>
+        </article>
+        <article class="card prompt" data-tone="blue">
+          <h3>Modify &amp; redistribute</h3>
+          <p>Fork, patch, and ship your own builds as long as you keep the MIT copyright notice.</p>
+        </article>
+        <article class="card prompt" data-tone="hot">
+          <h3>Optional services</h3>
+          <p> may offer paid hosting, monitoring windows, or integration work. Those services are optional — the software itself remains free.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" data-reveal>
+      <h2>Relationship to commercial <span class="accent">consoles</span></h2>
+      <p class="section-lead">We designed module coverage with reference to <strong>publicly documented</strong> capabilities of well-known IT operations products in the same class (including Axence nVision). That is a product-category comparison — not a claim of shared code.</p>
+      <div class="card prompt trust" data-tone="cyan">
+        <h3>License-safe position</h3>
+        <ul class="trust-list">
+          <li><strong>Independent implementation</strong> — original Go panel, SPA, and .NET agent</li>
+          <li><strong>No Axence code or binaries</strong> — nothing redistributed from Axence installers or sources</li>
+          <li><strong>No affiliation</strong> — not endorsed by or partnered with Axence Sp. z o.o.</li>
+          <li><strong>Trademarks respected</strong> — Axence® / nVision® belong to their owners</li>
+        </ul>
+      </div>
+      <p class="fineprint" style="margin-top:1rem">Saying the project is “based on Axence software” would incorrectly imply a derivative work. We do <strong>not</strong> use that wording. Full text: <a href="https://github.com/ar-net/ar-net-panel/blob/main/NOTICE.md">NOTICE.md</a> · <a href="https://github.com/ar-net/ar-net-panel/blob/main/docs/LEGAL.md">docs/LEGAL.md</a>.</p>
+    </section>
+
+    <section class="section" data-reveal>
+      <h2>Get the <span class="accent">source</span></h2>
+      <p class="section-lead">Repository: <a href="https://github.com/ar-net/ar-net-panel">github.com/ar-net/ar-net-panel</a> · License file: <a href="https://github.com/ar-net/ar-net-panel/blob/main/LICENSE">LICENSE</a></p>
+      <div class="hero-cta">
+        <a class="btn primary" href="https://github.com/ar-net/ar-net-panel">Open GitHub</a>
+        <a class="btn ghost" href="index.html">Back to product page</a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p><strong>Ar-Net</strong> · MIT License · Independent of Axence</p>
+    <p class="faint">© <span id="y"></span>  · <a href="mailto:biuro@ar-net.info">biuro@ar-net.info</a></p>
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>
