@@ -33,7 +33,7 @@ Potem — według potrzeby: katalog funkcji, macierz statusów, skrypty, archite
 | [INSTALL-GUIDE.md](INSTALL-GUIDE.md) | **Instrukcja instalacji** panelu (serwer Ubuntu + Compose) |
 | [AGENT-INSTALL.md](AGENT-INSTALL.md) | **Instalacja agenta** Windows (LICENSE_KEY / legacy token) |
 | [USER-GUIDE.md](USER-GUIDE.md) | **Instrukcja użytkownika** (mapa modułów, HelpDesk, raporty) |
-| [board-bulletin/](board-bulletin/) | **Biuletyn zarządu ** (RTF + wizualizacje sprzedażowe) |
+| [board-bulletin/](board-bulletin/) | Wizualizacje sprzedażowe (RTF generowany lokalnie, nie w git) |
 | [ADMIN-GUIDE.md](ADMIN-GUIDE.md) | **Podręcznik administratora** (klienci, licencje, agenci, mapa, Users, HD, DG, raporty…) |
 | [HOWTO.md](HOWTO.md) | **Scenariusze „jak zrobić X”** |
 | [SECURITY-GUIDE.md](SECURITY-GUIDE.md) | **Instrukcja bezpieczeństwa** |
