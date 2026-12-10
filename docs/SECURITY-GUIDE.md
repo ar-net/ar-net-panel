@@ -4,7 +4,7 @@
 **Odbiorca:** administrator MSP odpowiedzialny za hardening i sekrety  
 **Rozszerzenie techniczne:** [SECURITY.md](../SECURITY.md) · PKI agentów: [AGENT-F2.md](AGENT-F2.md)
 
-Zgłaszanie podatności: `security@ar-net.info` (). Nie publikuj exploitów przed poprawką.
+Zgłaszanie podatności: `security@ar-net.info` . Nie publikuj exploitów przed poprawką.
 
 ---
 

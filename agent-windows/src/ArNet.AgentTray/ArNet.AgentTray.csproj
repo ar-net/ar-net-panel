@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
@@ -8,7 +8,7 @@
     <RootNamespace>ArNet.AgentTray</RootNamespace>
     <Version>0.13.31</Version>
     <InformationalVersion>0.13.31</InformationalVersion>
-    <Company> / Ar-Net</Company>
+    <Company>Ar-Net</Company>
     <Product>Ar-Net Agent Tray</Product>
     <Description>System tray icon and monitoring notice for Ar-Net Agent</Description>
     <UseWindowsForms>true</UseWindowsForms>

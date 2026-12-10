@@ -22,7 +22,7 @@ FROM build-${BUILD_MODE} AS artifact
 
 FROM ${RUNTIME_IMAGE}
 LABEL org.opencontainers.image.title="arnet-server" \
-      org.opencontainers.image.vendor=" / Ar-Net" \
+      org.opencontainers.image.vendor="Ar-Net" \
       org.opencontainers.image.description="Ar-Net Control Panel backend (F2: agent API + mTLS)"
 COPY --from=artifact /out/arnet-server /arnet-server
 USER 65532:65532

@@ -19,7 +19,7 @@ cat > "$WORKDIR/product.wxs" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="*" Name="Ar-Net Agent" Language="1033" Version="${VER}"
-           Manufacturer=" / Ar-Net" UpgradeCode="7C3E1F2A-5B8D-4E6F-9A1C-2D4B6E8F0A13">
+           Manufacturer="Ar-Net" UpgradeCode="7C3E1F2A-5B8D-4E6F-9A1C-2D4B6E8F0A13">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" />
     <MajorUpgrade DowngradeErrorMessage="A newer version of Ar-Net Agent is already installed." />
     <MediaTemplate EmbedCab="yes" />

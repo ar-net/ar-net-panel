@@ -327,7 +327,7 @@ if [[ ! -s "$ARNET_HOME/secrets/agent_ca.key" || ! -s "$ARNET_HOME/pki/agent-ca.
   [[ -s "$ARNET_HOME/pki/agent-ca.pem" ]] && cp -a "$ARNET_HOME/pki/agent-ca.pem" "$ARNET_HOME/pki/agent-ca.pem.orphan.$(date +%s)"
   openssl ecparam -name prime256v1 -genkey -noout -out "$ARNET_HOME/secrets/agent_ca.key"
   openssl req -x509 -new -key "$ARNET_HOME/secrets/agent_ca.key" -sha256 -days 3650 \
-    -subj "/O=Ar-Net/OU=/CN=Ar-Net Agent CA $(hostname -s)" \
+    -subj "/O=Ar-Net/OU=Ar-Net/CN=Ar-Net Agent CA $(hostname -s)" \
     -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,keyCertSign,cRLSign" \
     -addext "subjectKeyIdentifier=hash" -out "$ARNET_HOME/pki/agent-ca.pem"
   echo "  wygenerowano: CA agentów (pki/agent-ca.pem, secrets/agent_ca.key)"

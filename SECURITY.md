@@ -2,7 +2,7 @@
 
 **Podręcznik bezpieczeństwa (operatorski):** [docs/SECURITY-GUIDE.md](docs/SECURITY-GUIDE.md) · indeks: [docs/README.md](docs/README.md).
 
-Zgłaszanie podatności: security@ar-net.info (). Nie publikuj szczegółów przed poprawką.
+Zgłaszanie podatności: security@ar-net.info . Nie publikuj szczegółów przed poprawką.
 
 ## Model zagrożeń (skrót)
 

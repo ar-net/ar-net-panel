@@ -171,7 +171,7 @@
         h("a", { href: "/dokumentacja" }, "Dokumentacja"),
         h("span", { class: "auth-docs-sep", "aria-hidden": "true" }, "·"),
         h("a", { href: "/changelog" }, "Changelog")),
-      h("p", { class: "muted mono" }, " · Ar-Net"));
+      h("p", { class: "muted mono" }, "Ar-Net"));
     mountAuth(h("main", { class: "auth" }, form));
     email.focus();
   }
@@ -7845,7 +7845,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
         h("h2", {}, "Czym jest Ar-Net Control"),
         h("p", {}, "Panel MSP utrzymania IT: agenci Windows mTLS, sieć, patche, Inventory, Users/SmartTime, DataGuard, HelpDesk, Nakivo (podgląd kopii)."),
         h("p", { class: "muted" }, "Panel v" + ver + " · Agent Windows ≥ 0.12.1 · Okno serwisowe zwykle 20:00–2:00."),
-        h("p", {}, "Marka: ", h("strong", {}, "Ar-Net"), " · ", h("strong", {}, ""), " (Szczecin).")),
+        h("p", {}, "Marka: ", h("strong", {}, "Ar-Net"), ".")),
       h("section", { class: "card" },
         h("h2", {}, "Moduły"),
         h("div", { class: "cols" }, ...mods.map(([t, d]) => h("div", { class: "card" }, h("h3", {}, t), h("p", { class: "muted" }, d))))),

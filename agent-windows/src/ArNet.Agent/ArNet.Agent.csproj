@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk.Worker">
+<Project Sdk="Microsoft.NET.Sdk.Worker">
 
   <PropertyGroup>
     <!-- net8.0 (not net8.0-windows) so the agent also runs on Linux in developer/simulation mode. -->
@@ -9,9 +9,9 @@
     <RootNamespace>ArNet.Agent</RootNamespace>
     <Version>0.13.31</Version>
     <InformationalVersion>0.13.31</InformationalVersion>
-    <Company> / Ar-Net</Company>
+    <Company>Ar-Net</Company>
     <Product>Ar-Net Agent</Product>
-    <Copyright></Copyright>
+    <Copyright>Ar-Net</Copyright>
     <InvariantGlobalization>true</InvariantGlobalization>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>

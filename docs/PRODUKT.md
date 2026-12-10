@@ -231,5 +231,5 @@ Pełny protokół: [AUDYT-FUNKCJONALNY.md](AUDYT-FUNKCJONALNY.md).
 
 ## 7. Kontakt / utrzymanie
 
- / Ar-Net · `biuro@ar-net.info`  
+Ar-Net · `biuro@ar-net.info`  
 Panel: `arnetctl backup` · aktualizacje obrazu serwera + OTA agentów.

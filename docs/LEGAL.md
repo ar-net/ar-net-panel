@@ -1,8 +1,8 @@
 # Legal — trademarks and third-party products
 
-## Ar-Net / 
+## Ar-Net
 
-Copyright ©  · Ar-Net brand. Source code: [MIT License](../LICENSE).
+Copyright © Ar-Net. Source code: [MIT License](../LICENSE).
 
 ## Third-party commercial consoles
 

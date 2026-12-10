@@ -10,7 +10,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
-  <Package Name="Ar-Net Scan Server" Manufacturer=" / Ar-Net" Version="$(var.ProductVersion)"
+  <Package Name="Ar-Net Scan Server" Manufacturer="Ar-Net" Version="$(var.ProductVersion)"
            UpgradeCode="8D4F2A3B-6C9E-5F70-AB2D-3E5C7F9A1B24" Scope="perMachine" Compressed="yes" InstallerVersion="500"
            Language="1033" Codepage="1252">
     <SummaryInformation Description="Ar-Net Scan Server — LAN discovery/SNMP probe (mTLS outbound :9443)" />

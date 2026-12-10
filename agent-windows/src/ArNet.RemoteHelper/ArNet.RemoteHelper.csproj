@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
@@ -8,7 +8,7 @@
     <RootNamespace>ArNet.RemoteHelper</RootNamespace>
     <Version>0.13.12</Version>
     <InformationalVersion>0.13.12</InformationalVersion>
-    <Company> / Ar-Net</Company>
+    <Company>Ar-Net</Company>
     <Product>Ar-Net Remote Helper</Product>
     <InvariantGlobalization>true</InvariantGlobalization>
     <UseWindowsForms>false</UseWindowsForms>
