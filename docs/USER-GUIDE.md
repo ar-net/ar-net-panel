@@ -115,4 +115,4 @@ Dla operatorów MSP, adminów i kont `client`. Procedury techniczne: [HOWTO.md](
 
 ## 10. Czego produkt świadomie nie robi
 
-Kernel MITM WWW, pełny kompilator MIB RFC, netTools w stylu nVision, listing w Google Play, wbudowany SMTP „jak Outlook”, speech/XML raportów, restore Nakivo (monitoring read-only). Szczegóły: [FEATURE-GAP.md](FEATURE-GAP.md).
+Kernel MITM WWW, pełny kompilator MIB RFC, netTools w stylu klasycznych konsol IT, listing w Google Play, wbudowany SMTP „jak Outlook”, speech/XML raportów, restore Nakivo (monitoring read-only). Szczegóły: [FEATURE-GAP.md](FEATURE-GAP.md).

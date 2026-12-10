@@ -21,7 +21,7 @@ type RuleSeed struct {
 	Category string
 }
 
-// DefaultCategories mirrors nVision SmartTime levels (UI without vendor branding).
+// DefaultCategories mirrors common SmartTime productivity levels (no vendor branding in UI).
 var DefaultCategories = []CategorySeed{
 	{Name: "Produktywne", Level: "productive"},
 	{Name: "Nieproduktywne", Level: "unproductive"},

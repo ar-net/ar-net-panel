@@ -31,7 +31,7 @@ func looksLikeIP(s string) bool {
 	return net.ParseIP(s) != nil
 }
 
-// preferDeviceName returns nVision-style primary label: hostname/DNS over bare IP.
+// preferDeviceName returns primary label: hostname/DNS over bare IP.
 func preferDeviceName(hostname, ip, agentHostname string) string {
 	h := strings.TrimSpace(hostname)
 	ah := strings.TrimSpace(agentHostname)
@@ -418,7 +418,7 @@ func (s *Server) handleNetworkMapGet(w http.ResponseWriter, r *http.Request) {
 
 	var devices []map[string]any
 	if missingAgent {
-		// Tenant-scoped devices without a linked agent (nVision "Brak agenta").
+		// Tenant-scoped devices without a linked agent ("Brak agenta").
 		drows, err := s.Store.DB.Query(r.Context(), `
 			SELECT d.id::text, d.site_id::text, host(d.ip), COALESCE(d.mac::text,''), d.hostname, d.vendor,
 			       d.device_type, d.status, d.last_seen_at, d.snmp_sysdescr, COALESCE(ns.name,'')

@@ -952,7 +952,7 @@ body.console-mode .side .brand img { width: 24px; height: 24px; }
 .net-map.compact .net-node-meta { display: none; }
 .net-node .svc-chip { transform: scale(.9); }
 
-/* Atlas health badges (nVision-style up/warn/down counters) */
+/* Atlas health badges (up/warn/down counters) */
 .atlas-badges { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; vertical-align: middle; }
 .atlas-badges-wrap { margin-top: 4px; }
 .atlas-badge {

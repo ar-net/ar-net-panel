@@ -141,7 +141,7 @@ public static class UsbPolicyEnforcer
     }
 
     /// <summary>
-    /// Merge temporary USB unblocks (Wave 3 / nVision 17.5) into the allow list.
+    /// Merge temporary USB unblocks (Wave 3) into the allow list.
     /// Returns true when any unblock has an empty device_id (temporary full allow).
     /// </summary>
     private static bool MergeTempUnblocks(JsonElement el, List<string> allow)

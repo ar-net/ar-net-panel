@@ -1,5 +1,5 @@
 -- +goose Up
--- Global server SMTP (nVision Main → Options → Actions → Email parity).
+-- Global server SMTP (Main → Options → Actions → Email parity).
 
 CREATE TABLE IF NOT EXISTS server_smtp_settings (
   id int PRIMARY KEY DEFAULT 1 CHECK (id = 1),

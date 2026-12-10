@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace ArNet.Agent.Commands;
 
 /// <summary>
-/// winget_upgrade: silent WinGet package upgrade (nVision 18 channel parity, light).
+/// winget_upgrade: silent WinGet package upgrade (channel parity, light).
 /// </summary>
 internal static class WingetUpgrade
 {

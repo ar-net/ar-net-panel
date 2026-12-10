@@ -15,8 +15,8 @@
 Product site (EN / PL): [site/](site/) · [EN](https://ar-net.github.io/) · [PL](https://ar-net.github.io/pl/)  
 Legal: [NOTICE.md](NOTICE.md) · [docs/LEGAL.md](docs/LEGAL.md)
 
-> **EN:** Ar-Net is **independent** software. It is **not** affiliated with or derived from Axence / nVision. Feature design was informed by publicly documented capabilities of commercial tools in the same class — without copying proprietary code or materials.  
-> **PL:** Ar-Net to **niezależne** oprogramowanie. **Nie** jest powiązane z Axence / nVision ani od nich pochodne. Zakres funkcji powstawał z odniesieniem do publicznie udokumentowanych możliwości narzędzi z tej samej klasy — bez kopiowania kodu ani materiałów chronionych.
+> **EN:** Ar-Net is **independent** software. It is **not** affiliated with or derived from Axence or other third-party commercial IT consoles. Feature design was informed by publicly documented capabilities of commercial tools in the same class — without copying proprietary code or materials.  
+> **PL:** Ar-Net to **niezależne** oprogramowanie. **Nie** jest powiązane z Axence ani innymi komercyjnymi konsolami IT, ani od nich pochodne. Zakres funkcji powstawał z odniesieniem do publicznie udokumentowanych możliwości narzędzi z tej samej klasy — bez kopiowania kodu ani materiałów chronionych.
 
 ---
 

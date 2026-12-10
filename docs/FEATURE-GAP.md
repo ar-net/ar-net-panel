@@ -1,16 +1,16 @@
-# Ar-Net Control Panel — luki pokrycia względem nVision (analiza)
+# Ar-Net Control Panel — luki pokrycia względem konsoli referencyjnej (analiza)
 
 **Data:** 2026-12-08 · **Panel:** ≥ 0.15.44 · **Agent:** ≥ 0.13.6  
-**Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczna macierz i changelog nVision + re-audit SPA + **live console walk nVision 18.0.1698** → [NVISION-LIVE-AUDIT.md](NVISION-LIVE-AUDIT.md).  
+**Metoda:** FEATURE-MATRIX / FUNKCJE / FEATURE-AUDIT / PRODUKT / CHANGELOG + routes SPA/API/agent + publiczne checklisty konsol IT + re-audit SPA + live walk konsoli referencyjnej.  
 **Cel:** co jeszcze wdrożyć, żeby **zwiększyć pokrycie** — nie powtarzać fal już domkniętych (0.12–0.15.x).
 
-> W UI produktu **nie** używać brandu referencyjnego. Ten plik jest dokumentem analitycznym — wolno nazwać nVision jako punkt odniesienia.
+> W UI produktu **nie** używać brandów konkurencji. Ten plik jest dokumentem analitycznym względem publicznej klasy „jedna konsola IT”.
 
 ---
 
 ## 1. Werdykt
 
-Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Inventory · Users · SmartTime · DataGuard · HelpDesk · Alarmowanie): większość pozycji z publicznej tabeli „Functionality of modules” jest **OK** albo świadomie **Out** z produktowym odpowiednikiem (PAC/proxy zamiast kernel MITM, LGPO zamiast GPO DC, UIA zamiast DPI, SMIv2 zamiast pełnego MIB, Relay dial-out, `agent-android/`).
+Ar-Net ma **szerokie pokrycie checklisty modułowej** klasy konsol IT (Network · Inventory · Users · SmartTime · DataGuard · HelpDesk · Alarmowanie): większość pozycji z publicznej tabeli „Functionality of modules” jest **OK** albo świadomie **Out** z produktowym odpowiednikiem (PAC/proxy zamiast kernel MITM, LGPO zamiast GPO DC, UIA zamiast DPI, SMIv2 zamiast pełnego MIB, Relay dial-out, `agent-android/`).
 
 ### Pokrycie per moduł (2026-12-08, po 0.15.22)
 
@@ -25,7 +25,7 @@ Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Invent
 | Platforma / Mobile | ~90% | dobra | Ribbon Główne + Options **0.15.21**; Play listing Out |
 | Nakivo (extra) | n/a | read-only | restore później |
 
-**FEATURE-AUDIT (Missing: 0)** dotyczy **własnej** zadeklarowanej macierzy — nie oznacza „parytetu głębokości z nVision 17/18”. Po 0.15.22 realne luki to głównie:
+**FEATURE-AUDIT (Missing: 0)** dotyczy **własnej** zadeklarowanej macierzy — nie oznacza „parytetu głębokości z konsolami komercyjnymi”. Po 0.15.22 realne luki to głównie:
 
 1. **Out** — kernel MITM / MIB RFC compiler / netTools / Play listing / speech / built-in SMTP / XML (świadomie).  
 2. **Nakivo (extra)** — read-only podgląd ostatnich kopii z API; restore/testy później.  
@@ -33,7 +33,7 @@ Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Invent
 
 **Już nie proponować ponownie (wdrożone 0.12–0.14.x):** licencja AR-…, mapy user/smart, profile agentów, smart groups/merge, compliance/Regulacje, productivity per-user + account picker, installer MSI/ZIP per client, docs operatorskie, RD cursor 0.12.4 / soft-KVM, tray + ACK, report account select, usunięcie Axence z UI, IPFIX/sFlow, Cloud Relay dial-out, PAC/deny-default, RSoP/LGPO, UIA, mega patterns, SNMP v3 GET, itd.
 
-**Live console residuals (2026-12-08)** — szczegóły w [NVISION-LIVE-AUDIT.md](NVISION-LIVE-AUDIT.md):
+**Live console residuals (2026-12-08)** — domknięte w 0.15.27+:
 
 1. P0 smart mapa **Connected agents** (+ OS) · **Missing agent** → **done 0.15.27**.  
 2. P0 **badge’e statusu** (up/warn/down) na atlasie lokalizacji → **done 0.15.27**.  
@@ -41,16 +41,9 @@ Ar-Net ma **szerokie pokrycie checklisty modułowej** nVision (Network · Invent
 
 ---
 
-## 2. Źródło referencyjne (publiczne nVision)
+## 2. Źródło referencyjne
 
-| Źródło | Co pokrywa |
-|---|---|
-| [Functionality of modules](https://manual.axence.net/nvision_modules.html) | Checklist 6 modułów (discovery→SmartTime + Other) |
-| [Program overview](https://manual.axence.net/program_overview.html) | Role modułów |
-| [DataGuard](https://www.manual.axence.net/dataguard.html) | Hierarchia Atlas/mapa/host, media classes |
-| [Reports](https://www.manual.axence.net/reports.html) / Support Reports | Spaces/folders/wizard ~130 |
-| [HelpDesk product](https://axence.net/en/nvision-helpdesk) | Whistleblower, RD lock I/O, IM, asset link, PS library |
-| [List of changes](https://axence.net/en/list-of-changes) | 17.0 asset↔ticket, whistleblower; 17.5 PS library, temp USB unblock, multi-screen RD; **18.0** Cloud Relay commercial, WinGet updates, report history/favorites, asset relationship reports |
+Analiza opiera się na **publicznych** checklistach i dokumentacji produktów z klasy „jedna konsola IT” (Network · Inventory · Users/SmartTime · DataGuard · HelpDesk · Alarmowanie / Reports). Szczegółowe URL konkurencji nie są tu powielane.
 
 ---
 
@@ -149,11 +142,11 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 | Agent protect / OTA / Mobile MDM light / Relay | OK | — | — | Play listing = Out |
 | netTools-class utilities | Out | — | — | |
 
-### 3.7 Powiadomienia (nVision Options → Actions / Manage Actions)
+### 3.7 Powiadomienia (Options → Actions / Manage Actions)
 
-Źródło: [Configure Email](https://service.axence.net/hc/en-us/articles/29517292010140-How-to-Configure-Email-Notifications-for-Alerts-in-nVision), [Action types](https://www.manual.axence.net/action_types.html), [Alert management](https://manual.axence.net/alert_management_window.html).
+Źródło: publiczne dokumentacje alertów / akcji e-mail w konsolach IT (bez linków do marek konkurencji).
 
-| Feature nVision | Status Ar-Net | Effort | Pri | Uwagi |
+| Feature (baseline) | Status Ar-Net | Effort | Pri | Uwagi |
 |---|---|---|---|---|
 | Global SMTP (Return address + external host/port/auth/TLS) | OK | — | — | `server_smtp_settings` + `#/ustawienia/akcje` + `#/powiadomienia` |
 | Test send | OK | — | — | `POST /settings/smtp/test` + test kanału |
@@ -286,7 +279,7 @@ Priorytet: **P0** sprzedaż/compliance krytyczne · **P1** wysoka wartość oper
 3. Report pack +15 (compliance/HD/inventory/ops/map groups). → **done**.  
 4. Full Android scanner app. → **done** (0.15.2).  
 
-5. ~130 literal nVision report templates / kernel MITM / MIB compiler. → **Out** (see §6).
+5. ~130 literal baseline report templates / kernel MITM / MIB compiler. → **Out** (see §6).
 
 ### Fala 12 — Depth (ACL path push / CMDB-HD-network reports) — **done 2026-12-07** (migracja `00079`, agent **0.13.3**)
 
@@ -462,13 +455,13 @@ Po 0.15.22 głębokość MSP ≈ **~99%+** checklisty publicznej (Out wyłączon
 
 ---
 
-## 8. Mapy / Agenty / Dystrybucja (analiza vs UI nVision)
+## 8. Mapy / Agenty / Dystrybucja (analiza vs UI konsoli referencyjnej)
 
 Porównanie z zrzutami ekranu (mapa urządzeń · mapa „Podłączone agenty” · okno „Zadania dystrybucji”). W produkcie Ar-Net **bez** brandu referencyjnego.
 
 ### 8.1 Mapa urządzeń (grupy Firewall / NAS / Switch / Printer)
 
-| Element nVision | Ar-Net | Gap | Pri |
+| Element (baseline) | Ar-Net | Gap | Pri |
 |---|---|---|---|
 | Węzeł: ikona + **latency ms** + badge protokołu (SNMP) | Typed icons + latency + svc-chips + SNMP badge **0.15.23** | — | — |
 | Etykieta: **hostname/DNS** nad IP (IP jako secondary) | `display_name` + secondary IP | — | — |
@@ -478,7 +471,7 @@ Porównanie z zrzutami ekranu (mapa urządzeń · mapa „Podłączone agenty”
 
 ### 8.2 Mapa „Podłączone agenty” (grupy Windows 10 / 11)
 
-| Element nVision | Ar-Net przed luką | Gap | Pri |
+| Element (baseline) | Ar-Net przed luką | Gap | Pri |
 |---|---|---|---|
 | Osobna smart mapa agentów online | Smart map `source=connected_agents` + UI **0.15.27** | — | — |
 | Grupowanie po OS (Win10 / Win11) | `group_by=os` na mapie agentów **0.15.27** | — | — |
@@ -488,7 +481,7 @@ Porównanie z zrzutami ekranu (mapa urządzeń · mapa „Podłączone agenty”
 
 ### 8.3 Zadania dystrybucji (MSI/EXE)
 
-| Element nVision | Ar-Net | Gap | Pri |
+| Element (baseline) | Ar-Net | Gap | Pri |
 |---|---|---|---|
 | Lista zadań z postępem % i stanem | OK — `GET /msi-distribution-tasks` + progress | — | — |
 | Grupy „W trakcie” / „Ukończone” | OK | — | — |

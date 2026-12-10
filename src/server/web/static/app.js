@@ -894,7 +894,7 @@
       return null;
     }
   }
-  /** nVision-style atlas health pills: blue=up, orange=warn, red=down */
+  /** Atlas health pills: blue=up, orange=warn, red=down */
   function atlasStatusBadges(counts) {
     const up = Number(counts && (counts.up != null ? counts.up : counts.up_count)) || 0;
     const warn = Number(counts && (counts.warn != null ? counts.warn : counts.warn_count)) || 0;
@@ -930,7 +930,7 @@
       return null;
     }
   }
-  /** Primary label like nVision: hostname/DNS first, IP only as fallback. */
+  /** Primary label: hostname/DNS first, IP only as fallback. */
   function deviceDisplayName(d) {
     if (!d) return "—";
     if (d.display_name) return d.display_name;
@@ -8722,7 +8722,7 @@ msiexec /i ArNetAgent-0.5.0-x64.msi /qn SERVER_URL=${srv} ENROLL_TOKEN=arnet-enr
             const opts = (hosts.agents || []).filter((x) => x.status !== "revoked").map((a) => [a.id, a.hostname + (a.client ? " · " + a.client : "")]);
             if (!opts.length) { info("Brak agentów", h("p", {}, "Brak hostów do odblokowania.")); return; }
             const a = await ask("Tymczasowe odblokowanie USB", [
-              { text: "nVision 17.5 — TTL unblock z audytem. Puste Device ID = pełne tymczasowe zniesienie Deny_Write." },
+              { text: "TTL unblock z audytem. Puste Device ID = pełne tymczasowe zniesienie Deny_Write." },
               { name: "agent_id", label: "Host", options: opts },
               { name: "device_id", label: "Hardware ID (opcjonalnie)", placeholder: "USB\\VID_…&PID_…" },
               { name: "minutes", label: "Czas (minuty)", placeholder: "60", value: "60" },

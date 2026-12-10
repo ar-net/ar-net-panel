@@ -1,5 +1,5 @@
 -- +goose Up
--- Wave 11: unencrypted USB private block, report pack expansion toward nVision depth.
+-- Wave 11: unencrypted USB private block, report pack expansion toward commercial-console depth.
 
 ALTER TABLE usb_policies
   ADD COLUMN IF NOT EXISTS block_unencrypted boolean NOT NULL DEFAULT false;

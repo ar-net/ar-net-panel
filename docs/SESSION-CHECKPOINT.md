@@ -6,7 +6,7 @@
 
 ## Where we stopped
 
-Last wave: **atlas Users/Assets + ensure smart defaults** (0.15.39). Live nVision P1/P2 residuals from audit are closed; remaining are conscious Out.
+Last wave: **atlas Users/Assets + ensure smart defaults** (0.15.39). Live console P1/P2 residuals from audit are closed; remaining are conscious Out.
 
 | Item | Status |
 |---|---|
@@ -26,7 +26,7 @@ Last wave: **atlas Users/Assets + ensure smart defaults** (0.15.39). Live nVisio
 
 ## Coverage snapshot
 
-See [NVISION-LIVE-AUDIT.md](NVISION-LIVE-AUDIT.md). Conscious **Out**: MIB RFC compiler, netTools, kernel MITM, speech/XML, Nakivo restore, Play listing.
+See [FEATURE-GAP.md](FEATURE-GAP.md). Conscious **Out**: MIB RFC compiler, netTools, kernel MITM, speech/XML, Nakivo restore, Play listing.
 
 ## Sensible next residuals
 

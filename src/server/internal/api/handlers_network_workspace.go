@@ -15,7 +15,7 @@ import (
 )
 
 // handleNetworkSiteWorkspace returns aggregate packs for a site selection
-// (Agents / Hardware / History / Security) — nVision-style workspace tabs.
+// (Agents / Hardware / History / Security) — host workspace tabs.
 func (s *Server) handleNetworkSiteWorkspace(w http.ResponseWriter, r *http.Request) {
 	siteID := chi.URLParam(r, "id")
 	if !reUUID.MatchString(siteID) {
