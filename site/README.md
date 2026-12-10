@@ -1,20 +1,20 @@
-# Public site (GitHub Pages)
+# Public site (GitHub Pages) — EN + PL
 
-English product + open-source pages for [ar-net/ar-net-panel](https://github.com/ar-net/ar-net-panel).
+Bilingual product + open-source pages for [ar-net/ar-net-panel](https://github.com/ar-net/ar-net-panel).
 
-| File | Role |
-|---|---|
-| `index.html` | Product landing / business card |
-| `features.html` | Module feature overview |
-| `opensource.html` | MIT, free use, Axence independence notice |
-| `style.css` / `app.js` / `favicon.svg` | Shared visual theme (aligned with ar-net.info) |
+| Path | Language | Role |
+|---|---|---|
+| `index.html` | EN | Product landing |
+| `features.html` | EN | Feature overview |
+| `opensource.html` | EN | MIT / free use / trademark notice |
+| `pl/index.html` | PL | Wizytówka produktu |
+| `pl/features.html` | PL | Przegląd funkcji |
+| `pl/opensource.html` | PL | Open source / licencja |
+| `style.css` / `app.js` / `favicon.svg` | — | Shared theme |
 
-Polish marketing copy for the commercial site remains in [`../website/arnet/`](../website/arnet/).
-
-## Preview
+Live: [EN](https://ar-net.github.io/ar-net-panel/) · [PL](https://ar-net.github.io/ar-net-panel/pl/)
 
 ```bash
 cd site
 python3 -m http.server 8765
-# http://127.0.0.1:8765/
 ```

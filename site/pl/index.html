@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ar-Net Control Panel — otwarta konsola MSP / IT</title>
+  <meta name="description" content="Ar-Net Control Panel: bezpłatna otwarta konsola MSP — Network, Inventory, Users, DataGuard, HelpDesk. Niezależne oprogramowanie. Licencja MIT." />
+  <meta name="theme-color" content="#05060d" />
+  <meta name="robots" content="index,follow" />
+  <link rel="canonical" href="https://ar-net.github.io/ar-net-panel/pl/" />
+  <link rel="alternate" hreflang="en" href="https://ar-net.github.io/ar-net-panel/" />
+  <link rel="alternate" hreflang="pl" href="https://ar-net.github.io/ar-net-panel/pl/" />
+  <link rel="alternate" hreflang="x-default" href="https://ar-net.github.io/ar-net-panel/" />
+  <meta property="og:locale" content="pl_PL" />
+  <meta property="og:title" content="Ar-Net Control Panel" />
+  <meta property="og:description" content="Otwarta konsola MSP / utrzymania IT. Bezpłatnie na MIT. Network · Inventory · Users · DataGuard · HelpDesk." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://ar-net.github.io/ar-net-panel/pl/" />
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../style.css" />
+  <style>
+    :root { --font-body: "IBM Plex Sans", system-ui, sans-serif; }
+    .badge-row { display: flex; flex-wrap: wrap; gap: .6rem; margin: 1rem 0 0; padding: 0; list-style: none; }
+    .badge-row li {
+      font: 500 12px/1 var(--font-body); letter-spacing: .04em; text-transform: uppercase;
+      padding: .45rem .7rem; border: 1px solid var(--accent-line); border-radius: 999px; color: var(--ice);
+      background: rgba(59,199,255,.06);
+    }
+  </style>
+  <script>document.documentElement.classList.add("js");</script>
+</head>
+<body>
+  <a class="skip" href="#main">Przejdź do treści</a>
+  <div class="fx" aria-hidden="true">
+    <canvas class="chamber" id="chamber"></canvas>
+    <div class="field"><div class="grid"><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
+    <div class="core"></div>
+  </div>
+
+  <header class="top app-bar">
+    <a class="brand" href="#top"><span class="brand-mark" aria-hidden="true"></span>Ar-Net<small>Control Panel</small></a>
+    <button type="button" class="nav-toggle" id="navToggle" aria-label="Otwórz menu" aria-controls="nav" aria-expanded="false">☰</button>
+    <nav class="nav" id="nav" aria-label="Główne">
+      <a href="#produkt">Produkt</a>
+      <a href="features.html">Funkcje</a>
+      <a href="opensource.html">Open source</a>
+      <span class="lang-switch" aria-label="Język">
+        <a href="../" lang="en">EN</a><span class="sep" aria-hidden="true">|</span><a href="./" aria-current="true" lang="pl">PL</a>
+      </span>
+      <a href="https://github.com/ar-net/ar-net-panel" class="btn btn-sm">GitHub</a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="hero" id="top">
+      <div class="hero-copy">
+        <p class="brand-hero" data-arrive>Ar-Net Control Panel</p>
+        <h1 data-arrive>Utrzymanie IT dla MSP<br /><span class="accent">w jednej otwartej konsoli</span></h1>
+        <p class="lead" data-arrive>Network · Inventory · Users · SmartTime · DataGuard · HelpDesk — agenci Windows po mTLS, izolacja tenantów, alerty i raporty. Bezpłatnie na licencji MIT.</p>
+        <div class="hero-cta" data-arrive>
+          <a class="btn primary" href="https://github.com/ar-net/ar-net-panel">Zobacz na GitHubie <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+          <a class="btn ghost" href="opensource.html">Open source i licencja</a>
+        </div>
+        <ul class="badge-row" data-arrive>
+          <li>MIT · bezpłatne</li>
+          <li>Niezależne oprogramowanie</li>
+          <li>Docker Compose</li>
+          <li>Agent Windows · mTLS</li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="produkt" class="section" data-reveal>
+      <h2>Czym jest <span class="accent">produkt</span></h2>
+      <p class="section-lead">Ar-Net to kompletny panel on-prem / self-hosted dla MSP i zespołów IT: odkrywanie i monitoring sieci, inwentaryzacja hostów, aktywność użytkowników, ochrona nośników, HelpDesk i reakcja na alerty — z jednej konsoli WWW.</p>
+      <div class="cards modules">
+        <article class="card prompt" data-tone="cyan">
+          <p class="mod-kicker">Network</p>
+          <h3>Monitoring sieci</h3>
+          <p>Discovery CIDR, mapy lokalizacji, checki PING/TCP/HTTP/SNMP, Syslog, traps, NetFlow / IPFIX / sFlow.</p>
+        </article>
+        <article class="card prompt" data-tone="blue">
+          <p class="mod-kicker">Inventory</p>
+          <h3>Inwentaryzacja</h3>
+          <p>Sprzęt i oprogramowanie, Windows Update, wzorce licencji, MSI, assets z QR, remote HTML5.</p>
+        </article>
+        <article class="card prompt" data-tone="hot">
+          <p class="mod-kicker">Users</p>
+          <h3>Aktywność użytkowników</h3>
+          <p>Czas pracy, aplikacje, WWW, blokady, wydruki, screenshoty — opcjonalnie SmartTime (produktywność).</p>
+        </article>
+        <article class="card prompt" data-tone="cyan">
+          <p class="mod-kicker">DataGuard</p>
+          <h3>Kontrola nośników</h3>
+          <p>Audyt/blokada USB, operacje na plikach, polityki ACL per oddział lub grupa AD.</p>
+        </article>
+        <article class="card prompt" data-tone="blue">
+          <p class="mod-kicker">HelpDesk</p>
+          <h3>Wsparcie IT</h3>
+          <p>Tickety, SLA/KPI, baza wiedzy, chat, komunikaty z potwierdzeniem odczytu.</p>
+        </article>
+        <article class="card prompt" data-tone="hot">
+          <p class="mod-kicker">Security</p>
+          <h3>Dostęp i bezpieczeństwo</h3>
+          <p>Allowlista IP, obowiązkowe TOTP, RBAC, łańcuch audytu, enroll agentów po mTLS.</p>
+        </article>
+      </div>
+      <p class="fineprint" style="margin-top:1.25rem"><a class="text-link" href="features.html">Pełny przegląd funkcji →</a></p>
+    </section>
+
+    <section class="section" data-reveal>
+      <h2>Zbudowany pod <span class="accent">operatorów</span></h2>
+      <div class="split">
+        <div class="card prompt trust" data-tone="cyan">
+          <h3>Gotowy pod MSP multi-tenant</h3>
+          <ul class="trust-list">
+            <li>Klienci + oddziały z izolacją danych</li>
+            <li>Role: admin / operator / portal klienta</li>
+            <li>Podpisane paczki OTA agenta</li>
+            <li>Szyfrowane kopie przez <code>arnetctl</code></li>
+          </ul>
+        </div>
+        <div>
+          <p class="section-lead">Stack, który wdrażasz sam:</p>
+          <ul class="tags">
+            <li>Go API</li><li>PostgreSQL 16</li><li>Caddy TLS</li>
+            <li>Agent .NET 8</li><li>Docker Compose</li><li>Ubuntu LTS</li>
+          </ul>
+          <div class="card prompt note" data-tone="hot" style="margin-top:1rem">
+            <h3>Uczciwy zakres</h3>
+            <p>Cloud Relay dial-out, PAC/proxy, IPFIX/sFlow i companion Android są w produkcie. Bez kernel MITM i bez zapisu GPO na DC. Szczegóły: <a href="features.html#uczciwosc">uczciwe granice</a>.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" data-reveal>
+      <h2>Open source i <span class="accent">bezpłatne użycie</span></h2>
+      <p class="section-lead">Sklonuj repozytorium, zainstaluj na serwerze, modyfikuj na MIT. Opcjonalne wsparcie komercyjne jest osobne i niewymagane.</p>
+      <div class="hero-cta">
+        <a class="btn primary" href="opensource.html">Strona open source</a>
+        <a class="btn ghost" href="mailto:biuro@ar-net.info?subject=Ar-Net%20Control%20Panel">Kontakt biuro@ar-net.info</a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p><strong>Ar-Net Control Panel</strong> — otwarta konsola utrzymania IT</p>
+    <p><a href="mailto:biuro@ar-net.info">biuro@ar-net.info</a></p>
+    <p class="faint">© <span id="y"></span> Ar-Net · Licencja MIT · Bez powiązania z Axence</p>
+  </footer>
+  <script src="../app.js"></script>
+</body>
+</html>

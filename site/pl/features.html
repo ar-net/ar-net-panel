@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Funkcje — Ar-Net Control Panel</title>
+  <meta name="description" content="Przegląd funkcji Ar-Net Control Panel: Network, Inventory, Users, SmartTime, DataGuard, HelpDesk, alerty." />
+  <meta name="theme-color" content="#05060d" />
+  <link rel="canonical" href="https://ar-net.github.io/ar-net-panel/pl/features.html" />
+  <link rel="alternate" hreflang="en" href="https://ar-net.github.io/ar-net-panel/features.html" />
+  <link rel="alternate" hreflang="pl" href="https://ar-net.github.io/ar-net-panel/pl/features.html" />
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../style.css" />
+  <style>:root { --font-body: "IBM Plex Sans", system-ui, sans-serif; }</style>
+  <script>document.documentElement.classList.add("js");</script>
+</head>
+<body>
+  <a class="skip" href="#main">Przejdź do treści</a>
+  <div class="fx" aria-hidden="true">
+    <canvas class="chamber" id="chamber"></canvas>
+    <div class="field"><div class="grid"><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
+    <div class="core"></div>
+  </div>
+
+  <header class="top app-bar">
+    <a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true"></span>Ar-Net<small>Control Panel</small></a>
+    <button type="button" class="nav-toggle" id="navToggle" aria-label="Otwórz menu" aria-controls="nav" aria-expanded="false">☰</button>
+    <nav class="nav" id="nav" aria-label="Główne">
+      <a href="index.html#produkt">Produkt</a>
+      <a href="features.html" aria-current="page">Funkcje</a>
+      <a href="opensource.html">Open source</a>
+      <span class="lang-switch" aria-label="Język">
+        <a href="../features.html" lang="en">EN</a><span class="sep" aria-hidden="true">|</span><a href="features.html" aria-current="true" lang="pl">PL</a>
+      </span>
+      <a href="https://github.com/ar-net/ar-net-panel" class="btn btn-sm">GitHub</a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="hero hero-compact" id="top">
+      <div class="hero-copy">
+        <p class="brand-hero" data-arrive>Wizytówka produktu</p>
+        <h1 data-arrive>Możliwości według <span class="accent">modułów</span></h1>
+        <p class="lead" data-arrive">Krótka mapa tego, co dostaje operator od razu. Szczegóły operatorskie są w repozytorium w katalogu <code>docs/</code>.</p>
+      </div>
+    </section>
+
+    <section id="mapa" class="section" data-reveal>
+      <h2>Mapa <span class="accent">modułów</span></h2>
+      <div class="table-wrap">
+        <table class="feat-matrix">
+          <thead>
+            <tr>
+              <th>Zakres</th>
+              <th>Network</th>
+              <th>Inventory</th>
+              <th>Users</th>
+              <th>SmartTime</th>
+              <th>DataGuard</th>
+              <th>HelpDesk</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>Discovery, mapy, SNMP, Syslog, flow</td><td>●</td><td></td><td></td><td></td><td></td><td></td></tr>
+            <tr><td>HW/SW, WU, licencje, MSI, remote</td><td></td><td>●</td><td></td><td></td><td></td><td></td></tr>
+            <tr><td>Czas, app, WWW, blokady, druk, e-mail</td><td></td><td></td><td>●</td><td>○</td><td></td><td></td></tr>
+            <tr><td>Produktywność, digest, trendy</td><td></td><td></td><td>○</td><td>●</td><td></td><td></td></tr>
+            <tr><td>USB / ACL nośników, audyt plików</td><td></td><td></td><td></td><td></td><td>●</td><td></td></tr>
+            <tr><td>Tickety, KB, chat, broadcast, SLA</td><td></td><td></td><td></td><td></td><td></td><td>●</td></tr>
+            <tr><td>Alerty event→akcja</td><td>●</td><td>●</td><td>●</td><td>●</td><td>●</td><td>●</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="fineprint">● moduł główny · ○ dane współdzielone / widok uzupełniający</p>
+    </section>
+
+    <section id="network" class="section module-block" data-reveal>
+      <p class="mod-kicker">Network</p>
+      <h2>Monitoring i <span class="accent">mapy sieci</span></h2>
+      <ul class="feat-list">
+        <li><strong>Discovery / CIDR</strong> — wykrywanie hostów i usług z panelu lub probe agenta.</li>
+        <li><strong>Interaktywne mapy</strong> — lokalizacje oddziałów, chipy statusu, drag-and-drop.</li>
+        <li><strong>Checki</strong> — PING, TCP, HTTP, SNMP v1/v2c/v3, typowe banery usług.</li>
+        <li><strong>Telemetria</strong> — Syslog, traps SNMP, NetFlow v5, IPFIX, sFlow.</li>
+      </ul>
+    </section>
+
+    <section id="inventory" class="section module-block" data-reveal>
+      <p class="mod-kicker">Inventory</p>
+      <h2>Inwentaryzacja <span class="accent">endpointów</span></h2>
+      <ul class="feat-list">
+        <li><strong>Sprzęt i oprogramowanie</strong> — odświeżanie przez agenta Windows; usługi, SMART, certyfikaty.</li>
+        <li><strong>Patch i deploy</strong> — Windows Update, zadania MSI/EXE.</li>
+        <li><strong>Assets</strong> — etykiety, QR / kody kreskowe, protokoły PDF.</li>
+        <li><strong>Remote</strong> — soft-KVM HTML5 z opcjonalnym Cloud Relay dial-out.</li>
+      </ul>
+    </section>
+
+    <section id="users" class="section module-block" data-reveal>
+      <p class="mod-kicker">Users · SmartTime</p>
+      <h2>Aktywność i <span class="accent">produktywność</span></h2>
+      <ul class="feat-list">
+        <li><strong>Users</strong> — czas pracy, aplikacje, WWW z atrybucją konta, blokady, wydruki.</li>
+        <li><strong>SmartTime</strong> — kategorie, scoring, digesty i trendy dla przełożonych / MSP.</li>
+        <li><strong>Polityki</strong> — PAC/proxy, hartowanie w stylu LGPO/RSoP (bez zapisu GPO na DC).</li>
+      </ul>
+    </section>
+
+    <section id="dataguard" class="section module-block" data-reveal>
+      <p class="mod-kicker">DataGuard</p>
+      <h2>Kontrola <span class="accent">nośników</span></h2>
+      <ul class="feat-list">
+        <li>Audyt i blokada USB — polityki per klient / oddział / grupa AD.</li>
+        <li>Audyt operacji na plikach i klasy urządzeń.</li>
+        <li>Uzupełnia sygnały BitLocker / firewall z agenta.</li>
+      </ul>
+    </section>
+
+    <section id="helpdesk" class="section module-block" data-reveal>
+      <p class="mod-kicker">HelpDesk · Alerty</p>
+      <h2>Wsparcie i <span class="accent">reakcja</span></h2>
+      <ul class="feat-list">
+        <li>Tickety ze SLA/KPI, baza wiedzy, chat operatora.</li>
+        <li>Komunikaty z potwierdzeniem odczytu na trayu agenta.</li>
+        <li>Alertowanie: zdarzenie → e-mail / webhook / SMS / tray.</li>
+      </ul>
+    </section>
+
+    <section id="uczciwosc" class="section" data-reveal>
+      <h2>Uczciwe <span class="accent">granice</span></h2>
+      <p class="section-lead">Świadomie poza zakresem: kernel MITM / sniffer DPI, pełny kompilator MIB RFC, zapis GPO na kontrolerze domeny, listing w Google Play. Tam, gdzie to ma sens, są odpowiedniki produktowe (PAC/proxy, subset SMIv2, LGPO, API companion Android).</p>
+      <a class="btn ghost" href="opensource.html">Open source i znaki towarowe</a>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p><strong>Ar-Net Control Panel</strong> · przegląd funkcji</p>
+    <p class="faint">© <span id="y"></span> Ar-Net · MIT · <a href="index.html">Strona produktu</a></p>
+  </footer>
+  <script src="../app.js"></script>
+</body>
+</html>
